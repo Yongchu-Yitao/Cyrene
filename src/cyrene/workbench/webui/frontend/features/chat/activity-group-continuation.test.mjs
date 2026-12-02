@@ -110,7 +110,7 @@ test("fallback stays separate when no current-run group can own it", () => {
     { messages: [], saved: [] },
     { messages: [], saved: activities("older-run") },
     { messages: activities("run", 2), saved: [] },
-    { messages: [...activities(), { id: "reply", runId: "run", role: "assistant", content: "Progress update", status: "completed", createdAt: "2026-11-06T00:00:08Z" }], saved: [] },
+    { messages: [...activities(), { id: "reply", runId: "run", role: "assistant", content: "Progress update", intermediate: true, status: "completed", createdAt: "2026-11-06T00:00:08Z" }], saved: [] },
   ]
   for (const { messages, saved } of cases) {
     const rows = project(h, messages, {}, saved)

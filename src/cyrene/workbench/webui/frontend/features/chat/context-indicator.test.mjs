@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import React from "react"
+import { harness } from "./hook-harness.test.mjs"
 
 import { wbcContextMetadataEmptyCollectionKey, wbcContextMetadataEmptyValueKey, wbcContextMetadataLabelKey, wbcContextRingColors, wbcContextRingMetrics, wbcShouldShowContextRing } from "./context-indicator.mjs"
 
@@ -97,4 +99,28 @@ test("context and cache rings interpolate colors continuously", () => {
   assert.match(middle.cache, /var\(--wb-amber\) 100%/);
   assert.match(high.context, /var\(--wb-red\)/);
   assert.match(high.cache, /var\(--wb-green\) 100%/);
+})
+
+test("closed context ring uses the stream during a run and refreshes after completion", async () => {
+  const h = harness("./context-indicator.jsx", {React, wbcShouldShowContextRing, wbcContextRingMetrics})
+  const urls = []
+  h.context.fetch = async url => {
+    urls.push(url)
+    return {ok: true, json: async () => ({ctxLimit: 1000, ctxUsed: 20})}
+  }
+  const chat = {id: "main", messages: []}
+  let running = false
+  h.run(mod => mod.WbcComposerContextIndicator({chat, running, runtime: {contextUsage: {used: 40, size: 1000}}}))
+  assert.deepEqual(urls, [])
+  chat.messages = [{role: "user", content: "你好"}]
+  running = true
+  h.flush()
+  chat.updatedAt = "updated"
+  h.flush()
+  assert.deepEqual(urls, [])
+  running = false
+  h.flush()
+  assert.deepEqual(urls, ["/api/workbench/chats/main/context"])
+  await Promise.resolve()
+  h.unmount()
 })

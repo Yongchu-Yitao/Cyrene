@@ -282,7 +282,7 @@ def _chat_inventory(project_id: str) -> dict[str, dict[str, Any]]:
 
 
 def _project_id_for_chat(chat_id: str) -> str:
-    chat = _chat_repository().get(str(chat_id or ""))
+    chat = _chat_repository().get_metadata(str(chat_id or ""))
     if (
         not isinstance(chat, dict)
         or str(chat.get("kind") or "chat") != "chat"

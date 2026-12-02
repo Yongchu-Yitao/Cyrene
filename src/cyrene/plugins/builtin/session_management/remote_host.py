@@ -55,7 +55,7 @@ class RemoteAwareHost(WorkbenchHost):
         return port.service.repository.insert(chat)
 
     def remote(self, target):
-        chat = self.chat(target) or {}
+        chat = self.chat_metadata(target) or {}
         return chat.get("workDevice") if chat.get("kind") == KIND else None
 
     def cached(self, target, node=""):

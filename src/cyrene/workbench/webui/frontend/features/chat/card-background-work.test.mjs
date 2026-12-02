@@ -77,3 +77,39 @@ test('home cards accept parent refresh without requests and preserve unsaved dra
   assert.equal(h.value.values.answer,'my unsaved draft');
   assert.equal(network,0);h.unmount();assert.equal(h.timers.size,0);
 });
+
+test('loaded transcript cards poll in view and refresh on return without rereading on first paint', async () => {
+  const react = {}, {doc} = targetFixture();
+  let intersection;
+  doc.defaultView = {IntersectionObserver: class {
+    constructor(callback) { intersection = value => callback([{isIntersecting:value}]); }
+    observe() {}
+    disconnect() {}
+  }};
+  const element = {ownerDocument:doc, toggleAttribute() {}, removeAttribute() {}};
+  const h = harness('./assistant-cards.jsx', {initialCardValues, conversationCardsUrl, observeCardVisibility,
+    useState:(...args)=>react.useState(...args), useRef:(...args)=>react.useRef(...args), useEffect:(...args)=>react.useEffect(...args)});
+  let reads = 0;
+  const card = {revision:1, input_state:{draft:{}}, spec:{blocks:[], input_schema:{properties:{}}}};
+  h.context.fetch = async () => { reads++; return {ok:true, json:async () => card}; };
+  h.context.setInterval = h.context.window.setTimeout;
+  h.context.clearInterval = h.context.window.clearTimeout;
+  h.context.clearTimeout = h.context.window.clearTimeout;
+  h.run((mod, hooks) => {
+    Object.assign(react, {useState:hooks.useWbcState, useRef:hooks.useWbcRef, useEffect:hooks.useWbcEffect});
+    const state = mod.useAssistantCard('c', null, false, 'task');
+    state.cardElement.current = state.card ? element : null;
+    return state;
+  });
+  await settle(); h.flush();
+  intersection(true);
+  assert.equal(reads, 1);
+  assert.equal(h.timers.size, 1);
+  intersection(false);
+  assert.equal(h.timers.size, 0);
+  intersection(true);
+  assert.equal(reads, 2);
+  assert.equal(h.timers.size, 1);
+  h.unmount();
+  assert.equal(h.timers.size, 0);
+});

@@ -218,7 +218,7 @@ async def test_registered_devices_load_even_while_task_command_holds_service_loc
     from cyrene.plugins.builtin.session_management import routes
     chat = {'id': 'assistant', 'workDevice': None}
     lock = asyncio.Lock()
-    service = SimpleNamespace(lock=lock, host=SimpleNamespace(chat=lambda _: chat))
+    service = SimpleNamespace(lock=lock, host=SimpleNamespace(chat_metadata=lambda _: chat))
     remote = SimpleNamespace(task_devices=AsyncMock(return_value={'enabled': True, 'peers': [{'device_id': 'peer'}]}),
         check_task_device=AsyncMock(return_value={'device_id': 'peer', 'task_state': 'offline', 'task_eligible': False}))
     monkeypatch.setattr(routes, 'application_plugin_service', lambda _: remote)

@@ -1450,7 +1450,10 @@ async def handle_stream(
         if decoder.reasoning_started and callback:
             await callback({"type": "reasoning_done", "response": "".join(reasoning_parts)})
         if callback:
-            await callback({"type": "reply_done", "response": "".join(text_parts)})
+            reply_done: dict[str, Any] = {"type": "reply_done", "response": "".join(text_parts)}
+            if tool_calls and reply_done["response"]:
+                reply_done["intermediate"] = True
+            await callback(reply_done)
         return _completed_stream_message(
             text_parts, reasoning_parts, tool_calls, usage, finish,
             response_id, returned_model, stream_diagnostics,

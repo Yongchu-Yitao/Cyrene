@@ -35,6 +35,8 @@ class Repository:
                                    'model': 'controller-model', 'workDevice': device(), 'createdAt': 'now'}}
     def get(self, key):
         return deepcopy(self.chats.get(key))
+    get_metadata = get
+
     def insert(self, chat):
         self.chats[chat['id']] = deepcopy(chat)
         return deepcopy(chat)

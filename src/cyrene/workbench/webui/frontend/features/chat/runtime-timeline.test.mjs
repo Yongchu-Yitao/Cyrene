@@ -184,7 +184,7 @@ test("run fallback only fills quiet gaps without changing reasoning, tools or pr
     const before = JSON.stringify(runtime)
     // Also exercise checkpoint hydration while the same run is still active.
     const projected = plain(wbcProjectTranscript(Array.from(records.values()), runtime))
-    const expectedFallback = [true, false, true, false, true, true, false, true, false, true, false, true][index]
+    const expectedFallback = [true, false, true, false, true, true, false, true, false, true, false, false][index]
     assert.equal(projected.filter(message => message.runtimeContinuation).length, Number(expectedFallback), `frame ${index}`)
     if (expectedFallback) assert.equal(projected.at(-1).id, "run:continuation")
     assert.deepEqual(projected.filter(message => !message.runtimeContinuation), Array.from(records.values()))
@@ -197,11 +197,26 @@ test("run fallback only fills quiet gaps without changing reasoning, tools or pr
   assert.deepEqual(plain(wbcProjectTranscript(Array.from(records.values()), null)), Array.from(records.values()))
 })
 
+test("a completed reply stays quiet through save and subsequent work restores feedback", () => {
+  const reply = { id: "reply", role: "assistant", status: "completed", content: "你好" }
+  const runtime = { timeline: { runId: "run", status: "running", messages: [reply] } }
+  const showsProcessing = (messages, saved = []) => wbcProjectTranscript(saved, {
+    ...runtime, timeline: { ...runtime.timeline, messages },
+  }).some(message => message.runtimeContinuation)
+  assert.equal(showsProcessing([reply]), false)
+  assert.equal(showsProcessing([{ ...reply, content: "", attachments: [{ url: "/file" }] }]), false)
+  assert.equal(showsProcessing([{ ...reply, content: "" }]), true)
+  assert.equal(showsProcessing([reply, { id: "guidance", role: "user", status: "completed", content: "继续" }]), true)
+  assert.equal(showsProcessing([reply, { id: "next", role: "assistant", status: "running", content: "" }]), true)
+  assert.equal(showsProcessing([reply], [{ ...reply, timelineRevision: 2, intermediate: true }]), true)
+})
+
 test("waiting and reconnection keep the existing suppression and resume the same run indicator", () => {
   const base = { timeline: { runId: "run", status: "running", messages: [] } }
   for (const runtime of [
     { ...base, pendingQuestion: { id: "question" } },
     { ...base, reconnecting: true },
+    { ...base, finalizing: true },
     { timeline: { ...base.timeline, status: "waiting" } },
   ]) {
     assert.deepEqual(plain(wbcProjectTranscript([], runtime)), [])

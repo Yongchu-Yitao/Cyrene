@@ -48,6 +48,23 @@ test('sidebar reconciles once a minute and coalesces lifecycle and server events
   assert.equal(f.h.listeners.size, 0);
 });
 
+test('a main-assistant send uses its published summary without requesting the task list', async () => {
+  const f = fixture();
+  const snapshot = {assistant_id: 'main', chats: [{id:'main', status:'idle'}, {id:'task'}],
+    sessions: [{session_id:'task', pending_question: {id:'question'}}]};
+  await f.respond(0, snapshot);
+  const summary = {id:'main', status:'running', preview:'你好'};
+  f.event({type:'workbench_chat_changed', change:'running', chatSummary:summary});
+  assert.equal(f.delays.at(-1), 60000);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.snapshots.at(-1).chats[0], summary);
+  assert.equal(f.snapshots.at(-1).sessions, snapshot.sessions);
+  assert.equal(f.snapshots.at(-1).chats[1], snapshot.chats[1]);
+  f.event({type:'workbench_chat_changed', change:'running', chatSummary:{id:'task'}});
+  assert.equal(f.delays.at(-1), 200);
+  f.stop();
+});
+
 test('hidden sidebar aborts reads, rejects stale responses and refreshes on reveal', async () => {
   const f = fixture(true);
   assert.equal(f.requests.length, 0);

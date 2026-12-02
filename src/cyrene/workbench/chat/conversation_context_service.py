@@ -1436,7 +1436,7 @@ class ConversationContextQueryService:
         self.compact_agent = compact_agent
 
     async def _chat(self, chat_id: str) -> dict[str, Any]:
-        chat = await asyncio.to_thread(self.chats.get, chat_id)
+        chat = await asyncio.to_thread(self.chats.get_metadata, chat_id)
         if not isinstance(chat, dict):
             raise ConversationNotFoundError("chat not found")
         return chat

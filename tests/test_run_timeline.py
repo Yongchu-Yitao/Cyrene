@@ -125,7 +125,7 @@ def test_frontend_projection_replaces_continuation_atomically_and_keeps_history(
     script = f"""
 eval({json.dumps(helpers)});
 let runtime = wbcApplyTimeline({{}}, {{version:1, runId:'r', revision:1, status:'running', messages:[
-  {{id:'m', role:'assistant', content:'first', status:'completed', timelineOrder:1, timelineRevision:1, createdAt:'2026-01-01'}}
+  {{id:'m', role:'assistant', content:'first', intermediate:true, status:'completed', timelineOrder:1, timelineRevision:1, createdAt:'2026-01-01'}}
 ]}});
 const waiting = wbcProjectTranscript([], runtime);
 runtime = wbcApplyTimeline(runtime, {{version:1, runId:'r', revision:2, status:'running', messages:[

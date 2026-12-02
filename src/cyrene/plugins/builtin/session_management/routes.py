@@ -4,15 +4,14 @@ import asyncio
 from fastapi import Body
 from fastapi.responses import JSONResponse
 from cyrene.core.plugin import application_plugin_service
-from cyrene.workbench.projects.assistant import assistant_scope
+from cyrene.workbench.projects.assistant import ASSISTANT_ID, assistant_scope
 
 
 def register_routes(context, service):
     router = context.router
 
     async def ensure():
-        from cyrene.workbench.projects.assistant import ASSISTANT_ID
-        existing = service.host.chat(ASSISTANT_ID)
+        existing = await asyncio.to_thread(service.host.chat_metadata, ASSISTANT_ID)
         if existing:
             return existing  # Listing devices must not wait behind task execution's lock.
         async def create():
@@ -23,11 +22,9 @@ def register_routes(context, service):
 
     @router.get("/api/workbench/assistant")
     async def sidebar():
-        chat = await ensure()
-        target = chat["id"]
-        sessions = (await service.list(target))["sessions"]
-        chats = [chat] + [service.host.chat(s["session_id"]) for s in sessions]
-        return {"scope": assistant_scope(), "assistant_id": target, "sessions": sessions, "chats": [service.host.port().service.public_chat_light(c) for c in chats if c]}
+        listing = await service.list(ASSISTANT_ID, sidebar=True)
+        return {"scope": assistant_scope(), "assistant_id": ASSISTANT_ID,
+                "sessions": listing["sessions"], "chats": listing["chats"]}
 
     @router.post("/api/workbench/assistant/reset")
     async def reset():

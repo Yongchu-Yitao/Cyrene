@@ -401,6 +401,8 @@ def _stream_events(
     }
     if content_key is not None:
         payload[content_key] = str(data.get(content_key) or "")
+    if event_type == "reply_done" and data.get("intermediate") is True:
+        payload["intermediate"] = True
     if data.get("reset") is True:
         payload["reset"] = True
     return (payload,)
@@ -417,6 +419,8 @@ def _assistant_completed_events(
         "type": "reply_done",
         "response": content,
     }
+    if event.type in {"assistant.pre_tool_reply", "assistant.tool_calls"} or data.get("intermediate") is True:
+        completed["intermediate"] = True
     if data.get("streamed") is True:
         return (completed,)
     return (
@@ -927,8 +931,7 @@ class WorkbenchSessionBridge:
         )
 
     def current_result(self, run_id: str) -> WorkbenchChatResult:
-        snapshot = self.session.snapshot(include_history=False)
-        if str(snapshot.get("status") or "") == "awaiting_user":
+        if self.session.is_awaiting_user:
             return self.pending_result(run_id)
         return self.completed_result(run_id)
 

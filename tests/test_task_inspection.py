@@ -70,7 +70,7 @@ def real_host(tmp_path, session):
         conversation_context=SimpleNamespace(agent_states=SimpleNamespace(
             context_directory=tmp_path / 'data' / 'context')))))
     host.status = lambda _: 'idle'
-    host.chat = lambda _: {'title': 'Task'}
+    host.chat_metadata = lambda _: {'title': 'Task'}
     return host
 
 

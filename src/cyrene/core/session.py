@@ -58,7 +58,7 @@ from .hook import (
 )
 from .observability import log_operation, operation
 from .session_events import SessionEvents
-from .restore_decision import RunTerminatedError, select_restore_action, terminal_run_ancestor
+from .restore_decision import RunTerminatedError, select_restore_action
 from .plugin import (
     PluginBatchRunner,
     PluginCall,
@@ -2179,15 +2179,10 @@ class AgentSession:
                     "The Agent is still processing the previous message.",
                     "Agent 仍在处理上一条消息。",
                 ))
-            # Terminal runs are restored from the durable stopped-run index;
-            # late descendants cannot hide a failed or cancelled owner.
-            path = request_path(self.store, self.tree.id, self._leaf_id)
-            terminal = terminal_run_ancestor(path[-1], path)
-            terminal_value = terminal.value if isinstance(terminal.value, Mapping) else {}
-            if self._is_run_terminated(normalized_run_id) or (
-                str(terminal_value.get("run_id") or "") == normalized_run_id
-                and (terminal_value.get("error") is True or terminal_value.get("cancelled") is True)
-            ):
+            # Recheck the indexed flags on admission, including writes since
+            # an earlier transition checked this run on the same session.
+            self._checked_stopped_runs.discard(normalized_run_id)
+            if self._is_run_terminated(normalized_run_id):
                 raise RunTerminatedError(f"Run {normalized_run_id!r} has ended; start a new run.")
             parent_id = self._leaf_id
             self._status = "queued"

@@ -617,7 +617,7 @@ class _SendOperation:
         return PreparedUserTurn(source, user_entry, now, False, truncate_after_id, replaced_ids), None
 
     async def _persist_user_turn(self):
-        if not self.is_side_agent:
+        if not self.is_side_agent and (self.chat.get("kind") or "chat") == "chat":
             try:
                 await chat_groups.reconcile_session(self.chat_id)
             except Exception:

@@ -27,6 +27,8 @@ class _Chats:
         self.read_calls += 1
         return self.chat if self.chat and self.chat["id"] == chat_id else None
 
+    get_metadata = get
+
     def find(self, payload, chat_id):
         return next(
             (item for item in payload["chats"] if item["id"] == chat_id),

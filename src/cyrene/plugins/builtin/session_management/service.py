@@ -107,10 +107,10 @@ class SessionManagementService:
 
     def _owned(self, owner, target):
         record = self.store.owned(owner, target)
-        chat = self.host.chat(target)
+        chat = self.host.chat_metadata(target)
         if not chat or chat.get("kind") != KIND or chat.get(OWNER) != owner:
             raise ValueError("Task was deleted or its ownership changed")
-        if not self.host.chat(owner):
+        if not self.host.chat_metadata(owner):
             raise ValueError("Task owner no longer exists")
         return record, chat
 
@@ -265,14 +265,19 @@ class SessionManagementService:
             result["retry_at"] = row["next_attempt"]
         return result
 
-    def _list(self, owner):
-        owner_chat = self.host.chat(owner)
+    def _list(self, owner, *, sidebar=False):
+        # Only the sidebar needs the public previews. Reuse the same records
+        # for ownership, status and projection inside this worker.
+        read_chat = self.host.chat if sidebar else self.host.chat_metadata
+        owner_chat = read_chat(owner)
+        if sidebar and owner_chat is None:
+            owner_chat = self.initialize_assistant()
         selected = work_device(owner_chat)
         result = []
         records = self.store.sessions(owner) if owner_chat else []
         owned = {}
         for record in records:
-            chat = self.host.chat(record["id"])
+            chat = read_chat(record["id"])
             if chat and chat.get("kind") == KIND and chat.get(OWNER) == owner:
                 owned[record["id"]] = chat
         states = self.host.task_states(owned)
@@ -307,12 +312,16 @@ class SessionManagementService:
                     "updated_at": chat.get("updatedAt", ""),
                 }
             )
-        return {"sessions": result, "selected_work_device": selected}
+        listing = {"sessions": result, "selected_work_device": selected}
+        if sidebar:
+            project = self.host.port().service.public_chat_light
+            listing["chats"] = [project(chat) for chat in (owner_chat, *owned.values())]
+        return listing
 
-    async def list(self, owner):
+    async def list(self, owner, *, sidebar=False):
         async def perform():
             async with self.lock:
-                return await asyncio.to_thread(self._list, owner)
+                return await asyncio.to_thread(self._list, owner, sidebar=sidebar)
 
         return await self._on_owner(perform)
 
@@ -387,7 +396,7 @@ class SessionManagementService:
         except ValueError:
             return
         event = await asyncio.to_thread(self.host.notification, target, node_id)
-        if event and self.store.session(target) == record and self.host.chat(target):
+        if event and self.store.session(target) == record and self.host.chat_metadata(target):
             event = {**event, "session_id": target}
             event_id = "managed_event_" + digest([target, self.host.version(chat), event.get("run_id"), event.get("node_id"), event["status"]])
             self.store.notify(
@@ -396,7 +405,7 @@ class SessionManagementService:
                 target,
                 {
                     "event": event,
-                    "owner_version": self.host.version(self.host.chat(owner)),
+                    "owner_version": self.host.version(self.host.chat_metadata(owner)),
                 },
             )
 

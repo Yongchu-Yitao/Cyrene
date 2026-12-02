@@ -38,11 +38,17 @@ export function observeHomeCards({ request, onCards, onError, target = window })
 
 // Preserve the visible animation and its phase. Only stop painting when the
 // entire card is offscreen or its document is hidden; blur alone stays animated.
-export function observeCardVisibility(element) {
+export function observeCardVisibility(element, onVisibility) {
   const doc = element.ownerDocument;
-  let intersecting = true;
-  const update = () => element.toggleAttribute('data-animations-paused', doc.hidden || !intersecting);
   const Observer = doc.defaultView?.IntersectionObserver;
+  let intersecting, previous;
+  const update = () => {
+    const visible = !doc.hidden && intersecting !== false;
+    element.toggleAttribute('data-animations-paused', !visible);
+    if (Observer && intersecting === undefined) return;
+    if (previous !== visible) onVisibility?.(visible, previous);
+    previous = visible;
+  };
   const observer = Observer ? new Observer(entries => {
     intersecting = entries[entries.length - 1].isIntersecting;
     update();

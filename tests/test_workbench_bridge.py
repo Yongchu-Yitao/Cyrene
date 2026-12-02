@@ -325,6 +325,27 @@ def test_permission_review_projects_to_unified_workbench_event():
     assert projected[0]["payload"] == event.data
 
 
+@pytest.mark.parametrize(("event_type", "data"), [
+    ("assistant.stream.done", {"response": "Checking", "intermediate": True}),
+    ("assistant.pre_tool_reply", {"content": "Checking"}),
+    ("assistant.tool_calls", {"content": "Checking", "tool_calls": [{"name": "Read", "id": "c"}]}),
+])
+def test_tool_handoff_reply_is_intermediate_before_tool_starts(event_type, data):
+    from cyrene.workbench.chat.run_timeline import RunTimeline
+
+    timeline = RunTimeline("run")
+    event = AgentSessionEvent(sequence=1, type=event_type, tree_id="tree", run_id="run",
+                              node_id="reply", time=datetime.now(timezone.utc), data=data)
+    for projected in workbench_events(event):
+        timeline.apply(projected)
+        if projected["type"] == "reply_done":
+            break
+    reply, = timeline.messages()
+    assert reply["content"] == "Checking"
+    assert reply["status"] == "completed"
+    assert reply["intermediate"] is True
+
+
 def test_resource_presentation_projects_through_tool_activity_events():
     presentation = {
         "locations": [{

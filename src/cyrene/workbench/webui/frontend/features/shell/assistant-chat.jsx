@@ -75,6 +75,15 @@ function observeAssistantChatSync({
     if (!force && !visible()) return;
     if (force) revision = "";
     if (inFlight) { dirty = true; return; }
+    // The attached stream delivers messages, questions and terminal state.
+    // Resume the normal poll on disconnect or when the run is cleared.
+    if (!force && lastRefreshed) {
+      const current = engine.get(sessionId);
+      if (current?.runId && !current.reconnecting && !current.pendingQuestion) {
+        finishRefresh();
+        return;
+      }
+    }
     inFlight = true;
     clearTimeout(timer);
     var requestRevision = savedRevision;
@@ -233,7 +242,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
     try { await engine.start(sessionId, Object.assign({}, input, {clientRequestId: requestId}), model); }
     catch (err) { fail(err); }
     finally {
-      if (live.current) { setSending(false); refreshRef.current(); }
+      if (live.current) setSending(false);
     }
   }
   async function interrupt() {

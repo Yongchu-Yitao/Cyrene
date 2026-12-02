@@ -293,24 +293,19 @@ class WorkbenchHost:
         return result
 
     def notification(self, target, node_id):
-        from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
-        from cyrene.core.context.graph_reads import graph_snapshot
-        from cyrene.core.context.paths import context_path
+        from cyrene.core.context import ContextStoreRouter, NodeNotFoundError, TreeNotFoundError
         from cyrene.workbench.core_adapter.conversation_runtime import context_checkpoint_from_nodes
 
         port = self.port()
         try:
             with ContextStoreRouter(port.context.conversation_context.agent_states.context_directory) as router:
-                nodes, _ = graph_snapshot(router, target)
-            if not any(n.id == node_id for n in nodes):
-                return None
-            path = context_path(nodes, node_id)
+                path = router.get_path(target, node_id)
             checkpoint = context_checkpoint_from_nodes(path) or {}
-        except TreeNotFoundError:
+        except (TreeNotFoundError, NodeNotFoundError):
             return None
         if checkpoint.get("status") not in {"completed", "failed", "awaiting_user", "cancelled"}:
             return None
-        chat = self.chat(target) or {}
+        chat = self.chat_metadata(target) or {}
         event = {
             **{key: checkpoint[key] for key in ("cancel_reason", "interruption_kind", "recovery_action", "failure_kind", "retry_at") if key in checkpoint},
             "status": checkpoint["status"],
@@ -318,7 +313,7 @@ class WorkbenchHost:
             "node_id": checkpoint.get("node_id", ""),
             "title": chat.get("title", ""),
             "pending_question": (checkpoint["pending_question"].as_dict() if hasattr(checkpoint.get("pending_question"), "as_dict") else checkpoint.get("pending_question")),
-            "error": next((n.value.get("content", "") for n in nodes if n.id == checkpoint.get("node_id") and checkpoint["status"] == "failed"), ""),
+            "error": next((n.value.get("content", "") for n in path if n.id == checkpoint.get("node_id") and checkpoint["status"] == "failed"), ""),
         }
         if checkpoint["status"] == "completed":
             from cyrene.core.context.tasks import STATE_KEY

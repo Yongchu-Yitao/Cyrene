@@ -105,6 +105,25 @@ test('assistant polling reconnects only an active run, not a stale conversation 
   }
 });
 
+test('an acknowledged live stream skips detail polls and a reconnect resumes them', async () => {
+  const {h, service} = mount();
+  await settle();
+  let reads = 0;
+  service.Model.getChat = async () => { reads++; return {id:'a', messages:[]}; };
+  const run = {runId:'run'};
+  service.Runtimes.get = () => run;
+  async function tick() {
+    for (const [id, callback] of [...h.timers]) { h.timers.delete(id); callback(); }
+    await settle();
+  }
+  await tick();
+  assert.equal(reads, 0);
+  run.reconnecting = true;
+  await tick();
+  assert.equal(reads, 1);
+  h.unmount();
+});
+
 test('saved reply replaces the live transcript before an older assistant poll can reconnect', async () => {
   const timeline = harness('./runtime-timeline.jsx').run(mod => mod);
   const pageHooks = harness('./runtime-page-hooks.jsx').run(mod => mod);

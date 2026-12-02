@@ -32,6 +32,8 @@ class Host:
     def chat(self, key):
         return self.chats.get(key)
 
+    chat_metadata = chat
+
     def create(self, owner, target, title, workspace_path):
         self.chats.setdefault(target, {"id": target, "title": title, "kind": KIND, OWNER: owner, "createdAt": target, "workspaceOverride": workspace_path})
         return self.chats[target]
@@ -418,7 +420,7 @@ async def test_task_steer_finishing_run_retries_without_delivery_error(tmp_path)
 
     manager = SimpleNamespace(get=lambda _: run, conversation_runtime=SimpleNamespace(context_checkpoint=lambda _: None))
     port = SimpleNamespace(service=SimpleNamespace(repository=SimpleNamespace(
-        get=lambda _: chat, _database=lambda: str(tmp_path / "app.db"))),
+        get=lambda _: chat, get_metadata=lambda _: chat, _database=lambda: str(tmp_path / "app.db"))),
         run_manager=manager, agent_message_admitted=has_admission,
         _dispatch_agent_message=finishing, send=send, _wait_agent_message_admission=wait_admitted)
     host = WorkbenchHost(lambda: port)
@@ -895,7 +897,7 @@ async def test_completion_notification_includes_blocks_and_exact_run_reply(tmp_p
     host = WorkbenchHost(lambda: SimpleNamespace(
         context=SimpleNamespace(conversation_context=SimpleNamespace(
             agent_states=SimpleNamespace(context_directory=tmp_path / 'data' / 'context'))),
-        service=SimpleNamespace(repository=SimpleNamespace(get=lambda _: chat)),
+        service=SimpleNamespace(repository=SimpleNamespace(get=lambda _: chat, get_metadata=lambda _: chat)),
         dispatch_agent_message=dispatch,
     ))
     host.status = lambda _: 'idle'
@@ -1036,7 +1038,7 @@ async def test_rate_limit_waits_from_failure_across_updates_and_restart(tmp_path
     source = WorkbenchHost(lambda: SimpleNamespace(
         context=SimpleNamespace(conversation_context=SimpleNamespace(
             agent_states=SimpleNamespace(context_directory=tmp_path / "data" / "context"))),
-        service=SimpleNamespace(repository=SimpleNamespace(get=host.chat)),
+        service=SimpleNamespace(repository=SimpleNamespace(get=host.chat, get_metadata=host.chat_metadata)),
     ))
     clock = SimpleNamespace(time=lambda: now)
     monkeypatch.setattr(service_module, "time", clock)

@@ -953,7 +953,7 @@ async def test_openai_chat_sse_accumulates_content_reasoning_tools_and_usage() -
         {"type": "reasoning_start"},
         {"type": "reasoning_delta", "delta": "Think"},
         {"type": "reasoning_done", "response": "Think"},
-        {"type": "reply_done", "response": "Hello"},
+        {"type": "reply_done", "response": "Hello", "intermediate": True},
     ]
     diagnostics = parsed.pop("stream_diagnostics")
     assert diagnostics == {
@@ -1253,7 +1253,7 @@ async def test_anthropic_sse_accumulates_text_tool_arguments_usage_and_finish() 
     assert callbacks == [
         {"type": "reply_start"},
         {"type": "reply_delta", "delta": "Hello"},
-        {"type": "reply_done", "response": "Hello"},
+        {"type": "reply_done", "response": "Hello", "intermediate": True},
     ]
     assert parsed == {
         "role": "assistant",

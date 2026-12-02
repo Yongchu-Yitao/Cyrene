@@ -178,21 +178,45 @@ function createCardActions({ cardId, url, current, pendingEvent, form, draftTime
   return { send, togglePin, retryDelivery };
 }
 
-function useAssistantCardRefresh({ initialCard, managedRefresh, cardId, busy, mounted, draftTimer, refresh, accept }) {
+function useAssistantCardRefresh({ initialCard, managedRefresh, cardId, busy, mounted, draftTimer, refresh, accept, cardElement, ready, activePage, lastRead }) {
   const externalCard = useRef(initialCard);
   useEffect(() => {
     mounted.current = true;
-    let timer;
     const update = event => { if (!managedRefresh && event.detail?.card_id === cardId) refresh(); };
-    const visibility = () => {
-      clearInterval(timer);
-      if (!managedRefresh && !document.hidden) { refresh(true); timer = setInterval(() => refresh(), 3000); }
-    };
-    visibility();
     window.addEventListener('cyrene:card-updated', update);
-    document.addEventListener('visibilitychange', visibility);
-    return () => { mounted.current = false; clearInterval(timer); clearTimeout(draftTimer.current); window.removeEventListener('cyrene:card-updated', update); document.removeEventListener('visibilitychange', visibility); };
+    return () => {
+      mounted.current = false;
+      clearTimeout(draftTimer.current);
+      window.removeEventListener('cyrene:card-updated', update);
+    };
   }, [cardId, managedRefresh]);
+
+  useEffect(() => {
+    const el = cardElement.current;
+    let timer;
+    function poll(visible, previous) {
+      clearInterval(timer);
+      if (!managedRefresh && visible && activePage) {
+        if (previous === false || Date.now() - lastRead.current >= 3000) refresh(true);
+        timer = setInterval(() => refresh(), 3000);
+      }
+    }
+    if (ready) {
+      if (!el) return;
+      const stop = observeCardVisibility(el, poll);
+      return () => { stop(); clearInterval(timer); };
+    }
+    if (managedRefresh) return;
+    // Load even a closed book's pages once so its directory has their titles.
+    function load() {
+      if (!document.hidden) refresh(true);
+      clearInterval(timer);
+      if (!document.hidden && activePage) timer = setInterval(() => refresh(), 3000);
+    }
+    load();
+    document.addEventListener('visibilitychange', load);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', load); };
+  }, [cardId, ready, managedRefresh, activePage]);
   useEffect(() => {
     if (managedRefresh && initialCard && !busy && externalCard.current !== initialCard) {
       externalCard.current = initialCard;
@@ -201,18 +225,20 @@ function useAssistantCardRefresh({ initialCard, managedRefresh, cardId, busy, mo
   }, [initialCard, managedRefresh, busy]);
 }
 
-export function useAssistantCard(cardId, initialCard, managedRefresh = false, chatId) {
+export function useAssistantCard(cardId, initialCard, managedRefresh = false, chatId, activePage = true) {
   const [card, setCard] = useState(initialCard);
   const [values, setValues] = useState(() => initialCard ? initialCardValues(initialCard) : {});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pendingEvent, setPendingEvent] = useState(null);
+  const cardElement = useRef(null);
   const current = useRef(initialCard);
   const local = useRef(initialCard ? initialCardValues(initialCard) : {});
   const dirty = useRef({});
   const lock = useRef(false);
   const mounted = useRef(false);
   const loading = useRef(false);
+  const lastRead = useRef(0);
   const draftTimer = useRef(null);
   const sendRef = useRef(null);
   const form = useRef(null);
@@ -231,11 +257,15 @@ export function useAssistantCard(cardId, initialCard, managedRefresh = false, ch
   async function refresh(showError = false) {
     if (loading.current || lock.current) return;
     loading.current = true;
-    try { accept(await requestCard(url)); if (showError && mounted.current) setError(''); }
+    try {
+      accept(await requestCard(url));
+      lastRead.current = Date.now();
+      if (showError && mounted.current) setError('');
+    }
     catch (e) { if (mounted.current && (showError || !current.current)) setError(e.message); }
     finally { loading.current = false; }
   }
-  useAssistantCardRefresh({ initialCard, managedRefresh, cardId, busy, mounted, draftTimer, refresh, accept });
+  useAssistantCardRefresh({ initialCard, managedRefresh, cardId, busy, mounted, draftTimer, refresh, accept, cardElement, ready: !!card, activePage, lastRead });
   function edit(key, value) {
     dirty.current = { ...dirty.current, [key]: value };
     local.current = { ...local.current, [key]: value }; setValues(local.current);
@@ -262,7 +292,7 @@ export function useAssistantCard(cardId, initialCard, managedRefresh = false, ch
     if (Object.keys(changed).length) send('change', changed);
     else { delete dirty.current[key]; }
   }
-  return { card, values, busy, error, pendingEvent, local, form, refresh, editDraft, change, send, togglePin, retryDelivery };
+  return { card, values, busy, error, pendingEvent, local, form, cardElement, refresh, editDraft, change, send, togglePin, retryDelivery };
 }
 
 export function useCardAnimations(ref, enabled) {
@@ -322,13 +352,13 @@ function HistoricalCard({ cardId, revision, chatId }) {
   </details>;
 }
 
-export function WbcInlineCard({ card, chatId, onOpenFile, inProse, onPageTitle, allowFullscreen = true }) {
+export function WbcInlineCard({ card, chatId, onOpenFile, inProse, onPageTitle, allowFullscreen = true, activePage = true }) {
   if (card.snapshot) return <HistoricalCard key={card.card_id + card.revision} chatId={chatId} cardId={card.card_id} revision={card.revision} />;
   if (card.change) return <ScheduleChange change={card.change} />;
   if (card.agenda) return <ScheduleAgenda agenda={card.agenda} />;
   if (card.source) return <KnowledgeSource source={card.source} onOpenFile={onOpenFile} />;
   return card.schedule ? <ScheduleReceipt schedule={card.schedule} />
-    : <WbcAssistantCard key={JSON.stringify([chatId, card.card_id])} reservePreview={!onPageTitle} allowFullscreen={allowFullscreen} onPageTitle={onPageTitle} inProse={inProse} chatId={chatId} cardId={card.card_id} revision={card.revision} />;
+    : <WbcAssistantCard key={JSON.stringify([chatId, card.card_id])} reservePreview={!onPageTitle} activePage={activePage} allowFullscreen={allowFullscreen} onPageTitle={onPageTitle} inProse={inProse} chatId={chatId} cardId={card.card_id} revision={card.revision} />;
 }
 
 function ScheduleReceipt({ schedule }) {
@@ -350,16 +380,14 @@ function ScheduleReceipt({ schedule }) {
   </article>;
 }
 
-export function WbcAssistantCard({ chatId, cardId, revision, onPageTitle, reservePreview = false, initialCard = null, displayTime = new Date(), managedRefresh = false, homeDisclosure, onOpenResult, inProse = false, allowFullscreen = true }) {
+export function WbcAssistantCard({ chatId, cardId, revision, onPageTitle, reservePreview = false, initialCard = null, displayTime = new Date(), managedRefresh = false, homeDisclosure, onOpenResult, inProse = false, allowFullscreen = true, activePage = true }) {
   const { t } = useWorkbenchI18n();
-  const { card, values, busy, error, pendingEvent, local, form, refresh, editDraft, change, send, togglePin, retryDelivery } = useAssistantCard(cardId, initialCard, managedRefresh, chatId);
+  const { card, values, busy, error, pendingEvent, local, form, cardElement, refresh, editDraft, change, send, togglePin, retryDelivery } = useAssistantCard(cardId, initialCard, managedRefresh, chatId, activePage);
   const localDisclosure = useState(null);
-  const cardElement = useRef(null);
   const fullscreen = useCardFullscreen(cardElement);
   useEffect(() => {
     if (!managedRefresh && !document.hidden && revision > (card?.revision ?? 0)) refresh();
   }, [cardId, revision, managedRefresh]);
-  useCardAnimations(cardElement, !!card);
   useEffect(() => {
     if (card && !card.spec.home_kind) onPageTitle?.(cardId, card.spec.title);
   }, [cardId, card?.spec.title, onPageTitle]);

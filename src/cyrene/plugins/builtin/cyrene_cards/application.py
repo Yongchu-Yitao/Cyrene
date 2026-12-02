@@ -52,7 +52,7 @@ def setup_application(context):
         args = {"scope": scope, "limit": limit}
         if cursor is not None:
             args["cursor"] = cursor
-        session_id = owner(request)
+        session_id = await asyncio.to_thread(owner, request)
         async def listing():
             page = await service.command(session_id, context_id, "card.list", args, allow_home=session_id == ASSISTANT_ID)
             if scope == "pinned" and cursor is None:
@@ -90,12 +90,13 @@ def setup_application(context):
     @context.router.get("/api/chats/{session_id}/cards/{card_id}")
     @context.router.get("/api/assistant/cards/{card_id}")
     async def card(request: Request, card_id: str, revision: int | None = None, include_events: bool = False, after_event_id: str | None = None, limit: int = 20):
+        session_id = await asyncio.to_thread(owner, request)
         if revision is not None:
-            return await respond(lambda: service.version(owner(request), card_id, revision))
+            return await respond(lambda: service.version(session_id, card_id, revision))
         args = {"card_id": card_id, "include_events": include_events, "limit": limit}
         if after_event_id is not None:
             args["after_event_id"] = after_event_id
-        return await respond(lambda: service.command(owner(request), None, "card.get", args))
+        return await respond(lambda: service.command(session_id, None, "card.get", args))
 
     @context.router.post("/api/chats/{session_id}/cards/{card_id}/events")
     @context.router.post("/api/assistant/cards/{card_id}/events")

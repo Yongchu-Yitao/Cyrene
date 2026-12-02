@@ -407,7 +407,7 @@
     "decisions": 33
   },
   "src/cyrene/workbench/webui/frontend/features/chat/context-indicator.jsx::WbcComposerContextIndicator": {
-    "decisions": 22
+    "decisions": 23
   },
   "src/cyrene/workbench/webui/frontend/features/chat/context-indicator.jsx::WbcContextBlockDetails": {
     "decisions": 35
@@ -1823,5 +1823,17 @@
   },
   "src/cyrene/workbench/webui/frontend/features/chat/assistant-card-model.mjs::projectInlineCards.<anonymous>.<anonymous>#2": {
     "decisions": 28
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/assistant-cards.jsx::useAssistantCard": {
+    "hooks": 17
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/runtime-timeline.jsx::wbcProjectTranscript": {
+    "decisions": 32
+  },
+  "src/cyrene/workbench/webui/frontend/features/shell/assistant-chat.jsx::observeAssistantChatSync": {
+    "lines": 105
+  },
+  "src/cyrene/workbench/webui/frontend/features/shell/assistant-chat.jsx::observeAssistantChatSync.refresh": {
+    "decisions": 24
   }
 }

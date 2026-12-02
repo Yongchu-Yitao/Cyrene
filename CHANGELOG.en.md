@@ -2,6 +2,17 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.2.14] - 2026-12-02
+
+### Features and interface updates
+
+- Reduce repeated reads when sending to the main assistant, listing tasks and updating the sidebar. Healthy live streams supply messages and status; reconnecting or awaiting an answer resumes necessary checks. Starting a main-assistant reply updates its summary while preserving other tasks and pending questions.
+- Improve task ownership checks, work-device lookup, notifications, context inspection and card reads without loading full history for basic state. Task lists reuse status and preview reads, and information reads block other interface requests less. Deleted tasks, ownership changes and missing records retain their existing handling.
+- Reduce background card refreshes when cards are fully offscreen, the page is hidden or another book page is selected; refresh promptly when visible again. Unloaded book pages still load once for directory titles, while loaded cards avoid an immediate duplicate read. Animation, drafts, submission and retries remain available.
+- Context usage indicators use live reply data instead of repeatedly querying during replies. Opening the inspector still provides refreshed details. Switching chats clears the previous chat’s usage, and pages without a visible indicator no longer make those queries.
+- Improve the transition between replies and tool activity. Text preceding tool calls remains marked as progress. Completed final replies stay visible while saving, avoiding an unnecessary continuation indicator; later guidance, progress or activity can still show processing status. Attachment-only final replies are recognized too.
+- Recheck stopped executions before continuation, including cancellation or failure recorded after an earlier check in the same session. Main-assistant and delegated-task sends skip ordinary-chat grouping work that does not apply, preserving task isolation, notifications and recovery.
+
 ## [0.9.2.13] - 2026-12-02
 
 ### Features and interface updates

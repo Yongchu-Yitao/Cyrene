@@ -654,16 +654,15 @@ function WbcContextInspectorDialog({ chat, summary, metrics, details, onClose, t
 }
 
 function useWbcContextSummary(chatId, updatedAt, contextRevision, running) {
-  var [summary, setSummary] = useWbcState(null);
+  var [snapshot, setSnapshot] = useWbcState(null);
+  function setSummary(payload) { setSnapshot({ chatId, payload }); }
   useWbcEffect(function () {
-    if (!chatId) { setSummary(null); return undefined; }
+    if (!chatId) return undefined;
     var cancelled = false;
-    var timer = null;
     var controller = null;
     var requestRevision = 0;
     function load() {
       if (controller) controller.abort();
-      if (timer) { clearTimeout(timer); timer = null; }
       var revision = ++requestRevision;
       var nextController = typeof AbortController === "function" ? new AbortController() : null;
       controller = nextController;
@@ -674,7 +673,6 @@ function useWbcContextSummary(chatId, updatedAt, contextRevision, running) {
         })
         .finally(function () {
           if (controller === nextController) controller = null;
-          if (!cancelled && running && revision === requestRevision) timer = setTimeout(load, 3500);
         });
     }
     function onModelChanged(event) {
@@ -683,16 +681,16 @@ function useWbcContextSummary(chatId, updatedAt, contextRevision, running) {
     }
     window.addEventListener(WBC_CHAT_MODEL_CHANGED_EVENT, onModelChanged);
     window.addEventListener("cyrene:model-configuration-changed", onModelChanged);
-    load();
+    // The live stream supplies contextUsage. Only the open inspector polls for details.
+    if (!running) load();
     return function () {
       cancelled = true;
-      if (timer) clearTimeout(timer);
       if (controller) controller.abort();
       window.removeEventListener(WBC_CHAT_MODEL_CHANGED_EVENT, onModelChanged);
       window.removeEventListener("cyrene:model-configuration-changed", onModelChanged);
     };
   }, [chatId, updatedAt, contextRevision, !!running]);
-  return [summary, setSummary];
+  return [snapshot?.chatId === chatId ? snapshot.payload : null, setSummary];
 }
 
 function useWbcContextDetails(chatId, open, running, onSummary) {
@@ -763,9 +761,10 @@ function WbcComposerContextIndicator({ chat, runtime, running }) {
     return function () { window.removeEventListener("cyrene:context-graph-open", openGraph); };
   }, [chatId]);
 
-  var summaryState = useWbcContextSummary(chatId, updatedAt, contextRevision, running);
+  var visibleChatId = wbcShouldShowContextRing(chat) ? chatId : "";
+  var summaryState = useWbcContextSummary(visibleChatId, updatedAt, contextRevision, running);
   var summary = summaryState[0];
-  var detailsState = useWbcContextDetails(chatId, open, running, summaryState[1]);
+  var detailsState = useWbcContextDetails(visibleChatId, open, running, summaryState[1]);
   var idSuffix = chatId.replace(/[^a-zA-Z0-9_-]/g, "-") || "chat";
   var tooltipId = "wbc-context-ring-tooltip-" + idSuffix;
   var dialogTitleId = "wbc-context-inspector-title-" + idSuffix;
@@ -780,7 +779,7 @@ function WbcComposerContextIndicator({ chat, runtime, running }) {
     cache: wbcContextPercent(metrics.cacheRatio, metrics.hasCacheUsage),
   });
 
-  if (!chatId || !wbcShouldShowContextRing(chat)) return null;
+  if (!visibleChatId) return null;
   return (
     <span className="wbc-context-ring-anchor">
       <button

@@ -283,6 +283,8 @@ class RunTimeline:
                 text = payload.get("response", payload.get("text", payload.get("content")))
                 if text is not None:
                     record["content"] = str(text)
+                if payload.get("intermediate") is True:
+                    record["intermediate"] = True
                 record.update(status="completed", endedAt=at)
         elif kind == "intermediate_message":
             self._apply_intermediate(payload, at)

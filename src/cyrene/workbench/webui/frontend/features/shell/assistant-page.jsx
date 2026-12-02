@@ -20,6 +20,7 @@ async function assistantApi(url, options = {}) {
 export function observeAssistantSidebar({ request, subscribe, onSnapshot, onError, target = window }) {
   const doc = target.document || document;
   let disposed = false, pending = false, dirty = false, queued = false, timer, controller, generation = 0;
+  let snapshot;
   const hidden = () => doc.hidden || doc.visibilityState === 'hidden';
   function clear() { target.clearTimeout(timer); timer = null; queued = false; }
   function schedule(delay, event = false) {
@@ -42,7 +43,7 @@ export function observeAssistantSidebar({ request, subscribe, onSnapshot, onErro
     controller = new AbortController();
     try {
       const next = await request({ signal: controller.signal });
-      if (!disposed && !hidden() && revision === generation) { onSnapshot(next); onError(''); }
+      if (!disposed && !hidden() && revision === generation) { snapshot = next; onSnapshot(next); onError(''); }
     } catch (error) {
       if (!disposed && !hidden() && revision === generation && error.name !== 'AbortError') onError(error.message);
     } finally {
@@ -56,6 +57,15 @@ export function observeAssistantSidebar({ request, subscribe, onSnapshot, onErro
     else refresh();
   }
   const unsubscribe = subscribe(event => {
+    if (disposed || hidden()) return;
+    // Starting a main-assistant turn changes its chat summary, not its owned tasks.
+    if (!pending && event.type === 'workbench_chat_changed' && event.change === 'running'
+        && event.chatSummary?.id && event.chatSummary.id === snapshot?.assistant_id) {
+      snapshot = {...snapshot, chats: snapshot.chats.map(chat =>
+        chat.id === snapshot.assistant_id ? event.chatSummary : chat)};
+      onSnapshot(snapshot);
+      return;
+    }
     if (['workbench_chat_changed', 'user_question', 'user_question_answered'].includes(event.type)) invalidate();
   });
   doc.addEventListener('visibilitychange', visibility);

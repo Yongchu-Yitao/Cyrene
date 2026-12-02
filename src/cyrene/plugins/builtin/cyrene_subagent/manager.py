@@ -59,9 +59,11 @@ class SubagentManager:
             owner.plugin_context_data.get("session_id") or owner.tree.id
         )
         self._lock = threading.RLock()
-        self._records: dict[str, SubagentRecord] = self._load_records()
-        self._history: list[dict[str, Any]] = self._load_history()
-        self._discussions: dict[str, DiscussionState] = self._load_discussions()
+        root = owner.store.get_node(owner.tree.id, owner.tree.root_id)
+        pack_state = plugin_session_state(root.value, _PACK_ID)
+        self._records: dict[str, SubagentRecord] = self._load_records(pack_state.get("records"))
+        self._history: list[dict[str, Any]] = self._load_history(pack_state.get("history"))
+        self._discussions: dict[str, DiscussionState] = self._load_discussions(pack_state.get("discussions"))
         self._sessions: dict[str, AgentSession] = {}
         self._unsubscribers: dict[str, Any] = {}
         try:
@@ -125,10 +127,8 @@ class SubagentManager:
             for agent_id in participants
         )
 
-    def _load_records(self) -> dict[str, SubagentRecord]:
-        root = self.owner.store.get_node(self.owner.tree.id, self.owner.tree.root_id)
-        value = root.value if isinstance(root.value, Mapping) else {}
-        raw_records = plugin_session_state(value, _PACK_ID).get("records")
+    @staticmethod
+    def _load_records(raw_records: Any) -> dict[str, SubagentRecord]:
         if not isinstance(raw_records, Mapping):
             return {}
         records: dict[str, SubagentRecord] = {}
@@ -141,18 +141,13 @@ class SubagentManager:
                 records[agent_id] = record
         return records
 
-    def _pack_state(self) -> dict[str, Any]:
-        root = self.owner.store.get_node(self.owner.tree.id, self.owner.tree.root_id)
-        value = root.value if isinstance(root.value, Mapping) else {}
-        return plugin_session_state(value, _PACK_ID)
-
-    def _load_history(self) -> list[dict[str, Any]]:
-        raw = self._pack_state().get("history")
+    @staticmethod
+    def _load_history(raw: Any) -> list[dict[str, Any]]:
         return [dict(item) for item in raw if isinstance(item, Mapping)] \
             if isinstance(raw, list) else []
 
-    def _load_discussions(self) -> dict[str, DiscussionState]:
-        raw = self._pack_state().get("discussions")
+    @staticmethod
+    def _load_discussions(raw: Any) -> dict[str, DiscussionState]:
         if not isinstance(raw, Mapping):
             return {}
         return {
