@@ -66,7 +66,7 @@ class HomeCards:
             from cyrene.workbench.sessions.admission import session_admission
             admission = session_admission(repository._database(), owner) if hasattr(repository, '_database') else nullcontext()
             with admission:
-                chat = repository.get(owner)
+                chat = getattr(repository, "get_metadata", repository.get)(owner)
                 version = json.dumps([chat.get("createdAt", ""), chat.get("messageGeneration", 0)]) if chat else None
                 publish_due(self.service, owner, version, time.time())
         await asyncio.to_thread(publish)
@@ -131,7 +131,8 @@ class HomeCards:
         async with self.lock:
             await self._publish_due(owner)
             port = self.port()
-            chat = await asyncio.to_thread(port.service.repository.get, owner)
+            repository = port.service.repository
+            chat = await asyncio.to_thread(getattr(repository, "home_dialogue", repository.get), owner)
             if not chat or chat.get("kind", "personal-assistant") != "personal-assistant":
                 return {"status": "unavailable"}
             version = json.dumps([chat.get("createdAt", ""), chat.get("messageGeneration", 0)])

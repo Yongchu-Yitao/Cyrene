@@ -2,6 +2,18 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.2.12] - 2026-12-02
+
+### Features and interface updates
+
+- Add paged browsing for long conversations, with Earlier messages, Newer messages, and a direct return to Latest messages. Open recent content first to reduce loading and rendering overhead while retaining access to older history. Reaching the end restores the live transcript. Prevent duplicate page requests, retain current content with an explanation after load failures, and keep pages separate when switching chats or clearing history.
+- Improve sending, conversation restoration, status viewing, and continuation after tools finish with long histories and many tasks. Reduce repeated reading, copying, and rewriting of saved dialogue and task background. Process the records needed for current work as history grows while preserving complete history access and actual model context, without deleting conversation or tool evidence to shorten waits.
+- Improve persistence and synchronization of messages, attachments, and execution results. Append new content to existing history while retaining order and provenance, reducing stale writes overwriting later content, duplicate delivery, and lost progress after reopening. Live replies, reconnection, and history browsing continue using the appropriate execution records, with attachments and generated files accessible from their original conversation.
+- Show knowledge-source cards for attachments actually cited in the final answer, directly at the corresponding position in the reply. Uncited search hits no longer accumulate beside answers. Avoid repeated cards for the same cited attachment in a turn, prevent evidence from earlier turns or other runs being matched to the current answer, and defer final citation cards until the reply completes.
+- Improve feedback and recovery for incorrect tool inputs across file reading and writing, search, replacement, terminal interaction, web fetching, browser uploads, media generation, schedules, and private assistant checks. Invalid paths, formats, ranges, or parameter combinations report correctable causes so the assistant can adjust its arguments rather than repeat the same input as a generic execution failure. Text replacement explains missing or ambiguous matches, and invalid regular expressions and timestamps provide clearer guidance. Permissions and execution boundaries remain in place.
+- Strengthen consistency of task background, cards, Hooks, and conversation state across appends, switches, restarts, and concurrent edits. Existing conversations adapt to the updated storage while retaining edited content, task ownership, and execution evidence. Release background read and connection resources when processing ends or closes to reduce accumulation after repeatedly opening conversations.
+- Prepare home updates using the required recent dialogue and configuration, reducing the effect of long conversations on refreshes. Retain weather lookup, silent preparation, and scheduled presentation, and continue checking for resets before publishing prepared content so older work cannot overwrite the reset home screen.
+
 ## [0.9.2.11] - 2026-11-28
 
 ### Features and interface updates

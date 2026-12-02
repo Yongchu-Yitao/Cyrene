@@ -3,6 +3,7 @@ from ...hook import MODEL_START
 from ...context.capacity import WARNING_RATIO, prepare_capacity, threshold
 from ...context.compaction import messages_token_estimate
 from ...context.tasks import project_tasks
+from ...context.task_storage import working_path
 
 _HOOK_ID = "core-context-capacity-model-start"
 _PLUGIN_ID = "core.context_capacity.mount"
@@ -26,7 +27,7 @@ def setup_capacity(context):
             return {}
         async with session.task_contexts.serial():
             state = session.task_contexts._stored()
-            path = session.task_contexts._path(trigger.id)
+            path = working_path(session.store, session.tree.id, trigger.id)
             kind = f"task_capacity.{state.get('active')}"
             # The mount itself survives task compaction. Inspect the current path,
             # not a permanent flag or a node on an abandoned retry branch.
@@ -54,7 +55,7 @@ def setup_capacity(context):
         runtime = event.runtime if isinstance(event.runtime, dict) else {}
         prepared = runtime.get("prepared_model_input") or session._prepare_model_input(trigger)
         limit = session._configured_compaction_limit()
-        if not limit:
+        if not limit or prepared.compaction_tokens * 100 < limit * 30:
             return {}
         async with session.task_contexts.serial():
             state = session.task_contexts._stored()
@@ -68,7 +69,7 @@ def setup_capacity(context):
                 for doc in state["documents"].values()
             ) <= 1:
                 return {}
-            path = session.task_contexts._path(trigger.id)
+            path = working_path(session.store, session.tree.id, trigger.id)
             kinds = {node.value.get("context_kind") for node in path}
             # The higher reminder covers both levels if input jumps past 50%.
             for percent in (50, 30):

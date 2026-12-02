@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cardReferences, projectInlineCards, initialCardValues, cardEvent, toggleCardSelection, customCardDocument } from './assistant-card-model.mjs';
 import { presentConversationMessages } from './message-presentation.mjs';
+import { legacyCardReply } from './markdown-card-references.mjs';
 const cardId = 'card_' + 'a'.repeat(32);
 const entry = { status: 'completed', presentation: { kind: 'assistant_card', card_id: cardId, revision: 1, operation: 'card.create' } };
 const update = { ...entry, presentation: { ...entry.presentation, operation: 'card.update', revision: 2 } };
@@ -286,17 +287,67 @@ test('operation cards survive replay and a source click targets its original att
   const trace = [change, agenda, {kind:'knowledge_sources', sources:[source]}].map((presentation, i) => ({
     presentation, toolCallId:'tool-'+i, status:'completed',
   }));
-  const cards = presentConversationMessages([{runtimeActivity:{progress:trace}}, {trace}]).filter(m => m.assistantCard);
-  assert.equal(cards.length,3);
+  const reply = {role:'assistant', content:'请看协作手册。\n::card[source] file2'};
+  const messages = presentConversationMessages([{runtimeActivity:{progress:trace}}, {trace}, reply]);
+  const cards = messages.filter(m => m.assistantCard);
+  assert.equal(cards.length,2);
   assert.match(renderToStaticMarkup(React.createElement(ScheduleChange,{change:cards[0].assistantCard.change})), /<del>/);
   assert.match(renderToStaticMarkup(React.createElement(ScheduleAgenda,{agenda:cards[1].assistantCard.agenda})), /交周报/);
   let opened;
-  const button = KnowledgeSource({source:cards[2].assistantCard.source, onOpenFile:(file,side) => {opened={file,side};}});
+  const button = KnowledgeSource({source:messages.at(-1).markdownParts[1].source, onOpenFile:(file,side) => {opened={file,side};}});
   assert.equal(button.type,'button');
   button.props.onClick();
   assert.equal(opened.side,'right');
   assert.equal(opened.file.name,source.document_name);
   assert.equal(opened.file.url,'/api/workbench/library/items/paper1/attachments/file2/raw?workspace=project%20A');
+});
+
+test('knowledge cards require explicit citations from the final reply in live and replayed timelines', async () => {
+  const { harness } = await import('./hook-harness.test.mjs');
+  const React = await import('react');
+  const timeline = harness('./runtime-timeline.jsx').context.module.exports;
+  const { WbcTranscript } = harness('./messages.jsx', {
+    ...timeline, React, presentConversationMessages, legacyCardReply, WbcThreadItem: 'section',
+    createDisclosureSubscriptions: () => new Map(),
+  }).context.module.exports;
+  const sources = ['a', 'b', 'c', 'd'].map(id => ({
+    workspace: 'project', item_id: 'item-' + id, attachment_id: id, document_name: id + '.pdf', excerpt: id,
+  }));
+  const hit = {status:'completed', toolCallId:'library', presentation:{kind:'knowledge_sources', sources}};
+  const activity = {id:'tools', runId:'run', role:'assistant', activityCard:true,
+    trace:[hit, {...hit, toolCallId:'knowledge'}]};
+  const marker = '::card[source] c';
+  const reply = {id:'reply', runId:'run', role:'assistant', status:'completed', content:'Answer\n' + marker};
+  function cards(messages, runtime) {
+    const tree = WbcTranscript({messages, runtime, chatId:'assistant_global'});
+    return React.Children.toArray(tree.props.children)
+      .map(row => row.props.children?.props.msg).filter(Boolean)
+      .flatMap(msg => [msg.assistantCard, ...(msg.markdownParts || [])])
+      .filter(part => part?.source).map(part => part.source.attachment_id);
+  }
+  for (const [messages, expected] of [
+    [[activity], []],
+    [[activity, {...reply, content:'I searched c.pdf.'}], []],
+    [[activity, {...reply, content:reply.content + '\n' + marker}], ['c']],
+    [[activity, {...reply, content:'::card[source] missing'}], []],
+    [[activity, {...reply, content:'```md\n' + marker + '\n```'}], []],
+    [[activity, {...reply, intermediate:true}], []],
+    [[activity, {...reply, status:'cancelled'}], []],
+    [[activity, {id:'user', role:'user', content:marker}, reply], []],
+    [[activity, {...reply, runId:'other'}], []],
+    [[reply, activity], []],
+    [[{...activity, trace:[{...hit, failed:true}, {...hit, status:'running'}]}, reply], []],
+  ]) {
+    const patch = {version:2, runId:'run', snapshot:true, revision:1, status:'running', messages};
+    let runtime = timeline.wbcApplyTimeline({}, patch);
+    assert.deepEqual(cards([], runtime), []);
+    runtime = timeline.wbcApplyTimeline(runtime, {...patch, revision:2, status:'completed'});
+    assert.deepEqual(cards([], runtime), expected);
+    assert.deepEqual(cards(JSON.parse(JSON.stringify(messages)), null), expected);
+  }
+  const legacy = {runId:'run', activities:[{id:'tools', progress:[hit]}], text:reply.content, streamDone:true};
+  assert.deepEqual(cards([], legacy), []);
+  assert.deepEqual(cards([], {...legacy, finalizing:true}), ['c']);
 });
 
 test('Markdown places one current card between paragraphs across live activity and replay', () => {

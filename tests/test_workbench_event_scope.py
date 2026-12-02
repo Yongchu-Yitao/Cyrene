@@ -98,7 +98,9 @@ async def test_pending_and_durable_replay_do_not_import_previous_runs():
     stream.receive(current)
     session = SimpleNamespace(
         tree=SimpleNamespace(id="chat"), session_driver=None,
-        events=lambda: [event(1, "assistant.reasoning.delta", run_id="old", delta="old"), current],
+        events=lambda *, run_id: [item for item in [
+            event(1, "assistant.reasoning.delta", run_id="old", delta="old"), current,
+        ] if item.run_id == run_id],
     )
     binding = _PublisherBinding(session, received.append, run_id="attempt-1",
                                 replay=True, event_stream=stream)

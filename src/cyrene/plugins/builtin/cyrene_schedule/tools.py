@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from cyrene.core.plugin import Plugin, PluginContext, PluginExecutionError, PluginFailure
+from cyrene.core.plugin import Plugin, PluginContext, PluginExecutionError, PluginFailure, PluginInputValidationError
 from cyrene.plugins.native_runtime import plugin_language, plugin_localized
 from cyrene.workbench.projects.assistant import ASSISTANT_SCOPE_ID
 
@@ -194,23 +194,23 @@ async def edit_schedule(
     task_id = _task_id(arguments, context)
     task = await service.repository.get(task_id, scope.project_id)
     if task is None:
-        raise LookupError(plugin_localized(context, "Scheduled task not found: {task_id}", "未找到定时任务：{task_id}", task_id=task_id))
+        raise PluginInputValidationError(plugin_localized(context, "Scheduled task not found: {task_id}", "未找到定时任务：{task_id}", task_id=task_id))
 
     updates: dict[str, Any] = {}
     if "prompt" in arguments:
         prompt = str(arguments["prompt"] or "").strip()
         if not prompt:
-            raise ValueError(plugin_localized(context, "prompt cannot be empty.", "prompt 不能为空。"))
+            raise PluginInputValidationError(plugin_localized(context, "prompt cannot be empty.", "prompt 不能为空。"))
         updates["prompt"] = prompt
     if "action_type" in arguments:
         action = str(arguments["action_type"] or "").strip().lower()
         if action not in {"message", "agent_task"}:
-            raise ValueError(plugin_localized(context, "action_type must be message or agent_task.", "action_type 必须是 message 或 agent_task。"))
+            raise PluginInputValidationError(plugin_localized(context, "action_type must be message or agent_task.", "action_type 必须是 message 或 agent_task。"))
         updates["action_type"] = action
     if "status" in arguments:
         status = str(arguments["status"] or "").strip().lower()
         if status not in {"active", "paused"}:
-            raise ValueError(plugin_localized(context, "status must be active or paused.", "status 必须是 active 或 paused。"))
+            raise PluginInputValidationError(plugin_localized(context, "status must be active or paused.", "status 必须是 active 或 paused。"))
         updates["status"] = status
 
     schedule_changed = any(field in arguments for field in SCHEDULE_FIELDS)
@@ -251,12 +251,12 @@ async def edit_schedule(
         updates["permission_mode"] = "workspace_only"
 
     if not updates:
-        raise ValueError(plugin_localized(context, "No editable fields were provided.", "未提供可编辑字段。"))
+        raise PluginInputValidationError(plugin_localized(context, "No editable fields were provided.", "未提供可编辑字段。"))
     if updates.get("status") == "paused":
         await service.cancel_active(task_id, "schedule paused")
     changed = await service.repository.edit(task_id, updates, scope.project_id)
     if not changed:
-        raise LookupError(plugin_localized(context, "Scheduled task not found: {task_id}", "未找到定时任务：{task_id}", task_id=task_id))
+        raise PluginInputValidationError(plugin_localized(context, "Scheduled task not found: {task_id}", "未找到定时任务：{task_id}", task_id=task_id))
     updated = await service.repository.get(task_id, scope.project_id)
     change = "edited"
     if updates.get("status") == "paused":

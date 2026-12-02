@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from cyrene.plugins.context import PluginApplicationContext
-from cyrene.core.plugin import PluginContext, PluginSetupContext
+from cyrene.core.plugin import PluginContext, PluginInputValidationError, PluginSetupContext
 from cyrene.plugins.native_runtime import plugin_localized, run_context_value
 
 _TERMINAL_TITLE_PATTERNS = (
@@ -252,7 +252,7 @@ class CyreneTerminalService:
                 "multiple visible terminals",
                 "多个可见终端",
             )
-            raise ValueError(
+            raise PluginInputValidationError(
                 plugin_localized(
                     context,
                     "Multiple terminal panes are currently visible: {detail}. "
@@ -276,7 +276,7 @@ class CyreneTerminalService:
         if not requested_id and not requested_name:
             requested_id = await self._current_terminal_id(ui_instance_id, context)
             if not requested_id:
-                raise ValueError(plugin_localized(
+                raise PluginInputValidationError(plugin_localized(
                     context,
                     "No terminal is currently open. Provide terminal_id or name.",
                     "当前没有打开的终端。请提供 terminal_id 或名称。",
@@ -295,13 +295,13 @@ class CyreneTerminalService:
             )
         ]
         if not matches:
-            raise ValueError(plugin_localized(
+            raise PluginInputValidationError(plugin_localized(
                 context,
                 "Terminal not found in the current project.",
                 "当前项目中未找到该终端。",
             ))
         if requested_name and len(matches) > 1:
-            raise ValueError(plugin_localized(
+            raise PluginInputValidationError(plugin_localized(
                 context,
                 "Multiple terminals have that name; use terminal_id.",
                 "有多个终端使用该名称；请改用 terminal_id。",

@@ -1450,7 +1450,7 @@ function WbcAssistantMessage({ msg, liveRuntime, onOpenFile, onRetryMessage, cha
         {msg.markdownParts.map((part, index) => part.format
           ? <ConversationCardGroup key={JSON.stringify([chatId, part.format, part.pages.map(p => p.card_id)])} group={part} chatId={chatId} />
           : part.card_id
-          ? <WbcInlineCard key={chatId + part.card_id} chatId={chatId} card={part} inProse />
+          ? <WbcInlineCard key={chatId + part.card_id} chatId={chatId} card={part} onOpenFile={onOpenFile} inProse />
           : <ProseMarkdown key={index} text={part.text} live={live} />)}
       </div> : sourceText ? (live ? (
         <div key="streaming-body" className="wbc-msg-body markdown streaming" ref={bodyRef}>
@@ -1734,7 +1734,7 @@ function WbcTranscript({ messages, runtime, onOpenFile, chatId, pendingQuestion,
     var boundary = homeInsertionIndex(projected, homeInsertion.position);
     projected = [...projected.slice(0, boundary), { id: "assistant-home:" + chatId, homeSurface: true }, ...projected.slice(boundary)];
   }
-  var timeline = wbcGroupConsecutiveActivityMessages(presentConversationMessages(projected, chatId || runtime?.chatId), runtime);
+  var timeline = wbcGroupConsecutiveActivityMessages(presentConversationMessages(projected, chatId || runtime?.chatId, runtime?.timeline), runtime);
   return <React.Fragment>{timeline.map(function (message) {
     if (message.pluginView) return <WbcInlinePluginView key={message.id} view={message.pluginView} />;
     if (message.homeSurface) return <React.Fragment key={message.id}>{homeInsertion.content}</React.Fragment>;

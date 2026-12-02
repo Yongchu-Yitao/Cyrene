@@ -42,6 +42,12 @@ export function harness(file, extras = {}) {
   dependencies.useWbcLayoutEffect ||= dependencies.useWbcEffect;
   const context = {module:{exports:{}}, require: () => dependencies, window:eventTarget, React:extras.React,
     document:{...eventTarget, visibilityState:'visible'}, AbortController, localStorage:extras.localStorage};
+  if (file.endsWith("assistant-chat.jsx")) {
+    const historyContext = {...context, module:{exports:{}}};
+    const source = readFileSync(new URL("./history-window.jsx", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(source, {loader:"jsx", format:"cjs"}).code, historyContext);
+    dependencies.useHistoryWindow = historyContext.module.exports.useHistoryWindow;
+  }
   vm.runInNewContext(transformSync(readFileSync(new URL(file, import.meta.url),'utf8'),{loader:'jsx',format:'cjs'}).code,context);
   function flush() {
     for(let turn=0;turn<30;turn++) {

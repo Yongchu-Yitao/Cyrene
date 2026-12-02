@@ -238,6 +238,9 @@ async def test_shutdown_preserves_unacknowledged_commit(tmp_path, monkeypatch):
     class Repository:
         def __init__(self, path):
             pass
+        def has_pending_commit(self, chat_id):
+            return True
+
         def pending_commit_events(self, chat, *, limit):
             return [event]
         def complete_commit_event(self, event_id):

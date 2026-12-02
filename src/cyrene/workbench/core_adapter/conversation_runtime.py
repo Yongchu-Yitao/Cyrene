@@ -55,11 +55,12 @@ def _assistant_context_data(config, personal_assistant):
 
 
 def _accounting_publisher(session_id: str) -> WorkbenchPublisher:
-    async def publish(event: dict[str, Any]) -> None:
-        from cyrene.workbench.application.usage_events import publish_usage_event
+    from cyrene.workbench.application.usage_events import accepts_usage_event, publish_usage_event
 
+    async def publish(event: dict[str, Any]) -> None:
         await publish_usage_event(event, session_id=session_id)
 
+    publish.accepts_event_type = accepts_usage_event
     return publish
 
 
@@ -209,7 +210,7 @@ class ConversationRuntime:
 
     def context_checkpoints(self, chat_ids, config: ConversationConfig | None = None):
         """Batch status reads; unchanged trees reuse only their small checkpoint."""
-        from cyrene.core.context.checkpoint_reads import checkpoint_snapshot
+        from cyrene.core.context.turn_reads import checkpoint_inputs
         from cyrene.workbench.chat.context_read_cache import CONTEXT_READ_CACHE
 
         result = {}
@@ -220,7 +221,7 @@ class ConversationRuntime:
                     result[chat_id] = CONTEXT_READ_CACHE.read(
                         path,
                         lambda _owner, target=chat_id: context_checkpoint_from_nodes(
-                            *checkpoint_snapshot(router, target)
+                            *checkpoint_inputs(router, target)
                         ),
                         lambda _name: None,
                         variant="checkpoint",
@@ -269,17 +270,10 @@ class ConversationRuntime:
         with ContextStoreRouter(self._state_root() / "context") as router:
             try:
                 tree = router.get_tree(str(chat_id))
-                nodes = router.get_subtree(tree.id, tree.root_id)
+                from cyrene.core.context.turn_reads import admitted_message
+                return admitted_message(router, tree.id, request_id, agent_originated)
             except TreeNotFoundError:
                 return False
-        for node in nodes:
-            value = node.value if isinstance(node.value, Mapping) else {}
-            metadata = value.get("metadata") or {}
-            if (value.get("role") == "user" and isinstance(metadata, Mapping)
-                    and bool(metadata.get("agent_originated")) == agent_originated
-                    and metadata.get("client_request_id") == request_id):
-                return True
-        return False
 
     def fork_context(
         self,
@@ -501,7 +495,9 @@ class ConversationRuntime:
         host = application_plugin_scope()
         management = host.active_services.get("session_management") if host else None
         from cyrene.workbench.chat.chat_repository import ChatRepository
-        chat = management.host.chat(str(config.session_id)) if management else ChatRepository(config.db_path).get(str(config.session_id))
+        read_metadata = (getattr(management.host, "chat_metadata", management.host.chat) if management
+                         else ChatRepository(config.db_path).get_metadata)
+        chat = read_metadata(str(config.session_id))
         if chat and chat.get('kind') == 'assistant-task' and chat.get('workDevice'):
             raise ValueError('This task runs on its selected device; continue it through the assistant.')
         personal_assistant = bool(chat and chat.get('kind') == 'personal-assistant')
@@ -509,7 +505,7 @@ class ConversationRuntime:
             config = personal_assistant_config(config)
         if config.assistant_home_owner:
             from cyrene.plugins.builtin.cyrene_cards.home_preparation import HOME_CARD_TOOLS, home_tool_scope
-            source = management.host.chat(config.assistant_home_owner) if management else None
+            source = read_metadata(config.assistant_home_owner) if management else None
             if not source or source.get("kind") != "personal-assistant" or config.assistant_home_cards is None:
                 raise ValueError("Invalid assistant home maintenance owner")
             if config.session_id == config.assistant_home_owner:
@@ -820,13 +816,13 @@ class ConversationRuntime:
                 if metadata and metadata.get("agent_originated"):
                     raise RuntimeError("Agent messages cannot answer or replace a pending user question.")
                 if restored_run_id == normalized_run_id:
-                    return bridge.pending_result(restored_run_id)
+                    return await asyncio.to_thread(bridge.pending_result, restored_run_id)
                 if not str(text or "").strip():
                     raise ValueError("Message cannot be empty.")
                 await bridge.reject_pending_for_new_message()
                 status = "idle"
             if status == "idle" and restored_run_id == normalized_run_id:
-                return bridge.current_result(restored_run_id)
+                return await asyncio.to_thread(bridge.current_result, restored_run_id)
             if status != "idle" and restored_run_id != normalized_run_id and replace_interrupted:
                 # Preserve the transcript and settle the abandoned run locally;
                 # cancellation must not depend on its model becoming available.
@@ -911,58 +907,66 @@ class ConversationRuntime:
         from cyrene.workbench.chat.chat_repository import ChatRepository
 
         repository = ChatRepository(config.db_path)
-        events = await asyncio.to_thread(
-            repository.pending_commit_events,
-            target,
-            limit=1,
-        )
-        if not events:
-            return 0
         completed = 0
 
-        async def operate(bridge: WorkbenchSessionBridge) -> None:
-            nonlocal completed, events
-            while events:
-                event = events[0]
-                event_id = str(event.get("event_id") or "")
-                run_id = str(event.get("run_id") or "")
-                node_id = str(event.get("node_id") or "")
+        async def operate(bridge: WorkbenchSessionBridge) -> bool:
+            nonlocal completed
+            from cyrene.core.context import NodeNotFoundError
+
+            # Yield the per-chat bridge to foreground sends between recovery batches.
+            for _ in range(32):
+                claim = asyncio.create_task(asyncio.to_thread(repository.pending_commit_events, target, limit=1))
                 try:
-                    await bridge.commit_public_turn(
-                        run_id,
-                        node_id,
-                        event,
-                    )
-                    await asyncio.to_thread(repository.complete_commit_event, event_id)
-                    completed += 1
+                    events = await asyncio.shield(claim)
                 except asyncio.CancelledError:
-                    await asyncio.to_thread(
-                        repository.fail_commit_event,
-                        event_id,
-                        "delivery cancelled",
-                    )
+                    for event in await claim:
+                        await asyncio.to_thread(repository.fail_commit_event, event["event_id"], "delivery cancelled")
+                    raise
+                if not events:
+                    return False
+                event = events[0]
+                event_id = str(event["event_id"])
+                run_id = str(event["run_id"])
+                node_id = str(event["node_id"])
+                try:
+                    obsolete = historical = False
+                    reason = ""
+                    if event.get("turn_id"):
+                        tree = bridge.session.tree
+                        obsolete, historical = await asyncio.to_thread(
+                            repository.commit_position, event_id, tree.created_at.isoformat())
+                        if obsolete or historical:
+                            try:
+                                node = bridge.session.store.get_node(tree.id, node_id)
+                            except NodeNotFoundError:
+                                if not obsolete:
+                                    raise
+                                reason = "Original conversation tree and public turn were replaced"
+                            else:
+                                reason = await bridge.deliver_historical_turn(run_id, node, event)
+                    if not (obsolete or historical):
+                        reason = await bridge.commit_public_turn(run_id, node_id, event)
+                    if reason:
+                        await asyncio.to_thread(repository.complete_commit_event, event_id, reason=reason)
+                    else:
+                        await asyncio.to_thread(repository.complete_commit_event, event_id)
+                        completed += 1
+                    if len(self._operations) > 1:
+                        # Another bridge operation may already be waiting for this chat.
+                        return True
+                except asyncio.CancelledError:
+                    await asyncio.to_thread(repository.fail_commit_event, event_id, "delivery cancelled")
                     raise
                 except Exception as exc:
-                    await asyncio.to_thread(
-                        repository.fail_commit_event,
-                        event_id,
-                        str(exc),
-                    )
-                    logger.warning(
-                        "Conversation commit delivery failed [chat=%s event=%s]: %s",
-                        target,
-                        event_id,
-                        exc,
-                        exc_info=True,
-                    )
-                    return
-                events = await asyncio.to_thread(
-                    repository.pending_commit_events,
-                    target,
-                    limit=1,
-                )
+                    await asyncio.to_thread(repository.fail_commit_event, event_id, str(exc))
+                    logger.warning("Conversation commit delivery failed [chat=%s event=%s]: %s",
+                                   target, event_id, exc, exc_info=True)
+                    return False
+            return True
 
-        await self._with_bridge(config, operate, publish=None)
+        while await asyncio.to_thread(repository.has_pending_commit, target):
+            if not await self._with_bridge(config, operate, publish=None):
+                break
         return completed
 
     def kick_commit_outbox(self, chat_id: str) -> None:

@@ -62,7 +62,7 @@ def _owned_dialogue(recent, state):
     return owned
 
 
-def sync_bodies(state, path, *, appended_from=None):
+def sync_bodies(state, path, *, appended_from=None, known_prefix=False):
     """Reconcile committed dialogue into its owning body's ordered records."""
     from .paths import current_request_start
 
@@ -97,8 +97,9 @@ def sync_bodies(state, path, *, appended_from=None):
         return -1
     for key in keys:
         doc = state['documents'][key]
-        body = doc['body'] = [entry for entry in doc['body']
-                              if 'value' not in entry or entry['id'] in path_ids]
+        body = doc['body']
+        if not known_prefix:
+            body = doc['body'] = [entry for entry in body if 'value' not in entry or entry['id'] in path_ids]
         known = {entry['id']: entry for entry in body if 'value' in entry}
         covered = set(doc.get('covered', []))
         last_position = max(map(position, body), default=-1)

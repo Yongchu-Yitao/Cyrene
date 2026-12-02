@@ -5,7 +5,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from test_user_language_plugin import _session
-from cyrene.core.context.projection import selected_context_node_ids, project_context_message
 from cyrene.plugins.builtin.cyrene_plugin_development.tools import validate_plugin_source
 
 
@@ -18,6 +17,7 @@ def test_time_lifecycle(tmp_path, monkeypatch):
     now = datetime(2026, 11, 24, 15, 59, tzinfo=timezone.utc)
     s = _session(tmp_path)
     leaf = s.tree.root_id
+    samples = []
 
     def tick(at):
         nonlocal leaf
@@ -31,6 +31,7 @@ def test_time_lifecycle(tmp_path, monkeypatch):
                 'run_id': 'test', 'trigger_model': False,
             })
             leaf = node.id
+            samples.append({'role': 'user', 'content': mount['context']})
         return mounts
 
     try:
@@ -40,7 +41,14 @@ def test_time_lifecycle(tmp_path, monkeypatch):
         assert '2026-11-24T23:59:00+08:00' in first[0]['context']
         assert tick(now) == ()  # Mount re-entry must terminate.
         assert tick(now + timedelta(seconds=30)) == ()
-        assert '1 分 0 秒' in tick(now + timedelta(minutes=1))[0]['context']  # Midnight.
+        leaf = s.store.mount(s.tree.id, leaf, {
+            'role': 'user', 'content': '继续', 'run_id': 'follow-up',
+        }).id
+        prefix = s._messages(leaf)
+        assert prefix[-2:] == [samples[0], {'role': 'user', 'content': '继续'}]
+        midnight = tick(now + timedelta(minutes=1))[0]['context']
+        assert '1 分 0 秒' in midnight
+        assert s._messages(leaf) == [*prefix, {'role': 'user', 'content': midnight}]
         assert tick(now + timedelta(minutes=5)) == ()
         assert '7 分 12 秒' in tick(now + timedelta(minutes=8, seconds=12))[0]['context']
     finally:
@@ -54,13 +62,8 @@ def test_time_lifecycle(tmp_path, monkeypatch):
         assert '0 分 48 秒' in changed[0]['context']
         assert tick(now + timedelta(minutes=9)) == ()
         assert '时钟回拨' in tick(now)[0]['context']
-        path = s.store.get_path(s.tree.id, leaf)
-        selected = selected_context_node_ids(path, 'test')
-        snapshots = [n for n in path if n.id in selected and n.value.get('context_kind') == 'current_time']
-        assert len(snapshots) == 1
-        messages = []
-        project_context_message(messages, snapshots[0].value)
-        assert messages == [{'role': 'user', 'content': snapshots[0].value['content']}]
+        assert len(samples) == 5
+        assert s._messages(leaf) == [*prefix, *samples[1:]]
         assert len([h for h in s.hooks.list() if h.plugin_id == 'cyrene_time_context.mount']) == 1
     finally:
         s.close()

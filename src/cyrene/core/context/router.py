@@ -652,10 +652,10 @@ class ContextStoreRouter:
         )
         return node
 
-    def update_node(self, tree_id: str, node_id: str, value: Any, *, expected_updated_at: str = "") -> ContextNode:
+    def update_node(self, tree_id: str, node_id: str, value: Any, *, expected_updated_at: str = "", _working: bool = False) -> ContextNode:
         hooks = self.hooks_for(tree_id)
         with self._lease(tree_id) as store:
-            node = store.update_node(node_id, value, expected_updated_at=expected_updated_at)
+            node = store.update_node(node_id, value, expected_updated_at=expected_updated_at, _working=_working)
         self._publish_change(
             ContextChange(
                 node.tree_id,

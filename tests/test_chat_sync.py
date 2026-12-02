@@ -182,3 +182,22 @@ def test_status_endpoint_returns_live_state_without_history_or_prewarm(sync_app)
     f.service.prewarm_workspace_changes.assert_not_called()
     f.context.conversation_context.activity_messages.assert_not_awaited()
     assert f.client.get('/api/workbench/chats/missing/status').status_code == 404
+
+
+def test_cursor_route_round_trip_uses_only_one_window(sync_app):
+    repo = sync_app.repo
+    messages = [{"id":str(i), "role":"user", "content":str(i)} for i in range(150)]
+    repo.mutate_one("a", lambda chat: chat.update(messages=messages))
+    sync_app.context.conversation_context.page_activity = Mock(return_value=[])
+    repo.get.side_effect = AssertionError("full transcript was read")
+    def page(**params):
+        response = sync_app.client.get("/api/workbench/chats/a", params={"window":64, **params})
+        assert response.status_code == 200
+        return response.json()["chat"]
+    latest = page()
+    middle = page(before=latest["historyBefore"])
+    first = page(before=middle["historyBefore"])
+    assert latest["messageCount"] == 150
+    assert first["historyBefore"] is None and latest["historyAfter"] is None
+    assert first["messages"] + middle["messages"] + latest["messages"] == messages
+    assert page(after=middle["historyAfter"])["messages"] == latest["messages"]

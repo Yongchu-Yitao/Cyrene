@@ -80,14 +80,20 @@ import { wbcErrorText } from "./errors.jsx"
       .then(function (payload) { return payload.chat; });
   }
 
+  function getChatPage(chatId, before, options, after) {
+    const cursor = after != null ? "&after=" + encodeURIComponent(after) : before != null ? "&before=" + encodeURIComponent(before) : "";
+    return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "?window=64" + cursor, options)
+      .then(payload => payload.chat);
+  }
+
   function getChatStatus(chatId) {
     return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "/status", { cache: "no-store" })
       .then(function (payload) { return payload.chat; });
   }
 
-  function syncChat(chatId, revision) {
+  function syncChat(chatId, revision, windowed) {
     return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId)
-      + "?sync_revision=" + encodeURIComponent(revision || ""), { cache: "no-store" });
+      + "?sync_revision=" + encodeURIComponent(revision || "") + (windowed ? "&window=64" : ""), { cache: "no-store" });
   }
 
   function getSubagents(chatId, roundId, options) {
@@ -446,6 +452,7 @@ import { wbcErrorText } from "./errors.jsx"
           ...(payload || {}),
           stages: {
             click_send: stages.click_send,
+            attach: stages.attach,
             ack_received: stages.ack_received,
             first_delta_received: stages.first_delta_received,
             first_dom_paint: stages.first_dom_paint,
@@ -530,6 +537,7 @@ import { wbcErrorText } from "./errors.jsx"
     listSideAgents: listSideAgents,
     createSideAgent: createSideAgent,
     getChat: getChat,
+    getChatPage: getChatPage,
     getChatStatus: getChatStatus,
     syncChat: syncChat,
     getSubagents: getSubagents,

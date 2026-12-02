@@ -17,7 +17,8 @@ from pathlib import Path
 
 from .clarifications import carried_clarifications, clarification_fallback, transition_clarifications
 from .errors import NodeChangedError
-from .graph_reads import graph_version, model_path, model_path_snapshot, model_root_value
+from .task_storage import referenced, working_node, working_path
+from .graph_reads import graph_version, model_path, model_path_snapshot
 from .paths import current_request_start
 from .body import (normalize_state, normalize_document, sync_bodies, append_body,
                    replace_body, body_prefix, insert_additions, edit_body)
@@ -457,7 +458,7 @@ class _SyncedPrefix:
     def matches(self, path, version, append_base):
         incarnation, revision = self.version
         return (incarnation == version[0] and append_base <= revision <= version[1]
-                and self.length <= len(path) and path[self.length - 1].id == self.leaf_id)
+                and 0 < self.length <= len(path) and path[self.length - 1].id == self.leaf_id)
 
 
 class TaskContexts:
@@ -465,6 +466,7 @@ class TaskContexts:
         self.session = session
         self._gate = threading.Lock()
         self._synced_prefix = None
+        self._restored_prefix = False
 
     @asynccontextmanager
     async def serial(self):
@@ -483,19 +485,24 @@ class TaskContexts:
         return model_path(s.store, s.tree.id, s._leaf_id if node_id is None else node_id)
 
     def _stored(self):
-        return model_root_value(self.session.store, self.session.tree.id)[STATE_KEY]
+        s = self.session
+        return working_node(s.store, s.tree.id, s.tree.root_id).value[STATE_KEY]
 
     def read(self):
         path = self._path()
         return sync_bodies(deepcopy(path[0].value[STATE_KEY]), path)
 
     def document(self):
-        path = self._path()
+        s = self.session
+        path = working_path(s.store, s.tree.id, s._leaf_id)
         stored = path[0].value[STATE_KEY]
         return _projection_document(stored, path, stored["active"])
 
     def field(self, key):
         """Read independent metadata without reconciling editable dialogue."""
+        if key == "documents":
+            s = self.session
+            return s.store.get_node(s.tree.id, s.tree.root_id).value[STATE_KEY][key]
         return deepcopy(self._stored().get(key))
 
     def write(self, state):
@@ -507,16 +514,91 @@ class TaskContexts:
     def sync(self):
         """Persist the body at the same session commit boundary as its records."""
         s = self.session
+        if not self._restored_prefix:
+            with s.store._lease(s.tree.id) as store, store._lock:
+                row = store._connection.execute("SELECT revision,depth,leaf FROM task_body_sync WHERE singleton=1").fetchone()
+                version = graph_version(s.store, s.tree.id)
+                if row and row[0] == version[1]:
+                    self._synced_prefix = _SyncedPrefix(version, row[1], row[2])
+            self._restored_prefix = True
         prefix = self._synced_prefix
         if prefix and s._leaf_id == prefix.leaf_id and graph_version(s.store, s.tree.id) == prefix.version:
             return
         while True:
             try:
+                if prefix and self._sync_extension(prefix):
+                    return
+                if self._sync_visible_suffix():
+                    return
                 self._sync_path(*model_path_snapshot(s.store, s.tree.id, s._leaf_id))
                 return
             except NodeChangedError:
                 # Graph editor or another store committed between read and write.
                 continue
+
+    def _sync_visible_suffix(self):
+        from .graph_reads import _version
+        from .task_path import visible_suffix
+        from .turn_reads import read_view
+        s = self.session
+        with read_view(s.store, s.tree.id) as (store, db):
+            root = store._node_from_row(store._require_node_row(s.tree.root_id), working=True)
+            path = visible_suffix(store, root, s._leaf_id, reconcile=True)
+            if path is None:
+                return False
+            version = _version(store)
+        stored = root.value[STATE_KEY]
+        state = sync_bodies(deepcopy(stored), path)
+        # A compressed prefix has no physical depth. It can still prove
+        # same-leaf reads and extensions through its durable leaf identity.
+        self._save_sync(root, state, stored, version, -1, s._leaf_id)
+        return True
+
+    def _sync_extension(self, prefix):
+        """A verified append cannot remove records from earlier on this branch."""
+        from .turn_reads import read_view
+        from .graph_reads import _version
+        s = self.session
+        with read_view(s.store, s.tree.id) as (store, db):
+            version = _version(store)
+            cache = store._model_path
+            if (not cache or cache.version != version or cache.append_base is None
+                    or prefix.version[0] != version[0] or cache.append_base > prefix.version[1]):
+                return False
+            recent = []
+            current = s._leaf_id
+            added = None
+            while current:
+                row = db.execute("SELECT * FROM context_nodes WHERE node_id=?", (current,)).fetchone()
+                if row is None:
+                    return False
+                node = store._node_from_row(row)
+                if current == prefix.leaf_id:
+                    added = len(recent)
+                recent.append(node)
+                if added is not None and (not node.parent_id or node.value.get("role") == "user"
+                                            and not node.value.get("runtime_guidance")):
+                    break
+                # Divergent branches use complete reconciliation below.
+                if added is None and len(recent) > 32:
+                    return False
+                current = node.parent_id
+            if added is None:
+                return False
+            root = store._node_from_row(store._require_node_row(s.tree.root_id), working=True)
+            state = root.value[STATE_KEY]
+            if any(referenced(doc.get("body")) for doc in state["documents"].values()):
+                from .body import _owned_dialogue
+                for key in _owned_dialogue(list(reversed(recent)), state):
+                    doc = state["documents"].get(key, {})
+                    if referenced(doc.get("body")):
+                        from .task_storage import expand
+                        expand(db, {STATE_KEY: {"documents": {key: doc}}})
+        path = list(reversed(recent))
+        stored = root.value[STATE_KEY]
+        state = sync_bodies(stored, path, appended_from=len(path)-added, known_prefix=True)
+        self._save_sync(root, state, stored, version, prefix.length + added if prefix.length >= 0 else -1, s._leaf_id)
+        return True
 
     def _sync_path(self, path, version, append_base):
         stored = path[0].value[STATE_KEY]
@@ -525,24 +607,33 @@ class TaskContexts:
         if start == len(path):
             return
         state = sync_bodies(deepcopy(stored) if start is None else stored, path, appended_from=start)
+        self._save_sync(path[0], state, stored, version, len(path), path[-1].id)
+
+    def _save_sync(self, root, state, stored, version, depth, leaf):
         if state != stored:
-            root = path[0]
             with self.session._linearized_context_commit():
                 self.session.store.update_node(root.tree_id, root.id, {**root.value, STATE_KEY: state},
-                                               expected_updated_at=root.updated_at.isoformat())
+                                               expected_updated_at=root.updated_at.isoformat(), _working=True)
             # Our root update advances the revision once. Any intervening write
             # raises the append-only floor past this checkpoint on the next read.
             version = (version[0], version[1] + 1)
-        self._synced_prefix = _SyncedPrefix(version, len(path), path[-1].id)
+        self._synced_prefix = _SyncedPrefix(version, depth, leaf)
+        with self.session.store._lease(self.session.tree.id) as store, store._lock:
+            store._connection.execute("""INSERT OR REPLACE INTO task_body_sync
+                SELECT 1, revision, ?, ? FROM context_graph_revision WHERE revision=?""",
+                (depth, leaf, version[1]))
 
     def initialize(self):
         s = self.session
-        root = s.store.get_node(s.tree.id, s.tree.root_id)
+        root = working_node(s.store, s.tree.id, s.tree.root_id)
         if STATE_KEY in root.value:
             current = root.value[STATE_KEY]
-            if not all(isinstance(doc.get("body"), list) and "messages" not in doc
+            if not all((isinstance(doc.get("body"), list) or referenced(doc.get("body"))) and "messages" not in doc
                        for doc in (*current["documents"].values(), current.get(SHARED_ID, {}))):
-                self.write(deepcopy(current))
+                self.write(s.store.get_node(s.tree.id, root.id).value[STATE_KEY])
+            elif any(key != current.get("active") and isinstance(doc.get("body"), list) and doc["body"]
+                     for key, doc in current["documents"].items()):
+                s.store.update_node(s.tree.id, root.id, root.value, expected_updated_at=root.updated_at.isoformat(), _working=True)
             return
         limit = s._configured_compaction_limit()
         self.write({"active": None, "documents": {}, SHARED_ID: {"body": []}, "receipts": {},
@@ -581,26 +672,34 @@ class TaskContexts:
         return node
 
     def ensure(self, key):
-        path = self._path()
-        stored = path[0].value[STATE_KEY]
+        from .turn_reads import request_path
+        s = self.session
+        path = request_path(s.store, s.tree.id, s._leaf_id)
+        stored = self._stored()
         active = stored['active']
         request = [n.id for n in path[current_request_start(path):] if n.value.get('role') == 'user']
         if active and all(node_id in stored['documents'][active].get('user_nodes', ()) for node_id in request):
             return active
-        state = self.read()
-        if not state["active"]:
-            context_id = "ctx_" + hashlib.sha256(str(key).encode()).hexdigest()[:16]
-            state["documents"].setdefault(context_id, {"body": [], "summary": "", "covered": [],
+        self.sync()
+        # The new owner and its user list are the only records modified here.
+        # Inactive bodies remain represented by their durable references.
+        with s._linearized_context_commit():
+            root = working_node(s.store, s.tree.id, s.tree.root_id)
+            state = root.value[STATE_KEY]
+            if not state["active"]:
+                owner = "ctx_" + hashlib.sha256(str(key).encode()).hexdigest()[:16]
+                doc = state["documents"].setdefault(owner, {"body": [], "summary": "", "covered": [],
                                                       "title": "", "last_active_at": activity_time()})
-            transition_clarifications(state, None, context_id, [])
-            state["active"] = context_id
-            self.write(state)
-        users = state['documents'][state['active']].get('user_nodes', [])
-        new_users = [node_id for node_id in request if node_id not in users]
-        if new_users:
-            state['documents'][state['active']]['user_nodes'] = [*users, *new_users]
-            self.write(state)
-        return state["active"]
+                if referenced(doc.get("body")):
+                    state = s.store.get_node(s.tree.id, root.id).value[STATE_KEY]
+                transition_clarifications(state, None, owner, [])
+                state["active"] = owner
+            doc = state['documents'][state['active']]
+            users = doc.get('user_nodes', [])
+            doc['user_nodes'] = list(dict.fromkeys([*users, *request]))
+            s.store.update_node(s.tree.id, root.id, {**root.value, STATE_KEY: state},
+                                expected_updated_at=root.updated_at.isoformat(), _working=True)
+            return state["active"]
 
     async def execute(self, name, args, receipt):
         async with self.serial():

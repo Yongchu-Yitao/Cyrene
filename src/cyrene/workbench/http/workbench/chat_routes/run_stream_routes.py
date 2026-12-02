@@ -91,7 +91,7 @@ def register_run_stream_routes(
                 "Chat run not found.", "未找到对话运行。", 404, "chat_run_not_found"
             )
         allowed = {
-            "click_send", "ack_received", "first_delta_received", "first_dom_paint",
+            "click_send", "attach", "ack_received", "first_delta_received", "first_dom_paint",
         }
         raw_stages = body.get("stages") if isinstance(body.get("stages"), dict) else {}
         stages: dict[str, float] = {}
@@ -102,10 +102,13 @@ def register_run_stream_routes(
                 stages[str(name)] = max(0.0, round(float(value), 3))
             except (TypeError, ValueError, OverflowError):
                 continue
+        if "click_send" not in stages and "attach" not in stages:
+            # Older reconnecting clients report time since page startup.
+            return {"ok": True}
         await run.publish(
             {
                 "type": "chat_timing",
-                "stage": "first_dom_paint",
+                "stage": "first_dom_paint" if "click_send" in stages else "attach_first_dom_paint",
                 "source": "client",
                 "serverElapsedMs": None,
                 "clientRequestId": str(body.get("clientRequestId") or "")[:200],

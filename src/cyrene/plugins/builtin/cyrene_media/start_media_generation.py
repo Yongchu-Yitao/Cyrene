@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .definitions import get_native_tool_def
-from cyrene.core.plugin import PluginContext
+from cyrene.core.plugin import PluginContext, PluginInputValidationError
 from cyrene.plugins.native_runtime import (
     json_result,
     plugin_language,
@@ -188,14 +188,7 @@ def _resolve_references(
 
     resolved_paths: list[str] = []
     for raw_path in requested_paths:
-        try:
-            path = resolve_tool_path(raw_path)
-        except ValueError as exc:
-            raise ValueError(_media_localized(
-                context,
-                "Media references must be inside the active workspace.",
-                "媒体参考文件必须位于当前工作区内。",
-            )) from exc
+        path = resolve_tool_path(raw_path)
         if not path.exists() or not path.is_file():
             raise FileNotFoundError(_media_localized(
                 context,
@@ -398,14 +391,7 @@ def _normalize_request(
         ))
     resolved_mask = ""
     if mask_path:
-        try:
-            mask = resolve_tool_path(mask_path)
-        except ValueError as exc:
-            raise ValueError(_media_localized(
-                context,
-                "The media mask must be inside the active workspace.",
-                "媒体遮罩必须位于当前工作区内。",
-            )) from exc
+        mask = resolve_tool_path(mask_path)
         if not mask.exists() or not mask.is_file():
             raise FileNotFoundError(_media_localized(
                 context,
@@ -627,6 +613,8 @@ async def _tool_start_media_generation(
             )
             digest = hashlib.sha256(f"{owner_call_id}\0{canonical}".encode("utf-8")).hexdigest()
             idempotency_key = f"automatic-{digest}"
+    except PluginInputValidationError:
+        raise
     except (FileNotFoundError, PermissionError, ValueError) as exc:
         return _media_localized(
             context,

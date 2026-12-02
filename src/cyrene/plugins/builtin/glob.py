@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from cyrene.core.plugin import Plugin, PluginContext
+from cyrene.core.plugin import Plugin, PluginContext, PluginInputValidationError
 
 _IGNORED_PARTS = {".git", ".hg", ".svn", ".venv", "node_modules", "__pycache__"}
 _SCAN_SECONDS = 20.0
@@ -46,6 +46,11 @@ def _scan(workspace: Path, pattern: str) -> list[str]:
 async def glob(arguments: dict[str, Any], context: PluginContext) -> str:
     workspace = _workspace(context)
     pattern = str(arguments["pattern"])
+    if Path(pattern).anchor:
+        raise PluginInputValidationError(
+            f"Glob pattern {pattern!r} must be relative to {workspace}.",
+            path="arguments.pattern", reason=f"请使用相对于工作区 {workspace} 的匹配模式，收到 {pattern!r}",
+        )
     matches = await asyncio.to_thread(_scan, workspace, pattern)
     return "\n".join(matches) if matches else "No matches."
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, closing
 from datetime import datetime, timezone
 from typing import Any, cast
 
@@ -100,9 +100,48 @@ class ChatRepository:
                     {},
                 )
 
+    def get_for_append(self, chat_id):
+        from cyrene.workbench.persistence.chat_append import read_append_base
+        return read_append_base(self._database(), chat_id)
+
+    def write_turn(self, chat, *, base_chat, commit_event=None):
+        if "_appendRevision" not in base_chat:
+            return self.write_one(chat, base_chat=base_chat, commit_event=commit_event)
+        from cyrene.workbench.persistence.chat_append import merge_tail, write_append
+        if write_append(self._database(), chat, base_chat, commit_event):
+            return chat
+
+        def merge(current):
+            if current.get("messageGeneration", 0) != base_chat.get("messageGeneration", 0):
+                raise RuntimeError("Conversation was cleared during the turn")
+            merged = merge_tail(base_chat, chat, current)
+            current.clear()
+            current.update(merged)
+        result = self.mutate_one(chat["id"], merge, commit_event=commit_event)
+        if result is not None:
+            metadata = self.get_metadata(chat["id"])
+            if metadata:
+                chat["_messageProjection"] = metadata["_messageProjection"]
+        return result
+
+    def message_window(self, chat_id: str, limit: int, before: int | None = None, after: int | None = None):
+        from cyrene.workbench.persistence.history_window import chat_window
+        return chat_window(self._database(), chat_id, limit, before, after)
+
+    def home_dialogue(self, chat_id: str):
+        from cyrene.workbench.persistence.history_window import home_dialogue
+        return home_dialogue(self._database(), chat_id)
+
     def get_metadata(self, chat_id: str) -> dict[str, Any] | None:
         """Return metadata and the persisted summary, without messages."""
         return read_chat_metadata(self._database(), chat_id)
+
+    def exists(self, chat_id: str) -> bool:
+        with closing(connect(self._database())) as conn:
+            return conn.execute(
+                "SELECT 1 FROM workbench_chats WHERE chat_id = ?",
+                (str(chat_id or "").strip(),),
+            ).fetchone() is not None
 
     def has_messages(self, chat_id: str) -> bool:
         return chat_has_messages(self._database(), chat_id)
@@ -176,6 +215,12 @@ class ChatRepository:
             ),
         )
 
+    def has_pending_commit(self, chat_id: str) -> bool:
+        with closing(connect(self._database())) as conn:
+            return conn.execute(
+                "SELECT 1 FROM workbench_conversation_commit_outbox WHERE chat_id=? AND status='pending' LIMIT 1",
+                (chat_id,)).fetchone() is not None
+
     def pending_commit_events(
         self,
         chat_id: str = "",
@@ -225,16 +270,32 @@ class ChatRepository:
             finally:
                 conn.close()
 
-    def complete_commit_event(self, event_id: str) -> None:
+    def commit_position(self, event_id: str, tree_created_at: str) -> tuple[bool, bool]:
+        """Identify replaced history and commits that no longer own the public tip."""
+        with closing(connect(self._database())) as conn:
+            row = conn.execute("""
+                SELECT e.created_at < ? AND NOT EXISTS (
+                    SELECT 1 FROM workbench_chat_messages m
+                    WHERE m.chat_id=e.chat_id AND m.message_id=e.turn_id),
+                    EXISTS (SELECT 1 FROM workbench_conversation_commit_outbox newer
+                        WHERE newer.chat_id=e.chat_id
+                        AND (newer.created_at,newer.event_id) > (e.created_at,e.event_id))
+                FROM workbench_conversation_commit_outbox e WHERE e.event_id=?""",
+                (tree_created_at, event_id)).fetchone()
+        if row is None:
+            raise ValueError(f"Unknown conversation commit: {event_id}")
+        return bool(row[0]), bool(row[1])
+
+    def complete_commit_event(self, event_id: str, *, reason: str = "") -> None:
         with self._lock:
             conn = connect(self._database())
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     "UPDATE workbench_conversation_commit_outbox "
-                    "SET status = 'completed', completed_at = ?, last_error = '' "
+                    "SET status = 'completed', completed_at = ?, last_error = ? "
                     "WHERE event_id = ?",
-                    (datetime.now(timezone.utc).isoformat(), str(event_id)),
+                    (datetime.now(timezone.utc).isoformat(), reason, str(event_id)),
                 )
                 conn.commit()
             except Exception:
@@ -264,6 +325,7 @@ class ChatRepository:
         self,
         chat_id: str,
         mutation: Callable[[dict[str, Any]], Any],
+        *, commit_event=None,
     ) -> ChatDetailDTO | None:
         return cast(
             ChatDetailDTO | None,
@@ -272,6 +334,7 @@ class ChatRepository:
                 str(chat_id or ""),
                 mutation,
                 _empty_store,
+                commit_event=commit_event,
             ),
         )
 

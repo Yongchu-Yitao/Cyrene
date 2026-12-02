@@ -37,11 +37,15 @@ class HookActionStore:
             return [json.loads(row[0]) for row in db.execute(
                 "SELECT body FROM user_hook_actions WHERE target=? AND consumer=? ORDER BY rowid", (target, consumer))]
 
-    def messages(self):
+    def messages(self, *, run_id=None):
         if not self.path.exists():
             return []
         with closing(sqlite3.connect(self.path, timeout=15)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='user_hook_actions'").fetchone():
                 return []
-            return [(key, run, time, json.loads(body)) for key, run, time, body in db.execute(
-                "SELECT id,run,time,body FROM user_hook_actions WHERE target='message' ORDER BY rowid")]
+            selection = "SELECT id,run,time,body FROM user_hook_actions WHERE target='message'"
+            if run_id is not None:
+                db.execute("CREATE INDEX IF NOT EXISTS idx_hook_messages_run ON user_hook_actions(run) WHERE target='message'")
+                selection += " AND run=?"
+            rows = db.execute(selection+" ORDER BY rowid", () if run_id is None else (run_id,))
+            return [(key, run, time, json.loads(body)) for key, run, time, body in rows]

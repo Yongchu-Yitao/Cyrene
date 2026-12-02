@@ -19,9 +19,10 @@ from urllib.parse import urlparse
 
 from cyrene.core.plugin.permission_grants import permission_options
 from cyrene.platform.paths import TEMP_DIR
-from cyrene.core.plugin import PluginContext
+from cyrene.core.plugin import PluginContext, PluginInputValidationError
 from cyrene.plugins.native_runtime import (
     json_result,
+    plugin_language,
     plugin_localized,
     publish_runtime_event,
     resolve_tool_path,
@@ -182,7 +183,7 @@ def _retain_upload_snapshot(staging_root: Path) -> None:
     timer.start()
 
 
-async def _resolve_files(path_args: list[str]) -> tuple[list[dict[str, Any]] | None, str | None]:
+async def _resolve_files(path_args: list[str]) -> tuple[list[dict[str, Any]] | None, str | PluginInputValidationError | None]:
     resolved_paths: list[Path] = []
     seen: set[str] = set()
     for raw in path_args:
@@ -191,6 +192,8 @@ async def _resolve_files(path_args: list[str]) -> tuple[list[dict[str, Any]] | N
             return None, "empty_path"
         try:
             resolved = resolve_tool_path(path_arg)
+        except PluginInputValidationError as exc:
+            return None, exc
         except FileNotFoundError:
             logger.debug("Browser upload path was not found", exc_info=True)
             return None, "file_not_found"
@@ -217,7 +220,9 @@ async def _resolve_files(path_args: list[str]) -> tuple[list[dict[str, Any]] | N
     return list(metadata), None
 
 
-def _resolve_error_message(context: PluginContext, code: str | None) -> str:
+def _resolve_error_message(context: PluginContext, code: str | PluginInputValidationError | None) -> str:
+    if isinstance(code, PluginInputValidationError):
+        return code.localized_message(plugin_language(context))
     messages = {
         "empty_path": (
             "Browser upload failed: file paths must not be empty.",
@@ -339,6 +344,8 @@ async def _tool_browser_upload_files(
         )
 
     files, error = await _resolve_files([str(item or "") for item in raw_paths])
+    if isinstance(error, PluginInputValidationError):
+        raise error
     if error is not None:
         return _resolve_error_message(context, error)
     assert files is not None
@@ -414,6 +421,8 @@ async def _tool_browser_upload_files(
             "fingerprint": fingerprint,
             "error": public_error,
         })
+        if isinstance(validation_error, PluginInputValidationError):
+            raise validation_error
         return plugin_localized(
             context,
             "Browser upload was cancelled during revalidation: {error}",

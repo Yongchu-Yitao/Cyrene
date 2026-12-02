@@ -7,7 +7,8 @@ import ipaddress
 import re
 from typing import Any
 
-from cyrene.core.plugin import PluginContext
+from cyrene.core.plugin import PluginContext, PluginExecutionError, PluginFailure
+from cyrene.plugins.native_runtime import plugin_localized
 from urllib.parse import urldefrag, urljoin, urlparse
 
 import httpx
@@ -170,7 +171,21 @@ async def _tool_webfetch(args: dict[str, Any], context: PluginContext) -> str:
         trust_env=False,
     ) as client:
         response = await client.get(url)
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            status = response.status_code
+            host = response.url.host
+            raise PluginExecutionError(PluginFailure(
+                error_code="web_fetch_http_error",
+                message=plugin_localized(
+                    context, "{host} returned HTTP {status} for the requested page.",
+                    "请求的页面在 {host} 返回了 HTTP {status}。", host=host, status=status,
+                ),
+                retryable=True,
+                retry_scope="after_delay" if status in {408, 429} or status >= 500 else "different_arguments",
+                details={"host": host, "http_status": status},
+            )) from exc
     content_type = response.headers.get("content-type", "")
     return truncate(_extract_response_text(response.text, content_type, str(response.url)))
 

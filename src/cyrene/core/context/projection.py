@@ -63,11 +63,12 @@ def selected_context_node_ids(
     nodes: Sequence[Any],
     current_run_id: str,
 ) -> set[str]:
-    """Select current stable mounts plus every historical turn's own suffix."""
+    """Select visible mounts, retaining time samples at their historical positions."""
 
     current_stable_by_kind: dict[str, str] = {}
     turn_by_run_kind: dict[tuple[str, str], str] = {}
     references_by_kind: dict[str, str] = {}
+    time_samples: set[str] = set()
     for node in nodes:
         value = getattr(node, "value", None)
         if not isinstance(value, Mapping) or value.get("role") != "context":
@@ -76,9 +77,11 @@ def selected_context_node_ids(
         run_id = str(value.get("run_id") or "")
         kind = str(value.get("context_kind") or node_id)
         if value.get("context_lifecycle") == "reference":
-            # Session-wide replaceable reference: history remains in the tree,
-            # but only the latest snapshot is part of any rebuilt model input.
-            references_by_kind[kind] = node_id
+            if kind == "current_time":
+                # A refresh appends a new reading after the intervening dialogue.
+                time_samples.add(node_id)
+            else:
+                references_by_kind[kind] = node_id
         elif context_is_turn(value):
             turn_by_run_kind[(run_id, kind)] = node_id
         elif run_id == str(current_run_id or ""):
@@ -87,6 +90,7 @@ def selected_context_node_ids(
         *current_stable_by_kind.values(),
         *turn_by_run_kind.values(),
         *references_by_kind.values(),
+        *time_samples,
     }
 
 

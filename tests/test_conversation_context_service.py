@@ -1089,7 +1089,14 @@ async def test_agent_inbox_filters_the_active_round_and_reports_bounded_scope():
 
 
 @pytest.mark.asyncio
-async def test_idle_inbox_reports_the_latest_agent_round_as_its_scope():
+async def test_idle_inbox_reports_the_latest_agent_round_as_its_scope(tmp_path, monkeypatch):
+    from cyrene.workbench.chat.chat_repository import ChatRepository
+    from cyrene.workbench.chat.conversation_context_service import ConversationNotFoundError
+
+    chats = ChatRepository(str(tmp_path / "workbench.db"))
+    chats.write({"chats": [{"id": "chat_1", "messages": []}]})
+    monkeypatch.setattr(chats, "get", lambda _: pytest.fail("Inbox loaded the transcript"))
+
     async def agent_messages(_chat_id, round_id, limit):
         assert round_id == ""
         assert limit == 100
@@ -1110,7 +1117,7 @@ async def test_idle_inbox_reports_the_latest_agent_round_as_its_scope():
         }
 
     service = ConversationInboxQueryService(
-        chats=_Chats({"id": "chat_1"}),
+        chats=chats,
         run_manager=SimpleNamespace(get=lambda _chat_id: None),
         utc_now=lambda: "2026-01-03T01:00:00+00:00",
         agent_messages=agent_messages,
@@ -1123,6 +1130,9 @@ async def test_idle_inbox_reports_the_latest_agent_round_as_its_scope():
     assert result["runId"] == "run_latest"
     assert result["agentRoundId"] == "run_latest"
     assert [item["roundId"] for item in result["events"]] == ["run_latest"]
+
+    with pytest.raises(ConversationNotFoundError):
+        await service.snapshot("missing")
 
 
 @pytest.mark.asyncio

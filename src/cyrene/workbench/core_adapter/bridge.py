@@ -661,13 +661,13 @@ class _PublisherBinding:
         self._session = session
         self._run_id = str(run_id)
         self._lock = threading.RLock()
-        self._publications = PublicationQueue(publish)
+        self._accepts_event_type = getattr(publish, "accepts_event_type", None)
+        self._publications = PublicationQueue(publish, preserve_stream=True)
         self._event_ids: set[str] = set()
         self._unsubscribe = event_stream.bind(self._receive, self._run_id)
         if replay:
-            for event in session.events():
-                if event.run_id == self._run_id:
-                    self._receive(event)
+            for event in session.events(run_id=self._run_id):
+                self._receive(event)
 
     def _receive(self, event: AgentSessionEvent) -> None:
         if event.tree_id != self._session.tree.id:
@@ -685,6 +685,8 @@ class _PublisherBinding:
         ):
             return
         for payload in workbench_events(event):
+            if self._accepts_event_type is not None and not self._accepts_event_type(payload["type"]):
+                continue
             payload = {**payload, "runId": self._run_id, "executionRunId": event.run_id}
             event_id = str(payload.get("eventId") or "")
             with self._lock:
@@ -697,6 +699,16 @@ class _PublisherBinding:
     async def close(self) -> None:
         self._unsubscribe()
         await self._publications.close()
+
+
+async def _commit_input(method, *args, **kwargs):
+    # Wait for admission to finish before cancellation can close this session.
+    task = asyncio.create_task(asyncio.to_thread(method, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.shield(task)
+        raise
 
 
 class WorkbenchSessionBridge:
@@ -767,8 +779,9 @@ class WorkbenchSessionBridge:
 
     def has_graph_draft(self) -> bool:
         """A saved graph draft is durable input, but has never been executed."""
-        snapshot = self.session.snapshot()
-        path = self.session.store.get_path(self.session.tree.id, snapshot["leaf_id"])
+        from cyrene.core.context.turn_reads import request_path
+        snapshot = self.session.snapshot(include_history=False)
+        path = request_path(self.session.store, self.session.tree.id, snapshot["leaf_id"])
         user = next((n for n in reversed(path) if n.value.get("role") == "user"), None)
         return bool(user and user.value.get("metadata", {}).get("graph_draft"))
 
@@ -782,11 +795,43 @@ class WorkbenchSessionBridge:
         run_id: str,
         node_id: str,
         details: Mapping[str, Any],
-    ) -> None:
+    ) -> str:
         """Commit branch selection and post-public-write lifecycle effects."""
 
         self.session.commit_result(node_id, run_id)
-        await self.session.hooks.conversation_turn_committed(details)
+        return await self._deliver_commit_hooks(node_id, details)
+
+    async def deliver_historical_turn(self, run_id, node, details):
+        owner = node.value.get("run_id") if isinstance(node.value, Mapping) else None
+        if owner and str(owner) != run_id:
+            raise ValueError(f"Run {run_id} does not own node {node.id}")
+        return await self._deliver_commit_hooks(node.id, details)
+
+    async def _deliver_commit_hooks(self, node_id, details):
+        # Share the ContextTree effect ledger used by tools and SessionEnd.
+        tree_id = self.session.tree.id
+        store = self.session.store
+        receipts = store.effect_results(tree_id, node_id)
+        uncertain = []
+
+        def checkpoint(hook_id, phase):
+            key = f"public_commit:{details['event_id']}:{hook_id}"
+            if phase == "started":
+                previous = receipts.get(key, {}).get("phase")
+                if previous == "completed":
+                    return False
+                if previous == "failed":
+                    store.save_effect_result(tree_id, node_id, key, {"phase": phase})
+                    return True
+                if not store.claim_effect(tree_id, node_id, key, {"phase": phase}):
+                    uncertain.append(hook_id)
+                    return False
+            else:
+                store.save_effect_result(tree_id, node_id, key, {"phase": phase})
+            return True
+
+        await self.session.hooks.conversation_turn_committed(details, checkpoint=checkpoint)
+        return ("Unconfirmed hook delivery: " + ", ".join(uncertain)) if uncertain else ""
 
     async def compact(
         self,
@@ -820,7 +865,7 @@ class WorkbenchSessionBridge:
                 status_code=int(output.get("status_code") or 0),
             )
         node_id = str(output.get("node_id") or "")
-        snapshot = self.session.snapshot()
+        snapshot = self.session.snapshot(include_history=False, run_id_filter=run_id)
         usage, latest_usage, model, identity, generation_duration_ms, rate = _turn_metrics(
             snapshot,
             str(run_id),
@@ -853,7 +898,7 @@ class WorkbenchSessionBridge:
         if not pending.id:
             raise AgentSessionRunError("Agent pending question has no id")
         node_id = str(output.get("node_id") or "")
-        snapshot = self.session.snapshot()
+        snapshot = self.session.snapshot(include_history=False, run_id_filter=run_id)
         parent_id = ""
         for item in snapshot.get("nodes") if isinstance(snapshot.get("nodes"), list) else ():
             if isinstance(item, Mapping) and str(item.get("id") or "") == node_id:
@@ -882,7 +927,7 @@ class WorkbenchSessionBridge:
         )
 
     def current_result(self, run_id: str) -> WorkbenchChatResult:
-        snapshot = self.session.snapshot()
+        snapshot = self.session.snapshot(include_history=False)
         if str(snapshot.get("status") or "") == "awaiting_user":
             return self.pending_result(run_id)
         return self.completed_result(run_id)
@@ -916,7 +961,7 @@ class WorkbenchSessionBridge:
             if binding is not None:
                 await asyncio.shield(binding.close())
 
-        return self.current_result(run_id)
+        return await asyncio.to_thread(self.current_result, run_id)
 
     async def submit_result(
         self,
@@ -940,8 +985,8 @@ class WorkbenchSessionBridge:
             else None
         )
         try:
-            self.session.submit(
-                text,
+            await _commit_input(
+                self.session.submit, text,
                 run_id=normalized_run_id,
                 metadata=metadata,
             )
@@ -959,7 +1004,7 @@ class WorkbenchSessionBridge:
             if binding is not None:
                 await asyncio.shield(binding.close())
 
-        return self.current_result(normalized_run_id)
+        return await asyncio.to_thread(self.current_result, normalized_run_id)
 
     async def submit(
         self,
@@ -1031,7 +1076,7 @@ class WorkbenchSessionBridge:
             else None
         )
         try:
-            self.session.answer(question_id, answer)
+            await _commit_input(self.session.answer, question_id, answer)
             await self.session.drain()
         except asyncio.CancelledError:
             if cancel_on_caller_cancel:
@@ -1045,7 +1090,7 @@ class WorkbenchSessionBridge:
         finally:
             if binding is not None:
                 await asyncio.shield(binding.close())
-        return self.current_result(run_id)
+        return await asyncio.to_thread(self.current_result, run_id)
 
     async def answer(
         self,

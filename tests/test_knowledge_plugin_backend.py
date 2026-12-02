@@ -505,6 +505,7 @@ def test_zotero_sync_is_order_independent_and_idempotent(tmp_path: Path, monkeyp
 
 @pytest.mark.parametrize("tool_name", ["SearchKnowledge", "SearchLibrary"])
 def test_assistant_search_card_opens_indexed_original(tmp_path, tool_name):
+    from cyrene.core.plugin.result_codec import decoded_plugin_value
     from cyrene.workbench.core_adapter.tool_activity_projection import result_presentation
 
     service = _service(tmp_path)
@@ -527,6 +528,8 @@ def test_assistant_search_card_opens_indexed_original(tmp_path, tool_name):
     source, = view["sources"]
     assert source["attachment_id"] == attachment["id"]
     assert source["document_name"] == "handbook.md" and "blockers" in source["excerpt"]
+    message = decoded_plugin_value(result.value["result"])["message"]
+    assert f"handbook.md → ::card[source] {attachment['id']}" in message.splitlines()
     path = f"/api/workbench/library/items/{source['item_id']}/attachments/{source['attachment_id']}/raw"
     assert client.get(path, params={"workspace": source["workspace"]}).content == contents
     assert client.get(path, params={"workspace": "project-two"}).status_code == 404

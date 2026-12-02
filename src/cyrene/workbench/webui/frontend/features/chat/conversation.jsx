@@ -1449,7 +1449,7 @@ function useWbcConversationProjection(chat, runtime, retryClearingMessageIds) {
       ? wbcProjectTranscript(chatMessages, runtime)
       : wbcProjectRuntimeTranscript(durableMessages, runtimeTimeline);
     if (cardReplyText) transcript = [...transcript, legacyCardReply(runtime)];
-    return presentConversationMessages(transcript, chat?.id);
+    return presentConversationMessages(transcript, chat?.id, runtime?.timeline);
   }, [durableMessages, runtimeTimeline, cardReplyText, chat?.id, runtime?.streamDone, runtime && runtime.timeline, runtime && runtime.pendingQuestion, runtime && runtime.reconnecting]);
   var activityTraceKeys = useWbcMemo(function () {
     var keys = new Set();

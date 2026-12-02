@@ -214,3 +214,46 @@ async def test_electron_upload_uses_guarded_cdp_path():
     assert "FILE_CHOOSER_GUARD_UNAVAILABLE" in main
     assert "await this._setFileChooserInterception(tab, false)" in main
     assert "frameLoaderId" in main
+
+
+@pytest.mark.parametrize("escape_after_review", [False, True])
+async def test_workspace_escape_reports_file_without_uploading(tmp_path, monkeypatch, escape_after_review):
+    from unittest.mock import AsyncMock
+    from cyrene.core.plugin import PluginContext, PluginRegistry, PluginRuntime
+    from cyrene.plugins.builtin.cyrene_browser import plugin_pack, runtime as browser
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    inside = root / "file.txt"
+    outside = tmp_path / "private.txt"
+    inside.write_text("approved")
+    outside.write_text("private")
+    permission_calls = []
+    events = []
+
+    class Permission:
+        def request_permission(self, **request):
+            permission_calls.append(request)
+            # Simulate a changed binding between review and the second file check.
+            inside.unlink()
+            inside.symlink_to(outside)
+            return None
+
+    monkeypatch.setattr(browser, "prepare_file_upload", AsyncMock(return_value={"ok": True, "target": _target()}))
+    upload = AsyncMock()
+    monkeypatch.setattr(browser, "set_input_files", upload)
+    registry = PluginRegistry()
+    registry.register_pack(plugin_pack, source="test")
+    path = inside if escape_after_review else outside
+    result = await PluginRuntime(registry).call("browser_upload_files",
+        {"chooser_id": "chooser", "paths": [str(path)]}, PluginContext(
+            workspace=root, data={"language": "zh", "run_id": "one"},
+            services={"permission": Permission(), "runtime_events": events.append},
+        ))
+    assert result.failure.error_code == "plugin_invalid_arguments"
+    assert result.failure.circuit_scope == "none"
+    assert str(outside) in result.error and str(root) in result.error
+    assert len(permission_calls) == int(escape_after_review)
+    if escape_after_review:
+        assert any(e.get("status") == "cancelled_before_execution" for e in events)
+    upload.assert_not_awaited()

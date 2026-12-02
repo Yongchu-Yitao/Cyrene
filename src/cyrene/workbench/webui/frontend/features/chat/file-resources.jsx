@@ -923,11 +923,13 @@ var WorkbenchChatRuntimes = (function () {
 
   function recordFirstClientPaint(chatId, model) {
     var shouldSchedule = false;
+    var origin;
     update(chatId, function (cur) {
-      if (!cur || cur.firstDomPaintScheduled) return cur;
+      if (!cur || !Number.isFinite(cur.startedPerf) || cur.firstDomPaintScheduled) return cur;
+      origin = cur.startedPerf;
       var timing = { ...(cur.timing || {}) };
       if (!Object.prototype.hasOwnProperty.call(timing, "first_delta_received")) {
-        timing.first_delta_received = Math.max(0, performance.now() - Number(cur.startedPerf || 0));
+        timing.first_delta_received = Math.max(0, performance.now() - cur.startedPerf);
       }
       shouldSchedule = true;
       return { ...cur, timing: timing, firstDomPaintScheduled: true };
@@ -936,13 +938,13 @@ var WorkbenchChatRuntimes = (function () {
     requestAnimationFrame(function () {
       requestAnimationFrame(function () {
         var current = get(chatId);
-        if (!current || current.firstDomPaintRecorded) return;
+        if (!current || current.startedPerf !== origin || current.firstDomPaintRecorded) return;
         var stages = { ...(current.timing || {}) };
-        stages.first_dom_paint = Math.max(0, performance.now() - Number(current.startedPerf || 0));
+        stages.first_dom_paint = Math.max(0, performance.now() - current.startedPerf);
         update(chatId, { ...current, timing: stages, firstDomPaintRecorded: true }, true);
         try {
-          performance.measure("cyrene.chat.click-to-first-dom-paint", {
-            start: Number(current.startedPerf || 0),
+          performance.measure(stages.click_send == null ? "cyrene.chat.attach-to-first-dom-paint" : "cyrene.chat.click-to-first-dom-paint", {
+            start: current.startedPerf,
             end: performance.now(),
             detail: { chatId: chatId, runId: current.runId || "" },
           });
@@ -984,7 +986,7 @@ var WorkbenchChatRuntimes = (function () {
         update(chatId, function (cur) {
           if (!cur) return null;
           var timing = { ...(cur.timing || {}) };
-          timing.ack_received = Math.max(0, performance.now() - Number(cur.startedPerf || 0));
+          if (Number.isFinite(cur.startedPerf)) timing.ack_received = Math.max(0, performance.now() - cur.startedPerf);
           (Array.isArray(event.timing) ? event.timing : []).forEach(function (item) {
             if (item && item.stage) timing[String(item.stage)] = Number(item.serverElapsedMs || 0);
           });
@@ -1392,7 +1394,7 @@ var WorkbenchChatRuntimes = (function () {
         return cur ? { ...cur, reconnecting: true, streamGeneration: generation } : null;
       });
     } else {
-      update(chatId, { chatId: chatId, text: "", progress: [], activities: [], activitySeq: 0, segments: [], notifications: [], startedAt: Date.now(), lastEventAt: Date.now(), replying: false, reconnecting: true, reconnectAttempts: 0, eventCursor: 0, streamGeneration: generation, replyRenderKey: "reply_" + generation });
+      update(chatId, { chatId: chatId, text: "", progress: [], activities: [], activitySeq: 0, segments: [], notifications: [], startedAt: Date.now(), startedPerf: performance.now(), timing: { attach: 0 }, lastEventAt: Date.now(), replying: false, reconnecting: true, reconnectAttempts: 0, eventCursor: 0, streamGeneration: generation, replyRenderKey: "reply_" + generation });
     }
     var cursor = Number(existing && existing.eventCursor || 0);
     return ownStream(

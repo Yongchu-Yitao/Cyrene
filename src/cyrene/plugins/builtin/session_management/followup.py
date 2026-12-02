@@ -4,7 +4,7 @@ import hashlib
 import json
 import time
 
-from cyrene.core.plugin import Plugin
+from cyrene.core.plugin import Plugin, PluginInputValidationError
 from cyrene.core.plugin.context import run_context_value
 from cyrene.core.plugin.execution import current_plugin_execution
 from cyrene.workbench.projects.assistant import ASSISTANT_ID
@@ -14,7 +14,12 @@ def schedule(service, owner, context_id, at, prompt, effect, *, kind="timer"):
     chat = service.host.chat(owner) or {}
     if owner != ASSISTANT_ID or chat.get("kind") != "personal-assistant":
         raise ValueError("Private wakeups require the personal assistant")
-    if not context_id or (at is not None and (at.tzinfo is None or not prompt.strip() or len(prompt) > 4000)):
+    if at is not None and at.tzinfo is None:
+        raise PluginInputValidationError(
+            "Wake time must include a timezone offset.", path="arguments.at",
+            reason="唤醒时间必须包含时区偏移",
+        )
+    if not context_id or (at is not None and (not prompt.strip() or len(prompt) > 4000)):
         raise ValueError("Provide a timezone, active context and a prompt of up to 4000 characters")
     version = service.host.version(chat)
     key = "assistant_followup_" + hashlib.sha256(
@@ -23,7 +28,9 @@ def schedule(service, owner, context_id, at, prompt, effect, *, kind="timer"):
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM assistant_wakes WHERE id=?", (key,)).fetchone():
             if at is not None and kind == "timer" and at.timestamp() <= time.time():
-                raise ValueError("Choose a future wake time")
+                raise PluginInputValidationError(
+                    "Choose a future wake time", path="arguments.at", reason="请选择未来的唤醒时间",
+                )
             db.execute("UPDATE assistant_wakes SET state='superseded' WHERE context=? AND kind=? AND state='pending'",
                        (context_id, kind))
             db.execute("INSERT INTO assistant_wakes VALUES (?,?,?,?,?,?,?)",
@@ -35,8 +42,15 @@ def schedule(service, owner, context_id, at, prompt, effect, *, kind="timer"):
 async def wake_self_at(args, context):
     tasks = context.services["task_contexts"]
     effect = current_plugin_execution()
+    try:
+        at = datetime.fromisoformat(args["at"]) if args["at"] is not None else None
+    except ValueError as exc:
+        raise PluginInputValidationError(
+            "Use an ISO timestamp with a timezone offset.", path="arguments.at",
+            reason="请提供带时区偏移的 ISO 时间",
+        ) from exc
     return schedule(context.services["session_management"], run_context_value(context, "session_id") or context.tree_id, tasks.read()["active"],
-                    datetime.fromisoformat(args["at"]) if args["at"] is not None else None, args.get("prompt", ""),
+                    at, args.get("prompt", ""),
                     f"{context.node_id}:{effect.call.id}")
 
 

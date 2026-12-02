@@ -150,6 +150,7 @@ def _utc_now() -> datetime:
 class _DispatchRequest:
     event: HookEvent
     future: Future[tuple[Any, ...]]
+    checkpoint: Callable[[str, str], bool] | None = None
 
 
 @dataclass(slots=True)
@@ -652,7 +653,7 @@ class HookSet:
                             raise
                     if checkpoint is not None:
                         checkpoint(hook.id, "failed")
-                    if hook.failure_policy == "closed" and checkpoint is None:
+                    if hook.failure_policy == "closed" and (checkpoint is None or event.name == CONVERSATION_TURN_COMMITTED):
                         log_operation(
                             logger,
                             "hook.set",
@@ -1133,7 +1134,7 @@ class HookSet:
                 elif isinstance(item, _DispatchRequest):
                     try:
                         result = loop.run_until_complete(
-                            self._dispatch_current(item.event)
+                            self._dispatch_current(item.event, item.checkpoint)
                         )
                     except BaseException as exc:
                         _settle_future(item.future, error=exc)
@@ -1201,7 +1202,10 @@ class HookSet:
             with self._lock:
                 if self._thread is threading.current_thread():
                     self._thread = None
-            loop.close()
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            finally:
+                loop.close()
             log_operation(
                 logger,
                 "hook.set",
@@ -1230,18 +1234,18 @@ class HookSet:
             tree_id=self.tree_id,
         )
 
-    async def dispatch(self, event: HookEvent) -> tuple[Any, ...]:
+    async def dispatch(self, event: HookEvent, *, checkpoint=None) -> tuple[Any, ...]:
         if event.tree_id != self.tree_id:
             raise HookError(
                 f"Hook event tree mismatch: expected {self.tree_id}, got {event.tree_id}"
             )
         if self._in_worker_thread():
-            return await self._dispatch_current(event)
+            return await self._dispatch_current(event, checkpoint)
         future: Future[tuple[Any, ...]] = Future()
         with self._lock:
             self._ensure_open()
             self._ensure_worker_locked()
-            self._work.put(_DispatchRequest(event, future))
+            self._work.put(_DispatchRequest(event, future, checkpoint))
         log_operation(
             logger,
             "hook.set",
@@ -1254,9 +1258,9 @@ class HookSet:
         )
         return await asyncio.wrap_future(future)
 
-    async def _dispatch_current(self, event: HookEvent) -> tuple[Any, ...]:
+    async def _dispatch_current(self, event: HookEvent, checkpoint=None) -> tuple[Any, ...]:
         await self._prepare_dispatch()
-        return await self._dispatch_snapshot(self._snapshot(event), event)
+        return await self._dispatch_snapshot(self._snapshot(event), event, checkpoint)
 
     def dispatch_nowait(self, event: HookEvent) -> Future[tuple[Any, ...]] | None:
         if event.tree_id != self.tree_id:
@@ -1626,6 +1630,7 @@ class HookSet:
         details: Mapping[str, Any],
         *,
         time: datetime | None = None,
+        checkpoint=None,
     ) -> tuple[Any, ...]:
         """Dispatch host-confirmed turn effects after the public write commits."""
 
@@ -1637,7 +1642,7 @@ class HookSet:
                 payload=dict(details),
                 node_id=str(details.get("node_id") or self.root_id),
                 is_root=True,
-            )
+            ), checkpoint=checkpoint,
         )
 
     async def stop(

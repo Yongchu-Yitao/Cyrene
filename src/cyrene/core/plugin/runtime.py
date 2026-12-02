@@ -736,8 +736,8 @@ class PluginRuntime:
             error=exc,
             **_context_fields(context),
         )
-        if isinstance(exc, PluginExecutionError):
-            failure = exc.failure
+        if isinstance(exc, (PluginExecutionError, PluginInputValidationError)):
+            failure = _validation_failure(context, exc)
             error = failure.message
         else:
             error = _execution_error_text(context, plugin, exc)

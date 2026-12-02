@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+from cyrene.core.plugin import PluginInputValidationError
 from cyrene.platform.database_notifications import database_changes, wait_for_database_change
 from datetime import datetime, timezone
 import hashlib
@@ -29,8 +30,12 @@ def _select_task_blocks(blocks, ids):
     if not ids:
         return task_blocks
     by_id = {block["block_id"]: block for block in task_blocks}
-    if any(block_id not in by_id for block_id in ids):
-        raise ValueError("Unknown context block ID; refresh the block directory")
+    for block_id in ids:
+        if block_id not in by_id:
+            raise PluginInputValidationError(
+                f"Unknown context block ID {block_id!r}; refresh the block directory.",
+                path="arguments.block_ids", reason=f"上下文块 {block_id!r} 不存在，请刷新块目录",
+            )
     return [by_id[block_id] for block_id in dict.fromkeys(ids)]
 
 
@@ -348,7 +353,10 @@ class SessionManagementService:
                     raise ValueError("Select explicit block_ids to load")
                 if load:
                     if sum(len(b["content"]) for b in blocks) > MAX_LOAD_CHARS:
-                        raise ValueError("Selected blocks exceed 60000 characters; inspect smaller blocks first")
+                        raise PluginInputValidationError(
+                            f"Selected blocks exceed {MAX_LOAD_CHARS} characters; inspect smaller blocks first",
+                            path="arguments.block_ids", reason=f"所选块超过 {MAX_LOAD_CHARS} 个字符，请减少块数或选择更小的块",
+                        )
                     result["blocks"] = blocks
                 else:
                     offset, limit = args.get("offset", 0), args.get("limit", 50)

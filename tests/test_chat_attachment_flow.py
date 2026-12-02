@@ -1,4 +1,5 @@
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -61,3 +62,46 @@ async def test_analyze_attachment_missing_file_returns_terminal_upload_error(tmp
     assert payload["error"] == "attachment_unavailable"
     assert payload["action"] == "stop_attachment_analysis"
     assert payload["search_elsewhere"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["en", "zh"])
+async def test_analyze_attachment_retries_with_workspace_path_in_same_run(
+    tmp_path, monkeypatch, language,
+):
+    from cyrene.core.plugin import PluginContext, PluginRegistry, PluginRuntime
+    from cyrene.plugins.builtin.cyrene_content import analyze_attachment, plugin_pack
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "screenshot.png"
+    inside = workspace / "screenshot.png"
+    analysis = AsyncMock(return_value={"vision_text": "screenshot analyzed"})
+    monkeypatch.setattr(analyze_attachment, "analyze_attachment", analysis)
+    registry = PluginRegistry()
+    registry.register_pack(plugin_pack, source="test")
+    runtime = PluginRuntime(registry)
+    context = PluginContext(
+        workspace=workspace, data={"language": language, "run_id": "same-run"},
+    )
+
+    async def invoke(path):
+        return await runtime.call("toolbox", {
+            "operation": "invoke", "name": "AnalyzeAttachment",
+            "arguments": {"path": str(path)},
+        }, context)
+
+    failed = await invoke(outside)
+    error = failed.value["error"]
+    assert error["error_code"] == "plugin_invalid_arguments"
+    assert str(outside) in error["message"]
+    assert str(workspace) in error["message"]
+    assert ("超出当前工作区" if language == "zh" else "outside the active Plugin workspace") in error["message"]
+    assert error["retryable"] and error["retry_scope"] == "different_arguments"
+    assert error["circuit_scope"] == "none"
+    analysis.assert_not_awaited()
+
+    corrected = await invoke(inside.name)
+    assert json.loads(corrected.value["result"]) == analysis.return_value
+    analysis.assert_awaited_once()
+    assert analysis.await_args.args == (str(inside.resolve()),)

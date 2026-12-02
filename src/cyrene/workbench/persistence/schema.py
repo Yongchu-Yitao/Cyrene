@@ -32,6 +32,12 @@ CREATE TABLE IF NOT EXISTS workbench_chat_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_workbench_chat_messages_id
     ON workbench_chat_messages(chat_id, message_id);
+CREATE INDEX IF NOT EXISTS idx_chat_recent_user ON workbench_chat_messages(chat_id,ordinal)
+    WHERE json_extract(payload_json,'$.role')='user';
+CREATE INDEX IF NOT EXISTS idx_chat_recent_dialogue ON workbench_chat_messages(chat_id,ordinal)
+    WHERE json_extract(payload_json,'$.role') IN ('user','assistant')
+    AND (json_extract(payload_json,'$.role')='user' OR
+         (json_type(payload_json,'$.activityCard') IS NOT 'true' AND json_type(payload_json,'$.notificationCard') IS NOT 'true'));
 CREATE TABLE IF NOT EXISTS workbench_conversation_commit_outbox (
     event_id TEXT PRIMARY KEY,
     chat_id TEXT NOT NULL,
@@ -46,6 +52,8 @@ CREATE TABLE IF NOT EXISTS workbench_conversation_commit_outbox (
     created_at TEXT NOT NULL,
     completed_at TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_workbench_commit_outbox_chat_order
+    ON workbench_conversation_commit_outbox(chat_id, created_at, event_id);
 CREATE INDEX IF NOT EXISTS idx_workbench_commit_outbox_pending
     ON workbench_conversation_commit_outbox(status, created_at, event_id);
 CREATE TABLE IF NOT EXISTS workbench_chat_change_sets (

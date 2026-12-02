@@ -9,7 +9,9 @@ from .context.mounts import stored_context_mounts, unique_context_mounts, contri
 from .plugin.result_codec import json_value, decoded_plugin_value, question_options, stored_result, restored_result
 
 from .context.graph_reads import model_path, model_read_scope
-from .context.checkpoint_reads import checkpoint_snapshot, durable_event_node_count, run_authorization_nodes
+from .context.task_storage import working_node, working_path
+from .context.turn_reads import checkpoint_inputs, request_path, run_nodes, stopped_run
+from .context.checkpoint_reads import durable_event_node_count, run_authorization_nodes
 from .context.tasks import TaskContexts, TOOLS as TASK_CONTEXT_TOOLS, task_messages, task_nodes, context_catalog, STATE_KEY as TASK_STATE_KEY
 
 import asyncio
@@ -93,10 +95,10 @@ _MODEL_TOOL_CALL_CORRECTION_TYPE = "cyrene.tool_call_correction"
 
 
 def _initial_root_value(store, tree, projection):
-    root = store.get_node(tree.id, tree.root_id)
-    if projection is not None:
+    root = working_node(store, tree.id, tree.root_id)
+    if projection is not None and root.value.get("context_projection") != projection:
         store.update_node(tree.id, tree.root_id, dict(root.value, context_projection=deepcopy(projection)))
-        root = store.get_node(tree.id, tree.root_id)
+        root = working_node(store, tree.id, tree.root_id)
     value = root.value
     return deepcopy({k: v for k, v in value.items() if k != TASK_STATE_KEY} if isinstance(value, dict) else value)
 
@@ -422,6 +424,7 @@ class AgentSession:
         self._plugin_service_values["permission"] = self
         self._cancelled_run_ids: set[str] = set()
         self._failed_run_ids: set[str] = set()
+        self._checked_stopped_runs: set[str] = set()
         self._model_calls = 0
         self._max_model_calls = (
             None if max_model_calls is None else max(1, int(max_model_calls))
@@ -1254,7 +1257,7 @@ class AgentSession:
             data=deepcopy(dict(value)),
         )
 
-    def events(self, *, after_sequence: int = 0) -> tuple[AgentSessionEvent, ...]:
+    def events(self, *, after_sequence: int = 0, run_id: str | None = None) -> tuple[AgentSessionEvent, ...]:
         """Rebuild durable output events from the Context Tree.
 
         Transient ``session.state`` and per-tool progress events are deliberately
@@ -1263,7 +1266,9 @@ class AgentSession:
         """
 
         events: list[AgentSessionEvent] = []
-        for node in self.store.get_subtree(self.tree.id, self.tree.root_id):
+        nodes = (self.store.get_subtree(self.tree.id, self.tree.root_id) if run_id is None
+                 else run_nodes(self.store, self.tree.id, run_id))
+        for node in nodes:
             event = self._event_for_node(node, sequence=len(events) + 1)
             if event is not None:
                 events.append(event)
@@ -1298,7 +1303,7 @@ class AgentSession:
                     time=review_time,
                     data=review,
                 ))
-        notices = self.hook_actions.messages()
+        notices = self.hook_actions.messages(run_id=run_id)
         if notices:
             for key, run_id, stamp, body in notices:
                 events.append(AgentSessionEvent(sequence=0, type="hook.message", tree_id=self.tree.id,
@@ -1329,7 +1334,7 @@ class AgentSession:
 
     def _publish_context_output(self, change: ContextChange) -> None:
         try:
-            node = self.store.get_node(change.tree_id, change.node_id)
+            node = working_node(self.store, change.tree_id, change.node_id)
         except Exception:
             return
         value = node.value if isinstance(node.value, Mapping) else {}
@@ -1500,10 +1505,7 @@ class AgentSession:
         updated = current if marker in current else (
             f"{current}\n\n{marker}" if current else normalized_answer
         )
-        nodes = sorted(
-            self.store.get_subtree(self.tree.id, self.tree.root_id),
-            key=lambda item: (item.created_at, item.id),
-        )
+        nodes = run_authorization_nodes(self.store, self.tree.id, run_id)
         for user_node in nodes:
             value = user_node.value if isinstance(user_node.value, Mapping) else {}
             if (
@@ -1556,7 +1558,7 @@ class AgentSession:
             node_value = dict(service.node_value(events, run_id=run_id))
             node_value["caused_by"] = node_key
             with self._linearized_context_commit():
-                if self._transitions.closed or run_id in self._cancelled_run_ids:
+                if self._transitions.closed or self._is_cancelled(run_id):
                     service.requeue(events)
                     return None
                 try:
@@ -1641,16 +1643,26 @@ class AgentSession:
                 current = self.store.update_node(self.tree.id, current.id, value)
             return current
 
+    def _restore_stopped_run(self, run_id):
+        with self._state_lock:
+            if not run_id or run_id in self._checked_stopped_runs:
+                return
+            cancelled, failed = stopped_run(self.store, self.tree.id, run_id)
+            if cancelled:
+                self._cancelled_run_ids.add(run_id)
+            if failed:
+                self._failed_run_ids.add(run_id)
+            self._checked_stopped_runs.add(run_id)
+
     def _is_cancelled(self, run_id: str) -> bool:
+        self._restore_stopped_run(run_id)
         with self._state_lock:
             return bool(run_id and run_id in self._cancelled_run_ids)
 
     def _is_run_terminated(self, run_id: str) -> bool:
+        self._restore_stopped_run(run_id)
         with self._state_lock:
             return run_id in self._cancelled_run_ids or run_id in self._failed_run_ids
-
-
-
 
     def _turn_user_context(
         self, run_id: str
@@ -1783,15 +1795,12 @@ class AgentSession:
     def pending_output(self) -> dict[str, Any] | None:
         """Return the newest unanswered question stored in the ContextTree."""
 
-        candidates: list[tuple[ContextNode, dict[str, Any]]] = []
-        for node in self.store.get_subtree(self.tree.id, self.tree.root_id):
+        from .context.turn_reads import pending_nodes
+        for node in pending_nodes(self.store, self.tree.id):
             pending = self._pending_from_node(node)
             if pending is not None:
-                candidates.append((node, pending))
-        if not candidates:
-            return None
-        node, pending = max(candidates, key=lambda item: (item[0].updated_at, item[0].id))
-        return {"node_id": node.id, **pending}
+                return {"node_id": node.id, **pending}
+        return None
 
     def _transition_assistant(self, trigger: ContextNode) -> ContextNode | None:
         key = self._transition_key(trigger)
@@ -1893,7 +1902,7 @@ class AgentSession:
 
     def _transitions_idle(self, run_id: str) -> None:
         with self._state_lock:
-            if (run_id and run_id in self._cancelled_run_ids
+            if (run_id and self._is_cancelled(run_id)
                 and self._current_run_id == run_id and self._status == "cancelling"):
                 cancelled_state = self._set_state_locked("idle", _l("Cancelled", "已取消"))
             else:
@@ -1903,7 +1912,8 @@ class AgentSession:
     def _wait_for_transitions(self) -> None:
         self._transitions.wait()
     def _restore_run_context(self, leaf: ContextNode) -> None:
-        path = self.task_contexts._path(leaf.id)
+        owner = self._node_run_id(leaf)
+        path = request_path(self.store, self.tree.id, leaf.id, owner=owner)
         latest_user = next(
             (
                 node
@@ -1914,7 +1924,7 @@ class AgentSession:
             ),
             None,
         )
-        self._current_run_id = self._node_run_id(leaf)
+        self._current_run_id = owner
         request_parts: list[str] = []
         for request_node in path:
             request_value = (
@@ -1983,24 +1993,11 @@ class AgentSession:
             root_id=self.tree.root_id,
         )
         from .context.paths import select_context_leaf
-        nodes, committed = checkpoint_snapshot(self.store, self.tree.id)
-        root = self.store.get_node(self.tree.id, self.tree.root_id)
+        nodes, committed = checkpoint_inputs(self.store, self.tree.id)
+        root = working_node(self.store, self.tree.id, self.tree.root_id)
         self._permission_grants.restore(root.value if isinstance(root.value, Mapping) else {})
-        self._cancelled_run_ids = {
-            str(node.value.get("run_id") or "")
-            for node in nodes
-            if isinstance(node.value, Mapping)
-            and node.value.get("cancelled") is True
-            and node.value.get("run_id")
-        }
-        self._failed_run_ids = {
-            str(node.value["run_id"])
-            for node in nodes
-            if isinstance(node.value, Mapping)
-            and node.value.get("error") is True
-            and node.value.get("run_id")
-        }
         leaf = self.store.get_node(self.tree.id, select_context_leaf(nodes, committed).id)
+        self._restore_stopped_run(self._node_run_id(leaf))
         self._leaf_id = leaf.id
         self._restore_run_context(leaf)
         value = leaf.value if isinstance(leaf.value, Mapping) else {}
@@ -2180,7 +2177,9 @@ class AgentSession:
                     "The Agent is still processing the previous message.",
                     "Agent 仍在处理上一条消息。",
                 ))
-            path = self.task_contexts._path()
+            # Terminal runs are restored from the durable stopped-run index;
+            # late descendants cannot hide a failed or cancelled owner.
+            path = request_path(self.store, self.tree.id, self._leaf_id)
             terminal = terminal_run_ancestor(path[-1], path)
             terminal_value = terminal.value if isinstance(terminal.value, Mapping) else {}
             if self._is_run_terminated(normalized_run_id) or (
@@ -2293,7 +2292,7 @@ class AgentSession:
                     "未找到匹配的待处理问题。",
                 ))
             run_id = str(value.get("run_id") or self._current_run_id)
-            if not run_id or run_id in self._cancelled_run_ids:
+            if not run_id or self._is_cancelled(run_id):
                 raise RuntimeError(_l(
                     "The pending Agent run was cancelled.",
                     "待处理的 Agent 运行已取消。",
@@ -2382,7 +2381,7 @@ class AgentSession:
         if getattr(change, "action", "") not in {"mount", "update"}:
             return
         try:
-            source = self.store.get_node(event.tree_id, str(change.node_id))
+            source = working_node(self.store, event.tree_id, str(change.node_id))
         except NodeNotFoundError:
             return
         except Exception:
@@ -2414,7 +2413,7 @@ class AgentSession:
         metadata = metadata if isinstance(metadata, Mapping) else {}
         run_id = self._node_run_id(source)
         with self._state_lock:
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return
         details = {
             "run_id": run_id,
@@ -2446,7 +2445,7 @@ class AgentSession:
             # cannot invalidate the provider cache for the stable prefix.
             mounts = self._unique_context_mounts([*stable_mounts, *turn_mounts])
         with self._linearized_context_commit():
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return
             source_value = dict(value)
             if value.get("turn_start_complete") is not True:
@@ -2877,7 +2876,7 @@ class AgentSession:
             return None, base_result
         run_id = self._node_run_id(trigger)
         with self._linearized_context_commit():
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return None, {
                     **base_result,
                     "reason": "cancelled",
@@ -2931,7 +2930,7 @@ class AgentSession:
         model_input = prepared or self._prepare_model_input(trigger)
         if model_input.trigger_id != trigger.id:
             raise ValueError("prepared model input does not match compaction trigger")
-        path = self.task_contexts._path(trigger.id)
+        path = working_path(self.store, self.tree.id, trigger.id)
         state = path[0].value[TASK_STATE_KEY]
         active = state["active"]
         selected = task_messages(path, state, active, live=True) if active else []
@@ -3069,7 +3068,7 @@ class AgentSession:
         if getattr(change, "action", "") not in {"mount", "update"}:
             return
         try:
-            node = self.store.get_node(event.tree_id, str(change.node_id))
+            node = working_node(self.store, event.tree_id, str(change.node_id))
         except Exception:
             return
         value = node.value if isinstance(node.value, Mapping) else {}
@@ -3094,9 +3093,13 @@ class AgentSession:
             node_id=trigger.id,
             before_tokens=prepared.compaction_tokens,
         ) as op:
+            limit = self._configured_compaction_limit()
+            if not limit:
+                op.finish(compacted=False, reason="context_limit_unavailable", limit=0)
+                return trigger, prepared, run_id
             compacted_node, result = await self._compact_at_node(
                 trigger,
-                context_limit=self._configured_compaction_limit(),
+                context_limit=limit,
                 force=False,
                 reason="automatic_60_percent",
                 resume_model=True,
@@ -3161,7 +3164,7 @@ class AgentSession:
             return False
 
         with self._linearized_context_commit():
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return False
             latest = self.store.get_node(self.tree.id, trigger.id)
             if self._transition_key(latest) != transition_key:
@@ -3380,7 +3383,7 @@ class AgentSession:
         if self._is_cancelled(run_id):
             return
         with self._state_lock:
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return
             self._model_calls += 1
             count = self._model_calls
@@ -3397,7 +3400,7 @@ class AgentSession:
             return
 
         with self._state_lock:
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return
             if self._max_model_calls is None:
                 detail = _l(
@@ -3549,7 +3552,7 @@ class AgentSession:
             owner = (self.task_contexts.field("active") if control_batch
                      else self.task_contexts.ensure(transition_key))
             with self._linearized_context_commit():
-                if self._transitions.closed or run_id in self._cancelled_run_ids:
+                if self._transitions.closed or self._is_cancelled(run_id):
                     return
                 assistant = self.store.mount(
                     self.tree.id,
@@ -3598,7 +3601,7 @@ class AgentSession:
             value.get("session_end_status") or status or "completed"
         )
         with self._state_lock:
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return
             if terminal_status == "failed":
                 self._failed_run_ids.add(run_id)
@@ -3666,7 +3669,7 @@ class AgentSession:
 
             user_value: Mapping[str, Any] = {}
             user_node_id = ""
-            path = self.store.get_path(self.tree.id, assistant.id)
+            path = request_path(self.store, self.tree.id, assistant.id)
             for node in reversed(path):
                 candidate = node.value if isinstance(node.value, Mapping) else {}
                 if (
@@ -3715,7 +3718,7 @@ class AgentSession:
             metadata = user_value.get("metadata")
             metadata = metadata if isinstance(metadata, Mapping) else {}
             with self._state_lock:
-                if self._transitions.closed or run_id in self._cancelled_run_ids:
+                if self._transitions.closed or self._is_cancelled(run_id):
                     return
             await self.hooks.session_end(
                 {
@@ -3738,7 +3741,7 @@ class AgentSession:
             if unresolved:
                 raise RuntimeError("SessionEnd hooks require reconciliation: " + ", ".join(sorted(unresolved)))
         with self._linearized_context_commit():
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return
             current = self.store.get_node(self.tree.id, assistant.id)
             completed = (
@@ -4098,7 +4101,7 @@ class AgentSession:
         when = datetime.now(timezone.utc)
         receipt_id = self._stable_id("pre_tool_reply", node.id + "|".join(keys))
         with self._linearized_context_commit():
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 raise asyncio.CancelledError()
             latest = dict(self.store.get_node(self.tree.id, node.id).value)
             latest["pre_tool_replies"] = [*latest.get("pre_tool_replies", ()), {
@@ -4119,7 +4122,7 @@ class AgentSession:
         if existing_result is not None:
             pending = self._pending_from_node(existing_result)
             with self._state_lock:
-                if self._transitions.closed or run_id in self._cancelled_run_ids:
+                if self._transitions.closed or self._is_cancelled(run_id):
                     return
                 if pending is not None:
                     restored_state = self._set_state_locked(
@@ -4203,7 +4206,7 @@ class AgentSession:
             if result.call_id == str(call_id):
                 completed[str(call_id)] = result
         with self._state_lock:
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return
             tools_state = self._set_state_locked(
                 "tools",
@@ -4255,7 +4258,7 @@ class AgentSession:
             )
         )
         with self._linearized_context_commit():
-            if self._transitions.closed or run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(run_id):
                 return
             call_by_id = {
                 str(call.get("id") or ""): call
@@ -4355,7 +4358,7 @@ class AgentSession:
         node_id = self._stable_id("assistant_error", caused_by) if caused_by else None
         with self._linearized_context_commit():
             effective_run_id = str(run_id or self._current_run_id)
-            if self._transitions.closed or effective_run_id in self._cancelled_run_ids:
+            if self._transitions.closed or self._is_cancelled(effective_run_id):
                 return None
             existing = None
             if node_id is not None:
@@ -4413,7 +4416,7 @@ class AgentSession:
         from .context.tool_results import project_tool_messages, result_session_id
 
         services = self._plugin_services()
-        path = model_path(self.store, self.tree.id, node_id)
+        path = working_path(self.store, self.tree.id, node_id) if isinstance(self.store, ContextStoreRouter) else model_path(self.store, self.tree.id, node_id)
         root = path[0].value if path and isinstance(path[0].value, Mapping) else {}
         policy = root.get("context_projection") or {}
         if isinstance(self.store, ContextStoreRouter) and (TASK_STATE_KEY not in root or policy.get("task_context") is False):
@@ -4790,7 +4793,7 @@ class AgentSession:
 
         target_run_id = str(run_id or self.current_run_id)
         candidates = []
-        for node in self.store.get_subtree(self.tree.id, self.tree.root_id):
+        for node in run_nodes(self.store, self.tree.id, target_run_id, roles=("assistant",)):
             value = node.value if isinstance(node.value, Mapping) else {}
             if (
                 value.get("role") == "assistant"
@@ -4828,8 +4831,11 @@ class AgentSession:
         )
         return result
 
-    def snapshot(self, *, include_history: bool = True) -> dict[str, Any]:
-        nodes = self.store.get_subtree(self.tree.id, self.tree.root_id) if include_history else ()
+    def snapshot(self, *, include_history: bool = True, run_id_filter: str | None = None) -> dict[str, Any]:
+        if run_id_filter is not None:
+            nodes = run_nodes(self.store, self.tree.id, run_id_filter, inherited=True)
+        else:
+            nodes = self.store.get_subtree(self.tree.id, self.tree.root_id) if include_history else ()
         with self._state_lock:
             status = self._status
             detail = self._detail

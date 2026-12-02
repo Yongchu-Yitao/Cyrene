@@ -543,18 +543,24 @@ async def test_hook_mounts_current_context_and_refreshes_inputs(rig):
 def test_application_service_routes_validate_ui_actor_and_keep_accepted_distinct(tmp_path, monkeypatch):
     from cyrene.plugins.builtin.cyrene_cards.application import setup_application
     from cyrene.workbench.application import app_services
+    from cyrene.workbench.chat.chat_repository import ChatRepository
     from cyrene.workbench.projects.assistant import ASSISTANT_ID
     services, router = {}, APIRouter()
     ctx = SimpleNamespace(data_directory=tmp_path, router=router, provide=lambda name, value: services.__setitem__(name, value),
                           on_startup=lambda fn: None, on_shutdown=lambda fn: None)
-    monkeypatch.setattr(app_services, 'chat_application_port', lambda: SimpleNamespace(service=SimpleNamespace(repository=SimpleNamespace(
-        get=lambda key: {"id": key, "kind": "personal-assistant"}))))
+    repository = ChatRepository(str(tmp_path / "workbench.db"))
+    repository.write({"chats": [{"id": ASSISTANT_ID, "kind": "personal-assistant"}, {"id": "other"}]})
+    monkeypatch.setattr(repository, "get", lambda _: pytest.fail("Card routes loaded the transcript"))
+    port = SimpleNamespace(service=SimpleNamespace(repository=repository))
+    monkeypatch.setattr(app_services, "chat_application_port", lambda: port)
     setup_application(ctx)
     service = services["cards"]
     created = asyncio.run(service.command(ASSISTANT_ID, "purchase", "card.create", {"template": "data", "spec": form_spec()}, effect="create"))
     app = FastAPI()
     app.include_router(router)
     with TestClient(app) as client:
+        assert client.get("/api/assistant/cards/home").json() == {"cards": []}
+        assert client.get("/api/chats/missing/cards").status_code == 404
         path = f'/api/assistant/cards/{created["card_id"]}'
         assert client.get(path).status_code == 200
         assert client.post(path + '/events', json=event("spoof") | {"actor": "user"}).status_code == 422
@@ -574,6 +580,8 @@ def test_application_service_routes_validate_ui_actor_and_keep_accepted_distinct
         assert listing["cards"] == listing["groups"] == []
         assert client.get(path).json()["user_unpinned"] is True
         assert client.delete("/api/assistant/cards/pins").json() == {"card_ids": []}
+        repository.mutate_metadata(ASSISTANT_ID, lambda chat: chat.update(kind="work"))
+        assert client.get("/api/assistant/cards/home").status_code == 404
 
 
 @pytest.mark.asyncio

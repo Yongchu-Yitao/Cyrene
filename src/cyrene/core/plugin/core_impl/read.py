@@ -8,6 +8,7 @@ from typing import Any
 
 from ..context import plugin_localized
 from ..plugin import Plugin, PluginContext, PluginExecutionError, PluginFailure
+from ..validation import PluginInputValidationError
 from .permission_boundaries import path_boundary, resolved_path
 
 
@@ -32,6 +33,10 @@ async def read(arguments: dict[str, Any], context: PluginContext) -> str:
         content = await asyncio.to_thread(path.read_text, encoding="utf-8")
         if "\x00" in content:
             raise UnicodeError("File contains NUL bytes")
+    except FileNotFoundError as exc:
+        raise PluginInputValidationError(
+            f"File not found: {path}", path="arguments.path", reason=f"找不到文件 {path}",
+        ) from exc
     except UnicodeError as exc:
         media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         message = plugin_localized(
@@ -63,7 +68,10 @@ async def read(arguments: dict[str, Any], context: PluginContext) -> str:
     start = int(start_line or 1)
     end = int(end_line) if end_line is not None else None
     if end is not None and end < start:
-        raise ValueError("end_line must be greater than or equal to start_line")
+        raise PluginInputValidationError(
+            f"end_line must be greater than or equal to start_line (got {end} and {start})",
+            path="arguments.end_line", reason=f"结束行 {end} 不能小于起始行 {start}",
+        )
     return "".join(content.splitlines(keepends=True)[start - 1:end])
 
 

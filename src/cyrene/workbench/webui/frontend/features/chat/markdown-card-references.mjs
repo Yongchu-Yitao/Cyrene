@@ -42,10 +42,11 @@ export function markdownCardParts(source) {
       continue;
     }
     const card = /^::card\[(card_[a-f0-9]{32})\][ \t]*$/.exec(line);
+    const citation = /^::card\[source\][ \t]+([a-zA-Z0-9_-]+)[ \t]*$/.exec(line);
     const group = !card && groupDirective(line);
-    if (!card && !group) continue;
+    if (!card && !citation && !group) continue;
     if (start < match.index) parts.push({ text: source.slice(start, match.index) });
-    parts.push(group || { card_id: card[1] });
+    parts.push(group || (citation ? { attachment_id: citation[1] } : { card_id: card[1] }));
     start = match.index + match[0].length;
   }
   if (!parts.length) return null;
@@ -56,6 +57,6 @@ export function markdownCardParts(source) {
 export function legacyCardReply(runtime) {
   if (runtime?.timeline || !runtime?.text?.includes('::card[')) return null;
   return { id: runtime.replyRenderKey || 'live-card-reply', role: 'assistant',
-    content: runtime.text, attachments: runtime.artifacts, timelineVersion: 1,
-    status: runtime.streamDone ? 'completed' : 'running' };
+    content: runtime.text, attachments: runtime.artifacts, timelineVersion: 1, runId: runtime.runId,
+    status: runtime.streamDone ? 'completed' : 'running', intermediate: !runtime.finalizing };
 }

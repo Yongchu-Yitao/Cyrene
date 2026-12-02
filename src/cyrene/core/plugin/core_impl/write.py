@@ -6,6 +6,7 @@ import asyncio
 from typing import Any
 
 from ..plugin import Plugin, PluginContext
+from ..validation import PluginInputValidationError
 from .permission_boundaries import path_boundary, resolved_path
 
 
@@ -22,7 +23,16 @@ async def write(arguments: dict[str, Any], context: PluginContext) -> str:
             return
         path.write_text(content, encoding="utf-8")
 
-    await asyncio.to_thread(write_file)
+    try:
+        await asyncio.to_thread(write_file)
+    except (IsADirectoryError, PermissionError) as exc:
+        # Windows can report access denied when opening a directory as a file.
+        if not path.is_dir():
+            raise
+        raise PluginInputValidationError(
+            f"{path} is a directory. Supply a file path.",
+            path="arguments.path", reason=f"{path} 是目录，请指定文件路径",
+        ) from exc
     return f"{'Appended to' if mode == 'append' else 'Wrote'} {path}"
 
 

@@ -8,11 +8,14 @@ import shutil
 import threading
 from pathlib import Path
 
+import pytest
+
 from cyrene.core import AgentSession
 from cyrene.core.plugin import (
     Plugin,
     PluginActivationState,
     PluginContext,
+    PluginInputValidationError,
     PluginPack,
     PluginRegistry,
     PluginRuntime,
@@ -390,6 +393,8 @@ def test_plugin_native_modes_budgets_completion_and_inbox(tmp_path, monkeypatch)
                 discussion_id="design",
                 success_criteria=["publish synthesis"],
             )
+            with pytest.raises(PluginInputValidationError, match="moderator"):
+                await manager.spawn("main", "moderator", "duplicate")
             await manager.spawn(
                 "main",
                 "participant",

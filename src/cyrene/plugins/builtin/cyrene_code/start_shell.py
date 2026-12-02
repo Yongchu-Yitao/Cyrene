@@ -25,14 +25,7 @@ async def _tool_start_shell(
     context: PluginContext,
 ) -> str:
     cwd_arg = str(args.get("cwd", ".") or ".")
-    try:
-        cwd_path = resolve_tool_path(cwd_arg, context)
-    except (RuntimeError, ValueError):
-        raise ValueError(plugin_localized(
-            context,
-            "The requested working directory is not available in this workspace.",
-            "请求的工作目录在当前工作区中不可用。",
-        )) from None
+    cwd_path = resolve_tool_path(cwd_arg, context)
     cwd = str(cwd_path)
     command = str(args.get("command", "") or "")
     ssh_target = str(args.get("ssh_target", "") or "").strip()

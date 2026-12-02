@@ -657,7 +657,7 @@
     "decisions": 26
   },
   "src/cyrene/workbench/webui/frontend/features/chat/markdown-card-references.mjs::markdownCardParts": {
-    "decisions": 28
+    "decisions": 33
   },
   "src/cyrene/workbench/webui/frontend/features/chat/message-memo.mjs::snapshotRecord": {
     "decisions": 21
@@ -1517,10 +1517,10 @@
     "decisions": 33
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/catalog-en.jsx": {
-    "module_lines": 4461
+    "module_lines": 4464
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/catalog-zh.jsx": {
-    "module_lines": 4461
+    "module_lines": 4464
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/extension-translations.jsx": {
     "module_lines": 1301
@@ -1820,5 +1820,8 @@
   },
   "src/cyrene/workbench/webui/frontend/features/chat/card-fullscreen-button.jsx::CardFullscreenButton": {
     "decisions": 27
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/assistant-card-model.mjs::projectInlineCards.<anonymous>.<anonymous>#2": {
+    "decisions": 28
   }
 }

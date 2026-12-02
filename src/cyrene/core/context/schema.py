@@ -55,6 +55,9 @@ def ensure_tree_schema(connection: sqlite3.Connection) -> None:
             committed_run_id TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS context_task_bodies (
+            digest TEXT PRIMARY KEY, body BLOB NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS context_nodes (
             node_id TEXT PRIMARY KEY,
             parent_id TEXT,
@@ -68,6 +71,14 @@ def ensure_tree_schema(connection: sqlite3.Connection) -> None:
                 ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS context_root_projection (
+            node_id TEXT PRIMARY KEY REFERENCES context_nodes(node_id) ON DELETE CASCADE,
+            value_json TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS invalidate_root_projection
+        AFTER UPDATE OF value_json ON context_nodes WHEN NEW.parent_id IS NULL BEGIN
+            DELETE FROM context_root_projection WHERE node_id=NEW.node_id;
+        END;
         CREATE UNIQUE INDEX IF NOT EXISTS uq_context_tree_root
             ON context_nodes((1))
             WHERE parent_id IS NULL;
@@ -134,6 +145,10 @@ def ensure_tree_schema(connection: sqlite3.Connection) -> None:
     _ensure_closed_hook_failure_policy(connection)
     from .checkpoint_reads import ensure_checkpoint_projection
     ensure_checkpoint_projection(connection)
+    from .turn_reads import ensure_turn_indexes
+    ensure_turn_indexes(connection)
+    from .task_path import ensure_task_path_indexes
+    ensure_task_path_indexes(connection)
 
 
 def _ensure_graph_revision(connection: sqlite3.Connection) -> None:

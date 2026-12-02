@@ -37,6 +37,7 @@ class _LoopClients:
         self.entries: list[_Entry] = []
         self.closing: set[asyncio.Task] = set()
         self.closed = False
+        self.lifetime = None
 
     def retire(self, entry: _Entry) -> None:
         entry.retired = True
@@ -123,6 +124,16 @@ class ModelHttpClients:
         self._loops: dict[asyncio.AbstractEventLoop, _LoopClients] = {}
         self._closed = False
 
+    async def _loop_lifetime(self, loop, pool):
+        # The loop's standard shutdown_asyncgens also runs on asyncio.run shutdown.
+        try:
+            yield
+        finally:
+            with self._lock:
+                if self._loops.get(loop) is pool:
+                    del self._loops[loop]
+            await pool.close()
+
     @asynccontextmanager
     async def lease(self, scope: Hashable, key: Hashable, factory: Callable):
         loop = asyncio.get_running_loop()
@@ -130,8 +141,12 @@ class ModelHttpClients:
             if self._closed:
                 raise RuntimeError("Model HTTP client pool is closed")
             pool = self._loops.get(loop)
-            if pool is None:
+            created = pool is None
+            if created:
                 pool = self._loops[loop] = _LoopClients(self.idle_seconds, self.capacity)
+                pool.lifetime = self._loop_lifetime(loop, pool)
+        if created:
+            await anext(pool.lifetime)
         async with pool.lease(scope, key, factory) as client:
             yield client
 
@@ -143,10 +158,10 @@ class ModelHttpClients:
         pending = []
         for loop, pool in loops.items():
             if loop is current:
-                pending.append(pool.close())
+                pending.append(pool.lifetime.aclose())
             elif loop.is_running():
                 pending.append(asyncio.wrap_future(
-                    asyncio.run_coroutine_threadsafe(pool.close(), loop),
+                    asyncio.run_coroutine_threadsafe(pool.lifetime.aclose(), loop),
                 ))
             else:
                 # Never move a transport to a different loop during teardown.

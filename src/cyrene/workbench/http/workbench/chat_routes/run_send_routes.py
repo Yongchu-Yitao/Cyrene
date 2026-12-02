@@ -122,7 +122,7 @@ class ChatSendController:
         self.preferences = ChatSendPreferencesApplicationService()
 
     def _load_chat_summary(self, chat_id: str) -> dict[str, Any]:
-        chat = self.service.repository.get(chat_id)
+        chat = self.service.repository.get_metadata(chat_id)
         return self.service.public_chat_light(chat) if chat else {}
 
     def _schedule_workspace_finalize(self, **kwargs: Any) -> None:
@@ -295,7 +295,9 @@ class _SendOperation:
         return None
 
     async def _load_chat(self, permission_modes):
-        self.chat = await asyncio.to_thread(self.service.repository.get, self.chat_id)
+        repository = self.service.repository
+        reader = repository.get if self.options.retry or self.input.command or self.input.message.startswith("/") else repository.get_for_append
+        self.chat = await asyncio.to_thread(reader, self.chat_id)
         if not self.chat:
             return localized_error_response(
                 "Chat not found.",
@@ -328,6 +330,9 @@ class _SendOperation:
 
         binding = normalize_agent_binding(self.chat.get("agent") if isinstance(self.chat.get("agent"), dict) else None)
         self.is_external_agent = not binding.is_builtin
+        if self.is_external_agent and "_appendRevision" in self.chat:
+            self.chat = await asyncio.to_thread(repository.get, self.chat_id)
+            self.base_chat = copy.deepcopy(self.chat)
         source, error = await resolve_send_command(self.input, self.chat, self.is_external_agent, self.options.lang)
         if error is not None:
             return error
@@ -636,7 +641,7 @@ class _SendOperation:
         if self.origin.agent_message_kind != "assistant_wakeup":
             self.service.mark_user_activity(self.chat, self.turn.now)
         await asyncio.to_thread(
-            self.service.repository.write_one,
+            self.service.repository.write_turn,
             self.chat,
             base_chat=self.base_chat,
         )
@@ -657,8 +662,13 @@ class _SendOperation:
         snapshot = copy.deepcopy(self.base_chat)
 
         def restore(chat: dict[str, Any]) -> None:
+            if "_appendRevision" in snapshot:
+                from cyrene.workbench.persistence.chat_append import merge_tail
+                original = merge_tail(self.chat, snapshot, chat)
+            else:
+                original = snapshot
             chat.clear()
-            chat.update(copy.deepcopy(snapshot))
+            chat.update(copy.deepcopy(original))
 
         restored = await asyncio.to_thread(
             self.service.repository.mutate_one,
@@ -1131,7 +1141,8 @@ class _SendOperation:
         turn_id = str(self.turn.user_entry.get("id") or "")
         pending = self._builtin_pending(result, turn_id)
         with self.service.repository.lock:
-            chat = self.service.repository.get(self.chat_id)
+            reader = self.service.repository.get if self.options.retry else self.service.repository.get_for_append
+            chat = reader(self.chat_id)
             if not chat:
                 raise RuntimeError("chat disappeared while persisting Agent outcome")
             base_chat = copy.deepcopy(chat)
@@ -1191,7 +1202,7 @@ class _SendOperation:
                 run_id=run_id,
                 node_id=node_id,
             )
-            self.service.repository.write_one(
+            self.service.repository.write_turn(
                 chat,
                 base_chat=base_chat,
                 commit_event=commit_event,

@@ -20,6 +20,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from cyrene.core.plugin.execution import require_plugin_execution
 from cyrene.core.plugin.plugin import PluginContext
+from cyrene.core.plugin.validation import PluginInputValidationError
 
 
 @runtime_checkable
@@ -165,9 +166,11 @@ def resolve_workspace_path(
     candidate = Path(raw).expanduser()
     resolved = (candidate if candidate.is_absolute() else root / candidate).resolve()
     if not _within(resolved, root):
-        raise ValueError(
+        raise PluginInputValidationError(
             "Path is outside the active Plugin workspace: "
-            f"{raw} -> {resolved} (workspace: {root})"
+            f"{raw} -> {resolved} (workspace: {root}). Retry with a path inside the workspace.",
+            path="arguments.path",
+            reason=f"请求路径 {raw} 解析为 {resolved}，超出当前工作区 {root}。请改用工作区内的路径重试",
         )
     return resolved
 
@@ -248,7 +251,13 @@ def resolve_exportable_path(path_str: str) -> Path:
     data_root = Path(DATA_DIR).expanduser().resolve()
     if _within(resolved, data_root):
         return resolved
-    raise ValueError(f"Path cannot be exported outside workspace/data roots: {raw}")
+    root = workspace_root()
+    raise PluginInputValidationError(
+        f"Cannot export {resolved}. Use a file inside the workspace {root} "
+        f"or data directory {data_root}.",
+        path="arguments.path",
+        reason=f"{resolved} 超出允许导出的目录，请使用工作区 {root} 或数据目录 {data_root} 内的文件",
+    )
 
 
 def is_dangerous_subshell(command: str) -> bool:

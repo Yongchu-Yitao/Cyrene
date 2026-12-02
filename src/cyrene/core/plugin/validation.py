@@ -49,7 +49,7 @@ class PluginSchemaError(ValueError):
 
 
 class PluginInputValidationError(ValueError):
-    """Raised when call arguments do not satisfy the current Plugin schema."""
+    """A caller-correctable error in a plugin argument or argument combination."""
 
     def __init__(
         self,
@@ -73,7 +73,7 @@ class PluginInputValidationError(ValueError):
     def localized_message(self, language: str) -> str:
         """Localize common errors without dropping paths or validation details."""
 
-        if language != "zh":
+        if language != "zh" or not self.reason:
             return str(self)
         path = self.path.removeprefix("arguments.") or "arguments"
         if self.validator == "required":

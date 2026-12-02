@@ -8,7 +8,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from cyrene.core.plugin import Plugin, PluginContext
+from cyrene.core.plugin import Plugin, PluginContext, PluginInputValidationError
+from cyrene.plugins.native_runtime import resolve_workspace_path
 
 _IGNORED_PARTS = {".git", ".hg", ".svn", ".venv", "node_modules", "__pycache__"}
 _SCAN_SECONDS = 20.0
@@ -24,17 +25,6 @@ def _workspace(context: PluginContext) -> Path:
     if not workspace.is_dir():
         raise ValueError(f"workspace is not a directory: {workspace}")
     return workspace
-
-
-def _search_root(workspace: Path, raw_path: Any) -> Path:
-    value = str(raw_path or ".").strip() or "."
-    path = Path(value).expanduser()
-    resolved = path.resolve() if path.is_absolute() else (workspace / path).resolve()
-    try:
-        resolved.relative_to(workspace)
-    except ValueError as exc:
-        raise ValueError("path must stay within the workspace") from exc
-    return resolved
 
 
 def _scan(
@@ -68,8 +58,14 @@ def _scan(
 
 async def grep(arguments: dict[str, Any], context: PluginContext) -> str:
     workspace = _workspace(context)
-    search_root = _search_root(workspace, arguments.get("path"))
-    content_pattern = re.compile(str(arguments["pattern"]))
+    search_root = resolve_workspace_path(str(arguments.get("path") or "."), context)
+    try:
+        content_pattern = re.compile(str(arguments["pattern"]))
+    except re.error as exc:
+        raise PluginInputValidationError(
+            f"Invalid regular expression: {exc}", path="arguments.pattern",
+            reason=f"正则表达式无效（{exc}）",
+        ) from exc
     file_pattern = str(arguments.get("glob") or "**/*")
     matches = await asyncio.to_thread(
         _scan,

@@ -247,7 +247,7 @@ async def run_workbench_chat(
             str(snapshot.get("status") or "") == "idle"
             and restored_run_id == str(run.run_id)
         ):
-            return bridge.completed_result(restored_run_id)
+            return await asyncio.to_thread(bridge.completed_result, restored_run_id)
         if str(snapshot.get("status") or "") != "idle":
             if restored_run_id == str(run.run_id):
                 return await bridge.resume_result(publish=publish)

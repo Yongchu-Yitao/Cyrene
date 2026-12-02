@@ -73,12 +73,13 @@ class ChatRepository:
             if content:
                 preview = content.replace('\n', ' ')[:80]
                 break
+        raw_total = usage['total_tokens']
         if not usage['total_tokens']:
             usage['total_tokens'] = usage['prompt_tokens'] + usage['completion_tokens']
         stored_turn_count = chat.get('completedTurnCount')
         if isinstance(stored_turn_count, int) and (not isinstance(stored_turn_count, bool)):
             completed_turn_count = max(0, stored_turn_count)
-        return {'messageCount': len(messages), 'preview': preview, 'firstMessage': first_message or first_fallback, 'completedTurnCount': completed_turn_count, 'usage': usage, 'latestUsage': latest_usage}
+        return {'rawTotalTokens': raw_total, 'firstUserMessage': first_message, 'messageCount': len(messages), 'preview': preview, 'firstMessage': first_message or first_fallback, 'completedTurnCount': completed_turn_count, 'usage': usage, 'latestUsage': latest_usage}
 
     def _write_chat_row(self, conn: sqlite3.Connection, chat: dict[str, Any], ordinal: int, *, write_messages: bool=True, previous_messages: list[dict[str, Any]] | None=None) -> None:
         chat_id = self._chat_id(chat)
@@ -416,59 +417,7 @@ class ChatRepository:
                     ).fetchall()
                 ]
                 self.ports.write_row(conn, 'chats', self._chat_shell(ids, stored))
-                if isinstance(commit_event, dict):
-                    event_id = str(commit_event.get('event_id') or '').strip()
-                    event_type = str(commit_event.get('type') or '').strip()
-                    event_chat_id = str(commit_event.get('chat_id') or '').strip()
-                    turn_id = str(commit_event.get('turn_id') or '').strip()
-                    run_id = str(commit_event.get('run_id') or '').strip()
-                    node_id = str(commit_event.get('node_id') or '').strip()
-                    if (
-                        not event_id
-                        or event_type != 'ConversationTurnCommitted'
-                        or event_chat_id != target
-                        or not turn_id
-                        or not run_id
-                        or not node_id
-                    ):
-                        raise ValueError(
-                            'invalid ConversationTurnCommitted outbox event'
-                        )
-                    now = datetime.now(timezone.utc).isoformat()
-                    payload_json = json.dumps(commit_event, ensure_ascii=False)
-                    conn.execute(
-                        '''
-                        INSERT OR IGNORE INTO workbench_conversation_commit_outbox(
-                            event_id, chat_id, turn_id, run_id, node_id,
-                            payload_json, status, attempts, last_error,
-                            created_at, completed_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, '', ?, '')
-                        ''',
-                        (
-                            event_id,
-                            target,
-                            turn_id,
-                            run_id,
-                            node_id,
-                            payload_json,
-                            now,
-                        ),
-                    )
-                    stored_event = conn.execute(
-                        'SELECT chat_id, turn_id, run_id, node_id, payload_json '
-                        'FROM workbench_conversation_commit_outbox WHERE event_id = ?',
-                        (event_id,),
-                    ).fetchone()
-                    if stored_event != (
-                        target,
-                        turn_id,
-                        run_id,
-                        node_id,
-                        payload_json,
-                    ):
-                        raise ValueError(
-                            'conversation commit event id collides with another payload'
-                        )
+                save_commit_event(conn, target, commit_event)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -582,3 +531,59 @@ class ChatRepository:
             finally:
                 conn.close()
         return self._tracked_bundle(merged, 'chats', versions=committed_versions)
+
+
+def save_commit_event(conn, target, commit_event):
+    if isinstance(commit_event, dict):
+        event_id = str(commit_event.get('event_id') or '').strip()
+        event_type = str(commit_event.get('type') or '').strip()
+        event_chat_id = str(commit_event.get('chat_id') or '').strip()
+        turn_id = str(commit_event.get('turn_id') or '').strip()
+        run_id = str(commit_event.get('run_id') or '').strip()
+        node_id = str(commit_event.get('node_id') or '').strip()
+        if (
+            not event_id
+            or event_type != 'ConversationTurnCommitted'
+            or event_chat_id != target
+            or not turn_id
+            or not run_id
+            or not node_id
+        ):
+            raise ValueError(
+                'invalid ConversationTurnCommitted outbox event'
+            )
+        now = datetime.now(timezone.utc).isoformat()
+        payload_json = json.dumps(commit_event, ensure_ascii=False)
+        conn.execute(
+            '''
+            INSERT OR IGNORE INTO workbench_conversation_commit_outbox(
+                event_id, chat_id, turn_id, run_id, node_id,
+                payload_json, status, attempts, last_error,
+                created_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, '', ?, '')
+            ''',
+            (
+                event_id,
+                target,
+                turn_id,
+                run_id,
+                node_id,
+                payload_json,
+                now,
+            ),
+        )
+        stored_event = conn.execute(
+            'SELECT chat_id, turn_id, run_id, node_id, payload_json '
+            'FROM workbench_conversation_commit_outbox WHERE event_id = ?',
+            (event_id,),
+        ).fetchone()
+        if stored_event != (
+            target,
+            turn_id,
+            run_id,
+            node_id,
+            payload_json,
+        ):
+            raise ValueError(
+                'conversation commit event id collides with another payload'
+            )

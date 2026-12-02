@@ -25,14 +25,18 @@ def setup_application(context):
     context.on_startup(delivery.start)
     context.on_shutdown(delivery.stop)
 
-    def owner(request: Request | None = None):
+    def lookup_owner(request: Request | None = None):
         # Match the canonical assistant identity; never accept an owner/actor from JSON.
-        port = chat_application_port()
+        repository = chat_application_port().service.repository
         session_id = request.path_params.get("session_id", ASSISTANT_ID) if request else ASSISTANT_ID
-        chat = port.service.repository.get(session_id)
+        read_metadata = getattr(repository, "get_metadata", None) or repository.get
+        chat = read_metadata(session_id)
         if not chat or (session_id == ASSISTANT_ID and chat.get("kind") != "personal-assistant"):
             raise HTTPException(404, "Conversation not found")
-        return session_id
+        return session_id, chat
+
+    def owner(request: Request | None = None):
+        return lookup_owner(request)[0]
 
     async def respond(operation):
         try:
@@ -70,15 +74,18 @@ def setup_application(context):
 
     @context.router.get("/api/assistant/cards/home")
     async def saved_home():
-        return await respond(lambda: home.saved(owner()))
+        session_id = await asyncio.to_thread(owner)
+        return await respond(lambda: home.saved(session_id))
 
     @context.router.post("/api/assistant/cards/home/display")
     async def display_home(body: dict):
-        return await respond(lambda: home.claim_display(owner(), body))
+        session_id = await asyncio.to_thread(owner)
+        return await respond(lambda: home.claim_display(session_id, body))
 
     @context.router.post("/api/assistant/cards/home/refresh")
     async def refresh_home(body: dict):
-        return await respond(lambda: home.refresh(owner(), body))
+        session_id = await asyncio.to_thread(owner)
+        return await respond(lambda: home.refresh(session_id, body))
 
     @context.router.get("/api/chats/{session_id}/cards/{card_id}")
     @context.router.get("/api/assistant/cards/{card_id}")
@@ -94,8 +101,7 @@ def setup_application(context):
     @context.router.post("/api/assistant/cards/{card_id}/events")
     async def event(request: Request, card_id: str, body: dict):
         async def submit():
-            session_id = owner(request)
-            chat = chat_application_port().service.repository.get(session_id)
+            session_id, chat = await asyncio.to_thread(lookup_owner, request)
             version = json.dumps([chat.get("createdAt", ""), chat.get("messageGeneration", 0)])
             receipt = await service.user_event(session_id, card_id, body, delivery_version=version)
             if receipt["kind"] != "change":

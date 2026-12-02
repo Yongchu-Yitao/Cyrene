@@ -1,0 +1,177 @@
+"""Indexed reads for the foreground run. All derived indexes follow SQLite writes."""
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+
+from .paths import DIALOGUE_ROLES
+from .task_storage import read_transaction
+
+_ROLE = "json_extract(value_json, '$.role')"
+_RUN = "json_extract(value_json, '$.run_id')"
+_DIALOGUE = _ROLE + " IN (" + ",".join(repr(role) for role in sorted(DIALOGUE_ROLES)) + ")"
+_STOPPED = "(json_type(value_json,'$.cancelled')='true' OR json_type(value_json,'$.error')='true')"
+_LEGACY = "json_type(value_json,'$.run_id') NOT IN ('text','null')"
+_EVENTS = _ROLE + " IN ('user','assistant','tool_results')"
+
+
+_ACTIVITY = """json_extract(value_json,'$.role')='assistant' AND
+    (json_array_length(value_json,'$.tool_calls')>0 OR json_array_length(value_json,'$.permission_reviews')>0)"""
+_CLIENT = "json_extract(value_json,'$.metadata.client_request_id')"
+_HAS_CLIENT = f"{_ROLE}='user' AND {_CLIENT} IS NOT NULL"
+_PENDING = f"""{_ROLE}='tool_results' AND json_type(value_json,'$.trigger_model')='false'
+    AND json_type(value_json,'$.pending_question')='object'"""
+
+
+def ensure_turn_indexes(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS task_body_sync (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL,
+        depth INTEGER NOT NULL, leaf TEXT NOT NULL)""")
+    db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_client ON context_nodes({_CLIENT}) WHERE {_HAS_CLIENT}")
+    db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_pending ON context_checkpoint_nodes(updated_at,node_id) WHERE {_PENDING}")
+    db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_activity ON context_nodes(created_at) WHERE {_ACTIVITY}")
+    # A schema marker and the count are committed together, including on upgrade.
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='turn_event_insert'").fetchone():
+        return
+    from .schema import transaction
+    with transaction(db):
+        db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_run ON context_checkpoint_nodes({_RUN})")
+        db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_latest ON context_checkpoint_nodes(created_at,node_id) WHERE {_DIALOGUE}")
+        db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_stopped ON context_checkpoint_nodes(node_id) WHERE {_STOPPED}")
+        db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_legacy ON context_checkpoint_nodes(node_id) WHERE {_LEGACY}")
+        db.execute("CREATE TABLE IF NOT EXISTS context_event_count (singleton INTEGER PRIMARY KEY CHECK(singleton=1), total INTEGER NOT NULL)")
+        db.execute(f"INSERT OR REPLACE INTO context_event_count SELECT 1,count(*) FROM context_checkpoint_nodes WHERE {_EVENTS}")
+        # checkpoint_node_insert/update use UPSERT. Only real changes of role affect the count.
+        for event, name, delta in (
+            ("INSERT", "insert", f"coalesce(({_EVENTS.replace('value_json','new.value_json')}),0)"),
+            ("DELETE", "delete", f"-coalesce(({_EVENTS.replace('value_json','old.value_json')}),0)"),
+            ("UPDATE OF value_json", "update", f"coalesce(({_EVENTS.replace('value_json','new.value_json')}),0)-coalesce(({_EVENTS.replace('value_json','old.value_json')}),0)"),
+        ):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS turn_event_{name} AFTER {event}
+                ON context_checkpoint_nodes WHEN ({delta}) != 0 BEGIN
+                UPDATE context_event_count SET total=total+({delta}) WHERE singleton=1; END""")
+
+
+@contextmanager
+def read_view(router, tree_id):
+    with router._lease(tree_id) as store, store._lock:
+        db = store._connection
+        with read_transaction(db):
+            yield store, db
+
+
+def _owned_ids(db, run_id):
+    rows = db.execute(f"SELECT node_id FROM context_checkpoint_nodes WHERE {_RUN}=?", (run_id,))
+    ids = [row[0] for row in rows]
+    # Historical numeric IDs use Python's normalization, including big integers.
+    if run_id:
+        rows = db.execute(f"""SELECT p.node_id FROM context_checkpoint_nodes p
+            JOIN context_nodes n USING(node_id) WHERE {_LEGACY.replace('value_json','p.value_json')}
+            AND cyrene_legacy_run_id(n.value_json -> '$.run_id')=?""", (run_id,))
+        ids.extend(row[0] for row in rows)
+    return ids
+
+
+def run_nodes(router, tree_id, run_id, *, inherited=False, roles=()):
+    """Select explicit owners and optionally their unlabelled observation descendants."""
+    with read_view(router, tree_id) as (store, db):
+        if run_id:
+            ids = _owned_ids(db, run_id)
+        else:
+            # Old trees may omit the owner entirely. Preserve Python's legacy
+            # normalization for falsy IDs without returning unrelated records.
+            ids = [row[0] for row in db.execute("""SELECT node_id FROM context_checkpoint_nodes
+                WHERE coalesce(cyrene_legacy_run_id(value_json -> '$.run_id'),'')=''""")]
+
+        sql = "SELECT value FROM json_each(?)"
+        inherited = inherited and bool(run_id)
+        if inherited:
+            sql = f"""WITH RECURSIVE owned(id) AS ({sql} UNION ALL
+                SELECT n.node_id FROM owned o JOIN context_nodes n ON n.parent_id=o.id
+                JOIN context_checkpoint_nodes p ON p.node_id=n.node_id
+                WHERE coalesce(json_extract(p.value_json,'$.run_id'),'') IN ('',0))
+                SELECT id FROM owned"""
+        rows = db.execute(f"""SELECT n.* FROM ({sql}) ids CROSS JOIN context_nodes n
+                ON n.node_id=ids.{('id' if inherited else 'value')}
+                ORDER BY n.created_at,n.node_id""", (json.dumps(ids),))
+        nodes = (store._node_from_row(row) for row in rows)
+        return [node for node in nodes if not roles or isinstance(node.value, dict) and node.value.get("role") in roles]
+
+
+def stopped_run(router, tree_id, run_id):
+    if not run_id:
+        return False, False
+    with read_view(router, tree_id) as (_, db):
+        ids = _owned_ids(db, run_id)
+        rows = db.execute("""SELECT p.value_json FROM json_each(?) ids
+            CROSS JOIN context_checkpoint_nodes p ON p.node_id=ids.value
+            WHERE """ + _STOPPED, (json.dumps(ids),))
+        values = [json.loads(row[0]) for row in rows]
+        return any(v.get("cancelled") is True for v in values), any(v.get("error") is True for v in values)
+
+
+def checkpoint_inputs(router, tree_id):
+    """Recover the active turn and committed retry target within the same read view."""
+    with read_view(router, tree_id) as (store, db):
+        latest = db.execute(f"""SELECT * FROM context_checkpoint_nodes WHERE {_DIALOGUE}
+            ORDER BY created_at DESC,node_id DESC LIMIT 1""").fetchone()
+        committed = db.execute("SELECT committed_leaf_id FROM context_tree_metadata WHERE singleton=1").fetchone()[0]
+        nodes = {}
+        def read_branch(row):
+            owner = ""
+            saw_request = False
+            while row is not None and row["node_id"] not in nodes:
+                node = store._node_from_row(row)
+                value = node.value
+                current = str(value.get("run_id") or "")
+                if current and owner and current != owner and saw_request:
+                    break
+                owner = owner or current
+                saw_request |= value.get("role") == "user" and not value.get("runtime_guidance") and current == owner
+                nodes[node.id] = node
+                row = db.execute("SELECT * FROM context_checkpoint_nodes WHERE node_id=?", (node.parent_id,)).fetchone()
+        read_branch(latest)
+        if committed and committed not in nodes:
+            read_branch(db.execute("SELECT * FROM context_checkpoint_nodes WHERE node_id=?", (committed,)).fetchone())
+        return list(nodes.values()), committed or ""
+
+
+def pending_nodes(router, tree_id):
+    with read_view(router, tree_id) as (store, db):
+        for row in db.execute(f"""SELECT * FROM context_checkpoint_nodes WHERE {_PENDING}
+                ORDER BY updated_at DESC,node_id DESC"""):
+            yield store._node_from_row(row)
+
+
+def admitted_message(router, tree_id, request_id, agent_originated):
+    with read_view(router, tree_id) as (_, db):
+        rows = db.execute(f"""SELECT value_json FROM context_nodes WHERE {_HAS_CLIENT}
+            AND {_CLIENT}=?""", (request_id,))
+        return any(bool(json.loads(row[0])["metadata"].get("agent_originated")) == agent_originated for row in rows)
+
+
+def has_tool_activity(db):
+    return db.execute(f"SELECT 1 FROM context_nodes WHERE {_ACTIVITY} LIMIT 1").fetchone() is not None
+
+
+def request_path(router, tree_id, leaf_id, *, owner=None):
+    """Fetch the current request's ancestry up to its original user message."""
+    with read_view(router, tree_id) as (store, db):
+        result = []
+        found_user = False
+        while leaf_id:
+            row = db.execute("SELECT * FROM context_nodes WHERE node_id=?", (leaf_id,)).fetchone()
+            if row is None:
+                break
+            node = store._node_from_row(row)
+            value = node.value if isinstance(node.value, dict) else {}
+            explicit = str(value.get("run_id") or "")
+            if owner is not None and found_user and explicit and explicit != owner:
+                break
+            result.append(node)
+            if value.get("role") == "user" and not value.get("runtime_guidance"):
+                found_user |= owner is None or explicit == owner
+                if owner is None:
+                    break
+            leaf_id = node.parent_id
+        return list(reversed(result))

@@ -288,3 +288,15 @@ async def test_terminal_sse_does_not_wait_forever_for_http_eof():
             'anthropic', client, 'https://test.invalid', PreparedRequest({}, {}), None,
         ), 1)
         assert result['finish_reason'] == 'end_turn'
+
+
+def test_short_lived_workers_release_application_clients_on_loop_shutdown():
+    pool = ModelHttpClients()
+    async def acquire():
+        async with pool.lease("model", "endpoint", Client) as client:
+            return client, asyncio.get_running_loop()
+    for _ in range(3):
+        client, owner = asyncio.run(acquire())
+        assert client.close_loop is owner
+        assert not pool._loops
+    asyncio.run(pool.aclose())

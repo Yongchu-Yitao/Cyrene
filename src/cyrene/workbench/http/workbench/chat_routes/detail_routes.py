@@ -263,7 +263,8 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
     _register_chat_plan_route(router, service, _routes)
 
     @router.get("/api/workbench/chats/{chat_id}")
-    async def api_workbench_get_chat(chat_id: str, sync_revision: str | None = None):
+    async def api_workbench_get_chat(chat_id: str, sync_revision: str | None = None,
+                                     window: int | None = None, before: int | None = None, after: int | None = None):
         started = time.monotonic()
         revision = ""
         if sync_revision is not None:
@@ -276,19 +277,23 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
                 logger.debug("Chat revision check skipped for %s", chat_id, exc_info=True)
             if revision and revision == sync_revision:
                 return {"unchanged": True, "revision": revision}
-        summary_payload = await asyncio.to_thread(_read_chat_summaries_store)
-        if _prune_orphaned_fork_metadata(summary_payload):
-            full_payload = await asyncio.to_thread(_read_chats_store)
-            if _prune_orphaned_fork_metadata(full_payload):
-                await asyncio.to_thread(_write_chats_store, full_payload)
-        chat = await asyncio.to_thread(_get_workbench_chat, chat_id)
+        if window is not None:
+            chat = await asyncio.to_thread(service.repository.message_window, chat_id, min(200, max(1, window)), before, after)
+        else:
+            summary_payload = await asyncio.to_thread(_read_chat_summaries_store)
+            if _prune_orphaned_fork_metadata(summary_payload):
+                full_payload = await asyncio.to_thread(_read_chats_store)
+                if _prune_orphaned_fork_metadata(full_payload):
+                    await asyncio.to_thread(_write_chats_store, full_payload)
+            chat = await asyncio.to_thread(_get_workbench_chat, chat_id)
         if not chat:
             return localized_error_response(
                 "Chat not found.", "未找到对话。", 404, "chat_not_found"
             )
         if "generatedFiles" not in chat:
             await asyncio.to_thread(_sync_chat_generated_files, chat_id)
-            chat = await asyncio.to_thread(_get_workbench_chat, chat_id)
+            chat = (await asyncio.to_thread(_get_workbench_chat, chat_id) if window is None else
+                    await asyncio.to_thread(service.repository.message_window, chat_id, min(200, max(1, window)), before, after))
             if not chat:
                 return localized_error_response(
                     "Chat not found.", "未找到对话。", 404, "chat_not_found"
@@ -310,11 +315,14 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
                 )
 
         asyncio.create_task(prewarm_opened_workspace())
-        public_chat = _public_chat_full(chat)
+        public_chat = await asyncio.to_thread(_public_chat_full, chat)
         try:
-            activity_messages = await context.conversation_context.activity_messages(
-                chat_id
-            )
+            if window is None:
+                activity_messages = await context.conversation_context.activity_messages(chat_id)
+            else:
+                lower = min((m["createdAt"] for m in chat["messages"] if m.get("createdAt")), default="")
+                activity_messages = await asyncio.to_thread(context.conversation_context.page_activity, chat_id,
+                    lower if chat["historyBefore"] is not None else "", chat["_activityUntil"])
         except Exception:
             revision = ""  # Retry a transient activity-projection failure next poll.
             logger.debug(
@@ -323,10 +331,15 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
                 exc_info=True,
             )
         else:
-            public_chat = _merge_context_activity_messages(
-                public_chat,
+            public_chat = await asyncio.to_thread(
+                _merge_context_activity_messages, public_chat,
                 activity_messages,
             )
+        if window is not None:
+            public_chat["historyBefore"] = chat["historyBefore"]
+            public_chat["historyAfter"] = chat["historyAfter"]
+            public_chat["messageGeneration"] = chat.get("messageGeneration", 0)
+            public_chat["messageCount"] = chat["_messageProjection"].get("messageCount", len(public_chat["messages"]))
         elapsed_ms = (time.monotonic() - started) * 1000
         if elapsed_ms >= 1000:
             logger.warning("Slow Workbench chat detail load [chat_id=%s duration_ms=%.1f]", chat_id, elapsed_ms)

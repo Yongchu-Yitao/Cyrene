@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from cyrene.core.plugin import PluginContext
+from cyrene.core.plugin import PluginContext, PluginInputValidationError
 from cyrene.plugins.native_runtime import (
     guard_shell_command_workspace_write,
     json_result,
@@ -113,7 +113,7 @@ async def _tool_send_shell(
     key = str(args.get("key") or "").strip().lower()
     data = command + _terminal_key_sequence(key)
     if not data:
-        raise ValueError(plugin_localized(
+        raise PluginInputValidationError(plugin_localized(
             context,
             "text or key is required.",
             "必须提供 text 或 key。",

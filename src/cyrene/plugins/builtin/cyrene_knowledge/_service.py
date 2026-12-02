@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from cyrene.core.plugin import PluginContext
+from cyrene.plugins.native_runtime import plugin_localized
 from cyrene.workbench.projects.assistant import ASSISTANT_ID, ASSISTANT_SCOPE_ID
 
 
@@ -32,6 +33,15 @@ def search_response(context, message, hits):
             sources[key]["excerpt"] = str(hit["content"]).strip()[:500]
     if not sources:
         return message
+    instruction = plugin_localized(
+        context,
+        "When your final answer cites an attachment below, place its exact marker on its own line. "
+        "Omit markers for attachments you do not cite.",
+        "最终回答引用下列附件时，将对应标记原样单独写一行。未引用的附件请省略标记。",
+    )
+    markers = [f"{source['document_name']} → ::card[source] {source['attachment_id']}"
+               for source in sources.values()]
+    message = "\n".join([instruction, *markers, "", message])
     return json.dumps({"ok": True, "message": message, "presentation": {
         "kind": "knowledge_sources", "sources": list(sources.values()),
     }}, ensure_ascii=False)

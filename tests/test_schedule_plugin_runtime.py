@@ -271,3 +271,28 @@ def test_assistant_schedule_change_and_agenda_cards(tmp_path):
         assert cancelled["change"] == "cancelled" and cancelled["prompt"] == "交周报"
         assert (await invoke("list"))["presentation"]["rows"] == []
     asyncio.run(scenario())
+
+
+def test_edit_schedule_accepts_corrected_arguments_in_same_run(tmp_path):
+    from dataclasses import replace
+
+    runtime, service, context = _runtime(tmp_path)
+    context = replace(context, data={**context.data, "language": "en", "run_id": "one"})
+
+    async def scenario():
+        await service.ensure_ready()
+        task_id = await service.repository.create(
+            chat_id=-1, prompt="before", schedule_type="interval", schedule_value="60",
+            next_run=datetime.now(timezone.utc).isoformat(), project_id="project_a",
+        )
+        for arguments, diagnostic in [
+            ({"task_id": "missing-task", "prompt": "after"}, "missing-task"),
+            ({"task_id": task_id}, "editable fields"),
+        ]:
+            failed = await runtime.call("schedule.edit", arguments, context)
+            assert failed.failure.error_code == "plugin_invalid_arguments"
+            assert failed.failure.retry_scope == "different_arguments" and diagnostic in failed.error
+        corrected = await runtime.call("schedule.edit", {"task_id": task_id, "prompt": "after"}, context)
+        assert corrected.success and corrected.value["task"]["prompt"] == "after"
+
+    asyncio.run(scenario())

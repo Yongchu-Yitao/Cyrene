@@ -121,7 +121,10 @@ class TransitionDriver:
                 self.active_run_id = ""
                 self.loop = None
                 self.condition.notify_all()
-            loop.close()
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            finally:
+                loop.close()
             log_operation(
                 logger,
                 "cyrene.core.session",

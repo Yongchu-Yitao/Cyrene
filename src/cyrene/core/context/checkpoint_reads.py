@@ -88,23 +88,11 @@ def checkpoint_snapshot(router, tree_id):
 def durable_event_node_count(router, tree_id):
     """Count persisted input/assistant/tool events when reconnecting a session."""
     with router._lease(tree_id) as store, store._lock:
-        row = store._connection.execute("""
-            SELECT count(*) FROM context_checkpoint_nodes
-            WHERE json_extract(value_json, '$.role') IN ('user', 'assistant', 'tool_results')
-        """).fetchone()
+        row = store._connection.execute("SELECT total FROM context_event_count WHERE singleton=1").fetchone()
         return row[0]
 
 
 def run_authorization_nodes(router, tree_id, run_id):
     """Authorization includes every branch of the run, in original order."""
-    with router._lease(tree_id) as store, store._lock:
-        rows = store._connection.execute("""
-            SELECT n.node_id, n.parent_id, n.value_json, n.created_at, n.updated_at
-            FROM context_checkpoint_nodes p JOIN context_nodes n USING (node_id)
-            WHERE json_extract(p.value_json, '$.role') IN ('user', 'context_reflection')
-              AND CASE WHEN json_type(p.value_json, '$.run_id') = 'text'
-                      THEN json_extract(p.value_json, '$.run_id')
-                      ELSE cyrene_legacy_run_id(n.value_json -> '$.run_id') END = ?
-        """, (run_id,)).fetchall()
-        nodes = (store._node_from_row(row) for row in rows)
-        return sorted(nodes, key=lambda node: (node.created_at, node.id))
+    from .turn_reads import run_nodes
+    return run_nodes(router, tree_id, run_id, roles=("user", "context_reflection"))

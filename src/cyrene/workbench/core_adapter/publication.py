@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import json
 import logging
+import tempfile
 import threading
 from concurrent.futures import Future
 
@@ -49,13 +51,17 @@ class PublicationQueue:
     CLOSE_TIMEOUT = 2.0
     MAX_PENDING = 256
 
-    def __init__(self, publish):
+    def __init__(self, publish, *, preserve_stream=False):
         self._publish = publish
         self._loop = asyncio.get_running_loop()
         self._lock = threading.RLock()
         self._pending = set()
         self._closed = False
         self._overflow_reported = False
+        self._preserve_stream = preserve_stream
+        self._overflow = None
+        self._read_at = 0
+        self._written = 0
 
     async def _send(self, payload):
         try:
@@ -74,17 +80,42 @@ class PublicationQueue:
             if self._closed:
                 return
             if len(self._pending) >= self.MAX_PENDING:
+                if self._preserve_stream:
+                    # Keep cursor-addressable wire events in order during bursts.
+                    # The anonymous overflow file lives only until the sink catches up.
+                    if self._overflow is None:
+                        self._overflow = tempfile.TemporaryFile()
+                    self._overflow.seek(self._written)
+                    self._overflow.write(json.dumps(payload, ensure_ascii=False, default=str).encode() + b"\n")
+                    self._written = self._overflow.tell()
+                    return
                 if not self._overflow_reported:
                     logger.warning("Live publication queue full; recover from durable state")
                     self._overflow_reported = True
                 return
-            future = asyncio.run_coroutine_threadsafe(self._send(dict(payload)), self._loop)
-            self._pending.add(future)
-            future.add_done_callback(self._settled)
+            self._schedule(payload)
+
+    def _schedule(self, payload):
+        future = asyncio.run_coroutine_threadsafe(self._send(dict(payload)), self._loop)
+        self._pending.add(future)
+        future.add_done_callback(self._settled)
+
+    def _discard_overflow(self):
+        if self._overflow is not None:
+            self._overflow.close()
+            self._overflow = None
+            self._read_at = self._written = 0
 
     def _settled(self, future):
         with self._lock:
             self._pending.discard(future)
+            if self._overflow is not None:
+                self._overflow.seek(self._read_at)
+                payload = json.loads(self._overflow.readline())
+                self._read_at = self._overflow.tell()
+                if self._read_at == self._written:
+                    self._discard_overflow()
+                self._schedule(payload)
         if not future.cancelled():
             error = future.exception()
             if error is not None:
@@ -94,19 +125,24 @@ class PublicationQueue:
     async def close(self) -> None:
         with self._lock:
             self._closed = True
-            pending = tuple(self._pending)
-        if not pending:
-            return
-        wrapped = [asyncio.wrap_future(future) for future in pending]
-        for future in wrapped:
-            future.add_done_callback(lambda item: None if item.cancelled() else item.exception())
+        deadline = self._loop.time() + self.CLOSE_TIMEOUT
         try:
-            _, unfinished = await asyncio.wait(wrapped, timeout=self.CLOSE_TIMEOUT)
-            if unfinished:
-                logger.warning("Live publication deadline exceeded; recover from durable state")
+            while True:
+                with self._lock:
+                    pending = tuple(self._pending)
+                if not pending:
+                    return
+                remaining = deadline - self._loop.time()
+                if remaining <= 0:
+                    logger.warning("Live publication deadline exceeded; recover from durable state")
+                    return
+                wrapped = [asyncio.wrap_future(future) for future in pending]
+                for future in wrapped:
+                    future.add_done_callback(lambda item: None if item.cancelled() else item.exception())
+                await asyncio.wait(wrapped, timeout=remaining)
         finally:
-            # Cancellation acknowledgement from a publisher is not allowed to
-            # take ownership of conversation completion.
-            for future in pending:
-                if not future.done():
-                    future.cancel()
+            with self._lock:
+                self._discard_overflow()
+                for future in tuple(self._pending):
+                    if not future.done():
+                        future.cancel()

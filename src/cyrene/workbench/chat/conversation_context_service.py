@@ -694,6 +694,45 @@ class AgentContextRepository:
         self.context_directory = Path(context_directory).expanduser().resolve()
         self.plugin_owner = plugin_owner or _active_plugin_owner
 
+    def read_activity(self, tree_id: str):
+        from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
+        from cyrene.core.context.paths import select_context_leaf
+        from cyrene.core.context.turn_reads import checkpoint_inputs, has_tool_activity, read_view
+        from cyrene.workbench.chat.context_read_cache import CONTEXT_READ_CACHE
+        from cyrene.workbench.core_adapter.tool_activity_projection import project_tool_activity_messages
+
+        if not (self.context_directory / "index.sqlite3").is_file():
+            return []
+        with ContextStoreRouter(self.context_directory) as router:
+            def load(_owner):
+                with read_view(router, tree_id) as (store, db):
+                    if not has_tool_activity(db):
+                        return []
+                    candidates, committed = checkpoint_inputs(router, tree_id)
+                    if not candidates:
+                        return []
+                    leaf = select_context_leaf(candidates, committed)
+                    rows = db.execute("""
+                        WITH RECURSIVE path(id,depth) AS (
+                            VALUES (?,0) UNION ALL
+                            SELECT n.parent_id,path.depth+1 FROM path
+                            JOIN context_checkpoint_nodes n ON n.node_id=path.id
+                            WHERE n.parent_id IS NOT NULL
+                        )
+                        SELECT n.* FROM path JOIN context_checkpoint_nodes p ON p.node_id=path.id
+                        JOIN context_nodes n ON n.node_id=path.id
+                        WHERE json_extract(p.value_json,'$.role') IN ('assistant','tool_results')
+                        ORDER BY path.depth DESC""", (leaf.id,))
+                    nodes = (store._node_from_row(row) for row in rows)
+                    return list(project_tool_activity_messages({"nodes": [
+                        {"id": n.id, "parent_id": n.parent_id, "created_at": n.created_at.isoformat(), "value": n.value}
+                        for n in nodes]}))
+            try:
+                return CONTEXT_READ_CACHE.read(router.tree_database_path(tree_id), load,
+                                               self.plugin_owner, variant="activity")
+            except TreeNotFoundError:
+                return []
+
     def read(self, tree_id: str) -> dict[str, Any]:
         target = str(tree_id or "").strip()
         return self.read_many((target,)).get(target, {})
@@ -1402,17 +1441,15 @@ class ConversationContextQueryService:
             raise ConversationNotFoundError("chat not found")
         return chat
 
-    async def activity_messages(self, chat_id: str) -> list[dict[str, Any]]:
-        """Return durable tool-history cards reconstructed from the active tree."""
+    def page_activity(self, chat_id, lower, upper):
+        return [m for m in self.agent_states.read_activity(chat_id) if lower <= m["createdAt"] < upper]
 
-        await self._chat(chat_id)
-        state = await self._agent_state(chat_id)
-        raw_messages = state.get("activityMessages")
-        return [
-            dict(message)
-            for message in raw_messages
-            if isinstance(message, Mapping)
-        ] if isinstance(raw_messages, list) else []
+    async def activity_messages(self, chat_id: str) -> list[dict[str, Any]]:
+        """Rebuild cards from the same selected branch as the inspector."""
+        exists = getattr(self.chats, "exists", self.chats.get)
+        if not await asyncio.to_thread(exists, chat_id):
+            raise ConversationNotFoundError("chat not found")
+        return await asyncio.to_thread(self.agent_states.read_activity, chat_id)
 
     async def subagents(self, chat_id: str, round_id: str) -> dict[str, Any]:
         await self._chat(chat_id)
@@ -1993,7 +2030,8 @@ class ConversationInboxQueryService:
         started = time.monotonic()
         run = self.run_manager.get(chat_id)
         if run is None:
-            if not await asyncio.to_thread(self.chats.get, chat_id):
+            exists = getattr(self.chats, "exists", None) or self.chats.get
+            if not await asyncio.to_thread(exists, chat_id):
                 raise ConversationNotFoundError("chat not found")
             run = self.run_manager.get(chat_id)
         (

@@ -18,6 +18,9 @@ class WorkbenchHost:
     def chat(self, session_id):
         return self.port().service.repository.get(session_id)
 
+    def chat_metadata(self, session_id):
+        return self.port().service.repository.get_metadata(session_id)
+
     def create(self, owner, session_id, title, workspace_path):
         from cyrene.workbench.chat.chat_application import normalize_workspace_override
 

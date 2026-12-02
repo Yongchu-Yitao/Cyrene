@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cyrene.core.plugin import PluginContext, PluginRegistry
+from cyrene.core.plugin import PluginContext, PluginInputValidationError, PluginRegistry
 from cyrene.plugins.builtin.session_management import TOOL_NAMES, load_blocks, plugin_pack
 from cyrene.plugins.builtin.session_management.host import KIND, OWNER, WorkbenchHost
 from cyrene.plugins.builtin.session_management.service import SessionManagementService
@@ -244,7 +244,7 @@ async def test_waiting_cleared_deleted_and_bounded_imports(tmp_path, monkeypatch
         assert service.store.message(sent["message_id"])["status"] == "failed"
         assert (await service.list("a"))["sessions"][0]["delivery_error"]["error"] == "cleared"
         monkeypatch.setattr(module, "MAX_LOAD_CHARS", 3)
-        with pytest.raises(ValueError, match="exceed"):
+        with pytest.raises(PluginInputValidationError, match="exceed"):
             await service.blocks("a", {"session_id": target, "block_ids": ["task:one"]}, load=True)
         source = tmp_path / "too-big.txt"
         source.write_text("12345")
@@ -520,7 +520,7 @@ async def test_context_inspection_and_load_into_active_assistant_task(tmp_path):
         viewed = await service.blocks("a", {"session_id": target, "block_ids": ["task:one"], "content_limit": 6})
         assert viewed["blocks"][0]["content"] == "SOURCE" and viewed["blocks"][0]["truncated"]
         assert not session.task_contexts.read()["documents"][active]["body"]
-        with pytest.raises(ValueError, match="Unknown"):
+        with pytest.raises(PluginInputValidationError, match="missing"):
             await service.blocks("a", {"session_id": target, "block_ids": ["missing"]})
         args = {"session_id": target, "block_ids": ["task:one"]}
         source_before = deepcopy(host.snapshot)

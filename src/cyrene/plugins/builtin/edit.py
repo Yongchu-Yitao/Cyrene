@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from cyrene.core.plugin import Plugin, PluginContext
+from cyrene.core.plugin import Plugin, PluginContext, PluginInputValidationError
 from cyrene.core.plugin.core_impl.permission_boundaries import path_boundary
 from cyrene.plugins.native_runtime import plugin_localized
 
@@ -32,9 +32,17 @@ def _edit_file(
     content = path.read_text(encoding="utf-8")
     occurrences = content.count(old_string)
     if occurrences == 0:
-        raise ValueError("old_string not found")
+        raise PluginInputValidationError(
+            f"old_string not found in {path}", path="arguments.old_string",
+            reason=f"在 {path} 中未找到待替换的文本",
+        )
     if occurrences > 1 and not replace_all:
-        raise ValueError("old_string matched multiple times; set replace_all=true")
+        raise PluginInputValidationError(
+            f"old_string matched {occurrences} times in {path}. Supply a unique match "
+            "or set replace_all=true to replace every match.",
+            path="arguments.old_string",
+            reason=f"在 {path} 中匹配到 {occurrences} 处；请提供唯一匹配文本，或用 replace_all=true 替换全部",
+        )
     updated = (
         content.replace(old_string, new_string)
         if replace_all

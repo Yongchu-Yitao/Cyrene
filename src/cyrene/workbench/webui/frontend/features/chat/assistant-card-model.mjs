@@ -15,7 +15,7 @@ export function cardReferences(message) {
       const call = entry.toolCallId;
       if (p.kind === 'knowledge_sources') {
         return (Array.isArray(p.sources) ? p.sources : []).filter(validSource).map(source => ({
-          card_id: JSON.stringify([call, source.workspace, source.item_id, source.attachment_id]), source,
+          card_id: 'source:' + source.attachment_id, source,
         }));
       }
       if (p.kind === 'schedule_change' && typeof p.prompt === 'string'
@@ -41,7 +41,7 @@ function validSource(source) {
     && [source.item_id, source.attachment_id].every(id => !/[/\\]/.test(id) && id !== '.' && id !== '..');
 }
 
-export function projectInlineCards(messages, chatId) {
+export function projectInlineCards(messages, chatId, liveTimeline) {
   // A newer revision replaces its predecessor inside a turn. Across user
   // turns, the former placement becomes a read-only version of that card.
   const latest = new Map();
@@ -52,6 +52,7 @@ export function projectInlineCards(messages, chatId) {
     turns.push(placements);
     const cards = cardReferences(message);
     for (const card of cards) {
+      if (card.source) continue;
       const previous = latest.get(card.card_id);
       if (previous && (card.revision ?? 0) <= (previous.revision ?? 0)) continue;
       placements.set(card.card_id, card);
@@ -94,11 +95,27 @@ export function projectInlineCards(messages, chatId) {
       return [display(member)];
     }));
   }
+  // A citation can only use evidence already seen in this user turn and run.
+  const sources = new Map();
   const bodies = messages.map((message, index) => {
+    if (message.role === 'user') sources.clear();
+    const run = message.runId || message.roundId || '';
+    for (const card of references[index]) {
+      if (card.source) sources.set(JSON.stringify([run, card.source.attachment_id]), card);
+    }
     if (message.role !== 'assistant' || message.activityCard || message.runtimeActivity) return message;
     const parts = parsed[index];
     if (!parts) return message;
     const markdownParts = parts.flatMap(part => {
+      if (part.attachment_id) {
+        if (message.intermediate || message.runtimeSegment || (message.status && message.status !== 'completed')
+            || (liveTimeline?.runId === run && liveTimeline.status !== 'completed')) return [];
+        const key = JSON.stringify([run, part.attachment_id]);
+        const card = sources.get(key);
+        if (!card) return [];
+        sources.delete(key);
+        return [card];
+      }
       if (part.pages) {
         const members = groups.get(part);
         return members.length < 2 ? members : [{...part, pages: members}];

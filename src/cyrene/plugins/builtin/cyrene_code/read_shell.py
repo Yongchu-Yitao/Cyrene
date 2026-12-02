@@ -6,7 +6,7 @@ import base64
 import re
 from typing import Any
 
-from cyrene.core.plugin import PluginContext
+from cyrene.core.plugin import PluginContext, PluginInputValidationError
 from cyrene.plugins.native_runtime import json_result, plugin_localized
 
 from .definitions import get_native_tool_def
@@ -68,7 +68,7 @@ async def _tool_read_shell(
     if view == "command_output":
         command_id = str(args.get("command_id") or "").strip()
         if not command_id:
-            raise ValueError(plugin_localized(
+            raise PluginInputValidationError(plugin_localized(
                 context,
                 "command_id is required for view=command_output.",
                 "当 view=command_output 时必须提供 command_id。",

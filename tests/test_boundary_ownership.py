@@ -212,3 +212,22 @@ async def test_blocking_sync_publisher_cannot_block_owner_loop(monkeypatch):
     finally:
         release.set()
         assert await asyncio.to_thread(finished.wait, .5)
+
+
+@pytest.mark.asyncio
+async def test_workbench_burst_recovers_every_stream_event_in_sequence(monkeypatch):
+    monkeypatch.setattr(PublicationQueue, "MAX_PENDING", 2)
+    seen = []
+    release = asyncio.Event()
+    async def publish(event):
+        await release.wait()
+        seen.append(event["id"])
+
+    queue = PublicationQueue(publish, preserve_stream=True)
+    for seq in range(500):
+        queue.submit({"id": seq, "type": "reply_delta", "delta": "字"})
+    assert len(queue._pending) == 2
+    release.set()
+    await queue.close()
+    assert seen == list(range(500))
+    assert queue._overflow is None

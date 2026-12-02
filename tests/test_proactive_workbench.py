@@ -85,6 +85,13 @@ def test_private_timer_can_be_cancelled_without_replaying_old_request(tmp_path):
     host = SimpleNamespace(chat=lambda _: {"kind": "personal-assistant"}, version=lambda _: "v1")
     service = SimpleNamespace(store=Store(tmp_path / "db"), host=host)
     at = datetime.now(timezone.utc) + timedelta(minutes=1)
+    import pytest
+    from cyrene.core.plugin import PluginInputValidationError
+
+    for invalid, diagnostic in [(at.replace(tzinfo=None), "timezone"),
+                                (at - timedelta(days=1), "future")]:
+        with pytest.raises(PluginInputValidationError, match=diagnostic):
+            followup.schedule(service, followup.ASSISTANT_ID, "ctx", invalid, "check", "1")
     followup.schedule(service, followup.ASSISTANT_ID, "ctx", at, "check", "1")
     followup.schedule(service, followup.ASSISTANT_ID, "ctx", None, "", "2")
     followup.schedule(service, followup.ASSISTANT_ID, "ctx", at, "check", "1")

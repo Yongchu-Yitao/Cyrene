@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from cyrene.core.context import NodeNotFoundError
 from cyrene.core.plugin import (
+    PluginInputValidationError,
     plugin_session_state,
     with_plugin_session_state,
     without_plugin_session_state,
@@ -788,7 +789,10 @@ class SubagentManager:
             ):
                 return existing.public_dict()
             if existing is not None and existing.status not in TERMINAL_STATUSES:
-                raise ValueError(f"subagent id already exists: {normalized_id}")
+                raise PluginInputValidationError(
+                    f"subagent id already exists: {normalized_id}. Choose a different agent_id.",
+                    path="arguments.agent_id", reason=f"子代理 ID {normalized_id} 已被使用，请换一个 ID",
+                )
             if effective_mode == DISCUSSION_MODE and normalized_role == "moderator":
                 existing_discussion = self._discussions.get(effective_discussion_id)
                 if (

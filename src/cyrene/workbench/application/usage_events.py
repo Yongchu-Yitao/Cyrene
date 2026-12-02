@@ -20,6 +20,10 @@ _ACCOUNTING_EVENT_TYPES = frozenset({
 })
 
 
+def accepts_usage_event(event_type: str) -> bool:
+    return event_type == "tool.started" or event_type in _ACCOUNTING_EVENT_TYPES
+
+
 async def publish_usage_event(
     event: Mapping[str, Any],
     *,
@@ -75,4 +79,4 @@ async def publish_usage_event(
         logger.debug("Usage event publication failed", exc_info=True)
 
 
-__all__ = ["publish_usage_event"]
+__all__ = ["accepts_usage_event", "publish_usage_event"]

@@ -318,7 +318,7 @@ def test_remote_model_routing_does_not_depend_on_local_assistant_plugin(tmp_path
     from cyrene.workbench.chat.chat_repository import ChatRepository
     monkeypatch.setattr(runtime_module, 'application_plugin_scope', lambda: None)
     monkeypatch.setattr(runtime_module, 'resolve_plugin_registry', lambda _: (PluginRegistry(), True))
-    monkeypatch.setattr(ChatRepository, 'get', lambda *_: {'id': 'remote', 'kind': 'assistant-task',
+    monkeypatch.setattr(ChatRepository, 'get_metadata', lambda *_: {'id': 'remote', 'kind': 'assistant-task',
         'remoteControllerDeviceId': 'controller', 'remoteControllerTaskId': 'task', 'remoteModelContextLimit': 64000})
     opened = {}
     def open_bridge(*args, **kwargs):
