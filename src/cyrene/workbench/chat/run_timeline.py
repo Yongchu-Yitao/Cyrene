@@ -215,14 +215,27 @@ class RunTimeline:
         if kind in {"reply_start", "message.started"} and payload.get("reset") is True:
             if reply_identity in self.records:
                 self.pending_replacements.add(reply_identity)
-            # Keep the failed text visible until replacement text actually arrives.
-            return self.patch([])
+            # Only retract reasoning owned by the interrupted model call.
+            activity = self.records.get(self.reasonings.get(source))
+            if activity is not None and activity.get("reasoningActive"):
+                if activity["trace"]:
+                    activity.update(reasoning="", reasoningActive=False)
+                    self._settle_activity(activity, at)
+                    return self._changed_patch([activity])
+                del self.records[activity["id"]]
+                self.removed_message_ids.add(activity["id"])
+            return self._changed_patch([])
         replacement = (
             bool(self.pending_replacements)
             and kind in {"reply_delta", "message.delta", "reply_done", "message.completed"}
             and bool(payload.get("delta") or payload.get("text") or payload.get("response") or payload.get("content"))
         )
-        if replacement:
+        # An endpoint retry reuses its source ID and can finish with tools only.
+        # Allocate a fresh reply even when the replacement has no prose.
+        if replacement or (
+            source and reply_identity in self.pending_replacements
+            and kind in {"reply_start", "message.started", "reply_done", "message.completed"}
+        ):
             for identity in self.pending_replacements:
                 self.records.pop(identity, None)
                 self.removed_message_ids.add(identity)

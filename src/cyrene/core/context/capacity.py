@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from copy import deepcopy
 from pathlib import Path
 
 from .compaction import COMPACT_TRIGGER_RATIO, message_token_estimate, messages_token_estimate
@@ -67,7 +66,8 @@ def body_digest(body):
 def shared_reference(state):
     reference = state.get('shared_offload', {})
     body = state.get('shared', {}).get('body', '')
-    if reference.get('body_digest') == body_digest(body) and snapshot_valid(reference.get('snapshot_path')):
+    digest = reference.get('body_digest')
+    if digest and digest == body_digest(body) and snapshot_valid(reference.get('snapshot_path')):
         return reference.get('snapshot_path')
     return None
 
@@ -78,8 +78,7 @@ def check_load(service, state, target):
     limit = threshold(s)
     if not limit:
         return
-    proposed = deepcopy(state)
-    proposed['active'] = target
+    proposed = {**state, 'active': target}
     path = s.store.get_path(s.tree.id, s._leaf_id)
     tools = list(s._direct_model_tool_definitions())
     estimated = messages_token_estimate(project_tasks(path, proposed))
@@ -94,8 +93,8 @@ def check_load(service, state, target):
                 else {'role': 'user', 'content': n.value.get('content', '')}} for n in path
                if (n.value.get('role') == 'assistant' and n.value.get('task_context_id') == target)
                or (n.value.get('role') == 'user' and target in owners.get(n.id, set()))]
-    document = deepcopy(state['documents'][target])
-    document['body'] = [{'message': message} for message in task_messages(path, state, target)]
+    document = {**state['documents'][target],
+                'body': [{'message': message} for message in task_messages(path, state, target)]}
     location = snapshot(s, {'context_id': target, 'document': document,
                             'execution_records': records,
                             'note': 'Read-only evidence snapshot. Original sources retain their trust and scope.'}, 'context')
@@ -112,31 +111,30 @@ async def prepare_capacity(session, trigger, prepared):
         state = service._stored()
         reference = state.get('shared_offload', {})
         body = state['shared']['body']
-        if reference.get('body_digest') == body_digest(body) and not shared_reference(state):
+        digest = reference.get('body_digest')
+        if digest and digest == body_digest(body):
+            if snapshot_valid(reference.get('snapshot_path')):
+                return prepared
             # Repair from the authoritative body even below the warning threshold
             # or when the provider no longer reports a context window.
             location = snapshot(session, {'context_id': 'shared', 'body': body,
                                           'note': 'Shared task data; original sources and scope apply.'}, 'shared-body')
             state = service.read()
-            state['shared_offload'] = {'body_digest': body_digest(body), 'snapshot_path': location}
+            state['shared_offload'] = {'body_digest': digest, 'snapshot_path': location}
             service.write(state)
-            prepared = session._prepare_model_input(trigger)
-        if not limit or prepared.compaction_tokens < int(limit * WARNING_RATIO):
+            return session._prepare_model_input(trigger)
+        if not body or not limit or prepared.compaction_tokens < int(limit * WARNING_RATIO):
             return prepared
         path = service._path(trigger.id)
         state = service.read()
         public = dict(state)
         public['active'] = None
         public_tokens = messages_token_estimate(project_tasks(path, public)) + prepared.tool_tokens
-        changed = False
-        if public_tokens > int(limit * PUBLIC_BUDGET_RATIO):
-            before = deepcopy(state)
-            body = state['shared']['body']
-            if body and not shared_reference(state):
-                location = snapshot(session, {'context_id': 'shared', 'body': body,
-                                              'note': 'Shared task data; original sources and scope apply.'}, 'shared-body')
-                state['shared_offload'] = {'body_digest': body_digest(body), 'snapshot_path': location}
-            changed = state != before
-        if changed:
-            service.write(state)
-    return session._prepare_model_input(trigger) if changed else prepared
+        body = state['shared']['body']
+        if public_tokens <= int(limit * PUBLIC_BUDGET_RATIO) or not body or shared_reference(state):
+            return prepared
+        location = snapshot(session, {'context_id': 'shared', 'body': body,
+                                      'note': 'Shared task data; original sources and scope apply.'}, 'shared-body')
+        state['shared_offload'] = {'body_digest': body_digest(body), 'snapshot_path': location}
+        service.write(state)
+    return session._prepare_model_input(trigger)

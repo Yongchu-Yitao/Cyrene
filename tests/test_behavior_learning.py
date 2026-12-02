@@ -310,3 +310,38 @@ def test_parameterized_runner_detects_unsafe_script_wrapper():
         "implementation_reference": {"original_steps": [_make_step("Bash")]},
     }
     assert runner._has_unsafe_step([wrapper]) is True
+
+
+def test_turn_capture_default_off_and_bounded_history_after_opt_in(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from cyrene.core.context import ContextStoreRouter
+    from cyrene.platform import config_store
+    from cyrene.plugins.builtin.cyrene_skills import learning_capture as capture, orchestrator
+
+    settings = {}
+    monkeypatch.setattr(config_store, "get_setting", settings.get)
+    monkeypatch.setattr(capture.LearningCaptureHooks, "learning_data_directory", tmp_path)
+    initialize = AsyncMock()
+    begin = AsyncMock(return_value={"turn_id": "t"})
+    monkeypatch.setattr(orchestrator, "ensure_initialized", initialize)
+    monkeypatch.setattr(orchestrator, "begin_turn", begin)
+    monkeypatch.setattr(orchestrator, "clear_turn_context", lambda _: None)
+
+    with ContextStoreRouter(tmp_path / "context") as tree:
+        t = tree.create_tree({"role": "system"})
+        past = tree.mount(t.id, t.root_id, {"role": "user", "content": "past"})
+        tree.mount(t.id, past.id, {"role": "assistant", "content": "other branch"})
+        batch = tree.mount(t.id, past.id, {"role": "tool_results", "results": [
+            {"value": str(i)} for i in range(8)] + [{"error": "error"}, {}]})
+        empty = tree.mount(t.id, batch.id, {"role": "assistant", "content": ""})
+        leaf = tree.mount(t.id, empty.id, {"role": "user", "content": "current"})
+        hooks = capture.LearningCaptureHooks(SimpleNamespace(
+            tree=tree, tree_id=t.id, workspace=tmp_path, data={}))
+        event = SimpleNamespace(payload={"user_node_id": leaf.id, "run_id": "r"})
+        assert asyncio.run(hooks.on_turn_start(event)) == {}
+        initialize.assert_not_called()
+        begin.assert_not_called()
+        settings["background_skill_learning"] = True
+        asyncio.run(hooks.on_turn_start(event))
+        assert [m["content"] for m in begin.call_args.kwargs["history"]] == ["4", "5", "6", "7", "error", ""]

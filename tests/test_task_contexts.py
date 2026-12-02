@@ -661,6 +661,51 @@ def test_atomic_switch_metadata_rollback_and_receipt(tmp_path, monkeypatch):
         reopened.close()
 
 
+@pytest.mark.parametrize("mount_content", ["", "turn context"])
+def test_turn_owner_survives_switch_without_a_root_write_before_first_call(tmp_path, monkeypatch, mount_content):
+    from cyrene.core.hook import TURN_START
+
+    calls = []
+    async def turn_context(event):
+        return {"context": mount_content}
+
+    async def model(arguments, context):
+        calls.append(arguments["messages"])
+        if len(calls) == 1:
+            return {"tool_calls": [{"id": "switch", "name": "switch_context",
+                    "arguments": {"context_id": None, "title": "Next task", "summary": "Paused"}}]}
+        return {"content": "done"}
+
+    s = make_session(tmp_path, model)
+    try:
+        first = s.task_contexts.ensure("first")
+        s.hooks.register(TURN_START, turn_context, plugin_id="test-owner", hook_id="test-owner", root_only=True)
+        prepare = s._prepare_model_input
+        root_stamps = []
+        def capture(trigger):
+            if root_stamps:
+                return prepare(trigger)
+            root_stamps.append(s.store.get_node(s.tree.id, s.tree.root_id).updated_at)
+            prepared = prepare(trigger)
+            root_stamps.append(s.store.get_node(s.tree.id, s.tree.root_id).updated_at)
+            return prepared
+
+        monkeypatch.setattr(s, "_prepare_model_input", capture)
+        user = s.submit("Start next task", run_id="switch")
+        run(s.drain())
+        assert len(calls) == 2
+        assert root_stamps[0] == root_stamps[1]
+        assert s.store.get_node(s.tree.id, user.id).value["task_context_id"] == first
+        state = s.task_contexts.read()
+        second = state["active"]
+        assert second != first
+        for owner in (first, second):
+            assert user.id in [entry.get("id") for entry in state["documents"][owner]["body"]]
+        assert user.id not in state["documents"][first].get("user_nodes", [])
+    finally:
+        s.close()
+
+
 def test_switch_model_handshake_cache_and_fork(tmp_path):
     from cyrene.core.context.tasks import fork_task_state, context_catalog
     inputs = []
@@ -998,5 +1043,34 @@ def test_body_sync_checkpoint_survives_scope_exit_and_reconciles_external_edits(
         assert persisted() == ["edited", "sibling"]
         with s.store._lease(s.tree.id) as store:
             assert not store._model_path.nodes
+    finally:
+        s.close()
+
+
+def test_first_append_after_reopen_uses_saved_branch_prefix(tmp_path, monkeypatch):
+    s = make_session(tmp_path, resume_on_restore=False)
+    try:
+        owner = s.task_contexts.ensure("initial")
+        value = {"role": "assistant", "task_context_id": owner, "content": "old"}
+        first = s.store.mount(s.tree.id, s.tree.root_id, value)
+        s._leaf_id = first.id
+        s.task_contexts.sync()
+    finally:
+        s.close()
+
+    s = make_session(tmp_path, resume_on_restore=False)
+    try:
+        second = s.store.mount(s.tree.id, first.id, dict(value, content="new"))
+        s._leaf_id = second.id
+
+        def unexpected_scan(*args):
+            pytest.fail("A direct child of a saved body should only sync the appended records")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("cyrene.core.context.task_path.visible_suffix", unexpected_scan)
+            s.task_contexts.sync()
+        state = s.store.get_node(s.tree.id, s.tree.root_id).value["_task_contexts"]
+        assert state == s.task_contexts.read()
+        assert [entry["id"] for entry in state["documents"][owner]["body"]] == [first.id, second.id]
     finally:
         s.close()

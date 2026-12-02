@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import Mock
 import json
 
 import httpx
@@ -157,6 +158,15 @@ async def test_real_plugin_sends_compatible_permission_and_followup_requests():
     assert requests[1]["messages"][1]["reasoning_content"] == "Exact original"
     assert requests[1]["reasoning_effort"] == "high"
     assert "thinking" not in requests[1]
+
+    get_path = Mock(return_value=nodes)
+    context = replace(context, tree=SimpleNamespace(get_path=get_path))
+    await DEEPSEEK_PLUGIN.handler({**arguments, "tool_choice": "auto", "messages": [
+        {"role": "assistant", "content": "Unmatched history"},
+    ]}, context)
+    get_path.assert_called_once_with("current", "leaf")
+    assert requests[2]["thinking"] == {"type": "disabled"}
+    assert "reasoning_content" not in requests[2]["messages"][0]
 
 
 def test_empty_tool_reasoning_does_not_silently_disable_thinking():

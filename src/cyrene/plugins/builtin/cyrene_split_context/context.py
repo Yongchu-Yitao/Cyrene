@@ -7,6 +7,7 @@ from html import escape
 import logging
 from typing import Any
 
+from cyrene.core.context.graph_reads import latest_context_mount
 from cyrene.core.hook import TURN_START, HookEvent
 from cyrene.core.plugin import PluginSetupContext
 
@@ -66,11 +67,8 @@ def _previous_context(context: PluginSetupContext, event: HookEvent) -> str | No
     user_node_id = str(_mapping(event.payload).get("user_node_id") or "").strip()
     if not user_node_id:
         return None
-    for node in reversed(context.tree.get_path(context.tree_id, user_node_id)):
-        value = _mapping(node.value)
-        if value.get("role") == "context" and value.get("context_kind") == _CONTEXT_KIND:
-            return str(value.get("content") or "")
-    return None
+    value = latest_context_mount(context.tree, context.tree_id, user_node_id, kind=_CONTEXT_KIND)
+    return str(value.get("content") or "") if value is not None else None
 
 
 def _context_text(panes: list[dict[str, str]]) -> str:

@@ -12,13 +12,12 @@ import threading
 from contextlib import asynccontextmanager
 from copy import copy, deepcopy
 from datetime import datetime, timezone
-from dataclasses import dataclass, is_dataclass, replace as dataclass_replace
+from dataclasses import is_dataclass, replace as dataclass_replace
 from pathlib import Path
 
 from .clarifications import carried_clarifications, clarification_fallback, transition_clarifications
-from .errors import NodeChangedError
-from .task_storage import referenced, working_node, working_path
-from .graph_reads import graph_version, model_path, model_path_snapshot
+from .task_storage import referenced, working_node, working_path, working_root
+from .graph_reads import model_path
 from .paths import current_request_start
 from .body import (normalize_state, normalize_document, sync_bodies, append_body,
                    replace_body, body_prefix, insert_additions, edit_body)
@@ -288,7 +287,36 @@ def _projection_document(state, path, context_id):
     if context_id not in state['documents']:
         return {}
     local = {'documents': {context_id: deepcopy(state['documents'][context_id])}}
-    return sync_bodies(local, path)['documents'][context_id]
+    sync_bodies(local, path)
+    return local['documents'][context_id]
+
+
+def _model_document(state, context_id):
+    """Read stored additions and edits without reconciling a throwaway task body.
+
+    Ordinary execution records come from the selected branch. Only an explicit
+    body edit overrides an owned record. Legacy bodies may also retain records
+    no longer owned by this task; reconcile those with the original rules.
+    """
+    stored = state['documents'].get(context_id, {})
+    doc = dict(stored)
+    body = doc.get('body', [])
+    if isinstance(body, list):
+        doc['body'] = list(body)
+    normalize_document(doc)
+    return doc
+
+
+def _record_value(node, records, owner, owners, covered):
+    entry = records.get(node.id)
+    if entry is None:
+        return node.value
+    value = node.value
+    owned = (owner in owners.get(node.id, ()) if value.get('role') == 'user' else
+             value.get('role') in {'assistant', 'tool_results'} and value.get('task_context_id') == owner)
+    if owned and node.id not in covered and not entry.get('edited'):
+        return value
+    return entry['value']
 
 
 def task_messages(path, state, context_id, *, live=False, observation_services=()):
@@ -298,14 +326,14 @@ def task_messages(path, state, context_id, *, live=False, observation_services=(
     path = settle_interrupted_tool_calls(path)
     from .images import retire_historical_images
     path = retire_historical_images(path, state.get("retired_image_nodes", ()))
-    doc = _projection_document(state, path, context_id)
-    records = {e["id"]: e["value"] for e in doc["body"] if "value" in e}
+    doc = _model_document(state, context_id)
+    edits = {entry['id']: entry['value'] for entry in doc['body'] if 'value' in entry and entry.get('edited')}
     nodes = task_nodes(path, state, context_id)
     archived = archived_calls(path, doc)
     selected = []
     included_calls = {}
     for node in nodes:
-        value = deepcopy(records.get(node.id, node.value))
+        value = deepcopy(edits.get(node.id, node.value))
         role = value.get('role')
         if role == 'assistant':
             if node.id in archived:
@@ -352,8 +380,8 @@ def project_tasks(path, state, *, observation_services=()):
     """
     from .projection import project_model_messages, scope_turn_suffixes
     active = state.get("active")
-    doc = _projection_document(state, path, active)
-    records = {e["id"]: e["value"] for e in doc.get("body", []) if "value" in e}
+    doc = _model_document(state, active)
+    records = {entry['id']: entry for entry in doc['body'] if 'value' in entry}
     covered = set(doc.get("covered", []))
     archived = archived_calls(path, doc)
     owners = user_owners(path, state)
@@ -366,7 +394,7 @@ def project_tasks(path, state, *, observation_services=()):
     included_calls = {}
     for index, node in enumerate(path):
         # Discard inactive payloads before copying the model-visible values.
-        value = records.get(node.id, node.value)
+        value = _record_value(node, records, active, owners, covered)
         role = value.get("role")
         if not capacity_context_matches(value, active):
             continue
@@ -409,7 +437,12 @@ def project_tasks(path, state, *, observation_services=()):
             continue
         elif role not in {"system", "user", "context"}:
             continue
-        selected.append(replace(node, value=deepcopy({k: v for k, v in value.items() if k != STATE_KEY})))
+        # Context mounts only contribute text. The projector reads them without
+        # exposing their metadata to model or observation-service callers.
+        if role == "context" and value is node.value and STATE_KEY not in value:
+            selected.append(node)
+        else:
+            selected.append(replace(node, value=deepcopy({k: v for k, v in value.items() if k != STATE_KEY})))
     from .capacity import shared_reference
     shared_doc = deepcopy(state.get(SHARED_ID, {}))
     normalize_document(shared_doc, shared=True)
@@ -449,24 +482,66 @@ def task_state_field(service, key):
     return service.read().get(key)
 
 
-@dataclass(frozen=True, slots=True)
-class _SyncedPrefix:
-    version: tuple[str, int]
-    length: int
-    leaf_id: str
+def _extension_path(store, leaf, saved_leaf):
+    """Read new records plus the user request needed to assign their owner."""
+    recent = []
+    added = None
+    current = leaf
+    while current:
+        node = (working_root(store) if current == store.tree.root_id else
+                store._node_from_row(store._require_node_row(current)))
+        if current == saved_leaf:
+            added = len(recent)
+        recent.append(node)
+        if added is not None and (not node.parent_id or node.value.get("role") == "user"
+                                  and not node.value.get("runtime_guidance")):
+            return list(reversed(recent)), len(recent) - added
+        if added is None and len(recent) > 32:
+            break
+        current = node.parent_id
+    return None
 
-    def matches(self, path, version, append_base):
-        incarnation, revision = self.version
-        return (incarnation == version[0] and append_base <= revision <= version[1]
-                and 0 < self.length <= len(path) and path[self.length - 1].id == self.leaf_id)
+
+def sync_task_body(store, leaf):
+    """Reconcile and publish the leaf position inside the caller's write transaction."""
+    from .body import _owned_dialogue
+    from .task_storage import expand
+    from .task_path import visible_suffix
+    db = store._connection
+    checkpoint = db.execute("SELECT leaf FROM task_body_position WHERE singleton=1").fetchone()
+    if checkpoint and checkpoint[0] == leaf:
+        return None
+    extension = _extension_path(store, leaf, checkpoint[0]) if checkpoint else None
+    if extension is not None:
+        path, start = extension
+        root = working_root(store)
+        stored = root.value[STATE_KEY]
+        # The new assistant can also establish ownership of the preceding request.
+        owned = _owned_dialogue(path[current_request_start(path[:start]):], stored)
+        for owner in owned:
+            doc = stored["documents"].get(owner)
+            if doc and referenced(doc.get("body")):
+                expand(db, {STATE_KEY: {"documents": {owner: doc}}})
+        dirty = sync_bodies(stored, path, appended_dialogue=owned)
+    else:
+        root = store.get_node(store.tree.root_id)
+        path = visible_suffix(store, root, leaf, reconcile=True)
+        if path is None:
+            from .graph_reads import path_nodes
+            path = [root] if leaf == root.id else path_nodes(store, leaf, cached_root=root)
+        stored = root.value[STATE_KEY]
+        dirty = sync_bodies(stored, path)
+    changed = None
+    if dirty:
+        changed = store.update_node(root.id, root.value, _working=True, _in_transaction=True)
+    db.execute("INSERT OR REPLACE INTO task_body_position VALUES(1,?)", (leaf,))
+    return changed
 
 
 class TaskContexts:
     def __init__(self, session):
         self.session = session
         self._gate = threading.Lock()
-        self._synced_prefix = None
-        self._restored_prefix = False
 
     @asynccontextmanager
     async def serial(self):
@@ -490,7 +565,9 @@ class TaskContexts:
 
     def read(self):
         path = self._path()
-        return sync_bodies(deepcopy(path[0].value[STATE_KEY]), path)
+        state = deepcopy(path[0].value[STATE_KEY])
+        sync_bodies(state, path)
+        return state
 
     def document(self):
         s = self.session
@@ -512,116 +589,9 @@ class TaskContexts:
             s.store.update_node(s.tree.id, root.id, {**root.value, STATE_KEY: normalize_state(state)})
 
     def sync(self):
-        """Persist the body at the same session commit boundary as its records."""
         s = self.session
-        if not self._restored_prefix:
-            with s.store._lease(s.tree.id) as store, store._lock:
-                row = store._connection.execute("SELECT revision,depth,leaf FROM task_body_sync WHERE singleton=1").fetchone()
-                version = graph_version(s.store, s.tree.id)
-                if row and row[0] == version[1]:
-                    self._synced_prefix = _SyncedPrefix(version, row[1], row[2])
-            self._restored_prefix = True
-        prefix = self._synced_prefix
-        if prefix and s._leaf_id == prefix.leaf_id and graph_version(s.store, s.tree.id) == prefix.version:
-            return
-        while True:
-            try:
-                if prefix and self._sync_extension(prefix):
-                    return
-                if self._sync_visible_suffix():
-                    return
-                self._sync_path(*model_path_snapshot(s.store, s.tree.id, s._leaf_id))
-                return
-            except NodeChangedError:
-                # Graph editor or another store committed between read and write.
-                continue
-
-    def _sync_visible_suffix(self):
-        from .graph_reads import _version
-        from .task_path import visible_suffix
-        from .turn_reads import read_view
-        s = self.session
-        with read_view(s.store, s.tree.id) as (store, db):
-            root = store._node_from_row(store._require_node_row(s.tree.root_id), working=True)
-            path = visible_suffix(store, root, s._leaf_id, reconcile=True)
-            if path is None:
-                return False
-            version = _version(store)
-        stored = root.value[STATE_KEY]
-        state = sync_bodies(deepcopy(stored), path)
-        # A compressed prefix has no physical depth. It can still prove
-        # same-leaf reads and extensions through its durable leaf identity.
-        self._save_sync(root, state, stored, version, -1, s._leaf_id)
-        return True
-
-    def _sync_extension(self, prefix):
-        """A verified append cannot remove records from earlier on this branch."""
-        from .turn_reads import read_view
-        from .graph_reads import _version
-        s = self.session
-        with read_view(s.store, s.tree.id) as (store, db):
-            version = _version(store)
-            cache = store._model_path
-            if (not cache or cache.version != version or cache.append_base is None
-                    or prefix.version[0] != version[0] or cache.append_base > prefix.version[1]):
-                return False
-            recent = []
-            current = s._leaf_id
-            added = None
-            while current:
-                row = db.execute("SELECT * FROM context_nodes WHERE node_id=?", (current,)).fetchone()
-                if row is None:
-                    return False
-                node = store._node_from_row(row)
-                if current == prefix.leaf_id:
-                    added = len(recent)
-                recent.append(node)
-                if added is not None and (not node.parent_id or node.value.get("role") == "user"
-                                            and not node.value.get("runtime_guidance")):
-                    break
-                # Divergent branches use complete reconciliation below.
-                if added is None and len(recent) > 32:
-                    return False
-                current = node.parent_id
-            if added is None:
-                return False
-            root = store._node_from_row(store._require_node_row(s.tree.root_id), working=True)
-            state = root.value[STATE_KEY]
-            if any(referenced(doc.get("body")) for doc in state["documents"].values()):
-                from .body import _owned_dialogue
-                for key in _owned_dialogue(list(reversed(recent)), state):
-                    doc = state["documents"].get(key, {})
-                    if referenced(doc.get("body")):
-                        from .task_storage import expand
-                        expand(db, {STATE_KEY: {"documents": {key: doc}}})
-        path = list(reversed(recent))
-        stored = root.value[STATE_KEY]
-        state = sync_bodies(stored, path, appended_from=len(path)-added, known_prefix=True)
-        self._save_sync(root, state, stored, version, prefix.length + added if prefix.length >= 0 else -1, s._leaf_id)
-        return True
-
-    def _sync_path(self, path, version, append_base):
-        stored = path[0].value[STATE_KEY]
-        prefix = self._synced_prefix
-        start = prefix.length if prefix and prefix.matches(path, version, append_base) else None
-        if start == len(path):
-            return
-        state = sync_bodies(deepcopy(stored) if start is None else stored, path, appended_from=start)
-        self._save_sync(path[0], state, stored, version, len(path), path[-1].id)
-
-    def _save_sync(self, root, state, stored, version, depth, leaf):
-        if state != stored:
-            with self.session._linearized_context_commit():
-                self.session.store.update_node(root.tree_id, root.id, {**root.value, STATE_KEY: state},
-                                               expected_updated_at=root.updated_at.isoformat(), _working=True)
-            # Our root update advances the revision once. Any intervening write
-            # raises the append-only floor past this checkpoint on the next read.
-            version = (version[0], version[1] + 1)
-        self._synced_prefix = _SyncedPrefix(version, depth, leaf)
-        with self.session.store._lease(self.session.tree.id) as store, store._lock:
-            store._connection.execute("""INSERT OR REPLACE INTO task_body_sync
-                SELECT 1, revision, ?, ? FROM context_graph_revision WHERE revision=?""",
-                (depth, leaf, version[1]))
+        with s._linearized_context_commit():
+            s.store.sync_task_body(s.tree.id, s._leaf_id)
 
     def initialize(self):
         s = self.session
@@ -671,15 +641,19 @@ class TaskContexts:
         self.write(state)
         return node
 
-    def ensure(self, key):
+    def ensure(self, key, *, create_after_unload=True):
         from .turn_reads import request_path
         s = self.session
-        path = request_path(s.store, s.tree.id, s._leaf_id)
         stored = self._stored()
         active = stored['active']
-        request = [n.id for n in path[current_request_start(path):] if n.value.get('role') == 'user']
-        if active and all(node_id in stored['documents'][active].get('user_nodes', ()) for node_id in request):
-            return active
+        if not active and stored['documents'] and not create_after_unload:
+            return None
+        path = request_path(s.store, s.tree.id, s._leaf_id)
+        request = [n for n in path[current_request_start(path):] if n.value.get('role') == 'user']
+        if active:
+            users = stored['documents'][active].get('user_nodes', ())
+            if all(n.value.get('task_context_id') == active or n.id in users for n in request):
+                return active
         self.sync()
         # The new owner and its user list are the only records modified here.
         # Inactive bodies remain represented by their durable references.
@@ -696,7 +670,8 @@ class TaskContexts:
                 state["active"] = owner
             doc = state['documents'][state['active']]
             users = doc.get('user_nodes', [])
-            doc['user_nodes'] = list(dict.fromkeys([*users, *request]))
+            additional = [n.id for n in request if n.value.get('task_context_id') != state['active']]
+            doc['user_nodes'] = list(dict.fromkeys([*users, *additional]))
             s.store.update_node(s.tree.id, root.id, {**root.value, STATE_KEY: state},
                                 expected_updated_at=root.updated_at.isoformat(), _working=True)
             return state["active"]
@@ -900,7 +875,8 @@ def fork_task_state(path):
                 replay_context_body(state, target, name, args, path=path[:path.index(node) + 1],
                                     after=node.parent_id, receipt=f"{node.parent_id}:{name}")
             restore_context_metadata(state, payload)
-    return sync_bodies(state, path)
+    sync_bodies(state, path)
+    return state
 
 
 def replay_context_owner(state, value, request):
@@ -910,7 +886,8 @@ def replay_context_owner(state, value, request):
     if value.get("role") == "assistant" and owner:
         doc = state["documents"][owner]
         doc["user_nodes"] = list(dict.fromkeys([*doc.get("user_nodes", []),
-            *(n.id for n in request[current_request_start(request):] if n.value.get("role") == "user")]))
+            *(n.id for n in request[current_request_start(request):]
+              if n.value.get("role") == "user" and n.value.get("task_context_id") != owner)]))
         if state['active'] is None:
             transition_clarifications(state, None, owner, [])
         state["active"] = owner

@@ -1,7 +1,7 @@
 import { CardFullscreenButton, useCardFullscreen } from './card-fullscreen.jsx';
 import { useWorkbenchI18n } from '../../workbench-i18n.jsx';
 import { cardMapStyles } from './card-map-style.mjs';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { wbcWgs84ToGcj02, wbcMapProvider, wbcTileConfig } from './map-provider.mjs';
 import { wbcRenderMarkdown } from './runtime-timeline.jsx';
 import { customCardDocument, toggleCardSelection } from './assistant-card-model.mjs';
@@ -133,9 +133,12 @@ export function CardEmbed({ block, card, values, disabled, snapshot, onEvent, al
   const [stopped, setStopped] = useState(false);
   const fullscreen = useCardFullscreen(surface);
   const callback = useRef(onEvent); callback.current = onEvent;
-  const [height, setHeight] = useState(null);
+  const [measurement, setMeasurement] = useState(null);
   const [proposal, setProposal] = useState(null);
   const doc = React.useMemo(() => customCardDocument(block.html, card.spec.input_schema.properties), [block.html, JSON.stringify(card.spec.input_schema.properties)]);
+  const measured = measurement?.doc === doc;
+  const height = measured ? measurement.height : null;
+  const defaultSize = { aspectRatio: '16 / 9' };
   const viewKey = 'cyrene.card.view.' + card.card_id + '.' + block.block_id;
   // Presentation-only preferences stay on this device. The service owns declared task inputs.
   const view = React.useMemo(() => {
@@ -146,13 +149,13 @@ export function CardEmbed({ block, card, values, disabled, snapshot, onEvent, al
   function publishState() {
     frame.current?.contentWindow?.postMessage({ channel: 'cyrene-card-state', card_id: card.card_id, revision: card.revision, values: { ...view.values, ...values }, readonly: disabled }, '*');
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     function receive(event) {
       if (event.source !== frame.current?.contentWindow || event.origin !== 'null') return;
       const data = event.data;
-      if (data?.channel === 'cyrene-card-size' && Number.isFinite(data.height)) {
+      if (data?.channel === 'cyrene-card-size' && (data.height === null || Number.isFinite(data.height))) {
         if (frame.current?.closest('[data-card-fullscreen]')) return;
-        setHeight(Math.max(24, Math.min(8192, Math.ceil(data.height))));
+        setMeasurement({ doc, height: data.height === null ? null : Math.max(24, Math.min(8192, Math.ceil(data.height))) });
         return;
       }
       if (disabled || data?.channel !== 'cyrene-card' || !['change', 'submit', 'confirm'].includes(data.kind)
@@ -181,13 +184,13 @@ export function CardEmbed({ block, card, values, disabled, snapshot, onEvent, al
     }
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
-  }, [card.spec.actions, card.spec.input_schema, disabled, view, viewKey]);
+  }, [card.spec.actions, card.spec.input_schema, disabled, view, viewKey, doc]);
   useEffect(publishState, [values, disabled, card.revision]);
   useEffect(() => setProposal(null), [card.revision, block.html]);
   return <div ref={surface} className="wbc-card-embed" inert={snapshot ? "" : undefined}>
     {!snapshot && !card.spec.home_kind && <CardFullscreenButton {...fullscreen} allowFullscreen={allowFullscreen} stopped={stopped} onStop={() => { setStopped(true); setProposal(null); }} />}
-    {stopped ? <div className="wbc-card-embed-stopped" role="status" style={{ minHeight: height ?? 96 }}>
+    {stopped ? <div className="wbc-card-embed-stopped" role="status" style={height == null ? defaultSize : { minHeight: height }}>
       <p>{lang === 'zh' ? '卡片已停止运行' : 'Card stopped'}</p>
       <button type="button" onClick={() => setStopped(false)}>{lang === 'zh' ? '重新启动' : 'Restart'}</button>
-    </div> : <iframe ref={frame} data-awaiting-card-size={height == null ? true : undefined} title={block.title || card.spec.title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={doc} style={{ height: height ?? 96 }} onLoad={publishState} />}{proposal && <div className="wbc-card-embed-proposal"><p>{proposal.action.label}</p><ul>{Object.values(proposal.values).map((value, i) => <li key={i}>{Array.isArray(value) ? value.join('、') : String(value)}</li>)}</ul><button type="button" disabled={disabled} onClick={() => { callback.current(proposal.kind, proposal.values, proposal.action); setProposal(null); }}>确认提交</button><button type="button" onClick={() => setProposal(null)}>取消</button></div>}</div>;
+    </div> : <iframe key={doc} ref={frame} data-awaiting-card-size={measured ? undefined : true} title={block.title || card.spec.title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={doc} style={height == null ? defaultSize : { height }} onLoad={publishState} />}{proposal && <div className="wbc-card-embed-proposal"><p>{proposal.action.label}</p><ul>{Object.values(proposal.values).map((value, i) => <li key={i}>{Array.isArray(value) ? value.join('、') : String(value)}</li>)}</ul><button type="button" disabled={disabled} onClick={() => { callback.current(proposal.kind, proposal.values, proposal.action); setProposal(null); }}>确认提交</button><button type="button" onClick={() => setProposal(null)}>取消</button></div>}</div>;
 }

@@ -80,7 +80,7 @@ def select_block(service, chat):
             if not options:
                 return None
             key, doc = random.choice(options)
-            nodes, committed, _ = graph_snapshot(router, tree.id)
+            nodes, committed = graph_snapshot(router, tree.id)
             path = context_path(nodes, select_context_leaf(nodes, committed).id)
             messages = task_messages(path, state, key)
             history = [m["content"][-1600:] for m in messages if m.get("role") in {"user", "assistant"}

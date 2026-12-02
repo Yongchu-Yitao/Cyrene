@@ -38,7 +38,7 @@ def setup_work_device_context(context):
     async def mount(event):
         import json
         owner = str(context.data.get("session_id") or context.tree_id)
-        device = (service.host.chat(owner) or {}).get("workDevice")
+        device = (service.host.chat_metadata(owner) or {}).get("workDevice")
         content = ("[Assistant work device]\nYou run on the controller (local) device. "
                    "New task_start tasks run on the selected work device below, using your controller model configuration. "
                    "Use workspace_path from that device's shared workspaces; local paths do not exist there. "
@@ -51,7 +51,7 @@ def setup_work_device_context(context):
                    "If the transport reports an unavailable device after three retries, promptly use ask_user to ask what to do. Do not silently switch devices or retry execution before the user decides. Disconnection does not confirm that the remote task stopped.\n" +
                    json.dumps(device or {"device_id": "local"}, ensure_ascii=False))
         previous = latest_path_value(context.tree, context.tree_id, event.payload["node_id"],
-                                     context_kind="assistant_work_device") or {}
+                                     role="context", context_kind="assistant_work_device") or {}
         if previous.get("content") == content:
             return {}
         return {"context": content, "context_kind": "assistant_work_device",

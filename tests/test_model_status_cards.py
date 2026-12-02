@@ -148,7 +148,7 @@ async def test_transient_provider_retry_publishes_retry_card_status(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status_code", [None, 500])
-async def test_model_connect_retry_waits_ten_seconds_and_stops_after_five(
+async def test_model_connect_retry_waits_ten_seconds_and_stops_after_three_retries(
     monkeypatch, status_code,
 ) -> None:
     attempts = 0
@@ -202,8 +202,8 @@ async def test_model_connect_retry_waits_ten_seconds_and_stops_after_five(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status_code, emitted", [(400, False), (401, False), (403, False), (501, False), (500, True)])
-async def test_provider_does_not_retry_permanent_errors_or_emitted_output(monkeypatch, status_code, emitted):
+@pytest.mark.parametrize("status_code, emitted", [(400, False), (401, False), (403, False), (501, False), (400, True)])
+async def test_provider_does_not_retry_permanent_errors(monkeypatch, status_code, emitted):
     attempts = 0
 
     async def reject(_adapter, _client, _endpoint, _request, callback, _timing):
@@ -303,6 +303,7 @@ async def test_model_status_is_published_live_as_an_intermediate_message(
 async def test_reasoning_only_stream_is_reset_before_endpoint_fallback(
     monkeypatch,
 ) -> None:
+    monkeypatch.setattr(_shared, "MODEL_CONNECT_RETRY_DELAY_SECONDS", 0)
     streamed: list[dict[str, object]] = []
 
     async def fake_handle_stream(
@@ -344,4 +345,4 @@ async def test_reasoning_only_stream_is_reset_before_endpoint_fallback(
     assert streamed == [
         {"type": "reasoning_delta", "delta": "partial"},
         {"type": "reply_start", "reset": True},
-    ]
+    ] * 4

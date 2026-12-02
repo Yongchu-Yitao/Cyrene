@@ -1,7 +1,7 @@
 """Work-device selection, pinned execution, local results and model routing."""
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -371,3 +371,22 @@ async def test_offline_device_without_grants_is_still_shown_offline(monkeypatch)
     monkeypatch.setattr(transport, 'application_plugin_service', lambda _: SimpleNamespace(store=SimpleNamespace(get_peer=lambda _: {'display_name': 'Offline'})))
     monkeypatch.setattr(transport, 'request', AsyncMock(side_effect=ConnectionError('offline')))
     assert (await transport.check_task_device('peer'))['task_state'] == 'offline'
+
+@pytest.mark.asyncio
+async def test_model_start_reads_selected_device_from_chat_metadata():
+    from cyrene.plugins.builtin.session_management.context import setup_work_device_context
+
+    host = SimpleNamespace(chat_metadata=Mock(side_effect=[{}, {"workDevice": device()}]))
+    hooks = Mock()
+    hooks.list.return_value = []
+    context = SimpleNamespace(
+        data={"personal_assistant": True, "session_id": "assistant"}, tree_id="tree",
+        tree=SimpleNamespace(get_path=lambda *_: []), hooks=hooks,
+        services={"session_management": SimpleNamespace(host=host)},
+    )
+    setup_work_device_context(context)
+    mount = hooks.register.call_args.args[1]
+    event = SimpleNamespace(payload={"node_id": "leaf"})
+    assert '"device_id": "local"' in (await mount(event))["context"]
+    assert '"device_id": "peer"' in (await mount(event))["context"]
+    assert [call.args for call in host.chat_metadata.call_args_list] == [("assistant",), ("assistant",)]

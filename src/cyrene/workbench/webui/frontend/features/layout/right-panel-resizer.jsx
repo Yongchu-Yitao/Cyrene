@@ -118,9 +118,16 @@ function WbColResizer({ cardEdge, trackGutter, surfaceId, onClose }) {
     var rightEdge = panel.getBoundingClientRect().right;
     var maxW = wbRightDynamicMax(panel);
     var resizeCollapseEdge = createResizeCollapseGuard();
+    var page = panel.closest(".wbc-page");
+    var pendingWidth;
+    var paintedWidth;
     startPointerResize(e, {
       bodyClass: "wb-col-resizing",
-      collapsePreview: { element: grid, kind: "panel", axis: "x", direction: function () { return 1; } },
+      collapsePreview: {
+        element: page || grid, kind: "panel", axis: "x", direction: function () { return 1; },
+        // Commit the chat width once. Animating tracks rewraps the transcript on every frame.
+        animateTracks: !page,
+      },
       resetCollapse: resizeCollapseEdge.reset,
       start: function () {
         if (trackGutter) handle.classList.add("is-resizing");
@@ -128,11 +135,14 @@ function WbColResizer({ cardEdge, trackGutter, surfaceId, onClose }) {
       },
       update: function (ev) {
         var requestedWidth = Math.round(rightEdge - ev.clientX);
-        var w = Math.max(WB_RIGHT_MIN, Math.min(maxW, requestedWidth));
-        grid.style.setProperty("--wb-right-w", w + "px");
-        // Keep the browser PiP aligned on the same pointer frame.
-        emitResizePhase("move", w);
+        pendingWidth = Math.max(WB_RIGHT_MIN, Math.min(maxW, requestedWidth));
         return resizeCollapseEdge(requestedWidth, WB_RIGHT_MIN);
+      },
+      paint: function () {
+        if (pendingWidth === paintedWidth) return;
+        paintedWidth = pendingWidth;
+        grid.style.setProperty("--wb-right-w", paintedWidth + "px");
+        emitResizePhase("move", paintedWidth);
       },
       commit: function () {
         resizeCollapseEdge.dispose();

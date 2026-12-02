@@ -53,11 +53,15 @@ export function installCardBridge(fields) {
         icon.setAttribute('aria-hidden', 'true');
       }
     }
-    let lastHeight = 0;
+    let lastHeight;
     function measure() {
       const style = getComputedStyle(body);
       const margin = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
-      const height = Math.ceil(Math.max(body.offsetHeight, body.scrollHeight) + margin);
+      const measured = Math.ceil(Math.max(body.offsetHeight, body.scrollHeight) + margin);
+      // Keep viewport-sized cards responsive instead of locking the iframe to
+      // the pixel height of its first 16:9 layout. Allow for pixel rounding.
+      const height = !measured || Math.abs(measured - window.innerWidth * 9 / 16) <= 2
+        ? null : measured;
       if (height !== lastHeight) {
         lastHeight = height;
         parent.postMessage({ channel: 'cyrene-card-size', height }, '*');

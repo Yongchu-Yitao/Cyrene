@@ -8,29 +8,15 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 
-def _version(store) -> tuple[str, int]:
-    row = store._connection.execute(
-        "SELECT incarnation, revision FROM context_graph_revision WHERE singleton = 1"
-    ).fetchone()
-    return str(row[0]), int(row[1])
-
-
-def graph_version(router, tree_id: str) -> tuple[str, int]:
-    with router._lease(tree_id) as store, store._lock:
-        store._ensure_available()
-        return _version(store)
-
-
 def graph_snapshot(router, tree_id: str):
-    """Read nodes, commit pointer and version from one SQLite snapshot."""
+    """Read nodes and the commit pointer from one SQLite snapshot."""
     with router._lease(tree_id) as store, store._lock:
         store._ensure_available()
         store._connection.execute("BEGIN")
         try:
-            version = _version(store)
             nodes = store.get_subtree(store.tree.root_id)
             leaf, _run = store.committed_state()
-            return nodes, leaf, version
+            return nodes, leaf
         finally:
             store._connection.execute("ROLLBACK")
 
@@ -66,34 +52,35 @@ class ModelPath:
 
     def __init__(self):
         self.users = 0
-        self.version = None
+        self.external_commits = None
         self.nodes = ()
         self.positions = {}
         self.changed = {}
-        self.append_base = None
+        self.working_snapshot = None
 
     def release_nodes(self):
         self.nodes = ()
         self.positions.clear()
         self.changed.clear()
+        self.working_snapshot = None
 
-    def record(self, version, node_id, parent_id, *, appended=False):
-        if self.version != (version[0], version[1] - 1):
+    def refresh(self, store):
+        # SQLite reports commits by other connections. Local graph mutations
+        # notify this short-lived cache directly after the write succeeds.
+        external = store._connection.execute("PRAGMA data_version").fetchone()[0]
+        if self.external_commits != external:
             self.release_nodes()
-            self.append_base = version[1]
-        elif not appended:
-            self.append_base = version[1]
-        self.version = version
+            self.external_commits = external
+
+    def record(self, node_id, parent_id):
+        self.working_snapshot = None
         if len(self.changed) >= 256:
             self.release_nodes()
         if self.nodes:
             self.changed[node_id] = parent_id
 
-    def read(self, store, leaf, version):
-        if self.version != version:
-            self.release_nodes()
-            self.append_base = version[1]
-            self.version = version
+    def read(self, store, leaf):
+        self.refresh(store)
         if not self.users:
             return tuple(store.get_path(leaf))
         if self.nodes and not self.changed and self.nodes[-1].id == leaf:
@@ -128,7 +115,7 @@ def model_read_scope(router, tree_id):
         cache = store._model_path
         cache.users += 1
     # Hooks may close or evict a tree. Hold neither its lease nor its lock
-    # across caller code. A reopened store has its own revision and cache.
+    # across caller code. A reopened store starts with an empty cache.
     try:
         yield cache
     finally:
@@ -138,27 +125,16 @@ def model_read_scope(router, tree_id):
                 cache.release_nodes()
 
 
-def model_path_snapshot(router, tree_id, leaf):
-    """Read ancestry and its append-only revision range in one database snapshot."""
-    with router._lease(tree_id) as store, store._lock:
+def model_path(router, tree_id, leaf):
+    from .router import ContextStoreRouter
+    from .task_storage import read_transaction
+    if not isinstance(router, ContextStoreRouter):
+        return router.get_path(tree_id, leaf)
+    with router._lease(tree_id) as store, store._lock, read_transaction(store._connection):
         store._ensure_available()
         if store._model_path is None:
             store._model_path = ModelPath()
-        store._connection.execute("BEGIN")
-        try:
-            version = _version(store)
-            cache = store._model_path
-            return cache.read(store, leaf, version), version, cache.append_base
-        finally:
-            store._connection.execute("ROLLBACK")
-
-
-def model_path(router, tree_id, leaf):
-    from .router import ContextStoreRouter
-    if not isinstance(router, ContextStoreRouter):
-        return router.get_path(tree_id, leaf)
-    nodes, _, _ = model_path_snapshot(router, tree_id, leaf)
-    return nodes
+        return store._model_path.read(store, leaf)
 
 
 def model_root_value(router, tree_id):
@@ -166,14 +142,89 @@ def model_root_value(router, tree_id):
     with router._lease(tree_id) as store, store._lock:
         root_id = store.tree.root_id
         cache = store._model_path
-        if cache and cache.nodes and root_id not in cache.changed and cache.version == _version(store):
+        if cache:
+            cache.refresh(store)
+        if cache and cache.nodes and root_id not in cache.changed:
             return cache.nodes[0].value
         return store.get_node(root_id).value
+
+
+@contextmanager
+def preceding_nodes(router, tree_id, leaf):
+    """Visit parents nearest first, reading only as far as the caller consumes."""
+    from .router import ContextStoreRouter
+    from .turn_reads import read_view
+
+    if not isinstance(router, ContextStoreRouter):
+        yield reversed(router.get_path(tree_id, leaf)[:-1])
+        return
+    with read_view(router, tree_id) as (store, db):
+        row = db.execute("SELECT parent_id FROM context_nodes WHERE node_id=?", (leaf,)).fetchone()
+
+        def parents(parent):
+            while parent is not None:
+                node = store.get_node(parent)
+                yield node
+                parent = node.parent_id
+
+        yield parents(row[0] if row else None)
+
+
+def latest_context_mount(router, tree_id, leaf, *, kind=None, source=None, newest_created=False, root_id=None):
+    """Select one matching context record without loading other nodes' bodies.
+
+    A missing leaf is used only for the pinned shelf's tree-wide preview.
+    """
+    from collections.abc import Mapping
+    from copy import deepcopy
+    from datetime import datetime
+    from .router import ContextStoreRouter
+    from .turn_reads import read_view
+
+    if not leaf and not (root_id and newest_created):
+        return None
+    if not isinstance(router, ContextStoreRouter):
+        nodes = router.get_path(tree_id, leaf) if leaf else router.get_subtree(tree_id, root_id)
+        matches = (node for node in reversed(nodes) if isinstance(node.value, Mapping)
+                   and node.value.get("role") == "context"
+                   and (kind is None or node.value.get("context_kind") == kind)
+                   and (source is None or node.value.get("context_source") == source))
+        node = (max(matches, key=lambda n: (n.created_at, n.id), default=None)
+                if newest_created else next(matches, None))
+        return deepcopy(node.value) if node else None
+
+    with read_view(router, tree_id) as (store, db):
+        # Walk the compact checkpoint rows. Only examine full JSON on context
+        # nodes, so reaching the root never decodes archived task documents.
+        ancestry = """WITH RECURSIVE branch(node_id, depth) AS (
+            SELECT ?, 0 UNION ALL
+            SELECT p.parent_id, branch.depth + 1 FROM branch
+            JOIN context_checkpoint_nodes p USING (node_id) WHERE p.parent_id IS NOT NULL
+        )""" if leaf else ""
+        scope = "branch CROSS JOIN context_checkpoint_nodes p USING(node_id)" if leaf else "context_checkpoint_nodes p"
+        params = [leaf] if leaf else []
+        query = f"""{ancestry} SELECT n.node_id, n.created_at FROM {scope}
+            CROSS JOIN context_nodes n USING(node_id) WHERE json_extract(p.value_json,'$.role')='context'"""
+        for field, value in (("context_kind", kind), ("context_source", source)):
+            if value is not None:
+                query += f" AND json_extract(n.value_json,'$.{field}')=?"
+                params.append(value)
+        if newest_created:
+            rows = db.execute(query, params)
+            row = max(rows, key=lambda r: (datetime.fromisoformat(r[1]), r[0]), default=None)
+        else:
+            row = db.execute(query + " ORDER BY branch.depth LIMIT 1", params).fetchone()
+        return store.get_node(row[0]).value if row else None
 
 
 def latest_path_value(router, tree_id, leaf, **fields):
     """Return an isolated matching mount to a hook without exporting a cached node."""
     from copy import deepcopy
+    if (leaf and fields.get("role") == "context"
+            and fields.keys() <= {"role", "context_kind", "context_source"}
+            and all(isinstance(value, str) for value in fields.values())):
+        return latest_context_mount(router, tree_id, leaf, kind=fields.get("context_kind"),
+                                    source=fields.get("context_source"))
     if leaf:
         path = model_path(router, tree_id, leaf)
         for node in reversed(path):

@@ -74,8 +74,8 @@ function AgentsPanel({ t, config, setConfig, configLoading, soulDraft, setSoulDr
         min: 0.09, max: 64, step: "any", defaultValue: 1,
       }])}
       {hasSkills && FieldRow(t("settings.backgroundSkillLearning"), t("settings.backgroundSkillLearningHint"),
-        Toggle(config.background_skill_learning !== false,
-          () => change("background_skill_learning", config.background_skill_learning === false),
+        Toggle(config.background_skill_learning === true,
+          () => change("background_skill_learning", config.background_skill_learning !== true),
           configLoading, t("settings.backgroundSkillLearning")), undefined, "setting-background-skill-learning")}
     </section>}
     {(hasReplyStyle || hasProactive || hasSoulSwitch || hasSubagent || hasSkills) && <div className="wb-save-actions">

@@ -2,6 +2,18 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.2.13] - 2026-12-02
+
+### Features and interface updates
+
+- Improve long-conversation, task-context, context-graph and pinned-chat preparation, reducing repeated work when sending, restoring, checking status and switching tasks. Pinned chats read only the recent messages they display while keeping full history and task ownership available.
+- Improve task-context synchronization across appends, edits, concurrent writes and reopening. Preserve call/result order and the current request’s context. Older dialogue without tool records can also be compacted while retaining the current request in full.
+- Improve automatic recovery from temporary connection failures, server errors and interrupted streaming replies. Interrupted partial replies and reasoning are cleared before the replacement appears, including retries that return only tool actions, reducing duplicate or stale output.
+- Reduce repeated model-configuration and history preparation, and improve DeepSeek reasoning restoration using the matching model, task and original records. Only try an alternate network connection when the endpoint offers both address families, avoiding redundant connection attempts.
+- Background skill learning is now off by default, with matching initial settings and runtime behavior. Users can still enable it manually. Disabling it stops new browser-action and conversation-learning capture; enabled learning reads only the recent content needed for its summary.
+- Improve custom interactive cards’ initial size and responsive layout. Cards default to 16:9 and use measured heights when needed. Updated content is measured again, avoiding stale heights; resizing, stopping and restarting retain a suitable layout, alongside existing fullscreen and interaction controls.
+- Make right-panel resizing and edge-collapse smoother by reducing repeated updates and transcript reflow. Collapsing correctly frees chat space; reversing the drag reopens the panel, while cancellation and minimum-width behavior remain intact.
+
 ## [0.9.2.12] - 2026-12-02
 
 ### Features and interface updates

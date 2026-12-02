@@ -1,4 +1,6 @@
+import asyncio
 import json
+import socket
 
 import httpx
 import pytest
@@ -115,8 +117,21 @@ def test_aliyun_bailian_stream_requests_usage_and_reasoning_effort() -> None:
 
 
 @pytest.mark.asyncio
-async def test_direct_transport_retries_connect_errors_over_ipv4() -> None:
+@pytest.mark.parametrize("families,should_fallback", [
+    ([socket.AF_INET6, socket.AF_INET], True),
+    ([socket.AF_INET, socket.AF_INET], False),
+    ([socket.AF_INET6], False),
+    ([], False),
+])
+async def test_direct_transport_only_retries_dual_stack_over_ipv4(monkeypatch, families, should_fallback) -> None:
     calls: list[str] = []
+
+    async def resolve(host, port, *, type):
+        if not families:
+            raise socket.gaierror("resolution failed")
+        return [(family, type, 0, "", ()) for family in families]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
 
     def fail_preferred(request: httpx.Request) -> httpx.Response:
         calls.append("preferred")
@@ -131,10 +146,14 @@ async def test_direct_transport_retries_connect_errors_over_ipv4() -> None:
         ipv4=httpx.MockTransport(succeed_ipv4),
     )
     async with httpx.AsyncClient(transport=transport) as client:
-        response = await client.get("https://dashscope.aliyuncs.com/api/v1/models")
-
-    assert response.json() == {"ok": True}
-    assert calls == ["preferred", "ipv4"]
+        if should_fallback:
+            response = await client.get("https://provider.test/models")
+            assert response.json() == {"ok": True}
+            assert calls == ["preferred", "ipv4"]
+        else:
+            with pytest.raises(httpx.ConnectError, match="TLS connection reset"):
+                await client.get("https://provider.test/models")
+            assert calls == ["preferred"]
 
 
 @pytest.mark.asyncio
@@ -158,3 +177,35 @@ async def test_direct_transport_does_not_replay_http_responses() -> None:
 
     assert response.status_code == 401
     assert calls == ["preferred"]
+
+
+@pytest.mark.asyncio
+async def test_provider_resolves_profile_once_per_request(monkeypatch):
+    from cyrene.core.plugin import PluginContext
+    from cyrene.plugins.builtin.cyrene_model import configuration
+    from cyrene.plugins.builtin.cyrene_model.opencode_go import OPENCODE_GO_PLUGIN
+
+    lookups = []
+    requests = []
+
+    def resolve(profile_id):
+        lookups.append(profile_id)
+        return {"model": "deepseek-v4.1-flash", "base_url": "https://model.test/v1",
+                "api_key": f"test-{len(lookups)}"}
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={
+            "choices": [{"message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(configuration, "candidate_for_profile", resolve)
+    context = PluginContext(data={"model_profile_id": "agent", "http_transport": httpx.MockTransport(respond)})
+    arguments = {"messages": [{"role": "user", "content": "hello", "_ctx": {"source": "local"}}]}
+    for _ in range(2):
+        await OPENCODE_GO_PLUGIN.handler(arguments, context)
+    assert lookups == ["agent", "agent"]
+    assert [request.headers["authorization"] for request in requests] == ["Bearer test-1", "Bearer test-2"]
+    assert json.loads(requests[0].content)["messages"] == [{"role": "user", "content": "hello"}]
+    assert "_ctx" in arguments["messages"][0]
+    assert not context.services

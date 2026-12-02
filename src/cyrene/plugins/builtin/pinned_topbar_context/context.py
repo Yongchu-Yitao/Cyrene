@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from cyrene.core.context.graph_reads import latest_context_mount
 from cyrene.core.hook import TURN_START, HookEvent
 from cyrene.core.plugin import PluginSetupContext
 
@@ -35,24 +36,9 @@ def _latest_injected_context(
 
     payload = event.payload if isinstance(event.payload, Mapping) else {}
     user_node_id = str(payload.get("user_node_id") or "").strip()
-    nodes = (
-        context.tree.get_path(context.tree_id, user_node_id)
-        if user_node_id
-        else context.tree.get_subtree(context.tree_id, context.root_id)
-    )
-    matches = []
-    for node in nodes:
-        value = node.value if isinstance(node.value, Mapping) else {}
-        if (
-            value.get("role") == "context"
-            and str(value.get("context_kind") or "") == _CONTEXT_KIND
-        ):
-            matches.append(node)
-    if not matches:
-        return None
-    latest = max(matches, key=lambda node: (node.created_at, node.id))
-    value = latest.value if isinstance(latest.value, Mapping) else {}
-    return str(value.get("content") or "").strip()
+    value = latest_context_mount(context.tree, context.tree_id, user_node_id,
+                                 kind=_CONTEXT_KIND, newest_created=True, root_id=context.root_id)
+    return str(value.get("content") or "").strip() if value is not None else None
 
 
 def setup_context(context: PluginSetupContext) -> None:

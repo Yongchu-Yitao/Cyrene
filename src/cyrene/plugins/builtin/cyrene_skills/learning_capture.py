@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from cyrene.core.context.graph_reads import preceding_nodes
 from cyrene.core.hook import (
     POST_TOOL_USE,
     SESSION_END,
@@ -25,6 +26,15 @@ from cyrene.core.hook import (
 from cyrene.core.plugin import PluginSetupContext
 
 logger = logging.getLogger(__name__)
+
+
+HISTORY_SUMMARY_LIMIT = 6
+
+
+def background_learning_enabled() -> bool:
+    from cyrene.platform.config_store import get_setting
+
+    return get_setting("background_skill_learning", False) is True
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -63,30 +73,30 @@ class LearningCaptureHooks:
     def _history_before(self, node_id: str) -> list[dict[str, Any]]:
         if not node_id:
             return []
+        recent = []
         try:
-            path = self.setup.tree.get_path(self.setup.tree_id, node_id)
+            with preceding_nodes(self.setup.tree, self.setup.tree_id, node_id) as nodes:
+                for node in nodes:
+                    value = _mapping(node.value)
+                    role = value.get("role")
+                    if role in ("user", "assistant"):
+                        recent.append({"role": role, "content": str(value.get("content") or "")})
+                    elif role == "tool_results":
+                        for result in reversed(value.get("results") or []):
+                            result = _mapping(result)
+                            content = result.get("value")
+                            if content in (None, ""):
+                                content = result.get("error")
+                            if content not in (None, ""):
+                                recent.append({"role": "tool", "content": str(content)})
+                                if len(recent) == HISTORY_SUMMARY_LIMIT:
+                                    break
+                    if len(recent) == HISTORY_SUMMARY_LIMIT:
+                        break
         except Exception:
             logger.debug("Could not read ContextTree history for learning", exc_info=True)
             return []
-        history: list[dict[str, Any]] = []
-        for node in path:
-            if str(getattr(node, "id", "")) == node_id:
-                break
-            value = _mapping(getattr(node, "value", None))
-            role = str(value.get("role") or "")
-            if role in {"user", "assistant"}:
-                history.append({"role": role, "content": str(value.get("content") or "")})
-                continue
-            if role != "tool_results":
-                continue
-            for result in value.get("results") or ():
-                result = _mapping(result)
-                content = result.get("value")
-                if content in (None, ""):
-                    content = result.get("error")
-                if content not in (None, ""):
-                    history.append({"role": "tool", "content": str(content)})
-        return history
+        return list(reversed(recent))
 
     def _latest_tree_run_id(self) -> str:
         try:
@@ -120,6 +130,8 @@ class LearningCaptureHooks:
         captured = self._turns.get(normalized)
         if captured is not None:
             return captured
+        if not background_learning_enabled():
+            return None
         from . import orchestrator as learning
 
         await learning.ensure_initialized(
@@ -133,6 +145,8 @@ class LearningCaptureHooks:
         return captured
 
     async def on_session_start(self, event: HookEvent) -> dict[str, str]:
+        if not background_learning_enabled():
+            return {}
         from . import orchestrator as learning
 
         # The learning database belongs to the Plugin pack's application data
@@ -155,6 +169,8 @@ class LearningCaptureHooks:
         self,
         _event: HookEvent,
     ) -> list[tuple[str, int, str, str]]:
+        if not background_learning_enabled():
+            return []
         from . import orchestrator as learning
 
         await learning.ensure_initialized(
@@ -168,14 +184,14 @@ class LearningCaptureHooks:
 
         details = _mapping(event.payload)
         run_id = str(details.get("run_id") or "").strip()
+        if not run_id or run_id in self._turns or not background_learning_enabled():
+            return {}
         from . import orchestrator as learning
 
         await learning.ensure_initialized(
             self.learning_data_directory,
             self.setup.workspace,
         )
-        if not run_id or run_id in self._turns:
-            return {}
         metadata = _mapping(details.get("metadata"))
         user_message = str(
             metadata.get("public_user_message")
@@ -206,6 +222,8 @@ class LearningCaptureHooks:
         return {}
 
     async def on_post_tool_use(self, event: HookEvent) -> None:
+        if not background_learning_enabled():
+            return
         run_id = self._active_run_id or self._latest_tree_run_id()
         captured = await self._captured_turn(run_id)
         if captured is None:

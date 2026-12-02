@@ -2029,6 +2029,7 @@ span.wbc-chat-group-toggle {
   padding-right: var(--wbc-card-gutter);
 }
 
+.wbc-page[data-resize-collapsed="panel-minimum"] > .wbc-pane-layout.single,
 .wbc-page.wbc-side-hidden > .wbc-pane-layout.single {
   padding-right: var(--wbc-card-gutter);
 }
@@ -4454,10 +4455,10 @@ html[data-platform="darwin"] .wbc-browser-split.maximized .wbc-side-agent-split-
 .wbc-pane-column[data-resize-collapsed="row-minimum"] > .wbc-pane-row-resizer { top: 0 !important; }
 .wbc-pane-column[data-resize-collapsed="row-maximum"] > .wbc-pane-row-resizer { top: 100% !important; }
 [data-resize-collapsed="resource-minimum"],
-[data-resize-collapsed="panel-minimum"] .wbc-page {
+.wbc-page[data-resize-collapsed="panel-minimum"] {
   --wbc-side-track-width: 0px !important;
 }
-[data-resize-collapsed="panel-minimum"] { --wb-right-w: 0px !important; }
+.workbench-grid[data-resize-collapsed="panel-minimum"] { --wb-right-w: 0px !important; }
 [data-resize-collapsed="resource-minimum"] .wbc-side-agent-split-motion,
 [data-resize-collapsed="panel-minimum"] .wbc-side,
 [data-resize-collapsed="panel-minimum"] .workbench-right-panel {

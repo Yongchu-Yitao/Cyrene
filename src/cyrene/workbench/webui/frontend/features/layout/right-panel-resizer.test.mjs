@@ -11,9 +11,11 @@ function panelHarness(closable = true) {
   const listeners = new Map(), handleListeners = new Map(), saved = new Map()
   const classes = new Set(), handleClasses = new Set(), events = [], closes = []
   const style = { setProperty(key, value) { this[key] = value }, getPropertyValue(key) { return this[key] || "" } }
-  const grid = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v }, removeAttribute(k) { delete this.attrs[k] }, style }
+  const grid = { style }
   const pane = { classList: { contains: name => name === "wbc-pane-layout" }, getBoundingClientRect: () => ({ left: 64 }) }
   const page = {
+    animate() { assert.fail("chat closure must not animate the transcript grid tracks") },
+    attrs: {}, setAttribute(k, v) { this.attrs[k] = v }, removeAttribute(k) { delete this.attrs[k] },
     classList: { contains: name => name === "wbc-page" }, children: [pane],
     getBoundingClientRect: () => ({ left: 0, right: 1600, width: 1600 }),
   }
@@ -31,10 +33,12 @@ function panelHarness(closable = true) {
     removeEventListener: name => handleListeners.delete(name),
   }
   const clock = resizeClock()
-  const frames = []
+  const frames = new Map()
+  let frameId = 0
   let pointerResize
   const context = {
-    requestAnimationFrame(fn) { frames.push(fn) },
+    requestAnimationFrame(fn) { frames.set(++frameId, fn); return frameId },
+    cancelAnimationFrame(id) { frames.delete(id) },
     module: { exports: {} },
     require: name => {
       if (name.includes("pointer-resize")) return pointerResize
@@ -59,10 +63,10 @@ function panelHarness(closable = true) {
   const element = context.module.exports.WbColResizer({ trackGutter: true, onClose: closable ? () => closes.push(true) : undefined })
   element.props.onPointerDown({ button: 0, pointerId: 1, clientX: 1250, currentTarget: handle, preventDefault() {} })
   return {
-    grid, style, saved, closes, events, listeners, handleListeners, classes, handleClasses, captured: () => captured,
+    page, style, saved, closes, events, listeners, handleListeners, classes, handleClasses, captured: () => captured,
     wait(ms = 400, blocked = false) { clock.advance(ms, blocked) },
     pendingTimers: clock.pending,
-    flush() { while (frames.length) frames.shift()() },
+    flush() { for (const [id, fn] of frames) { frames.delete(id); fn() } },
     move(x, pointerId = 1, buttons = 1) { listeners.get("pointermove")?.({ clientX: x, pointerId, pointerType: "mouse", buttons }) },
     stop(type = "pointerup") { (listeners.get(type) || handleListeners.get(type))?.({ pointerId: 1, type }) },
   }
@@ -84,13 +88,14 @@ test("conversation panel closes after 32px overshoot without pausing and retains
   drag.move(1320)
   drag.wait()
   drag.move(1351)
+  drag.flush()
   assert.deepEqual(drag.closes, [])
   assert.equal(drag.style["--wb-right-w"], "280px")
   drag.move(1352, 2)
   assert.deepEqual(drag.closes, [])
   drag.move(1368)
   assert.deepEqual(drag.closes, [])
-  assert.equal(drag.grid.attrs["data-resize-collapsed"], "panel-minimum")
+  assert.equal(drag.page.attrs["data-resize-collapsed"], "panel-minimum")
   drag.stop()
   assert.deepEqual(drag.closes, [true])
   assert.equal(drag.saved.get("wb-right-w"), "280")
@@ -103,9 +108,10 @@ test("conversation panel clamps ordinary resizing and cancellation never closes 
   for (const stop of ["pointerup", "pointercancel", "blur", "lostpointercapture", "released-mouse"]) {
     const drag = panelHarness()
     drag.move(0)
+    drag.flush()
     assert.equal(drag.style["--wb-right-w"], "1156px")
     drag.move(1320)
-  drag.move(1351)
+    drag.move(1351)
     if (stop === "released-mouse") drag.move(1400, 1, 0)
     else drag.stop(stop)
     assert.deepEqual(drag.closes, [])
@@ -117,6 +123,7 @@ test("conversation panel clamps ordinary resizing and cancellation never closes 
 test("shared width handles without a close action keep clamping at the minimum", () => {
   const drag = panelHarness(false)
   drag.move(2000)
+  drag.flush()
   assert.equal(drag.style["--wb-right-w"], "280px")
   assert.equal(drag.listeners.has("pointermove"), true)
   drag.stop()
@@ -129,10 +136,22 @@ test("a collapsed conversation panel reopens when the held pointer reverses", ()
   drag.move(1320)
   drag.wait()
   drag.move(1368)
-  assert.equal(drag.grid.attrs["data-resize-collapsed"], "panel-minimum")
+  assert.equal(drag.page.attrs["data-resize-collapsed"], "panel-minimum")
   drag.move(1344)
-  assert.equal(drag.grid.attrs["data-resize-collapsed"], undefined)
+  assert.equal(drag.page.attrs["data-resize-collapsed"], undefined)
   drag.stop()
   assert.deepEqual(drag.closes, [])
+  assertFinished(drag)
+})
+
+test("multiple pointer samples paint the latest width once and skip repeated clamped widths", () => {
+  const drag = panelHarness()
+  drag.move(1280)
+  drag.move(1320)
+  drag.flush()
+  drag.move(1340)
+  drag.flush()
+  assert.deepEqual(drag.events.filter(event => event.detail.phase === "move").map(event => event.detail.width), [280])
+  drag.stop()
   assertFinished(drag)
 })

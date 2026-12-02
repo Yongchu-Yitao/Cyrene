@@ -167,9 +167,12 @@ class SkillsApplication:
         await tick(self.bot, self.db_path)
 
     async def record_browser_user_event(self, **event: Any) -> None:
-        from .orchestrator import record_browser_user_event
+        from .learning_capture import background_learning_enabled
 
-        await record_browser_user_event(**event)
+        if background_learning_enabled():
+            from .orchestrator import record_browser_user_event
+
+            await record_browser_user_event(**event)
 
     async def list_recent_browser_user_events(
         self,
@@ -360,7 +363,7 @@ def setup_application(context: PluginApplicationContext) -> None:
         PluginSettingsContribution(
             specs=(
                 plugin_setting_spec(
-                    "background_skill_learning", "boolean", True, tab="agents"
+                    "background_skill_learning", "boolean", False, tab="agents"
                 ),
             ),
             controls=(

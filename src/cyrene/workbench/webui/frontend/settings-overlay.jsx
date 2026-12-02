@@ -208,7 +208,7 @@ function SettingsPage({
     model: "—", base_url: "—", assistant_name: "—",
     base_dir: "—", data_dir: "—", soul_path: "—",
     workspace_dir: "—", soul_content: "", spawn_policy: "conservative",
-    background_skill_learning: true,
+    background_skill_learning: false,
     subagent_execution_max_tool_calls: 200,
     subagent_execution_max_wall_seconds: 1800,
     subagent_execution_checkpoint_calls: 20,

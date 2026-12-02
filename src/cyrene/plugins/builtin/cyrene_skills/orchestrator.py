@@ -48,6 +48,7 @@ from .candidate import (
     should_expose_stable_arg as _should_expose_stable_arg,
     should_parameterize_arg as _should_parameterize_arg,
 )
+from .learning_capture import HISTORY_SUMMARY_LIMIT, background_learning_enabled
 from .capture import (
     CapturePorts,
     CaptureService,
@@ -189,7 +190,7 @@ def _get_stats_lock() -> asyncio.Lock:
 
 
 
-def _history_summary(history: list[dict[str, Any]], limit: int = 6) -> str:
+def _history_summary(history: list[dict[str, Any]], limit: int = HISTORY_SUMMARY_LIMIT) -> str:
     snippets: list[str] = []
     for message in history[-limit:]:
         if not isinstance(message, dict):
@@ -1213,20 +1214,8 @@ def _fresh_learning_stats() -> dict[str, int]:
     }
 
 
-def _background_skill_learning_enabled() -> bool:
-    """Read the live toggle without coupling learning module import to settings."""
-    try:
-        from cyrene.platform.config_store import get_setting
-
-        return bool(get_setting("background_skill_learning", True))
-    except Exception:
-        # A transient settings read failure should not silently disable the
-        # long-standing default behavior.
-        return True
-
-
 async def process_unprocessed_turns(force: bool = False, project_id: str = "") -> dict[str, Any]:
-    if not force and not _background_skill_learning_enabled():
+    if not force and not background_learning_enabled():
         return _fresh_learning_stats()
     async with _get_process_lock():
         async with _conn() as conn:

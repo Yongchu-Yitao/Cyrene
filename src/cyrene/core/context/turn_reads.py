@@ -5,6 +5,7 @@ import json
 from contextlib import contextmanager
 
 from .paths import DIALOGUE_ROLES
+from .schema import transaction
 from .task_storage import read_transaction
 
 _ROLE = "json_extract(value_json, '$.role')"
@@ -24,16 +25,30 @@ _PENDING = f"""{_ROLE}='tool_results' AND json_type(value_json,'$.trigger_model'
 
 
 def ensure_turn_indexes(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS task_body_sync (
-        singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL,
-        depth INTEGER NOT NULL, leaf TEXT NOT NULL)""")
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='task_body_position'").fetchone():
+        with transaction(db):
+            db.execute("""CREATE TABLE IF NOT EXISTS task_body_position (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), leaf TEXT NOT NULL)""")
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='context_graph_revision'").fetchone():
+                if db.execute("SELECT 1 FROM sqlite_schema WHERE name='task_body_sync'").fetchone():
+                    db.execute("""INSERT OR IGNORE INTO task_body_position
+                        SELECT singleton, leaf FROM task_body_sync WHERE revision =
+                        (SELECT revision FROM context_graph_revision WHERE singleton=1)""")
+                for trigger in ('graph_node_insert', 'graph_node_delete', 'graph_node_update', 'graph_commit_update',
+                                'task_body_sync_node_update', 'task_body_sync_node_delete'):
+                    db.execute("DROP TRIGGER IF EXISTS " + trigger)
+                db.execute("DROP TABLE context_graph_revision")
+            db.execute("DROP TABLE IF EXISTS task_body_sync")
+            for name, event in (("update", "UPDATE OF node_id, parent_id, value_json, created_at, updated_at"),
+                                ("delete", "DELETE")):
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS task_body_position_{name}
+                    AFTER {event} ON context_nodes BEGIN DELETE FROM task_body_position; END""")
     db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_client ON context_nodes({_CLIENT}) WHERE {_HAS_CLIENT}")
     db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_pending ON context_checkpoint_nodes(updated_at,node_id) WHERE {_PENDING}")
     db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_activity ON context_nodes(created_at) WHERE {_ACTIVITY}")
     # A schema marker and the count are committed together, including on upgrade.
     if db.execute("SELECT 1 FROM sqlite_schema WHERE name='turn_event_insert'").fetchone():
         return
-    from .schema import transaction
     with transaction(db):
         db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_run ON context_checkpoint_nodes({_RUN})")
         db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_latest ON context_checkpoint_nodes(created_at,node_id) WHERE {_DIALOGUE}")

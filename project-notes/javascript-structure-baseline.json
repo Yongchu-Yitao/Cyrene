@@ -335,7 +335,7 @@
     "decisions": 32
   },
   "src/cyrene/workbench/webui/frontend/features/chat/assistant-card-visuals.jsx::CardEmbed.<anonymous>.receive": {
-    "decisions": 25
+    "decisions": 29
   },
   "src/cyrene/workbench/webui/frontend/features/chat/assistant-cards.jsx::CardBlock": {
     "decisions": 21
@@ -1069,7 +1069,7 @@
     "decisions": 87
   },
   "src/cyrene/workbench/webui/frontend/features/layout/right-panel-resizer.jsx::WbColResizer": {
-    "lines": 139
+    "lines": 142
   },
   "src/cyrene/workbench/webui/frontend/features/plan/plan-timeline.jsx::PlanTimeline": {
     "decisions": 34
@@ -1816,7 +1816,7 @@
     "decisions": 29
   },
   "src/cyrene/workbench/webui/frontend/features/chat/assistant-card-visuals.jsx::CardEmbed": {
-    "decisions": 23
+    "decisions": 30
   },
   "src/cyrene/workbench/webui/frontend/features/chat/card-fullscreen-button.jsx::CardFullscreenButton": {
     "decisions": 27

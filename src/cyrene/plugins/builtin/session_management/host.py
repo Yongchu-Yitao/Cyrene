@@ -230,11 +230,10 @@ class WorkbenchHost:
         port = self.port()
         try:
             with ContextStoreRouter(port.context.conversation_context.agent_states.context_directory) as router:
-                nodes, committed, version = graph_snapshot(router, target)
+                nodes, committed = graph_snapshot(router, target)
         except TreeNotFoundError:
             return {"revision": "", "blocks": []}
         leaf = select_context_leaf(nodes, committed)
-        revision = ":".join(str(part) for part in version)
         path = context_path(nodes, leaf.id)
         state = path[0].value.get(STATE_KEY, {})
         blocks = []
@@ -250,6 +249,8 @@ class WorkbenchHost:
         for block in blocks:
             block["version"] = hashlib.sha256(block["content"].encode()).hexdigest()
             block["chars"] = len(block["content"])
+        headers = [{k: v for k, v in block.items() if k != "content"} for block in blocks]
+        revision = hashlib.sha256(json.dumps(headers, sort_keys=True).encode()).hexdigest()
         return {"revision": revision, "blocks": blocks}
 
     @staticmethod
@@ -268,18 +269,17 @@ class WorkbenchHost:
         port = self.port()
         try:
             with ContextStoreRouter(port.context.conversation_context.agent_states.context_directory) as router:
-                nodes, _, version = graph_snapshot(router, target)
+                nodes, _ = graph_snapshot(router, target)
         except TreeNotFoundError:
             return {"status": "not_found", "revision": "", "content": ""}
-        revision = ":".join(str(part) for part in version)
         if node_id:
             if not any(node.id == node_id for node in nodes):
-                return {"status": "not_found", "revision": revision, "node_id": node_id, "content": ""}
+                return {"status": "not_found", "revision": "", "node_id": node_id, "content": ""}
         else:
             # A queued/new run may not have written its first dialogue node yet.
             live_status = self.status(target)
             if live_status in {"running", "resumed", "queued", "starting", "awaiting_user"}:
-                return {"status": live_status, "revision": revision, "content": ""}
+                return {"status": live_status, "revision": live_status, "content": ""}
             node_id = select_context_leaf(nodes).id
         path = context_path(nodes, node_id)
         checkpoint = context_checkpoint_from_nodes(path) or {}
@@ -301,7 +301,7 @@ class WorkbenchHost:
         port = self.port()
         try:
             with ContextStoreRouter(port.context.conversation_context.agent_states.context_directory) as router:
-                nodes, _, _ = graph_snapshot(router, target)
+                nodes, _ = graph_snapshot(router, target)
             if not any(n.id == node_id for n in nodes):
                 return None
             path = context_path(nodes, node_id)

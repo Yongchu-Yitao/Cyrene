@@ -903,8 +903,9 @@ class AgentSession:
         mounts = await self.build_session_mounts(details)
         return "\n\n".join(str(mount["content"]) for mount in mounts)
 
-    def _graph_mount_overrides(self, mounts, lifecycle):
-        root = self.store.get_node(self.tree.id, self.tree.root_id)
+    def _graph_mount_overrides(self, mounts, lifecycle, *, root=None):
+        if root is None:
+            root = working_node(self.store, self.tree.id, self.tree.root_id)
         overrides = root.value.get("context_graph_overrides", {})
         result = [dict(m) for m in mounts]
         by_kind = {m.get("kind"): m for m in result}
@@ -929,9 +930,10 @@ class AgentSession:
         await asyncio.to_thread(self._session_start_build_lock.acquire)
         try:
             fingerprint = await self._session_start_fingerprint(details)
-            cached = self._cached_session_start_mounts(fingerprint)
+            root = working_node(self.store, self.tree.id, self.tree.root_id)
+            cached = self._cached_session_start_mounts(root, fingerprint)
             if cached is not None:
-                return self._graph_mount_overrides(cached, "session")
+                return self._graph_mount_overrides(cached, "session", root=root)
             contributions = await self.hooks.session_start_mounts(dict(details or {}))
             mounts = self._contribution_mounts(
                 contributions,
@@ -942,19 +944,19 @@ class AgentSession:
                 lifecycle="session",
             )
             with self._linearized_context_commit():
-                root = self.store.get_node(self.tree.id, self.tree.root_id)
+                root = working_node(self.store, self.tree.id, self.tree.root_id)
                 state = {
                     "session_start_complete": True,
                     "fingerprint": fingerprint,
-                    "session_start_mounts": deepcopy(mounts),
+                    "session_start_mounts": mounts,
                 }
                 root_value = with_plugin_session_state(
                     root.value,
                     _AGENT_LIFECYCLE_STATE_ID,
                     state,
                 )
-                self.store.update_node(self.tree.id, root.id, root_value)
-            return self._graph_mount_overrides(mounts, "session")
+                root = self.store.update_node(self.tree.id, root.id, root_value, _working=True)
+            return self._graph_mount_overrides(mounts, "session", root=root)
         finally:
             self._session_start_build_lock.release()
 
@@ -999,9 +1001,9 @@ class AgentSession:
 
     def _cached_session_start_mounts(
         self,
+        root: ContextNode,
         fingerprint: str | None = None,
     ) -> list[dict[str, str]] | None:
-        root = self.store.get_node(self.tree.id, self.tree.root_id)
         state = plugin_session_state(root.value, _AGENT_LIFECYCLE_STATE_ID)
         if state.get("session_start_complete") is not True:
             return None
@@ -1096,7 +1098,7 @@ class AgentSession:
         return bool(
             self.hooks.list(SESSION_START)
             or self.hooks.list(TURN_START)
-            or self._cached_session_start_mounts() is not None
+            or self._cached_session_start_mounts(working_node(self.store, self.tree.id, self.tree.root_id)) is not None
         )
 
     def _model_stream_sink(
@@ -2451,11 +2453,16 @@ class AgentSession:
             if value.get("turn_start_complete") is not True:
                 source_value["turn_start_complete"] = True
                 source_value["context_mounts"] = deepcopy(mounts)
+                # Freeze the request owner with its turn context so preparing the
+                # model input does not have to rewrite the task catalog.
+                owner = self.task_contexts.field("active")
+                if owner and not source_value.get("task_context_id"):
+                    source_value["task_context_id"] = owner
+            if not mounts:
+                source_value["trigger_model"] = True
+            if source_value != value:
                 self.store.update_node(self.tree.id, source.id, source_value)
             if not mounts:
-                # A malformed provider payload must not strand the user turn.
-                source_value["trigger_model"] = True
-                self.store.update_node(self.tree.id, source.id, source_value)
                 self._leaf_id = source.id
                 return
 
@@ -2634,9 +2641,7 @@ class AgentSession:
             tools = deepcopy(list(self._model_tools))
             # Establish the initial catalog before calling the model, and record
             # new requests in the active context without changing that catalog.
-            state = self.task_contexts._stored()
-            if not state["documents"] or state["active"]:
-                self.task_contexts.ensure(trigger.id)
+            self.task_contexts.ensure(trigger.id, create_after_unload=False)
             messages = self._messages(trigger.id)
             latest_trigger = self.store.get_node(self.tree.id, trigger.id)
             latest_value = (
@@ -2802,6 +2807,30 @@ class AgentSession:
             base_result["reason"] = "context_limit_unavailable"
             return None, base_result
 
+        # A task body is replaceable even without tool episodes. The current
+        # request remains exact while older task-local dialogue may be compacted.
+        compact_input = messages
+        if len(messages) == 1 and messages[0].get("role") == "user":
+            compact_input = [*messages, {"role": "assistant", "content": ""}]
+        compacted = compact_messages(
+            compact_input,
+            context_limit=limit,
+            force=force,
+            reserved_tokens=reserved_tokens,
+        )
+        if not compacted.compacted:
+            base_result["reason"] = (
+                "below_trigger"
+                if not force
+                and before <= int(limit * COMPACT_TRIGGER_RATIO)
+                else "nothing_to_compact"
+            )
+            # A fresh leaf has no compaction to replay. Hash the task document
+            # only when a matching child could already exist.
+            if not any(isinstance(child.value, Mapping) and child.value.get("role") == "context_compaction"
+                       for child in self.store.get_children(self.tree.id, trigger.id)):
+                return None, base_result
+
         compaction_key = self._stable_id(
             "context_compaction",
             ":".join(
@@ -2832,24 +2861,7 @@ class AgentSession:
                 "distilled": bool(stored.get("distilled")),
             }
 
-        # A task body is replaceable even without tool episodes. The current
-        # request remains exact while older task-local dialogue may be compacted.
-        compact_input = messages
-        if len(messages) == 1 and messages[0].get("role") == "user":
-            compact_input = [*messages, {"role": "assistant", "content": ""}]
-        compacted = compact_messages(
-            compact_input,
-            context_limit=limit,
-            force=force,
-            reserved_tokens=reserved_tokens,
-        )
         if not compacted.compacted:
-            base_result["reason"] = (
-                "below_trigger"
-                if not force
-                and before <= int(limit * COMPACT_TRIGGER_RATIO)
-                else "nothing_to_compact"
-            )
             return None, base_result
 
         projected = [dict(message) for message in compacted.messages
@@ -2934,8 +2946,9 @@ class AgentSession:
         state = path[0].value[TASK_STATE_KEY]
         active = state["active"]
         selected = task_messages(path, state, active, live=True) if active else []
-        reserved = model_input.tool_tokens + max(0, model_input.message_tokens - messages_token_estimate(selected))
-        return selected, reserved, messages_token_estimate(selected) + reserved
+        selected_tokens = messages_token_estimate(selected)
+        reserved = model_input.tool_tokens + max(0, model_input.message_tokens - selected_tokens)
+        return selected, reserved, selected_tokens + reserved
 
     async def compact_context(
         self,

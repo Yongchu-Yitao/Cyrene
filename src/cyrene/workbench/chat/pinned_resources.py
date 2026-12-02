@@ -63,13 +63,6 @@ def list_resources() -> list[dict[str, Any]]:
     ]
 
 
-def _bounded_message_text(message: Any, limit: int) -> str:
-    if not isinstance(message, dict) or not isinstance(message.get("content"), str):
-        return ""
-    text = re.sub(r"\s+", " ", message["content"]).strip()
-    return text[:limit]
-
-
 def _conversation_summary(item: dict[str, Any]) -> dict[str, Any]:
     """Build bounded, read-only context without exposing the full transcript."""
     chat_id = str(item.get("conversationId") or item.get("ownerSessionId") or "").strip()
@@ -77,31 +70,16 @@ def _conversation_summary(item: dict[str, Any]) -> dict[str, Any]:
         return {"conversationId": "", "availability": "missing"}
     try:
         from cyrene.workbench.chat.chat_application import public_chat_light
-        from cyrene.workbench.chat.chat_repository import ChatRepository
+        from cyrene.workbench.persistence.history_window import pinned_dialogue
 
-        chat = ChatRepository(_DB_PATH).get(chat_id)
-        if not chat:
+        dialogue = pinned_dialogue(_DB_PATH, chat_id)
+        if dialogue is None:
             return {"conversationId": chat_id, "availability": "missing"}
+        chat, goal, request, result = dialogue
         public = public_chat_light(chat)
     except Exception:
         return {"conversationId": chat_id, "availability": "unavailable"}
 
-    visible_messages = [
-        message
-        for message in (chat.get("messages") or [])
-        if isinstance(message, dict)
-        and str(message.get("role") or "") in {"user", "assistant"}
-        and not bool(message.get("systemInitiated"))
-        and not bool(message.get("notificationCard"))
-        and isinstance(message.get("content"), str)
-        and message.get("content", "").strip()
-    ]
-    user_messages = [message for message in visible_messages if message.get("role") == "user"]
-    assistant_messages = [
-        message
-        for message in visible_messages
-        if message.get("role") == "assistant" and not bool(message.get("intermediate"))
-    ]
     pending = chat.get("pendingQuestion") if isinstance(chat.get("pendingQuestion"), dict) else {}
     open_question = next(
         (
@@ -123,9 +101,9 @@ def _conversation_summary(item: dict[str, Any]) -> dict[str, Any]:
         "status": str(public.get("runStatus") or public.get("status") or "idle"),
         "updatedAt": str(public.get("updatedAt") or item.get("updatedAt") or ""),
         "summary": {
-            "goal": _bounded_message_text(user_messages[0], 800) if user_messages else "",
-            "currentRequest": _bounded_message_text(user_messages[-1], 800) if user_messages else "",
-            "latestResult": _bounded_message_text(assistant_messages[-1], 1600) if assistant_messages else "",
+            "goal": re.sub(r"\s+", " ", goal).strip()[:800],
+            "currentRequest": re.sub(r"\s+", " ", request).strip()[:800],
+            "latestResult": re.sub(r"\s+", " ", result).strip()[:1600],
             "openQuestion": open_question,
             "artifacts": generated_files,
         },

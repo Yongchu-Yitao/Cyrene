@@ -11,10 +11,11 @@ import asyncio
 import hashlib
 import logging
 import math
+import socket
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -23,7 +24,7 @@ import httpx
 from cyrene.core.observability import log_operation
 from cyrene.core.plugin import Plugin, PluginContext
 from cyrene.model.status import publish_context_model_status
-from cyrene.plugins.builtin.cyrene_model.deepseek_requests import adapt_provider_payload, restore_provider_reasoning
+from cyrene.plugins.builtin.cyrene_model.deepseek_requests import adapt_provider_payload, restore_reasoning
 from cyrene.plugins.builtin.cyrene_model.response_guard import ResponseStreamGuard, validate_response_text
 from cyrene.plugins.tool_call_parsers import GENERIC_TOOL_CALL_PARSER
 
@@ -56,12 +57,27 @@ class _IPv4FallbackTransport(httpx.AsyncBaseTransport):
         try:
             return await self._primary.handle_async_request(request)
         except httpx.ConnectError:
+            # For an IPv4-only endpoint the preferred connection already used
+            # IPv4. Leave transient retries to the endpoint's retry policy.
+            if not await self._has_both_address_families(request.url):
+                raise
             logger.info(
                 "Direct model connection failed over the preferred address; "
                 "retrying over IPv4 [host=%s]",
                 request.url.host,
             )
             return await self._ipv4.handle_async_request(request)
+
+    @staticmethod
+    async def _has_both_address_families(url: httpx.URL) -> bool:
+        try:
+            addresses = await asyncio.get_running_loop().getaddrinfo(
+                url.raw_host.decode("ascii"), url.port, type=socket.SOCK_STREAM,
+            )
+        except OSError:
+            return False
+        families = {item[0] for item in addresses}
+        return socket.AF_INET in families and socket.AF_INET6 in families
 
     async def aclose(self) -> None:
         await self._primary.aclose()
@@ -124,7 +140,12 @@ def _profile(context: PluginContext) -> Mapping[str, Any]:
 
 
 def _candidate(context: PluginContext) -> Mapping[str, Any]:
-    supplied = dict(_mapping(context.data.get("model_candidate")))
+    candidate = context.services.get("_resolved_model_candidate", context.data.get("model_candidate"))
+    return _mapping(candidate)
+
+
+def _resolve_provider_context(context: PluginContext) -> PluginContext:
+    supplied = _mapping(context.data.get("model_candidate"))
     profile_id = str(
         context.data.get("model_profile_id")
         or supplied.get("profile_id")
@@ -132,7 +153,7 @@ def _candidate(context: PluginContext) -> Mapping[str, Any]:
         or ""
     ).strip()
     if not profile_id:
-        return supplied
+        return context
     try:
         from .configuration import candidate_for_profile
 
@@ -140,10 +161,11 @@ def _candidate(context: PluginContext) -> Mapping[str, Any]:
     except Exception:
         configured = None
     if not isinstance(configured, Mapping):
-        return supplied
+        return context
     # Credentials stay inside the Provider handler rather than travelling in
     # PluginContext.data, which the Runtime may include in diagnostic records.
-    return {**dict(configured), **supplied}
+    candidate = {**configured, **supplied}
+    return replace(context, services={**context.services, "_resolved_model_candidate": candidate})
 
 
 def _provider_value(
@@ -153,9 +175,8 @@ def _provider_value(
     name: str,
 ) -> str:
     candidate = _candidate(context)
-    profile = _profile(context)
-    connection = _connection(context)
     if name == "model":
+        profile = _profile(context)
         values = (
             arguments.get("model"),
             candidate.get("model"),
@@ -166,7 +187,7 @@ def _provider_value(
     elif name == "base_url":
         values = (
             candidate.get("base_url"),
-            connection.get("base_url"),
+            _connection(context).get("base_url"),
             provider.default_base_url,
         )
     elif name == "api_key":
@@ -176,6 +197,7 @@ def _provider_value(
         # a user-supplied endpoint.
         if "api_key" in candidate:
             return str(candidate.get("api_key") or "").strip()
+        connection = _connection(context)
         if connection:
             return str(connection.get("api_key") or "").strip()
         values = ()
@@ -522,6 +544,7 @@ async def discover_models(
         parse_discovery_response,
     )
 
+    context = _resolve_provider_context(context)
     connection = _connection(context)
     adapter = str(connection.get("adapter") or provider.adapter).strip().lower()
     base_url = _provider_value({}, context, provider, "base_url").rstrip("/")
@@ -678,24 +701,22 @@ async def _complete_stream_endpoint(
 ) -> dict[str, Any]:
     from cyrene.model.protocol_adapters import ModelStreamError, handle_stream
 
-    attempt_streamed = False
-    attempt_emitted = False
     status_state = retry_state if retry_state is not None else {}
 
     async def publish_stream(event: dict[str, Any]) -> None:
-        nonlocal attempt_emitted, attempt_streamed
-        attempt_emitted = True
+        nonlocal attempt_streamed
         event_type = str(event.get("type") or "")
         if event_type.startswith(("reply_", "reasoning_")):
             attempt_streamed = True
         if stream_callback is not None:
             await stream_callback(event)
 
-    timing: dict[str, float] = {}
     protocol_trace = context.services.get("model_protocol_trace")
     if not callable(protocol_trace):
         protocol_trace = None
     while True:
+        attempt_streamed = False
+        timing: dict[str, float] = {}
         try:
             stream_arguments = (
                 adapter,
@@ -758,11 +779,10 @@ async def _complete_stream_endpoint(
                 and exc.response.status_code in {500, 502, 503, 504}
             )
             retry_count = int(status_state.get("count") or 0)
-            if (
-                retry_count < MODEL_CONNECT_RETRY_LIMIT
-                and transient
-                and not attempt_emitted
-            ):
+            retry_endpoint = transient and retry_count < MODEL_CONNECT_RETRY_LIMIT
+            if attempt_streamed and stream_callback is not None and (retry_endpoint or has_fallback):
+                await stream_callback({"type": "reply_start", "reset": True})
+            if retry_endpoint:
                 retry_count += 1
                 status_state["count"] = retry_count
                 log_operation(
@@ -786,8 +806,6 @@ async def _complete_stream_endpoint(
                 )
                 await asyncio.sleep(MODEL_CONNECT_RETRY_DELAY_SECONDS)
                 continue
-            if attempt_streamed and stream_callback is not None and has_fallback:
-                await stream_callback({"type": "reply_start", "reset": True})
             raise
     if int(status_state.get("count") or 0) > 0:
         await publish_context_model_status(
@@ -813,12 +831,12 @@ async def complete_model(
 ) -> dict[str, Any]:
     from cyrene.model.tool_names import ToolNames
 
-    # Restore reasoning against canonical stored calls before aliasing their names.
-    # The inner provider restoration then leaves these exact responses intact.
-    model = _provider_value(arguments, context, provider, "model")
-    arguments = restore_provider_reasoning(
-        arguments, provider.id, arguments.get("messages") or [], context, model,
-    )
+    context = _resolve_provider_context(context)
+    if provider.id == "deepseek":
+        # Match stored tool calls by their canonical names before wire aliasing.
+        model = _provider_value(arguments, context, provider, "model")
+        messages = restore_reasoning(arguments.get("messages") or [], context, model)
+        arguments = {**arguments, "messages": messages}
     names = ToolNames()
     result = await _complete_model_wire(names.request(arguments), context, provider)
     # Stream callbacks contain prose/reasoning only; tool deltas are assembled by
@@ -840,7 +858,6 @@ async def _complete_model_wire(
     from cyrene.observability.context_trace import strip_context_metadata
 
     messages = strip_context_metadata(messages)
-    tools = strip_context_metadata(tools) if tools is not None else None
     model = _provider_value(arguments, context, provider, "model")
     if not model:
         raise ValueError(f"{provider.name} model is not configured")
@@ -856,7 +873,7 @@ async def _complete_model_wire(
 
         message = await get_codex_provider().complete(
             messages=messages,
-            tools=tools,
+            tools=strip_context_metadata(tools),
             model=model,
             phase=str(context.data.get("model_call_kind") or "model"),
             reasoning_effort=str(arguments.get("reasoning_effort") or ""),
@@ -905,7 +922,7 @@ async def _complete_model_wire(
             adapter,
             api_key=api_key,
             messages=messages,
-            tools=tools,
+            tools=strip_context_metadata(tools),
             model=model,
             max_tokens=int(arguments["max_tokens"]) if arguments.get("max_tokens") is not None else None,
             stream=True,
@@ -920,8 +937,7 @@ async def _complete_model_wire(
         payload = prepared.payload
         headers = prepared.headers
     else:
-        arguments = restore_provider_reasoning(arguments, provider.id, messages, context, model)
-        payload = _openai_payload(arguments, provider, model)
+        payload = _openai_payload({**arguments, "messages": messages}, provider, model)
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
@@ -1046,6 +1062,7 @@ async def embed_model(
     texts = [str(value) for value in values]
     if not texts:
         raise ValueError("inputs must be a non-empty array")
+    context = _resolve_provider_context(context)
     model = _provider_value(arguments, context, provider, "model")
     if not model:
         raise ValueError(f"{provider.name} model is not configured")

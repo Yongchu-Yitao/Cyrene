@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from cyrene.core.context.graph_reads import graph_version, graph_snapshot
+from cyrene.core.context.graph_reads import graph_snapshot
 
 from cyrene.core.context import (
     ContextError,
@@ -389,47 +389,30 @@ def test_inflight_effect_results_do_not_rewrite_assistant_nodes(tmp_path):
     reopened.close()
 
 
-def test_graph_version_tracks_writes_across_instances_and_rollback(tmp_path):
-    with ContextStoreRouter(tmp_path) as reader, ContextStoreRouter(tmp_path) as writer:
-        tree = reader.create_tree({'role': 'system'}, tree_id='graph-tree')
-        first = graph_version(reader, tree.id)
-        node = writer.mount(tree.id, tree.root_id, {'role': 'assistant', 'run_id': 'r'})
-        second = graph_version(reader, tree.id)
-        assert first[0] == second[0] and second[1] > first[1]
-        writer.commit_state(tree.id, node.id, 'r')
-        third = graph_version(reader, tree.id)
-        assert third[1] > second[1]
-        writer.commit_state(tree.id, node.id, 'r')
-        assert graph_version(reader, tree.id) == third
-        database = reader.tree_database_path(tree.id)
-        with sqlite3.connect(database) as connection:
-            connection.execute('BEGIN')
-            connection.execute("UPDATE context_nodes SET value_json = '{}' WHERE node_id = ?", (node.id,))
-            connection.rollback()
-        assert graph_version(reader, tree.id) == third
-        with sqlite3.connect(database) as connection:
-            connection.execute('UPDATE context_nodes SET path_token_count = path_token_count + 1')
-        assert graph_version(reader, tree.id) == third
-        nodes, leaf, version = graph_snapshot(reader, tree.id)
-        assert leaf == node.id and version == third
-        assert {n.id for n in nodes} == {tree.root_id, node.id}
-
-
-def test_graph_version_migrates_legacy_tree_and_distinguishes_recreation(tmp_path):
+def test_legacy_graph_counter_is_removed_without_changing_the_saved_branch(tmp_path):
     with ContextStoreRouter(tmp_path) as router:
-        tree = router.create_tree({}, tree_id='same')
+        tree = router.create_tree({"role": "system"}, tree_id="tree")
+        leaf = router.mount(tree.id, tree.root_id, {"role": "user", "run_id": "r"})
+        router.commit_state(tree.id, leaf.id, "r")
         database = router.tree_database_path(tree.id)
-    with sqlite3.connect(database) as connection:
-        for trigger in ('graph_node_insert', 'graph_node_delete', 'graph_node_update', 'graph_commit_update'):
-            connection.execute('DROP TRIGGER ' + trigger)
-        connection.execute('DROP TABLE context_graph_revision')
+    with sqlite3.connect(database) as db:
+        db.execute("DROP TABLE task_body_position")
+        db.execute("DROP TRIGGER task_body_position_update")
+        db.execute("DROP TRIGGER task_body_position_delete")
+        db.execute("CREATE TABLE context_graph_revision(singleton, incarnation, revision)")
+        db.execute("INSERT INTO context_graph_revision VALUES (1,'old',9)")
+        db.execute("CREATE TABLE task_body_sync(singleton, revision, depth, leaf)")
+        db.execute("INSERT INTO task_body_sync VALUES (1,9,2,?)", (leaf.id,))
+        db.execute("""CREATE TRIGGER graph_node_insert AFTER INSERT ON context_nodes BEGIN
+            UPDATE context_graph_revision SET revision=revision+1; END""")
     with ContextStoreRouter(tmp_path) as router:
-        version = graph_version(router, 'same')
-        router.update_node('same', tree.root_id, {'updated': True})
-        assert graph_version(router, 'same')[1] > version[1]
-        router.delete_tree('same')
-        router.create_tree({}, tree_id='same')
-        assert graph_version(router, 'same')[0] != version[0]
+        nodes, committed = graph_snapshot(router, tree.id)
+        assert committed == leaf.id and {n.id for n in nodes} == {tree.root_id, leaf.id}
+        router.mount(tree.id, leaf.id, {"role": "assistant"})
+        with sqlite3.connect(database) as db:
+            assert db.execute("SELECT leaf FROM task_body_position").fetchone() == (leaf.id,)
+            assert not db.execute("""SELECT name FROM sqlite_schema WHERE name IN (
+                'context_graph_revision','task_body_sync','graph_node_insert','graph_commit_update')""").fetchall()
 
 
 def test_graph_snapshot_keeps_nodes_and_commit_pointer_in_one_read(tmp_path, monkeypatch):
@@ -444,7 +427,7 @@ def test_graph_snapshot_keeps_nodes_and_commit_pointer_in_one_read(tmp_path, mon
             writer.commit_state(tree.id, second.id, 'b')
             return nodes
         monkeypatch.setattr(ContextTreeStore, 'get_subtree', race)
-        nodes, leaf, _version = graph_snapshot(reader, tree.id)
+        nodes, leaf = graph_snapshot(reader, tree.id)
         assert leaf == first.id
         assert {n.id for n in nodes} == {tree.root_id, first.id}
 

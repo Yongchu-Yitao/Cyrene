@@ -15,11 +15,12 @@ from copy import deepcopy
 from dataclasses import replace
 
 from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
-from cyrene.core.context.graph_reads import graph_version, graph_snapshot
+from cyrene.core.context.graph_reads import graph_snapshot
 from cyrene.core.context.paths import DIALOGUE_ROLES, context_path, select_context_leaf
 from cyrene.core.context.projection import project_model_messages
 from cyrene.core.context.tasks import STATE_KEY, fork_task_state
 from cyrene.core.context.body import edit_body
+from cyrene.workbench.chat.context_read_cache import CONTEXT_READ_CACHE
 from cyrene.workbench.chat.context_graph_store import ContextGraphStore, GraphConflict
 from cyrene.workbench.chat.context_graph_projection import (
     node_content, safe_boundary, append_task_nodes, project_node, append_lineage_edges,
@@ -108,7 +109,7 @@ class ContextGraphService:
             with ContextStoreRouter(self.directory) as opened:
                 return self.snapshot(chat_id, router=opened)
         self.chat(chat_id, metadata_only=True)
-        nodes, committed_leaf, _version = graph_snapshot(router, chat_id)
+        nodes, committed_leaf = graph_snapshot(router, chat_id)
         leaf = select_context_leaf(nodes, committed_leaf)
         return nodes, leaf, tree_revision(nodes)
 
@@ -121,11 +122,14 @@ class ContextGraphService:
         versions = {}
         for cid in chats:
             try:
-                versions[cid] = graph_version(router, cid)
+                with router._lease(cid) as store:
+                    versions[cid] = CONTEXT_READ_CACHE.read(
+                        store.database, lambda _: uuid4().hex, {}.get, variant="graph-document",
+                    )
             except TreeNotFoundError:
                 versions[cid] = None
         # Include ordering, non-tree metadata and the active conversation.
-        # Tree versions are transactionally updated, never timestamp guesses.
+        # SQLite notifies the read cache of commits to each open database.
         return family_id, chats, links, metadata, view, versions, tuple(chats)
 
     def graph_document(self, chat_id):

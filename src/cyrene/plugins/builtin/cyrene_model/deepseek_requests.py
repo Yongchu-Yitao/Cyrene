@@ -57,14 +57,14 @@ def restore_reasoning(messages, context, model):
     and plain assistant reasoning must also be replayed from the exact record.
     Never fetch another branch or guess reasoning for summaries/foreign models.
     """
-    result = deepcopy(messages)
-    missing = [m for m in result if m.get("role") == "assistant" and _reasoning(m) is None]
+    missing = [i for i, message in enumerate(messages)
+               if message.get("role") == "assistant" and _reasoning(message) is None]
     if not missing or context.tree is None or not context.tree_id or not context.node_id:
-        return result
+        return messages
     path = context.tree.get_path(context.tree_id, context.node_id)
-    from cyrene.core.context.tasks import state_from
+    from cyrene.core.context.tasks import STATE_KEY
 
-    task_state = state_from(path)
+    task_state = path[0].value.get(STATE_KEY) if path and isinstance(path[0].value, Mapping) else None
     active_task = task_state.get("active") if task_state else None
     candidates = {}
     for node in path:
@@ -79,10 +79,12 @@ def restore_reasoning(messages, context, model):
         )
         reasoning = _reasoning(value) if eligible else None
         candidates.setdefault(signature, set()).add(reasoning)
-    for message in missing:
+    result = list(messages)
+    for i in missing:
+        message = messages[i]
         matches = candidates.get(_signature(message), set())
         if len(matches) == 1 and None not in matches:
-            message["reasoning_content"] = next(iter(matches))
+            result[i] = {**message, "reasoning_content": next(iter(matches))}
     return result
 
 
@@ -111,9 +113,3 @@ def adapt_payload(payload):
 
 def adapt_provider_payload(payload, provider_id):
     return adapt_payload(payload) if provider_id == "deepseek" else payload
-
-
-def restore_provider_reasoning(arguments, provider_id, messages, context, model):
-    if provider_id != "deepseek":
-        return arguments
-    return {**arguments, "messages": restore_reasoning(messages, context, model)}

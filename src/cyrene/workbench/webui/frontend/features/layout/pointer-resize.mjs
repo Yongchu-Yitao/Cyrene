@@ -13,7 +13,7 @@ export function startPointerResize(event, options) {
   var rowTemplate;
   function changePreview(change, closing) {
     var element = preview.element;
-    var canAnimate = element.animate && window.getComputedStyle
+    var canAnimate = preview.animateTracks !== false && element.animate && window.getComputedStyle
       && !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     function geometry() {
       var style = window.getComputedStyle(element);

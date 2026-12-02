@@ -677,6 +677,14 @@ class ContextStoreRouter:
         )
         return node
 
+    def sync_task_body(self, tree_id: str, leaf: str) -> None:
+        from .tasks import sync_task_body
+        hooks = self.hooks_for(tree_id)
+        with self._lease(tree_id) as store, store._lock, transaction(store._connection):
+            changed = sync_task_body(store, leaf)
+        if changed is not None:
+            self._publish_change(ContextChange(tree_id, changed.id, "update", changed.updated_at), hooks)
+
     def claim_effect(self, tree_id: str, assistant_node_id: str, call_id: str, marker: Any) -> bool:
         with self._lease(tree_id) as store:
             return store.claim_effect(assistant_node_id, call_id, marker)

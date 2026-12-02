@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import logging
 import sqlite3
 import threading
@@ -13,7 +14,7 @@ from uuid import uuid4
 
 from ..hook import CONTEXT_CHANGE, CONTEXT_USED, ContextUsed, HookEvent
 from ..observability import log_operation
-from .graph_reads import _version, path_nodes
+from .graph_reads import path_nodes
 from .task_storage import expand, pack, prepare_root_projection, root_read
 from .hook_store import TreeHookStore
 from .errors import (
@@ -37,8 +38,11 @@ TokenCounter = Callable[[Any], int]
 def default_token_counter(value: Any) -> int:
     """Return a stable approximation until a model tokenizer is injected."""
 
-    encoded = encode_value(value).encode("utf-8")
-    return max(1, (len(encoded) + 3) // 4)
+    return _encoded_token_count(encode_value(value))
+
+
+def _encoded_token_count(encoded: str) -> int:
+    return max(1, (len(encoded.encode("utf-8")) + 3) // 4)
 
 
 class ContextTreeStore:
@@ -185,7 +189,9 @@ class ContextTreeStore:
     def _now(self) -> datetime:
         return normalize_time(self._clock())
 
-    def _count_tokens(self, value: Any) -> int:
+    def _count_tokens(self, value: Any, *, encoded: str | None = None) -> int:
+        if encoded is not None and self._token_counter is default_token_counter:
+            return _encoded_token_count(encoded)
         count = self._token_counter(value)
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise ValueError("token_counter must return a non-negative integer")
@@ -239,7 +245,7 @@ class ContextTreeStore:
 
     def _initialize_tree(self, tree_id: str, root_id: str, root_value: Any) -> ContextTree:
         encoded = encode_value(root_value)
-        self_tokens = self._count_tokens(root_value)
+        self_tokens = self._count_tokens(root_value, encoded=encoded)
         created_at = self._now()
         timestamp = created_at.isoformat()
         with transaction(self._connection):
@@ -327,19 +333,12 @@ class ContextTreeStore:
                     f"run_id {normalized_run_id} does not own node "
                     f"{normalized_leaf_id}"
                 )
-            previous_version = _version(self)
             self._connection.execute(
                 "UPDATE context_tree_metadata "
                 "SET committed_leaf_id = ?, committed_run_id = ? "
                 "WHERE singleton = 1",
                 (normalized_leaf_id, normalized_run_id),
             )
-            # Selecting a public branch does not edit its task bodies.
-            self._connection.execute("""UPDATE task_body_sync SET revision=(
-                SELECT revision FROM context_graph_revision WHERE singleton=1)
-                WHERE singleton=1 AND revision=? AND leaf=?""",
-                (previous_version[1], normalized_leaf_id))
-
 
     def _node_from_row(self, row: sqlite3.Row, *, working=False) -> ContextNode:
         value = decode_value(str(row["value_json"]))
@@ -515,14 +514,12 @@ class ContextTreeStore:
             deliveries=deliveries,
         )
 
-    def _require_node_row(self, node_id: str) -> sqlite3.Row:
+    def _require_node_row(self, node_id: str, *, include_value: bool = True) -> sqlite3.Row:
+        columns = "node_id, parent_id, self_token_count, path_token_count, created_at, updated_at"
+        if include_value:
+            columns += ", value_json"
         row = self._connection.execute(
-            """
-            SELECT node_id, parent_id, value_json, self_token_count,
-                   path_token_count, created_at, updated_at
-            FROM context_nodes
-            WHERE node_id = ?
-            """,
+            f"SELECT {columns} FROM context_nodes WHERE node_id = ?",
             (node_id,),
         ).fetchone()
         if row is None:
@@ -561,14 +558,14 @@ class ContextTreeStore:
             value=value,
         )
         encoded = encode_value(value)
-        self_tokens = self._count_tokens(value)
+        self_tokens = self._count_tokens(value, encoded=encoded)
         created_at = self._now()
         timestamp = created_at.isoformat()
         with self._lock:
             self._ensure_available()
             try:
                 with transaction(self._connection):
-                    parent = self._require_node_row(parent_id)
+                    parent = self._require_node_row(parent_id, include_value=False)
                     parent_path_tokens = int(parent["path_token_count"] or 0)
                     self._connection.execute(
                         """
@@ -596,9 +593,8 @@ class ContextTreeStore:
                             parent_id=parent_id,
                         )
                     )
-                    version = _version(self) if self._model_path is not None else None
-                if version is not None:
-                    self._model_path.record(version, node_id, parent_id, appended=True)
+                if self._model_path is not None:
+                    self._model_path.record(node_id, parent_id)
             except sqlite3.IntegrityError as exc:
                 raise ContextError(f"context node id already exists: {node_id}") from exc
         node = ContextNode(node_id, self._tree.id, parent_id, decode_value(encoded), created_at, created_at)
@@ -621,7 +617,7 @@ class ContextTreeStore:
         with self._lock:
             self._ensure_available()
             with transaction(self._connection):
-                self._require_node_row(assistant_node_id)
+                self._require_node_row(assistant_node_id, include_value=False)
                 cursor = self._connection.execute(
                     "INSERT OR IGNORE INTO context_effect_results "
                     "(assistant_node_id, call_id, result_json, created_at, updated_at) "
@@ -645,7 +641,7 @@ class ContextTreeStore:
         with self._lock:
             self._ensure_available()
             with transaction(self._connection):
-                self._require_node_row(assistant_node_id)
+                self._require_node_row(assistant_node_id, include_value=False)
                 self._connection.execute(
                     """
                     INSERT INTO context_effect_results(
@@ -682,7 +678,7 @@ class ContextTreeStore:
                 )
         return max(0, cursor.rowcount)
 
-    def update_node(self, node_id: str, value: Any, *, expected_updated_at: str = "", _working: bool = False) -> ContextNode:
+    def update_node(self, node_id: str, value: Any, *, expected_updated_at: str = "", _working: bool = False, _in_transaction: bool = False) -> ContextNode:
         node_id = str(node_id)
         log_operation(
             logger,
@@ -696,19 +692,19 @@ class ContextTreeStore:
         root = node_id == self.tree.root_id
         if not root:
             encoded = encode_value(value)
-            self_tokens = self._count_tokens(value)
+            self_tokens = self._count_tokens(value, encoded=encoded)
         updated_at = self._now()
         timestamp = updated_at.isoformat()
         with self._lock:
             self._ensure_available()
-            with transaction(self._connection):
-                existing = self._require_node_row(node_id)
+            with nullcontext() if _in_transaction else transaction(self._connection):
+                existing = self._require_node_row(node_id, include_value=False)
                 if expected_updated_at and str(existing["updated_at"]) != expected_updated_at:
                     if normalize_time(datetime.fromisoformat(existing["updated_at"])).isoformat() != expected_updated_at:
                         raise NodeChangedError("context node changed before this update")
                 if root:
                     projected, encoded = pack(self._connection, value)
-                    self_tokens = (max(1, (len(encoded.encode("utf-8")) + 3) // 4)
+                    self_tokens = (_encoded_token_count(encoded)
                                    if self._token_counter is default_token_counter else self._count_tokens(decode_value(encoded)))
                 result_value = decode_value(projected if root and _working else encoded)
                 token_delta = self_tokens - int(existing["self_token_count"] or 0)
@@ -751,9 +747,8 @@ class ContextTreeStore:
                         ),
                     )
                 )
-                version = _version(self) if self._model_path is not None else None
-            if version is not None:
-                self._model_path.record(version, node_id, existing["parent_id"])
+            if self._model_path is not None:
+                self._model_path.record(node_id, existing["parent_id"])
         node = ContextNode(
             node_id,
             self._tree.id,
@@ -790,13 +785,13 @@ class ContextTreeStore:
 
         node_id = str(node_id)
         encoded = encode_value(value)
-        self_tokens = self._count_tokens(value)
+        self_tokens = self._count_tokens(value, encoded=encoded)
         updated_at = self._now()
         timestamp = updated_at.isoformat()
         with self._lock:
             self._ensure_available()
             with transaction(self._connection):
-                existing = self._require_node_row(node_id)
+                existing = self._require_node_row(node_id, include_value=False)
                 token_delta = self_tokens - int(existing["self_token_count"] or 0)
                 subtree = self.get_subtree(node_id)
                 actual_ids = tuple(node.id for node in subtree)
@@ -839,6 +834,8 @@ class ContextTreeStore:
                     ),
                 )
                 self._enqueue_change(update_change)
+            if self._model_path is not None:
+                self._model_path.release_nodes()
         node = ContextNode(
             node_id,
             self._tree.id,
@@ -896,7 +893,7 @@ class ContextTreeStore:
         node_id = str(node_id)
         with self._lock:
             self._ensure_available()
-            self._require_node_row(node_id)
+            self._require_node_row(node_id, include_value=False)
             row = self._connection.execute(
                 "SELECT 1 FROM context_nodes WHERE parent_id = ? LIMIT 1",
                 (node_id,),
@@ -918,7 +915,7 @@ class ContextTreeStore:
     def get_parent(self, node_id: str) -> ContextNode | None:
         with self._lock:
             self._ensure_available()
-            row = self._require_node_row(str(node_id))
+            row = self._require_node_row(str(node_id), include_value=False)
             if row["parent_id"] is None:
                 log_operation(
                     logger,
@@ -949,7 +946,7 @@ class ContextTreeStore:
         node_id = str(node_id)
         with self._lock:
             self._ensure_available()
-            self._require_node_row(node_id)
+            self._require_node_row(node_id, include_value=False)
             rows = self._connection.execute(
                 """
                 SELECT node_id, parent_id, value_json, created_at, updated_at
@@ -995,7 +992,7 @@ class ContextTreeStore:
         node_id = str(node_id)
         with self._lock:
             self._ensure_available()
-            self._require_node_row(node_id)
+            self._require_node_row(node_id, include_value=False)
             if node_id == self.tree.root_id:
                 rows = self._connection.execute("SELECT * FROM context_nodes").fetchall()
             else:
@@ -1048,7 +1045,7 @@ class ContextTreeStore:
         with self._lock:
             self._ensure_available()
             with transaction(self._connection):
-                row = self._require_node_row(node_id)
+                row = self._require_node_row(node_id, include_value=False)
                 if row["parent_id"] is None:
                     raise RootDeletionError("a root node can only be removed by delete_tree")
                 subtree = self.get_subtree(node_id)
@@ -1065,6 +1062,8 @@ class ContextTreeStore:
                 )
                 self._enqueue_change(change, report_usage=False)
                 self._connection.execute("DELETE FROM context_nodes WHERE node_id = ?", (node_id,))
+            if self._model_path is not None:
+                self._model_path.release_nodes()
         log_operation(
             logger,
             "context.store",

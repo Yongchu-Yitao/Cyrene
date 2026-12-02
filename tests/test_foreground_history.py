@@ -67,6 +67,26 @@ def test_inactive_bodies_round_trip_with_root_and_token_counts(tmp_path):
             assert db.execute("SELECT count(*) FROM context_task_bodies").fetchone()[0] == 0
 
 
+def test_working_root_update_with_both_new_and_referenced_archives(tmp_path):
+    from cyrene.core.context import ContextStoreRouter
+    from cyrene.core.context.task_storage import working_node
+
+    with ContextStoreRouter(tmp_path / "context") as router:
+        tree = router.create_tree({"role": "system"}, tree_id="mixed", root_id="root")
+        old = {"body": [{"message": {"role": "user", "content": "first"}}]}
+        new = {"body": [{"message": {"role": "user", "content": "second"}}]}
+        state = {"active": "live", "documents": {"old": old, "live": {"body": []}}}
+        router.update_node(tree.id, tree.root_id, {"_task_contexts": state})
+        root = working_node(router, tree.id, tree.root_id).value
+        docs = root["_task_contexts"]["documents"]
+        ref = deepcopy(docs["old"])
+        docs["new"] = new
+        full = router.update_node(tree.id, tree.root_id, root)
+        assert docs["old"] == ref and ref != old
+        assert full.value["_task_contexts"]["documents"] == {**state["documents"], "new": new}
+        assert router.get_node(tree.id, tree.root_id).value == full.value
+
+
 def test_working_path_preserves_visible_input_and_keeps_archived_turns_out(tmp_path):
     from cyrene.core.context import ContextStoreRouter
     from cyrene.core.context.projection import project_model_messages
@@ -89,3 +109,28 @@ def test_working_path_preserves_visible_input_and_keeps_archived_turns_out(tmp_p
         fork = tree.mount("chat", "root", {"role":"user","content":"fork","run_id":"f"})
         leaf = tree.mount("chat", fork.id, {"role":"assistant","task_context_id":"live","content":"other"})
         assert project_model_messages(working_path(tree,"chat",leaf.id)) == project_model_messages(tree.get_path("chat",leaf.id))
+
+
+def test_working_path_reuses_only_the_selected_leaf_and_revision(tmp_path):
+    from cyrene.core.context import ContextStoreRouter
+    from cyrene.core.context.graph_reads import model_read_scope
+    from cyrene.core.context.task_storage import working_path
+
+    directory = tmp_path / "context"
+    with ContextStoreRouter(directory) as tree, ContextStoreRouter(directory) as writer:
+        state = {"active": "live", "documents": {"live": {"body": []}}}
+        tree.create_tree({"role": "system", "_task_contexts": state}, tree_id="chat", root_id="root")
+        user = tree.mount("chat", "root", {"role": "user", "content": "question"})
+        reply = {"role": "assistant", "content": "first", "task_context_id": "live"}
+        first = tree.mount("chat", user.id, reply)
+        retry = tree.mount("chat", user.id, dict(reply, content="retry"))
+        with model_read_scope(tree, "chat") as cache:
+            original = working_path(tree, "chat", first.id)
+            assert working_path(tree, "chat", first.id) is original
+            sibling = working_path(tree, "chat", retry.id)
+            assert [n.id for n in sibling] == ["root", user.id, retry.id]
+            writer.update_node("chat", user.id, {"role": "user", "content": "edited"})
+            refreshed = working_path(tree, "chat", retry.id)
+            assert refreshed[-2].value["content"] == "edited"
+            assert sibling[-2].value["content"] == "question"
+        assert cache.working_snapshot is None

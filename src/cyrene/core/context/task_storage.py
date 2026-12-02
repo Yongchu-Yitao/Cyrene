@@ -40,18 +40,19 @@ def pack(db, value):
     """Called inside the same write transaction as the root replacement."""
     docs = documents(value)
     active = value["_task_contexts"].get("active") if docs else None
-    headers = {}
+    headers = dict(docs)
+    full_docs = dict(docs)
     digests = []
     for owner, doc in docs.items():
-        headers[owner] = doc
         if not isinstance(doc, dict):
             continue
         body = doc.get("body")
         if referenced(body):
             digest = body[_REF]
-            row = db.execute("SELECT 1 FROM context_task_bodies WHERE digest=?", (digest,)).fetchone()
-            if not row or owner == active:
+            row = db.execute("SELECT body FROM context_task_bodies WHERE digest=?", (digest,)).fetchone()
+            if row is None or owner == active:
                 raise ValueError("Invalid inactive task body reference")
+            full_docs[owner] = {**doc, "body": json.loads(row[0])}
         elif owner != active and isinstance(body, list) and body:
             data = encode_value(body).encode("utf-8")
             digest = hashlib.sha256(data).hexdigest()
@@ -63,10 +64,13 @@ def pack(db, value):
         digests.append(digest)
     db.execute("DELETE FROM context_task_bodies WHERE digest NOT IN (SELECT value FROM json_each(?))",
                (json.dumps(digests),))
-    if digests:
-        value = {**value, "_task_contexts": {**value["_task_contexts"], "documents": headers}}
-    encoded = encode_value(value)
-    return encoded, encode_value(expand(db, json.loads(encoded))) if digests else encoded
+    if not digests:
+        encoded = encode_value(value)
+        return encoded, encoded
+    state = value["_task_contexts"]
+    projected = encode_value({**value, "_task_contexts": {**state, "documents": headers}})
+    full = encode_value({**value, "_task_contexts": {**state, "documents": full_docs}})
+    return projected, full
 
 
 @contextmanager
@@ -128,15 +132,24 @@ def working_node(router, tree_id, node_id):
 
 
 def working_path(router, tree_id, leaf):
+    """Read-only ancestry for foreground projections in the same model transition."""
     from .graph_reads import model_path, path_nodes
     with router._lease(tree_id) as store, store._lock, read_transaction(store._connection):
+        cache = store._model_path
+        if cache and cache.users:
+            cache.refresh(store)
+            if cache.working_snapshot and cache.working_snapshot[0] == leaf:
+                return cache.working_snapshot[1]
         root = working_root(store)
         if leaf == root.id:
             return [root]
         from .task_path import visible_suffix
         suffix = visible_suffix(store, root, leaf)
+        if suffix is None and any(referenced(doc.get("body")) for doc in documents(root.value).values()):
+            suffix = path_nodes(store, leaf, cached_root=root)
         if suffix is not None:
+            if cache and cache.users:
+                suffix = tuple(suffix)
+                cache.working_snapshot = (leaf, suffix)
             return suffix
-        if any(referenced(doc.get("body")) for doc in documents(root.value).values()):
-            return path_nodes(store, leaf, cached_root=root)
     return model_path(router, tree_id, leaf)

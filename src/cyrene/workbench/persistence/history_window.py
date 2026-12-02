@@ -69,3 +69,31 @@ def home_dialogue(database, chat_id):
             cutoff, params = "AND ordinal < ?", (chat_id, rows[-1][0])
         chat["messages"] = selected[-20:]
         return chat
+
+
+def pinned_dialogue(database, chat_id):
+    """Read metadata and the three messages shown by a pinned conversation."""
+    with closing(connect(database)) as db:
+        db.execute("BEGIN")
+        row = db.execute("SELECT payload_json,summary_json FROM workbench_chats WHERE chat_id=?", (chat_id,)).fetchone()
+        if row is None:
+            return None
+        chat = json.loads(row[0])
+        chat.update(id=chat_id, _messageProjection=json.loads(row[1]))
+
+        def boundary(role, order):
+            rows = db.execute(f"""SELECT payload_json FROM workbench_chat_messages
+                WHERE chat_id=? AND json_extract(payload_json,'$.role')=?
+                ORDER BY ordinal {order}""", (chat_id, role))
+            for (raw,) in rows:
+                message = json.loads(raw)
+                if message.get("systemInitiated") or message.get("notificationCard"):
+                    continue
+                if role == "assistant" and message.get("intermediate"):
+                    continue
+                content = message.get("content")
+                if isinstance(content, str) and content.strip():
+                    return content
+            return ""
+
+        return chat, boundary("user", "ASC"), boundary("user", "DESC"), boundary("assistant", "DESC")

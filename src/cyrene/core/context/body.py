@@ -62,31 +62,19 @@ def _owned_dialogue(recent, state):
     return owned
 
 
-def sync_bodies(state, path, *, appended_from=None, known_prefix=False):
-    """Reconcile committed dialogue into its owning body's ordered records."""
-    from .paths import current_request_start
-
-    # An appended assistant may establish ownership of the preceding user
-    # request (including guidance). Reconsider that request as well as new nodes.
-    if appended_from is None:
+def sync_bodies(state, path, *, appended_dialogue=None):
+    """Reconcile into the caller's private state and report whether it changed."""
+    changed = False
+    if appended_dialogue is None:
+        changed = any(not isinstance(doc.get('body'), list) or 'messages' in doc
+                      for doc in (state.get('shared', {}), *state['documents'].values()))
         normalize_state(state)
-        recent = path
-    else:
-        start = current_request_start(path[:appended_from])
-        recent = path[start:]
-    owned = _owned_dialogue(recent, state)
-    if appended_from is not None:
-        # Only these bodies can change on a proven extension. The persisted
-        # snapshot stays read-only, even if a caller is holding an earlier view.
-        state = {**state, 'documents': dict(state['documents'])}
-        keys = owned.keys() & state['documents'].keys()
-        for key in keys:
-            doc = state['documents'][key]
-            state['documents'][key] = {**doc, 'body': [dict(entry) for entry in doc['body']]}
-    else:
+        owned = _owned_dialogue(path, state)
         keys = state['documents'].keys()
+    else:
+        owned = appended_dialogue
+        keys = owned.keys() & state['documents'].keys()
     positions = {node.id: index for index, node in enumerate(path)}
-    path_ids = set(positions)
     results = {node.parent_id: node.id for node in path if node.value.get("role") == "tool_results"}
     def position(entry):
         if "value" in entry:
@@ -98,8 +86,11 @@ def sync_bodies(state, path, *, appended_from=None, known_prefix=False):
     for key in keys:
         doc = state['documents'][key]
         body = doc['body']
-        if not known_prefix:
-            body = doc['body'] = [entry for entry in body if 'value' not in entry or entry['id'] in path_ids]
+        if appended_dialogue is None:
+            retained = [entry for entry in body if 'value' not in entry or entry['id'] in positions]
+            if len(retained) != len(body):
+                body = doc['body'] = retained
+                changed = True
         known = {entry['id']: entry for entry in body if 'value' in entry}
         covered = set(doc.get('covered', []))
         last_position = max(map(position, body), default=-1)
@@ -109,9 +100,13 @@ def sync_bodies(state, path, *, appended_from=None, known_prefix=False):
             previous = known.get(node.id)
             if previous is not None:
                 if not previous.get('edited'):
+                    if ('parent_id' not in previous or previous['parent_id'] != node.parent_id
+                            or previous['value'] != node.value):
+                        changed = True
                     previous['parent_id'] = node.parent_id
                     previous['value'] = deepcopy(node.value)
                 continue
+            changed = True
             record = {'id': node.id, 'parent_id': node.parent_id, 'value': deepcopy(node.value)}
             index = positions[node.id]
             if index >= last_position:
@@ -120,7 +115,7 @@ def sync_bodies(state, path, *, appended_from=None, known_prefix=False):
             else:
                 insertion = next(i for i, entry in enumerate(body) if position(entry) > index)
                 body.insert(insertion, record)
-    return state
+    return changed
 
 
 def append_body(doc, content, *, shared=False, after=None, receipt=''):
@@ -149,34 +144,24 @@ def body_prefix(doc):
             if 'message' in e and 'after_node_id' not in e]
 
 
-def body_additions(doc, path):
-    """Locate additions after their committed call/result, never before history."""
-    ids = {n.id for n in path}
+def insert_additions(selected, path, documents):
+    """Place additions after their committed call/result on this branch."""
+    from .tasks import replace
+    entries = [entry for doc in documents for entry in normalize_document(doc)
+               if 'message' in entry and 'after_node_id' in entry]
+    if not entries:
+        return selected
+    ids = {node.id for node in path}
     results = {n.parent_id: n.id for n in path if n.value.get('role') == 'tool_results'}
     additions = {}
-    for entry in normalize_document(doc):
-        if 'message' not in entry or 'after_node_id' not in entry:
-            continue
+    for entry in entries:
         anchor = entry['after_node_id']
         anchor = results.get(anchor, anchor)
-        # Inactive edits may be anchored in another task; the full audit path
-        # still provides a stable position even if that task is not projected.
-        if anchor not in ids:
-            continue
-        additions.setdefault(anchor, []).append(deepcopy(entry['message']))
-    return additions
-
-
-def insert_additions(selected, path, documents):
-    from .tasks import replace
-    additions = {}
-    for doc in documents:
-        for anchor, messages in body_additions(doc, path).items():
-            additions.setdefault(anchor, []).extend(messages)
+        if anchor in ids:
+            additions.setdefault(anchor, []).append(deepcopy(entry['message']))
     if not additions:
         return selected
     by_id = {}
-    ids = {node.id for node in path}
     for node in selected:
         anchor = node.id
         if anchor not in ids:

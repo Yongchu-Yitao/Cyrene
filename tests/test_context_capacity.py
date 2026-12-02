@@ -140,6 +140,22 @@ def test_no_capacity_changes_below_warning_or_without_limit(tmp_path):
         s.close()
 
 
+def test_no_shared_body_skips_offload_history_even_above_warning(tmp_path, monkeypatch):
+    from cyrene.core.context.capacity import prepare_capacity
+
+    s = make_session(tmp_path)
+    try:
+        trigger = user(s, "current request", "r")
+        prepared = s._prepare_model_input(trigger)
+        monkeypatch.setattr(s, "_configured_compaction_limit", lambda: 100)
+        monkeypatch.setattr(s.task_contexts, "read", lambda: pytest.fail("unexpected history read"))
+        monkeypatch.setattr("cyrene.core.context.capacity.body_digest",
+                            lambda body: pytest.fail("unexpected shared body hash"))
+        assert run(prepare_capacity(s, trigger, prepared)) is prepared
+    finally:
+        s.close()
+
+
 def test_model_receives_warning_and_continues_in_new_segment(tmp_path):
     seen = []
 

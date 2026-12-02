@@ -29,6 +29,6 @@ export function agentSettingsPayload(config, modules) {
       payload[field.key] = Number(config[field.key]);
     }
   }
-  if (modules.includes("skills")) payload.background_skill_learning = config.background_skill_learning !== false;
+  if (modules.includes("skills")) payload.background_skill_learning = config.background_skill_learning === true;
   return payload;
 }

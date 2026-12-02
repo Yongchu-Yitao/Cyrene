@@ -156,3 +156,51 @@ def test_pinned_topbar_context_mounts_resources_added_between_user_turns(
     assert asyncio.run(hooks.turn_start_mounts()) == ()
 
     store.close()
+
+
+def test_pinned_snapshot_preserves_branch_and_timestamp_order(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from cyrene.plugins.builtin.pinned_topbar_context.context import _latest_injected_context
+
+    stamps = iter(datetime(2026, 1, day, tzinfo=timezone.utc) for day in (1, 2, 4, 3, 4, 6, 7))
+    with ContextStoreRouter(tmp_path / "context", clock=lambda: next(stamps)) as router:
+        tree = router.create_tree({"role": "system"}, root_id="root")
+        def pin(parent, key):
+            return router.mount(tree.id, parent, {"role": "context", "context_kind": "pinned_topbar_resources",
+                                                  "content": key}, node_id=key).id
+        fork = pin("root", "fork")
+        a = pin(fork, "a")
+        b = pin(a, "b")
+        c = pin(b, "c")
+        sibling = pin(fork, "sibling")
+        user = router.mount(tree.id, c, {"role": "user"}).id
+        context = SimpleNamespace(tree=router, tree_id=tree.id, root_id=tree.root_id)
+        def latest(node):
+            return _latest_injected_context(context, SimpleNamespace(payload={"user_node_id": node}))
+        assert latest(b) == "a"
+        assert latest(user) == "c"
+        assert latest(sibling) == "sibling"
+        assert latest("") == "sibling"
+
+
+def test_pinned_chat_summary_reads_visible_boundaries(tmp_path):
+    from cyrene.workbench.chat.chat_repository import ChatRepository
+    from cyrene.workbench.persistence.history_window import pinned_dialogue
+
+    database = str(tmp_path / "chats.sqlite3")
+    repo = ChatRepository(database)
+    repo.write({"chats": [{"id": "peer", "messages": [
+        {"role": "user", "content": "\u3000"},
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "complete"},
+        {"role": "assistant", "content": "draft", "intermediate": True},
+        {"role": "user", "content": "latest"},
+        {"role": "user", "content": "wake", "systemInitiated": True},
+        {"role": "assistant", "content": "notification", "notificationCard": True},
+        {"role": "assistant", "content": ["structured"]},
+    ]}]})
+    meta, first, latest, reply = pinned_dialogue(database, "peer")
+    assert (first, latest, reply) == ("first", "latest", "complete")
+    assert meta["id"] == "peer" and "messages" not in meta
+    assert pinned_dialogue(database, "deleted") is None
