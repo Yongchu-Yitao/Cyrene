@@ -494,7 +494,7 @@
     "hooks": 20
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx": {
-    "module_lines": 2598
+    "module_lines": 2602
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::useWbcConversationProjection": {
     "decisions": 35

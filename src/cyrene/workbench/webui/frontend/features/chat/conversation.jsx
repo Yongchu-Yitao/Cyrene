@@ -2459,6 +2459,10 @@ function wbcQuestionOptionValue(option) {
   ).trim();
 }
 
+function wbcQuestionOptionLabel(option) {
+  return String(option && (option.label || option.title) || wbcQuestionOptionValue(option));
+}
+
 function wbcIsLiveAgentRequest(pending) {
   var kind = String(pending && pending.kind || "");
   return kind === "permission.requested" || kind === "elicitation.requested";
@@ -2479,14 +2483,14 @@ function wbcVoiceQuestionText(pending) {
   var question = pending && typeof pending === "object" ? pending : {};
   var kind = String(question.kind || "");
   var isPermission = kind === "permission.requested"
-    || workbenchServices.model().isPermissionQuestionKind(kind);
+    || workbenchServices.model().isPermissionQuestionKind(kind, question.options);
   var text = String(isPermission
     ? wbcPermissionQuestionText(question)
     : (question.text || wbcT("workbenchChat.questionFallback", "Agent needs your confirmation to continue."))).trim();
   var options = Array.isArray(question.options) ? question.options : [];
   var optionText = options.map(function (option, index) {
     if (isPermission) return wbcPermissionOptionLabel(option, index, options.length);
-    return wbcQuestionOptionValue(option);
+    return wbcQuestionOptionLabel(option);
   }).filter(Boolean).join("。 ");
   return [text, optionText].filter(Boolean).join("。 ");
 }
@@ -2595,4 +2599,4 @@ function wbcValidateElicitationForm(fields, values) {
 // clarification (ask_user). Renders the question + option buttons inline at the
 // bottom of the thread; each answer resumes the same round server-side.
 
-export { useWbcComposerReserveHeight, WbcMain, WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcIsLiveAgentRequest, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionValue, wbcValidateElicitationForm, wbcVoiceQuestionText }
+export { useWbcComposerReserveHeight, WbcMain, WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcIsLiveAgentRequest, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionLabel, wbcQuestionOptionValue, wbcValidateElicitationForm, wbcVoiceQuestionText }

@@ -2,14 +2,13 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
 // Cyrene workbench data adapter.
 // Conversation-native project data adapter.
 
-// Pending-question kinds that are real permission / elevation requests and must
-// render as a binary 确认/拒绝 authorization card. This MUST mirror the backend's
-// _PERMISSION_ELEVATION_KINDS (cyrene/agent/session.py) exactly — matching by
-// substring (e.g. anything containing "confirmation") wrongly captures
-// plan_confirmation, which is an ordinary
-// questions and should show their real options instead.
+// Legacy permission prompts can have untyped options. New tool-defined
+// boundaries also identify their choices with explicit decisions and scopes.
 var WB_PERMISSION_QUESTION_KINDS = {
   scope_elevation: true,
+  broad_read_confirmation: true,
+  task_permission_request: true,
+  extension_change: true,
   write_permission_request: true,
   read_elevation: true,
   subshell_elevation: true,
@@ -21,8 +20,14 @@ var WB_PERMISSION_QUESTION_KINDS = {
   host_lifecycle_confirmation: true,
   git_commit: true,
 };
-function wbIsPermissionQuestionKind(kind) {
-  return Object.prototype.hasOwnProperty.call(WB_PERMISSION_QUESTION_KINDS, String(kind == null ? "" : kind).trim());
+function wbIsPermissionQuestionKind(kind, options) {
+  return Object.prototype.hasOwnProperty.call(WB_PERMISSION_QUESTION_KINDS, String(kind == null ? "" : kind).trim())
+    || (Array.isArray(options) && options.length > 0 && options.every(function (option) {
+      return option && option.id && (
+        (option.decision === "allow" && (option.scope === "once" || option.scope === "session"))
+        || (option.decision === "deny" && option.scope === "none")
+      );
+    }));
 }
 
 (function () {

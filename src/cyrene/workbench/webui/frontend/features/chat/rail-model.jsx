@@ -1,7 +1,7 @@
 import { wbcBuildChatRailItems } from "./rail-projection.mjs"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_AGENT_CHAT_FLOW_EVENT, WBC_ICONS, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcBuildRailCardDragPreview, wbcErrorText, wbcFileViewKind, wbcFormatTime, wbcHasChatDrag, wbcHasChatRailDrag, wbcHideNativeDragImage, wbcNotifyAgentChatFlow, wbcSetChatDrag, wbcSetChatGroupDrag, wbcSetResourceDrag, wbcT } from "../../workbench-chat.jsx"
-import { wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionValue } from "./conversation.jsx"
+import { wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionLabel, wbcQuestionOptionValue } from "./conversation.jsx"
 import { wbcStartFileDrag } from "./file-resources.jsx"
 
 import { moveChatOrderBlock } from "./behavior.mjs"
@@ -328,14 +328,14 @@ function WbcConversationStatusPreview({ chat, state, runtime, busy, result, erro
   var options = pending && Array.isArray(pending.options) ? pending.options : [];
   var kind = String(pending && pending.kind || "");
   var isPermission = kind === "permission.requested"
-    || workbenchServices.model().isPermissionQuestionKind(kind);
+    || workbenchServices.model().isPermissionQuestionKind(kind, options);
   var actionOptions = options.length
     ? options.map(function (option, index) {
       return {
         value: wbcQuestionOptionValue(option),
         label: isPermission
           ? wbcPermissionOptionLabel(option, index, options.length)
-          : wbcQuestionOptionValue(option),
+          : wbcQuestionOptionLabel(option),
       };
     })
     : [];

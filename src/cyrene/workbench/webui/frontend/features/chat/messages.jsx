@@ -10,7 +10,7 @@ import { wbcProjectTranscript } from "./runtime-timeline.jsx"
 import { presentConversationMessages } from "./message-presentation.mjs"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_ICONS, WbcVoice, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAgentErrorPresentation, wbcAttachmentTypeLabel, wbcCompactNumber, wbcErrorText, wbcFileViewKind, wbcFormatProcessingDuration, wbcFormatTime, wbcRandomThinkingPhrase, wbcRenderMarkdown, wbcRuntimeTimelineMessages, wbcT, wbcToolPresentationKind, wbcToolPresentationText, wbcToolPreviewText } from "../../workbench-chat.jsx"
-import { WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionValue, wbcValidateElicitationForm } from "./conversation.jsx"
+import { WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionLabel, wbcQuestionOptionValue, wbcValidateElicitationForm } from "./conversation.jsx"
 import { WbcFileVisual, wbcCanOpenExternally, wbcDownloadLink, wbcStartFileDrag } from "./file-resources.jsx"
 import { wbcFileDragHandlers } from "./file-pointer-drag.jsx"
 import { useWorkbenchI18n } from "../../workbench-i18n.jsx"
@@ -69,7 +69,7 @@ function WbcQuestionPrompt({ pending, onAnswer, busy, trace }) {
   var options = Array.isArray(pq.options) ? pq.options : [];
   var kind = String(pq.kind || "");
   var isPermission = kind === "permission.requested"
-    || workbenchServices.model().isPermissionQuestionKind(kind);
+    || workbenchServices.model().isPermissionQuestionKind(kind, options);
   var isPlanConfirmation = kind === "plan_confirmation";
   // Permission choices are Agent-owned protocol data. Never fabricate option
   // ids from localized labels when the Agent omitted them.
@@ -205,17 +205,17 @@ function WbcQuestionPrompt({ pending, onAnswer, busy, trace }) {
           <React.Fragment>
             {isPlanConfirmation && options.length > 0 ? (
               <div className="wbc-question-options">
-                <button type="button" className="wbc-question-opt primary" disabled={busy} onClick={function () { if (!busy && onAnswer) onAnswer(pq.id, options[0], "auto"); }}>
-                  {options[0] || wbcT("workbenchChat.approveAuto", "Confirm and continue in Auto")}
+                <button type="button" className="wbc-question-opt primary" disabled={busy} onClick={function () { if (!busy && onAnswer) onAnswer(pq.id, wbcQuestionOptionValue(options[0]), "auto"); }}>
+                  {wbcQuestionOptionLabel(options[0]) || wbcT("workbenchChat.approveAuto", "Confirm and continue in Auto")}
                 </button>
-                <button type="button" className="wbc-question-opt" disabled={busy} onClick={function () { if (!busy && onAnswer) onAnswer(pq.id, options.length ? options[options.length - 1] : "拒绝"); }}>
-                  {options.length ? options[options.length - 1] : wbcT("workbenchChat.reject", "Reject")}
+                <button type="button" className="wbc-question-opt" disabled={busy} onClick={function () { if (!busy && onAnswer) onAnswer(pq.id, wbcQuestionOptionValue(options[options.length - 1])); }}>
+                  {wbcQuestionOptionLabel(options[options.length - 1]) || wbcT("workbenchChat.reject", "Reject")}
                 </button>
               </div>
             ) : options.length > 0 && (
               <div className="wbc-question-options">
                 {options.map(function (opt, i) {
-                  return <button key={i} type="button" className={"wbc-question-opt" + (i === 0 ? " primary" : "")} disabled={busy} onClick={function () { if (!busy && onAnswer) onAnswer(pq.id, opt); }}>{opt}</button>;
+                  return <button key={i} type="button" className={"wbc-question-opt" + (i === 0 ? " primary" : "")} disabled={busy} onClick={function () { if (!busy && onAnswer) onAnswer(pq.id, wbcQuestionOptionValue(opt)); }}>{wbcQuestionOptionLabel(opt)}</button>;
                 })}
               </div>
             )}

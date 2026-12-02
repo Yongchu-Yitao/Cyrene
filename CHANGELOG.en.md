@@ -2,6 +2,14 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.2.15] - 2026-12-02
+
+### Features and interface updates
+
+- Improve permission-request recognition and presentation. Broad-read confirmations, task permission requests and extension changes display their authorization choices. Requests with explicit valid decisions and scopes are also recognized, preserving allow-once, allow-for-session and deny semantics instead of presenting them as ordinary questions.
+- Fix display and submission for clarification and plan-confirmation choices that carry separate labels and values. Buttons show readable labels and submit the corresponding values. Plan confirmation retains approval with Auto continuation and rejection, while existing text choices continue to work.
+- Align question choices across chat messages, background-conversation status previews and spoken prompts. Ordinary choices display and speak their labels, while permission choices retain their authorization descriptions. Answering a background chat from the sidebar also keeps labels separate from submitted values, reducing inconsistent presentation and incorrect submissions.
+
 ## [0.9.2.14] - 2026-12-02
 
 ### Features and interface updates
