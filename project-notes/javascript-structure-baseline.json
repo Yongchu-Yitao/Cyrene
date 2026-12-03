@@ -494,7 +494,7 @@
     "hooks": 20
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx": {
-    "module_lines": 2602
+    "module_lines": 2607
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::useWbcConversationProjection": {
     "decisions": 35
@@ -530,8 +530,8 @@
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain": {
     "lines": 608,
-    "decisions": 65,
-    "hooks": 33
+    "decisions": 75,
+    "hooks": 35
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain.<anonymous>#5": {
     "decisions": 36
@@ -947,8 +947,8 @@
   },
   "src/cyrene/workbench/webui/frontend/features/chat/split-pane.jsx::WbcChatSplit": {
     "lines": 389,
-    "decisions": 47,
-    "hooks": 22
+    "decisions": 48,
+    "hooks": 23
   },
   "src/cyrene/workbench/webui/frontend/features/chat/split-pane.jsx::WbcChatSplit.answerPendingQuestion": {
     "decisions": 39
@@ -979,8 +979,9 @@
     "decisions": 136
   },
   "src/cyrene/workbench/webui/frontend/features/chat/split-pane.jsx::WbcSideAgentTab": {
-    "lines": 243,
-    "decisions": 30
+    "lines": 250,
+    "decisions": 30,
+    "hooks": 17
   },
   "src/cyrene/workbench/webui/frontend/features/chat/split-pane.jsx::WbcSideAgentTab.answerPendingQuestion": {
     "decisions": 33
@@ -1798,8 +1799,9 @@
     "decisions": 24
   },
   "src/cyrene/workbench/webui/frontend/features/shell/assistant-chat.jsx::AssistantChat": {
-    "lines": 125,
-    "decisions": 59
+    "lines": 128,
+    "decisions": 59,
+    "hooks": 16
   },
   "src/cyrene/workbench/webui/frontend/features/shell/assistant-chat.jsx::AssistantChat.<anonymous>.refresh": {
     "decisions": 23
@@ -1835,5 +1837,24 @@
   },
   "src/cyrene/workbench/webui/frontend/features/shell/assistant-chat.jsx::observeAssistantChatSync.refresh": {
     "decisions": 24
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain.<anonymous>#6": {
+    "decisions": 36
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/history-window.jsx::useHistoryWindow": {
+    "lines": 102,
+    "decisions": 23
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/history-window.jsx::useHistoryWindow.load": {
+    "decisions": 23
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.<anonymous>.<anonymous>#44": {
+    "decisions": 67
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.<anonymous>#60": {
+    "decisions": 49
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.<anonymous>#71": {
+    "decisions": 32
   }
 }

@@ -17,6 +17,7 @@ from cyrene.workbench.chat.chat_events import publish_chat_changed
 from cyrene.workbench.chat.chat_application import (
     deduplicate_projected_messages,
     restore_bash_trace_details,
+    public_message,
 )
 from cyrene.workbench.http import schemas as api_models
 from cyrene.workbench.http.errors import localized_error_response
@@ -336,6 +337,8 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
                 activity_messages,
             )
         if window is not None:
+            if anchor := chat.get("_historyAnchor"):
+                public_chat["historyAnchor"] = public_message(anchor)
             public_chat["historyBefore"] = chat["historyBefore"]
             public_chat["historyAfter"] = chat["historyAfter"]
             public_chat["messageGeneration"] = chat.get("messageGeneration", 0)

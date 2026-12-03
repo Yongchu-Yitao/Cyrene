@@ -1077,9 +1077,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         }
       }
     }
-  }, [activeChat && activeChat.messages && activeChat.messages.map(function (m) {
-    return (m.attachments || []).map(function (a) { return a.url || a.id || ''; }).join(',');
-  }).join('|')]);
+  }, [activeChat && activeChat.messages]);
 
   // Surface the active conversation title in the topbar crumbs.
   useWbcEffect(function () {

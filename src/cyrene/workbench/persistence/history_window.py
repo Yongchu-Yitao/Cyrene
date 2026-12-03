@@ -31,6 +31,16 @@ def chat_window(database, chat_id, limit, before=None, after=None):
         chat["historyBefore"] = first if previous else None
         chat["historyAfter"] = last if following else None
         chat["_activityUntil"] = (json.loads(following[0]).get("createdAt") if following else None) or "9999"
+        # A single tool-heavy turn can fill the latest page. Locate its user
+        # through the partial user index, keeping the ordinal cursors intact.
+        if cursor is None and previous and not any(m.get("role") == "user" for m in chat["messages"]):
+            anchor = db.execute("""SELECT payload_json FROM workbench_chat_messages
+                WHERE chat_id=? AND ordinal<? AND json_extract(payload_json,'$.role')='user'
+                AND NOT coalesce(json_extract(payload_json,'$.hidden_from_ui'),0)
+                AND coalesce(json_extract(payload_json,'$.record_kind'),'') NOT IN ('execution_handoff','execution_outcome')
+                ORDER BY ordinal DESC LIMIT 1""", (chat_id, first)).fetchone()
+            if anchor:
+                chat["_historyAnchor"] = json.loads(anchor[0])
         return chat
 
 

@@ -22,6 +22,7 @@ function renderPane(chat, loading = true, error = "") {
       return [stateIndex < values.length ? values[stateIndex++] : initial, () => {}]
     },
     useWbcRef: current => ({ current }),
+    useHistoryWindow: value => ({ messages: value?.messages || [], browsing: false, control: null }),
     useWbcEffect: () => {},
     useWbcLayoutEffect: () => {},
     wbcT: (_key, fallback) => fallback,

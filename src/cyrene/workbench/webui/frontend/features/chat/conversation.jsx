@@ -10,6 +10,7 @@ import { WBC_ICONS, WBC_SIDE_TAB_ICONS, useWbcCallback, useWbcEffect, useWbcLayo
 import { WbcActivityGroup, WbcAgentNotification, WbcAssistantMessage, WbcContinuationIndicator, WbcErrorNotice, WbcLiveActivityCard, WbcLiveMessage, WbcModelStatusMessage, WbcQuestionPrompt, WbcUserMessage, wbcGroupConsecutiveActivityMessages, wbcIsActivityMessage } from "./messages.jsx"
 import { WbcComposer } from "./composer.jsx"
 import { WbcConversationNavigator } from "./conversation-navigator.jsx"
+import { useHistoryWindow } from "./history-window.jsx"
 import { useMainTranscriptResize } from "./transcript-resize-hooks.jsx"
 import { WbcBrowserRestoreButton, wbcBrowserPictureInPictureAvailable, wbcBrowserPresentationMode, wbcBrowserRestoreIfAvailable, wbcBrowserTitlebarActions, wbcBrowserTitlebarHandlers } from "../../shared/browser/presentation.jsx"
 
@@ -1878,7 +1879,9 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
       wbcSyncAgentCursorRunning(false);
     };
   }, []);
-  var projection = useWbcConversationProjection(chat, runtime, retryClearingMessageIds);
+  const history = useHistoryWindow(chat, scrollRef);
+  const displayedChat = useWbcMemo(() => history.browsing ? {...chat, messages:history.messages, pendingQuestion:null} : chat, [chat, history.messages, history.browsing]);
+  var projection = useWbcConversationProjection(displayedChat, history.browsing ? null : runtime, retryClearingMessageIds);
   var messages = projection.messages;
   var latestAssistantReplyId = projection.latestAssistantReplyId;
   var latestAssistantReplyText = projection.latestAssistantReplyText;
@@ -2066,7 +2069,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
 
   useWbcEffect(function () {
     var el = scrollRef.current;
-    if (el && stickRef.current) {
+    if (el && stickRef.current && !history.browsing) {
       el.scrollTop = el.scrollHeight;
       scheduleStickyViewportRestore();
     }
@@ -2263,6 +2266,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   }
 
   function scrollToConversationBottom() {
+    if (history.browsing) history.latest();
     var el = scrollRef.current;
     if (!el) return;
     stickRef.current = true;
@@ -2370,6 +2374,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
         }}
         onContextMenu={onConversationContextMenu}
       >
+        {history.control}
         {loading && !chat && (
           <div className="wbc-empty-thread wbc-loading-thread" role="status">
             <span className="wbc-spinner" aria-hidden="true"></span>
@@ -2384,14 +2389,14 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
           </div>
         )}
         <WbcConversationMessages
-          chat={chat}
+          chat={displayedChat}
           composerChat={composerChat}
-          runtimeEngine={runtimeEngine}
+          runtimeEngine={history.browsing ? null : runtimeEngine}
           retryClearingMessageIds={retryClearingMessageIds}
           onAnswer={onAnswer}
           onEditMessage={onEditMessage}
           onOpenFile={onOpenFile}
-          onRetryMessage={onRetryMessage}
+          onRetryMessage={history.browsing ? null : onRetryMessage}
         />
       </div>
       <WbcConversationNavigator threadRef={scrollRef} chatId={chat && chat.id} messagesRevision={projection.durableMessages} />
@@ -2424,7 +2429,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
         running={running}
         error={error}
         errorKind={errorKind}
-        topOverlay={showScrollToBottom ? (
+        topOverlay={history.browsing || showScrollToBottom ? (
           <WbcScrollToBottomButton onClick={scrollToConversationBottom} />
         ) : null}
         onSend={onSend}

@@ -101,7 +101,7 @@ test("context and cache rings interpolate colors continuously", () => {
   assert.match(high.cache, /var\(--wb-green\) 100%/);
 })
 
-test("closed context ring uses the stream during a run and refreshes after completion", async () => {
+test("closed context ring loads each running chat once and refreshes after completion", async () => {
   const h = harness("./context-indicator.jsx", {React, wbcShouldShowContextRing, wbcContextRingMetrics})
   const urls = []
   h.context.fetch = async url => {
@@ -110,17 +110,27 @@ test("closed context ring uses the stream during a run and refreshes after compl
   }
   const chat = {id: "main", messages: []}
   let running = false
-  h.run(mod => mod.WbcComposerContextIndicator({chat, running, runtime: {contextUsage: {used: 40, size: 1000}}}))
+  h.run(mod => mod.WbcComposerContextIndicator({chat, running, runtime: {}}))
   assert.deepEqual(urls, [])
   chat.messages = [{role: "user", content: "你好"}]
   running = true
   h.flush()
+  const main = "/api/workbench/chats/main/context"
+  const other = "/api/workbench/chats/other/context"
+  assert.deepEqual(urls, [main])
+  await new Promise(resolve => setImmediate(resolve))
+  const ring = h.flush().props.children[0].props.children
+  assert.equal(ring.props.metrics.contextRatio, 0.02)
   chat.updatedAt = "updated"
+  chat.contextRevision = 1
   h.flush()
-  assert.deepEqual(urls, [])
+  assert.deepEqual(urls, [main])
+  chat.id = "other"
+  h.flush()
+  assert.deepEqual(urls, [main, other])
   running = false
   h.flush()
-  assert.deepEqual(urls, ["/api/workbench/chats/main/context"])
+  assert.deepEqual(urls, [main, other, other])
   await Promise.resolve()
   h.unmount()
 })

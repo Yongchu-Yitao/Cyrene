@@ -160,6 +160,6 @@ test('sync API encodes the revision and bypasses browser response caching', asyn
   }})}});
   const model = h.run(mod => mod.WorkbenchChatModel);
   assert.equal((await model.syncChat('a/b', 'v:1')).unchanged, true);
-  assert.equal(calls[0][0], '/api/workbench/chats/a%2Fb?sync_revision=v%3A1');
+  assert.equal(calls[0][0], '/api/workbench/chats/a%2Fb?sync_revision=v%3A1&window=64');
   assert.equal(calls[0][1].cache, 'no-store');
 });

@@ -134,3 +134,16 @@ def test_working_path_reuses_only_the_selected_leaf_and_revision(tmp_path):
             assert refreshed[-2].value["content"] == "edited"
             assert sibling[-2].value["content"] == "question"
         assert cache.working_snapshot is None
+
+
+def test_tool_heavy_latest_window_returns_user_anchor_without_changing_page_boundaries(tmp_path):
+    repo = ChatRepository(str(tmp_path / "history.db"))
+    messages = [{"id": "question", "role": "user", "content": "Run tools"}]
+    messages.extend({"id": str(i), "role": "assistant", "content": str(i)} for i in range(80))
+    repo.write({"chats": [{"id": "chat", "messages": messages}]})
+    latest = repo.message_window("chat", 64)
+    assert latest["_historyAnchor"] == messages[0]
+    assert latest["messages"] == messages[-64:]
+    older = repo.message_window("chat", 64, latest["historyBefore"])
+    assert older["messages"] + latest["messages"] == messages
+    assert "_historyAnchor" not in older

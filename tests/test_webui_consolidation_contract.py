@@ -115,7 +115,7 @@ def test_workbench_cross_script_globals_are_registered():
     globals_used: set[str] = set()
     for source_path in WORKBENCH_ROOT.rglob("*.jsx"):
         source = source_path.read_text(encoding="utf-8")
-        globals_used.update(re.findall(r"\bwindow\.([A-Za-z_$][A-Za-z0-9_$]*)", source))
+        globals_used.update(re.findall(r"(?<![\w./-])window\.([A-Za-z_$][A-Za-z0-9_$]*)", source))
 
     owned_globals = {
         "CyreneUI": WORKBENCH_ROOT / "platform" / "runtime.jsx",
@@ -157,16 +157,16 @@ def test_workbench_uses_one_module_entry_after_ordered_vendor_scripts():
         "highlight.min.js",
         "echarts.min.js",
         "leaflet.js",
-        "pdfjs/pdf.min.js?v=0.9.2.15",
-        "pdfjs/pdf_viewer.js?v=0.9.2.15",
-        "compiled/app.js?v=0.9.2.15",
+        "pdfjs/pdf.min.js?v=0.9.2.16",
+        "pdfjs/pdf_viewer.js?v=0.9.2.16",
+        "compiled/app.js?v=0.9.2.16",
     ]
 
     positions = [scripts.index(script) for script in required_in_order]
     assert positions == sorted(positions)
     compiled_scripts = [script for script in scripts if script.startswith("compiled/")]
-    assert compiled_scripts == ["compiled/app.js?v=0.9.2.15"]
-    assert '<script type="module" src="compiled/app.js?v=0.9.2.15"></script>' in index
+    assert compiled_scripts == ["compiled/app.js?v=0.9.2.16"]
+    assert '<script type="module" src="compiled/app.js?v=0.9.2.16"></script>' in index
 
 
 def test_single_webui_source_build_and_entrypoint_shape():

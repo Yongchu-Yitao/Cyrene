@@ -2,6 +2,17 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.2.16] - 2026-12-04
+
+### Features and interface updates
+
+- Improve paged loading and history browsing across the main chat, personal assistant, split conversations and side assistants. Recent-message windows reduce initial and synchronization work; scrolling to either edge loads neighboring history, alongside earlier, newer and latest controls.
+- Keep neighboring messages visible, deduplicate page overlaps and preserve the reading position when possible. Bound the displayed history while scrolling to reduce page load. New replies do not replace older history being read; returning to latest restores live content. Chat switches, cleared history and reset generations are checked before reusing pages.
+- Improve long turns with many tool activities. When the latest page contains only tool or assistant records, include the corresponding user request to make the task’s starting point clear while preserving pagination order.
+- Improve scroll following in split chats and side assistants. Reading upward no longer repeatedly jumps to the bottom as content arrives; views at the bottom still follow new messages, and resizing preserves the reading position. Historical and live content remain separate, with a return-to-latest action.
+- Fix missing initial context usage when opening a running chat. Read saved usage once on entry, then use live updates without rereading for every reply-state change. Switching chats and finishing execution still refresh the corresponding information.
+- Reduce duplicate memory use in diagnostic records for image conversations while preserving image content, record lookup and exports. Image memory can be released along with the last associated records, reducing the burden of long-running image sessions.
+
 ## [0.9.2.15] - 2026-12-02
 
 ### Features and interface updates

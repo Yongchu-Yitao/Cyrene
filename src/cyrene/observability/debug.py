@@ -10,6 +10,8 @@ import uuid as _uuid
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
+from weakref import WeakValueDictionary
 
 from cyrene.config import DATA_DIR, DB_PATH
 from cyrene.observability.context_trace import strip_context_metadata, summarize_context_trace
@@ -67,6 +69,55 @@ def _write_entry(entry: dict) -> None:
             logger.warning("Debug log write failed: %s", _log_file, exc_info=True)
 
 
+class _EventImageURL(str):
+    __slots__ = ("__weakref__",)
+
+
+_image_urls: WeakValueDictionary[int, _EventImageURL] = WeakValueDictionary()
+_image_lock = Lock()
+
+
+def _shared_image_url(url: str) -> str:
+    # A small key lets the last event release the entire URL. Compare the
+    # content on hits so a hash collision can never substitute another image.
+    key = hash(url)
+    with _image_lock:
+        existing = _image_urls.get(key)
+        if existing is not None:
+            return existing if existing == url else url
+        shared = _EventImageURL(url)
+        _image_urls[key] = shared
+        return shared
+
+
+def _share_event_images(event: dict) -> None:
+    messages = event.get("messages")
+    if event.get("type") != "llm_call" or not isinstance(messages, list):
+        return
+    # Copy only the path to an inline image. The caller can still own the
+    # original messages, and mutable message dictionaries stay independent.
+    updated = None
+    for i, message in enumerate(messages):
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        blocks = None
+        for j, block in enumerate(content):
+            image = block.get("image_url") if isinstance(block, dict) else None
+            url = image.get("url") if isinstance(image, dict) else None
+            if not isinstance(url, str) or not url.startswith("data:image/"):
+                continue
+            if blocks is None:
+                blocks = list(content)
+            blocks[j] = {**block, "image_url": {**image, "url": _shared_image_url(url)}}
+        if blocks is not None:
+            if updated is None:
+                updated = list(messages)
+            updated[i] = {**message, "content": blocks}
+    if updated is not None:
+        event["messages"] = updated
+
+
 def log_llm_call(
     caller: str,
     phase: str,
@@ -98,6 +149,7 @@ def log_llm_call(
         "response": _clean_for_json(response),
         "duration_ms": round(duration_ms, 1),
     }
+    _share_event_images(entry)
     _write_entry(entry)
     # Also store in _full_events for fast lookup
     _full_events[event_id] = dict(entry)
@@ -332,6 +384,7 @@ async def _commit_telemetry_batch() -> None:
 
 def _publish_event_now(event: dict, session_id: str = "") -> None:
     event = dict(event)
+    _share_event_images(event)
     if "timestamp" not in event:
         event = {**event, "timestamp": datetime.now(timezone.utc).isoformat()}
 

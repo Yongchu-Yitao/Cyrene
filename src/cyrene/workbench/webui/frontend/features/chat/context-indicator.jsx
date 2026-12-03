@@ -681,15 +681,15 @@ function useWbcContextSummary(chatId, updatedAt, contextRevision, running) {
     }
     window.addEventListener(WBC_CHAT_MODEL_CHANGED_EVENT, onModelChanged);
     window.addEventListener("cyrene:model-configuration-changed", onModelChanged);
-    // The live stream supplies contextUsage. Only the open inspector polls for details.
-    if (!running) load();
+    // Seed the ring even when opening a running chat before its first usage event.
+    load();
     return function () {
       cancelled = true;
       if (controller) controller.abort();
       window.removeEventListener(WBC_CHAT_MODEL_CHANGED_EVENT, onModelChanged);
       window.removeEventListener("cyrene:model-configuration-changed", onModelChanged);
     };
-  }, [chatId, updatedAt, contextRevision, !!running]);
+  }, [chatId, !!running, running ? null : updatedAt, running ? null : contextRevision]);
   return [snapshot?.chatId === chatId ? snapshot.payload : null, setSummary];
 }
 

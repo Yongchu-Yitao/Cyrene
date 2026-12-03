@@ -1,4 +1,5 @@
 import { AssistantHomeTranscript } from "../chat/assistant-home-transcript.jsx"
+import { useHistoryWindow } from "../chat/history-window.jsx"
 import { useMainTranscriptResize } from "../chat/transcript-resize-hooks.jsx"
 import { WbcErrorNotice } from "../chat/messages.jsx"
 import { WbcScrollToBottomButton, useWbcComposerReserveHeight, wbcScrollThreadToBottom, wbcShouldStickToConversationBottom } from "../chat/conversation.jsx"
@@ -200,10 +201,13 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
     sessionId, model, engine, active, cache, answeredIds, stick,
   });
   useWbcComposerReserveHeight(mainRef, chat?.id, true);
-  var { visible, pending, running } = assistantConversationState(chat, runtime, answeredIds.current, answering, sending);
+  const history = useHistoryWindow(chat, scrollRef);
+  const visible = history.messages;
+  const displayedRuntime = history.browsing ? null : runtime;
+  var { pending, running } = assistantConversationState(chat, runtime, answeredIds.current, answering, sending);
   React.useEffect(function () {
     var thread = scrollRef.current;
-    if (stick.current && thread && !thread.wbcResizeActive) {
+    if (!history.browsing && stick.current && thread && !thread.wbcResizeActive) {
       thread.scrollTop = thread.scrollHeight;
       lastScrollTop.current = thread.scrollTop;
       setShowScrollToBottom(false);
@@ -223,6 +227,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
   }
 
   function scrollToBottom() {
+    if (history.browsing) history.latest();
     var thread = scrollRef.current;
     if (!thread) return;
     stick.current = true;
@@ -282,10 +287,11 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
     {displayError && <WbcErrorNotice message={displayError} kind={chat ? "message" : "load"} />}
     <div className="wbc-thread-stage">
       <div className={"wbc-thread" + (visible.length || runtime ? " wbc-thread-messages" : "")} ref={scrollRef} onScroll={onScroll}>
+        {history.control}
         {showWelcome && <AssistantWelcome personalAssistant={personalAssistant} welcomeRef={welcomeRef} />}
         {personalAssistant && chat
-          ? <AssistantHomeTranscript key={sessionId} Transcript={chatService.Transcript} messages={visible} runtime={runtime} sessionId={sessionId} active={active} onOpenResult={onOpenResult} onOpenFile={onOpenFile} />
-          : React.createElement(chatService.Transcript, { messages: visible, runtime: runtime, chatId: sessionId, onOpenFile: onOpenFile })}
+          ? <AssistantHomeTranscript key={sessionId} Transcript={chatService.Transcript} messages={visible} runtime={displayedRuntime} sessionId={sessionId} active={active} onOpenResult={onOpenResult} onOpenFile={onOpenFile} />
+          : React.createElement(chatService.Transcript, { messages: visible, runtime: displayedRuntime, chatId: sessionId, onOpenFile: onOpenFile })}
         {permissionRequests.map(function (task) {
           return <AssistantTaskPermission key={task.session_id + ":" + task.pending_question.id} task={task} />;
         })}
@@ -296,7 +302,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
       chat: { ...chat, pendingQuestion: pending }, project, runtime, running,
       onSend: send, onAnswer: answer, onGuidance: guidance, onInterrupt: interrupt,
       draftNamespace: "personal-assistant:", hideToolsButton: true, error: displayError, errorKind: "message",
-      topOverlay: showScrollToBottom ? <WbcScrollToBottomButton onClick={scrollToBottom} /> : null,
+      topOverlay: history.browsing || showScrollToBottom ? <WbcScrollToBottomButton onClick={scrollToBottom} /> : null,
     })}
   </section>;
 }

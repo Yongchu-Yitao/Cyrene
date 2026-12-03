@@ -76,8 +76,13 @@ import { wbcErrorText } from "./errors.jsx"
   }
 
   function getChat(chatId, options) {
-    return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId), options)
-      .then(function (payload) { return payload.chat; });
+    return getChatPage(chatId, null, options).then(withHistoryAnchor);
+  }
+
+  function withHistoryAnchor(chat) {
+    const anchor = chat?.historyAnchor;
+    if (!anchor?.id || chat.messages.some(message => message.id === anchor.id)) return chat;
+    return {...chat, historyAnchorId:anchor.id, messages:[anchor, ...chat.messages]};
   }
 
   function getChatPage(chatId, before, options, after) {
@@ -91,9 +96,10 @@ import { wbcErrorText } from "./errors.jsx"
       .then(function (payload) { return payload.chat; });
   }
 
-  function syncChat(chatId, revision, windowed) {
+  function syncChat(chatId, revision, windowed = true) {
     return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId)
-      + "?sync_revision=" + encodeURIComponent(revision || "") + (windowed ? "&window=64" : ""), { cache: "no-store" });
+      + "?sync_revision=" + encodeURIComponent(revision || "") + (windowed ? "&window=64" : ""), { cache: "no-store" })
+      .then(result => result.chat ? {...result, chat:withHistoryAnchor(result.chat)} : result);
   }
 
   function getSubagents(chatId, roundId, options) {
