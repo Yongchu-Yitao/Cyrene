@@ -201,7 +201,15 @@ async function runTerminalLifecycleSoak(options) {
     projectId = String(createdProject.project && createdProject.project.id || '');
     if (!projectId) throw new Error('Lifecycle soak project creation returned no project ID');
 
+    // The daemon starts on demand. Exercise the public terminal entry point
+    // before checking daemon persistence across backend restarts.
+    const bootstrap = await requestBackendJson('POST', '/api/terminals', {
+      projectId, title: 'Lifecycle bootstrap', cwd: workspace,
+    });
     connection = await waitForDaemon(userDataDir);
+    const bootstrapId = String(bootstrap.terminal && bootstrap.terminal.id || '');
+    if (!bootstrapId) throw new Error('Lifecycle bootstrap returned no terminal ID');
+    await requestBackendJson('DELETE', `/api/terminals/${encodeURIComponent(bootstrapId)}`);
     const createdTerminal = await daemonRequest(connection, 'create', {
       projectId,
       title: 'Lifecycle soak',
