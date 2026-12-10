@@ -4,8 +4,6 @@
 
 ## [0.9.3.0] - 2026-12-10
 
-0.9.3.0 is a coordinated upgrade focused on a faster workspace, smoother long-running tasks and more comfortable content browsing. From startup and long conversations to file previews, task continuation and Android use, this release reduces waiting, repeated loading and interruptions in everyday work.
-
 ### Features and interface updates
 
 - **A more responsive workspace.** Improve startup, opening chats, sending messages and continuing long tasks, reducing preparation time in conversations with extensive history or many tools. Search starts when needed, while idle sessions and unchanged files require fewer repeated checks. Full conversations, task context, edits and execution records remain available.
