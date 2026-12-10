@@ -6,17 +6,33 @@
 
 ### Features and interface updates
 
-- **Startup and conversation processing.** Improve startup, opening chats, sending messages and continuing long tasks, reducing preparation time in conversations with extensive history or many tools. Search starts when needed, while idle sessions and unchanged files require fewer repeated checks. Full conversations, task context, edits and execution records remain available.
-- **History browsing.** Prepare neighboring history in advance and load it near scroll edges while preserving the reading position and surrounding messages where possible. A centered, touch-friendly Load earlier messages button provides a consistent entry point. Loading errors keep existing content visible, and the scroll-to-bottom action returns to the live conversation.
-- **Task saving and recovery.** Improve synchronization of task context, plugin state and new messages across concurrent edits, chat switches and reopening. Reduce waiting when saving, restoring and inspecting status. Cancellation and failure recovery remain tied to the original execution; shutdown releases background work without letting one unfinished handler block other cleanup.
-- **External-assistant streaming.** External assistants using model connections can display text as it is generated instead of waiting for the complete response. Idle connections continue delivering status, slow consumers cause less unnecessary background work, and long or similar tool names remain readable and distinct.
-- **Task delegation and permissions.** The personal assistant directs terminal execution to tasks. Eligible read permissions can be reused within the same execution, while denied, one-time, write and terminal permissions retain their own scope. Permission review and visual understanding use reasoning settings suited to the work.
-- **Images and attachments.** Vision-capable primary models can observe images directly with less repeated conversion. Attachment, knowledge and diagnostic-record storage and reads reduce duplicate copying while preserving original content, access scope and downloads.
-- **Home and weather updates.** Scheduled home refresh avoids repeated preparation between time slots. Failed updates gradually back off, with fresh checks in the next slot. Weather prioritizes structured local observations and short forecasts, falls back to search when necessary, and avoids repeated weather refreshes when no weather card is present.
-- **Background skill learning.** Reduce extra work from empty skill catalogs, repeated workflows and oversized execution records. Each learning step receives relevant content and recent representative workflows, reducing its impact on ongoing work.
-- **On-demand preview resources.** Charts, maps, PDFs, mathematical rendering and code highlighting load on demand to lighten initial interface loading. Previews, interactive cards, maps and budget trends appear once their display resources are ready, retaining existing interactions and zoom controls.
-- **File browsing and interface adjustments.** Library lists and card views automatically load the next page as you scroll. Improve conversation-navigation text wrapping, content spacing, settings controls and popup layout. Fonts and styles update with the release to reduce stale presentation after upgrades.
-- **Android workspace.** Improve startup, control and recovery of the built-in desktop environment. Long commands avoid transport truncation, while frontend resource updates and internal access become more reliable when opening the workspace and running tasks.
+#### 1. Workspace performance and long conversations
+
+- Improve startup, opening chats, sending messages and continuing long tasks, reducing preparation time with extensive history or many tools. Search starts when needed, while idle sessions and unchanged files require fewer repeated checks. Full conversations, task context, edits and execution records remain available.
+- Prepare neighboring history in advance and load it near scroll edges while preserving the reading position and surrounding messages where possible. A centered Load earlier messages button has touch-friendly sizing. Loading errors keep existing content visible, and the scroll-to-bottom action returns to the live conversation.
+
+#### 2. Task execution, permissions and background work
+
+- Improve synchronization of task context, plugin state and new messages across concurrent edits, chat switches and reopening. Reduce waiting when saving, restoring and inspecting status. Cancellation and failure recovery remain tied to the original execution; shutdown releases background work without letting one unfinished handler block other cleanup.
+- External assistants using model connections can display text as it is generated. Idle connections continue delivering status, slow consumers cause less unnecessary background work, and long or similar tool names remain distinct.
+- The personal assistant directs terminal execution to tasks. Eligible read permissions can be reused within the same execution, while denied, one-time, write and terminal permissions retain their own scope. Permission review and visual understanding use reasoning settings suited to the work.
+- Background skill learning reduces work on empty skill catalogs, repeated workflows and oversized execution records. Each learning step receives relevant content and recent representative workflows, reducing its impact on ongoing work.
+
+#### 3. Images, files and content previews
+
+- Vision-capable primary models can observe images directly with less repeated conversion. Attachment, knowledge and diagnostic-record storage and reads reduce duplicate copying while preserving original content, access scope and downloads.
+- Charts, maps, PDFs, mathematical rendering and code highlighting load on demand to reduce initial interface load. Previews, interactive cards, maps and budget trends appear once their display resources are ready, retaining existing interactions and zoom controls.
+- Library lists and card views automatically load the next page as you scroll. Adjust conversation-navigation text wrapping, content spacing, settings controls and popup layout. Fonts and styles update with the release to reduce stale presentation after upgrades.
+
+#### 4. Home and weather updates
+
+- Scheduled home refresh avoids repeated preparation triggered by conversation or weather changes between time slots. Failed updates gradually back off, with fresh checks in the next slot.
+- Weather prioritizes structured local observations and short forecasts, falls back to search when necessary, and avoids repeated weather refreshes when no weather card is present.
+
+#### 5. Android workspace
+
+- Improve startup, control and recovery of the built-in desktop environment, and fix long commands being truncated during transport.
+- Adjust frontend resource updates and internal access to reduce errors when opening the mobile workspace and running tasks.
 
 ## [0.9.2.16] - 2026-12-04
 
