@@ -175,6 +175,17 @@ async function waitForMarker(connection, terminalId, marker, cursor, input, time
   throw new Error(`Terminal output did not contain ${marker}`);
 }
 
+async function startDaemonOnDemand(userDataDir, projectId, workspace, requestBackendJson) {
+  const bootstrap = await requestBackendJson('POST', '/api/terminals', {
+    projectId, title: 'Lifecycle bootstrap', cwd: workspace,
+  });
+  const connection = await waitForDaemon(userDataDir);
+  const bootstrapId = String(bootstrap.terminal && bootstrap.terminal.id || '');
+  if (!bootstrapId) throw new Error('Lifecycle bootstrap returned no terminal ID');
+  await requestBackendJson('DELETE', `/api/terminals/${encodeURIComponent(bootstrapId)}`);
+  return connection;
+}
+
 async function runTerminalLifecycleSoak(options) {
   const {
     cycles,
@@ -201,15 +212,7 @@ async function runTerminalLifecycleSoak(options) {
     projectId = String(createdProject.project && createdProject.project.id || '');
     if (!projectId) throw new Error('Lifecycle soak project creation returned no project ID');
 
-    // The daemon starts on demand. Exercise the public terminal entry point
-    // before checking daemon persistence across backend restarts.
-    const bootstrap = await requestBackendJson('POST', '/api/terminals', {
-      projectId, title: 'Lifecycle bootstrap', cwd: workspace,
-    });
-    connection = await waitForDaemon(userDataDir);
-    const bootstrapId = String(bootstrap.terminal && bootstrap.terminal.id || '');
-    if (!bootstrapId) throw new Error('Lifecycle bootstrap returned no terminal ID');
-    await requestBackendJson('DELETE', `/api/terminals/${encodeURIComponent(bootstrapId)}`);
+    connection = await startDaemonOnDemand(userDataDir, projectId, workspace, requestBackendJson);
     const createdTerminal = await daemonRequest(connection, 'create', {
       projectId,
       title: 'Lifecycle soak',
