@@ -578,11 +578,13 @@ class WebSearchService:
     """Plugin-owned web-search facade and local backend lifecycle."""
 
     def __init__(self) -> None:
+        from cyrene.model.cache_invalidation import register_model_cache_invalidator
         from .search_backend import ProviderHealthRegistry
 
         self._provider_health = ProviderHealthRegistry()
         self._startup_error = ""
         self._startup_task: asyncio.Task[str] | None = None
+        register_model_cache_invalidator(self.reset_provider_health)
 
     @property
     def manager(self) -> SearXNGManager:

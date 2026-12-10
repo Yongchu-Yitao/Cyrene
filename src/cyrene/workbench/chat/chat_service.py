@@ -763,10 +763,56 @@ class ChatService:
         started_at = time.monotonic()
 
         async def runner(run: ChatRun) -> None:
-            before = await self.capture_workspace_changes_baseline(
-                workspace_dir,
-                run.run_id,
-            )
+            before_holder: list[Any] = [None]
+            baseline_done = False
+
+            async def _capture_baseline() -> Any:
+                nonlocal baseline_done
+                try:
+                    captured = await self.capture_workspace_changes_baseline(
+                        workspace_dir,
+                        run.run_id,
+                    )
+                    before_holder[0] = captured
+                    return captured
+                finally:
+                    baseline_done = True
+
+            baseline_task: asyncio.Task[Any] = asyncio.create_task(_capture_baseline())
+
+            async def _wait_baseline() -> None:
+                if baseline_task.done():
+                    return
+                try:
+                    await asyncio.shield(baseline_task)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+
+            _wait_baseline.is_ready = lambda: baseline_done or baseline_task.done()  # type: ignore[attr-defined]
+
+            async def _resolve_before(*, cancel_if_pending: bool = False) -> Any:
+                if cancel_if_pending and not baseline_task.done():
+                    baseline_task.cancel()
+                    try:
+                        await baseline_task
+                    except BaseException:
+                        pass
+                    return before_holder[0]
+                try:
+                    return await baseline_task
+                except asyncio.CancelledError:
+                    if not cancel_if_pending:
+                        raise
+                    return before_holder[0]
+                except Exception:
+                    logger.exception(
+                        "Workspace baseline capture failed for %s",
+                        chat_id,
+                    )
+                    return before_holder[0]
+
             try:
                 from cyrene.core.plugin import application_plugin_service
 
@@ -810,6 +856,7 @@ class ChatService:
                     response_capabilities=("interactive_blocks",),
                     conversation_source=conversation_source,
                     guidance_channel=run.guidance_channel,
+                    workspace_baseline_ready=_wait_baseline,
                 )
                 result = await self.run_manager.conversation_runtime.send(
                     config,
@@ -860,6 +907,7 @@ class ChatService:
                         "Background continuation notification failed",
                         exc_info=True,
                     )
+                before = await _resolve_before()
                 await self.finalize_workspace_changes(
                     chat_id=chat_id,
                     run_id=run.run_id,
@@ -873,6 +921,7 @@ class ChatService:
                     run=run,
                 )
             except asyncio.CancelledError:
+                before = await _resolve_before(cancel_if_pending=True)
                 await self.finalize_workspace_changes(
                     chat_id=chat_id,
                     run_id=run.run_id,
@@ -901,6 +950,7 @@ class ChatService:
                         ),
                     }
                 )
+                before = await _resolve_before(cancel_if_pending=True)
                 await self.finalize_workspace_changes(
                     chat_id=chat_id,
                     run_id=run.run_id,
@@ -909,6 +959,13 @@ class ChatService:
                     status="error",
                     run=run,
                 )
+            finally:
+                if not baseline_task.done():
+                    baseline_task.cancel()
+                    try:
+                        await baseline_task
+                    except BaseException:
+                        pass
 
         ack: dict[str, Any] = {
             "type": "ack",

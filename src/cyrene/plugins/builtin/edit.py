@@ -6,7 +6,13 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from cyrene.core.plugin import Plugin, PluginContext, PluginInputValidationError
+from cyrene.core.plugin import (
+    Plugin,
+    PluginContext,
+    PluginExecutionError,
+    PluginFailure,
+    PluginInputValidationError,
+)
 from cyrene.core.plugin.core_impl.permission_boundaries import path_boundary
 from cyrene.plugins.native_runtime import plugin_localized
 
@@ -53,14 +59,57 @@ def _edit_file(
 
 
 async def edit(arguments: dict[str, Any], context: PluginContext) -> str:
-    path = _resolve_path(arguments["path"], context)
-    replacements = await asyncio.to_thread(
-        _edit_file,
-        path,
-        str(arguments["old_string"]),
-        str(arguments["new_string"]),
-        bool(arguments.get("replace_all", False)),
-    )
+    try:
+        path = _resolve_path(arguments["path"], context)
+    except ValueError as exc:
+        detail = str(exc) or "Invalid path."
+        raise PluginInputValidationError(detail, path="arguments.path", reason=detail) from exc
+    try:
+        replacements = await asyncio.to_thread(
+            _edit_file,
+            path,
+            str(arguments["old_string"]),
+            str(arguments["new_string"]),
+            bool(arguments.get("replace_all", False)),
+        )
+    except FileNotFoundError as exc:
+        raise PluginInputValidationError(
+            f"File not found: {path}. Check the path or use Write to create a new file.",
+            path="arguments.path",
+            reason=f"找不到文件 {path}；请核对路径或使用 Write 新建文件",
+        ) from exc
+    except IsADirectoryError as exc:
+        raise PluginInputValidationError(
+            f"Path is a directory, not a file: {path}",
+            path="arguments.path",
+            reason=f"{path} 是目录而非文件，请提供具体文件路径",
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise PluginExecutionError(PluginFailure(
+            error_code="edit_unsupported_format",
+            message=plugin_localized(
+                context,
+                "Edit only supports UTF-8 text files; {path} could not be decoded as UTF-8.",
+                "Edit 仅支持 UTF-8 文本文件，无法按 UTF-8 解码 {path}。",
+                path=path,
+            ),
+            retryable=False,
+            retry_scope="different_arguments",
+            circuit_scope="none",
+        )) from exc
+    except PermissionError as exc:
+        raise PluginExecutionError(PluginFailure(
+            error_code="edit_permission_denied",
+            message=plugin_localized(
+                context,
+                "Permission denied while editing {path}.",
+                "编辑 {path} 时权限不足。",
+                path=path,
+            ),
+            retryable=False,
+            retry_scope="different_arguments",
+            circuit_scope="none",
+        )) from exc
     return plugin_localized(
         context,
         "Edited {path}. Replacements: {count}",

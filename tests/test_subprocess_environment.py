@@ -91,8 +91,15 @@ async def test_bash_removes_bundled_library_path_without_extension_service(
     class Process:
         returncode = 0
 
-        async def communicate(self):
-            return b"ok", b""
+        def __init__(self):
+            self.stdout = bash_module.asyncio.StreamReader()
+            self.stdout.feed_data(b"ok")
+            self.stdout.feed_eof()
+            self.stderr = bash_module.asyncio.StreamReader()
+            self.stderr.feed_eof()
+
+        async def wait(self):
+            return self.returncode
 
     async def create_process(command, **kwargs):
         captured.update({"command": command, **kwargs})

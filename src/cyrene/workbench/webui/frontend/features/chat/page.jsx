@@ -12,7 +12,7 @@ import { wbcWorkspaceSurfaceDescriptor, useWbcWorkspaceSurfaceState, useWbcSurfa
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { wbcSaveDraftAgentBinding } from "./capabilities.jsx"
 import { PluginFrontendService, PluginView } from "../../platform/plugins.jsx"
-import { WbcVoice, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcChatCache, wbcChatSideDropZone, wbcChatSideZoneRect, wbcClampSideSplitWidth, wbcClampSideSplitWidthForPage, wbcDefaultPaneLayout, wbcErrorText, wbcFileViewKind, wbcHasChatDrag, wbcHasPluginViewDrag, wbcHasResourceDrag, wbcHasSplitDrag, wbcLastChatByProject, wbcLoadDraftAgentBinding, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcNotifyBrowserWindowInteraction, wbcOpenAgentDetail, wbcPreserveLiveTimelineAnchors, wbcReadChatDrag, wbcReadPluginViewDrag, wbcT } from "../../workbench-chat.jsx"
+import { WbcVoice, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcPaneCardLocation, wbcChatCache, wbcChatSideDropZone, wbcChatSideZoneRect, wbcClampSideSplitWidth, wbcClampSideSplitWidthForPage, wbcDefaultPaneLayout, wbcErrorText, wbcFileViewKind, wbcHasChatDrag, wbcHasPluginViewDrag, wbcHasResourceDrag, wbcHasSplitDrag, wbcLastChatByProject, wbcLoadDraftAgentBinding, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcNotifyBrowserWindowInteraction, wbcOpenAgentDetail, wbcPreserveLiveTimelineAnchors, wbcReadChatDrag, wbcReadPluginViewDrag, wbcT } from "../../workbench-chat.jsx"
 import { WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSideAgentSplit, WbcSideAgentSplitHost, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, wbcArtifactFileKey, wbcChatArtifactFiles } from "./split-pane.jsx"
 import { WorkbenchChatRuntimes, wbcRuntimePresenceSnapshot, wbcSameRuntimePresence } from "./file-resources.jsx"
 
@@ -66,7 +66,7 @@ function wbcCompleteBrowserTakeover(activeChat, payload, handleAnswer) {
   return Promise.resolve();
 }
 
-function WorkbenchChatPage({ active, project, modelOverride, railOverride, isolated, requestedChatId, requestedChatRevision, protectedChatId, renderConversation, hideConversationPanel, workspaceContent, onActivateWorkspace, newChatRequestId, pinnedSessions, onActiveChatChange, onActiveChatIdChange, onChatsChange, onWorkspaceTabsChange, workspaceTabRequest, onWorkspaceTabRequestHandled, navCollapsed, onToggleNavCollapsed, collapseControl, moduleDock }) {
+function WorkbenchChatPage({ active, project, modelOverride, railOverride, isolated, assistantBrowserRequest, onAssistantBrowserOpened, requestedChatId, requestedChatRevision, protectedChatId, renderConversation, hideConversationPanel, workspaceContent, onActivateWorkspace, newChatRequestId, pinnedSessions, onActiveChatChange, onActiveChatIdChange, onChatsChange, onWorkspaceTabsChange, workspaceTabRequest, onWorkspaceTabRequestHandled, navCollapsed, onToggleNavCollapsed, collapseControl, moduleDock }) {
   workbenchServices.i18n().use();
   var dataStore = workbenchServices.data();
   dataStore.useVersion();
@@ -934,6 +934,22 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     selectChat(requestedChatId);
     updatePaneLayout(function (layout) { return restoreConversationPaneLayout(layout, requestedChatId); }, requestedChatId);
   }, [requestedChatRevision]);
+
+  var [browserReopens, setBrowserReopens] = useWbcState({});
+  function openTaskResource(ownerId, type, payload) {
+    var card = openPaneContent(type, payload, {resourceOwnerChatId: ownerId, side: "right"});
+    if (type === "browser" && card && wbcPaneCardLocation(paneLayoutFor(), card.id)) {
+      // Reopening a mounted pane must reclaim Electron's single visible session.
+      setBrowserReopens(current => ({ ...current, [card.id]: (current[card.id] || 0) + 1 }));
+    }
+    return card;
+  }
+
+  useWbcEffect(function () {
+    if (!assistantBrowserRequest || !isActive || loading || !activeChatId) return;
+    openTaskResource(assistantBrowserRequest.sessionId, "browser", assistantBrowserRequest.tabId);
+    onAssistantBrowserOpened(assistantBrowserRequest);
+  }, [assistantBrowserRequest, isActive, loading, activeChatId]);
 
   // Apply a chat id requested by global search once the chat list is available.
   useWbcEffect(function () {
@@ -2664,8 +2680,8 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         />;
       } else if (card.kind === "browser" && browserAvailable) {
         var cardBrowserState = wbcBrowserStateForChat(card.ownerChatId || activeChatId);
-        content = <WbcBrowserSplit
-          active={true}
+        content = <WbcBrowserSplit key={browserReopens[card.id] || 0}
+          active={isActive}
           tabId={String(card.payload || "")}
           tabs={cardBrowserState && cardBrowserState.tabs || []}
           browserState={cardBrowserState}
@@ -2850,14 +2866,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         renameChat: function (chat) { setQuickRenameChat(chat); },
         deleteChat: handleDeleteChat,
         openChat: openTaskChat,
-        openResource: function (ownerId, type, payload) {
-          if (type === "browser") {
-            setBrowserWindowModeForChat(ownerId, "pip");
-            var bridge = window.cyrene && window.cyrene.browser;
-            if (bridge && bridge.activateTab) bridge.activateTab({sessionId: ownerId, tabId: payload}).catch(function (err) { setError(wbcErrorText(err)); });
-          }
-          return openPaneContent(type, payload, {resourceOwnerChatId: ownerId, side: "right"});
-        },
+        openResource: openTaskResource,
       }) : railOverride) || <WbcRail
         codeAvailable={codeAvailable}
         projectId={projectId}

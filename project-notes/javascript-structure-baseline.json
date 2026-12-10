@@ -728,10 +728,10 @@
     "decisions": 40
   },
   "src/cyrene/workbench/webui/frontend/features/chat/page.jsx": {
-    "module_lines": 3151
+    "module_lines": 3157
   },
   "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage": {
-    "lines": 3078,
+    "lines": 3083,
     "decisions": 220,
     "hooks": 135
   },
@@ -764,7 +764,7 @@
   },
   "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.renderPaneCard": {
     "lines": 334,
-    "decisions": 107,
+    "decisions": 108,
     "nesting": 12
   },
   "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.renderPaneCard.<anonymous>.<anonymous>#4": {
@@ -1270,7 +1270,7 @@
     "decisions": 55
   },
   "src/cyrene/workbench/webui/frontend/features/shell/shell-composition.jsx::wbOpenPinnedResource": {
-    "decisions": 26
+    "decisions": 28
   },
   "src/cyrene/workbench/webui/frontend/features/shell/shell-composition.jsx::WorkbenchSecondaryModuleSurfaces": {
     "decisions": 31
@@ -1773,9 +1773,9 @@
     "hooks": 19
   },
   "src/cyrene/workbench/webui/frontend/workbench.jsx::WorkbenchApp": {
-    "lines": 461,
+    "lines": 472,
     "decisions": 42,
-    "hooks": 44
+    "hooks": 45
   },
   "src/cyrene/workbench/webui/frontend/features/chat/messages.jsx::wbcGroupConsecutiveActivityMessages.<anonymous>": {
     "decisions": 26
@@ -1868,5 +1868,11 @@
   },
   "src/cyrene/workbench/webui/frontend/workbench-library.jsx::<anonymous>.LibraryPdfPreview": {
     "lines": 120
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/drag-layout.jsx::wbcPaneCard": {
+    "decisions": 21
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.<anonymous>#30": {
+    "decisions": 25
   }
 }

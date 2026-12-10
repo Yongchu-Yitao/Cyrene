@@ -160,3 +160,37 @@ async def test_runtime_handles_timeout_without_configured_deadline(tmp_path):
     assert result.failure is not None
     assert result.failure.error_code == 'plugin_timeout'
     assert result.error == 'Plugin timed out.'
+
+
+@pytest.mark.asyncio
+async def test_bash_timeout_preserves_partial_output_and_closes_stdin(tmp_path):
+    # 1. Reading stdin gets immediate EOF (DEVNULL) instead of hanging until timeout.
+    stdin_res = await bash_module.bash(
+        {
+            'command': f'{shlex.quote(sys.executable)} -c "import sys; print(repr(sys.stdin.read()))"',
+            'timeout_ms': 3_000,
+        },
+        PluginContext(workspace=tmp_path),
+    )
+    assert stdin_res['exit_code'] == 0
+    assert stdin_res['stdout'].strip() == "''"
+
+    # 2. Partial stdout/stderr produced before timeout is surfaced in error & details.
+    script = (
+        "import sys, time; "
+        "print('step 1 ok', flush=True); "
+        "print('warn before hang', file=sys.stderr, flush=True); "
+        "time.sleep(5)"
+    )
+    with pytest.raises(PluginExecutionError) as captured:
+        await bash_module.bash(
+            {'command': f'{shlex.quote(sys.executable)} -c {shlex.quote(script)}', 'timeout_ms': 300},
+            PluginContext(workspace=tmp_path),
+        )
+    failure = captured.value.failure
+    assert failure.error_code == 'plugin_timeout'
+    assert failure.circuit_scope == 'none'
+    assert 'step 1 ok' in failure.details['partial_stdout']
+    assert 'warn before hang' in failure.details['partial_stderr']
+    assert 'step 1 ok' in failure.message
+    assert 'warn before hang' in failure.message

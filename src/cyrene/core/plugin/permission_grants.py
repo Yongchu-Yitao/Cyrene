@@ -108,7 +108,13 @@ class PermissionGrants:
         normalized = str(fingerprint or "").strip()
         if not normalized:
             return
-        root = store.get_node(tree.id, tree.root_id)
+        use_working = hasattr(store, "_lease")
+        if use_working:
+            from ..context.task_storage import working_node
+
+            root = working_node(store, tree.id, tree.root_id)
+        else:
+            root = store.get_node(tree.id, tree.root_id)
         value = dict(root.value) if isinstance(root.value, Mapping) else {}
         grants = {
             str(item).strip()
@@ -117,7 +123,10 @@ class PermissionGrants:
         }
         grants.add(normalized)
         value["permission_session_grants"] = sorted(grants)
-        store.update_node(tree.id, root.id, value)
+        if use_working:
+            store.update_node(tree.id, root.id, value, _working=True)
+        else:
+            store.update_node(tree.id, root.id, value)
 
 
 

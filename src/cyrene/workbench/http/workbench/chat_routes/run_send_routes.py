@@ -827,6 +827,7 @@ class _SendOperation:
             guidance_channel=run.guidance_channel,
             chat_metadata=self.chat,
             keep_warm_for_commit=True,
+            workspace_baseline_ready=getattr(self, "_workspace_baseline_ready", None),
         )
 
     async def _run_turn(self, run: ChatRun) -> Any:
@@ -1292,11 +1293,71 @@ class _SendOperation:
         )
 
     async def _run_builtin(self, run: ChatRun) -> None:
-        before = await self.service.capture_workspace_changes_baseline(
-            self.environment.workspace_dir,
-            run.run_id,
-        )
-        await run.mark_timing("snapshot_complete")
+        before_holder: list[Any] = [None]
+        baseline_done = False
+
+        async def _capture_baseline() -> Any:
+            nonlocal baseline_done
+            try:
+                captured = await self.service.capture_workspace_changes_baseline(
+                    self.environment.workspace_dir,
+                    run.run_id,
+                )
+                before_holder[0] = captured
+                await run.mark_timing("snapshot_complete")
+                return captured
+            finally:
+                baseline_done = True
+
+        # Start baseline capture in parallel with agent startup and the first
+        # model request. Tool execution awaits this barrier before mutating
+        # the workspace, preserving diff accuracy without blocking cold starts.
+        baseline_task: asyncio.Task[Any] = asyncio.create_task(_capture_baseline())
+
+        async def _wait_baseline() -> None:
+            if baseline_task.done():
+                return
+            try:
+                await asyncio.shield(baseline_task)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+
+        _wait_baseline.is_ready = lambda: baseline_done or baseline_task.done()  # type: ignore[attr-defined]
+        setattr(self, "_workspace_baseline_ready", _wait_baseline)
+
+        before: Any = None
+        before_resolved = False
+
+        async def _resolve_before(*, cancel_if_pending: bool = False) -> Any:
+            nonlocal before, before_resolved
+            if before_resolved:
+                return before
+            if cancel_if_pending and not baseline_task.done():
+                baseline_task.cancel()
+                try:
+                    await baseline_task
+                except BaseException:
+                    pass
+                before = before_holder[0]
+                before_resolved = True
+                return before
+            try:
+                before = await baseline_task
+            except asyncio.CancelledError:
+                before = before_holder[0]
+                if not cancel_if_pending:
+                    raise
+            except Exception:
+                logger.exception(
+                    "Workspace baseline capture failed for %s",
+                    self.chat_id,
+                )
+                before = before_holder[0]
+            before_resolved = True
+            return before
+
         result = None
         workspace_finalized = False
 
@@ -1307,20 +1368,22 @@ class _SendOperation:
             run.status = "finishing"
             awaiting = str(getattr(result, "status", "")) == "awaiting_user"
             if awaiting and not workspace_finalized:
+                resolved_before = await _resolve_before()
                 await self.service.finalize_workspace_changes(
                     chat_id=self.chat_id,
                     run_id=str(getattr(result, "run_id", "") or run.run_id),
                     workspace_dir=self.environment.workspace_dir,
-                    before=before,
+                    before=resolved_before,
                     status="awaiting_user",
                     run=run,
                 )
             elif not workspace_finalized:
+                resolved_before = await _resolve_before()
                 self.controller._schedule_workspace_finalize(
                     chat_id=self.chat_id,
                     run_id=str(getattr(result, "run_id", "") or run.run_id),
                     workspace_dir=self.environment.workspace_dir,
-                    before=before,
+                    before=resolved_before,
                     status="completed",
                 )
             workspace_finalized = True
@@ -1373,11 +1436,12 @@ class _SendOperation:
             )
             if callable(release_idle):
                 await release_idle(self.chat_id)
+            resolved_before = await _resolve_before(cancel_if_pending=True)
             await self.service.finalize_workspace_changes(
                 chat_id=self.chat_id,
                 run_id=run.run_id,
                 workspace_dir=self.environment.workspace_dir,
-                before=before,
+                before=resolved_before,
                 status="cancelled",
                 run=run,
             )
@@ -1395,11 +1459,12 @@ class _SendOperation:
             )
             if callable(release_idle):
                 await release_idle(self.chat_id)
+            resolved_before = await _resolve_before(cancel_if_pending=True)
             await self.service.finalize_workspace_changes(
                 chat_id=self.chat_id,
                 run_id=run.run_id,
                 workspace_dir=self.environment.workspace_dir,
-                before=before,
+                before=resolved_before,
                 status="error",
                 run=run,
             )
@@ -1416,6 +1481,17 @@ class _SendOperation:
                     **self.service.chat_error_metadata(exc),
                 }
             )
+        finally:
+            try:
+                delattr(self, "_workspace_baseline_ready")
+            except AttributeError:
+                pass
+            if not baseline_task.done():
+                baseline_task.cancel()
+                try:
+                    await baseline_task
+                except BaseException:
+                    pass
 
     async def _publish_builtin_settled(self, run: ChatRun) -> None:
         outcome = run.outcome or {}

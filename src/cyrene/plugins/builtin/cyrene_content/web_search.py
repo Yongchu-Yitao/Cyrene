@@ -64,10 +64,27 @@ async def _tool_websearch(args: dict[str, Any], context: PluginContext) -> str:
 
         if not isinstance(exc, SearchBackendUnavailable):
             raise
+        summary_parts = [
+            f"{item.get('provider')}: {item.get('error_code')}"
+            for item in exc.provider_health
+            if isinstance(item, Mapping) and item.get("provider") and item.get("error_code")
+        ]
+        detail_suffix = (
+            f" ({'; '.join(summary_parts)})"
+            if summary_parts
+            else (f" ({exc.error_code})" if exc.error_code else "")
+        )
+        zh_suffix = (
+            f"（{'；'.join(summary_parts)}）"
+            if summary_parts
+            else (f"（{exc.error_code}）" if exc.error_code else "")
+        )
         message = plugin_localized(
             context,
-            "No configured web-search provider can complete this request right now.",
-            "当前没有可完成此请求的网络搜索提供方。",
+            "No configured web-search provider can complete this request right now{suffix}.",
+            "当前没有可完成此请求的网络搜索提供方{zh_suffix}。",
+            suffix=detail_suffix,
+            zh_suffix=zh_suffix,
         )
         raise PluginExecutionError(
             PluginFailure(

@@ -8956,7 +8956,7 @@ def test_workbench_chat_exposes_browser_live_view_and_takeover():
     assert "function WbcBrowserSplit(" in source
     assert "onTakeoverComplete: onTakeoverComplete" in source
     browser_split = source.split("function WbcBrowserSplit(", 1)[1].split("function WbcSubagentsSplitHost", 1)[0]
-    assert "desiredTabId" not in browser_split
+    assert "desiredTabId: tabId" in browser_split
     assert "bridge.activateTab({ sessionId: browserSessionId, tabId: tab.id })" in browser_split
     assert "zoomEnabled: true" in browser_split
     assert "resizeEdgeHintEnabled: true" in browser_split

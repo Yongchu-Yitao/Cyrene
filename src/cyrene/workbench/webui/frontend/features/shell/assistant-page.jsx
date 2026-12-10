@@ -195,6 +195,8 @@ function PersonalAssistantPage({ context, active = true }) {
   </main></div> : React.createElement(workbenchServices.chat().Page, {
     active: active, project: project, isolated: true, modelOverride: managedModel,
     protectedChatId: personalAssistantId,
+    assistantBrowserRequest: context.assistant.browserRequest,
+    onAssistantBrowserOpened: context.assistant.browserOpened,
     railOverride: renderRail, requestedChatId: sessionId, requestedChatRevision: homeRevision, hideConversationPanel: true,
     navCollapsed: context.navigation.railCollapsed,
     onToggleNavCollapsed: context.navigation.toggleSidebar,

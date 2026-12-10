@@ -145,10 +145,16 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
     if (!bridge || typeof bridge.setContext !== "function") return undefined;
     setState({ sessionId: electronSessionId, tabs: [], activeTabId: "", activeTab: null });
     const rid = String(roundId || (browserState && browserState.roundId) || "").trim();
-    bridge.setContext({ sessionId: electronSessionId, roundId: rid }).then(function (next) {
-      if (next && next.ok !== false && String(next.sessionId || "") === electronSessionId) setState(next);
-    }).catch(function () {});
-  }, [electronSessionId, roundId, browserState && browserState.roundId]);
+    let cancelled = false;
+    bridge.setContext({ sessionId: electronSessionId, roundId: rid }).then(async function (next) {
+      if (cancelled || !next || next.ok === false || next.sessionId !== electronSessionId) return;
+      if (desiredTabId && next.activeTabId !== desiredTabId && next.tabs?.some(tab => tab.id === desiredTabId)) {
+        next = await bridge.activateTab({ sessionId: electronSessionId, tabId: desiredTabId });
+      }
+      if (!cancelled && next?.ok !== false && next?.sessionId === electronSessionId) setState(next);
+    }).catch(function (err) { if (!cancelled) setError(browserErrorText(err, "browser.error.actionFailed", "Browser action failed")); });
+    return function () { cancelled = true; };
+  }, [electronSessionId, desiredTabId, roundId, browserState && browserState.roundId]);
 
   React.useEffect(function () {
     const nextUrl = (active && active.url) || "";
@@ -847,15 +853,6 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
   React.useEffect(function () {
     scheduleBounds();
   }, [electronSessionId, state.activeTabId, tabs.length]);
-
-  React.useEffect(function () {
-    var targetId = String(desiredTabId || "");
-    if (!targetId || targetId === String(state.activeTabId || "") || !bridge || typeof bridge.activateTab !== "function") return;
-    if (!tabs.some(function (tab) { return String(tab.id || "") === targetId; })) return;
-    bridge.activateTab({ sessionId: electronSessionId, tabId: targetId }).then(function (next) {
-      if (next && next.ok !== false && Array.isArray(next.tabs)) setState(next);
-    }).catch(function () {});
-  }, [electronSessionId, desiredTabId, state.activeTabId, tabs.length]);
 
   function run(action) {
     setBusy(true);

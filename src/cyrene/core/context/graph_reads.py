@@ -115,6 +115,7 @@ class ModelPath:
         self.changed = {}
         self.working_snapshot = None
         self.working_tail = None
+        self.working_pruned = False
 
     def release_nodes(self):
         self.nodes = ()
@@ -122,6 +123,23 @@ class ModelPath:
         self.changed.clear()
         self.working_snapshot = None
         self.working_tail = None
+        self.working_pruned = False
+
+    def cached_working_nodes(self, store, leaf):
+        """Return (nodes, pruned) if the active scope already holds leaf's path."""
+        if not self.users:
+            return None, False
+        self.refresh(store)
+        if self.working_snapshot is not None and self.working_snapshot[0] == leaf:
+            return self.working_snapshot[1], self.working_pruned
+        tail = self.working_tail
+        if tail is not None and tail[2][-1] == leaf:
+            appended = [store._get_node_readonly_locked(nid) for nid in tail[2]]
+            result = (*tail[1], *appended)
+            self.working_snapshot = (leaf, result)
+            self.working_tail = None
+            return result, self.working_pruned
+        return None, False
 
     def refresh(self, store):
         # SQLite reports commits by other connections. Local graph mutations
@@ -148,6 +166,7 @@ class ModelPath:
         else:
             self.working_snapshot = None
             self.working_tail = None
+            self.working_pruned = False
         if len(self.changed) >= 256:
             self.release_nodes()
         if self.nodes:
@@ -231,6 +250,20 @@ def preceding_nodes(router, tree_id, leaf):
         yield parents(row[0] if row else None)
 
 
+_UNPRUNED_REFERENCE_KINDS = frozenset({
+    "current_time",
+    "assistant_cards",
+    "assistant_work_device",
+    "session_management_import",
+})
+_UNPRUNED_REFERENCE_SOURCES = frozenset({
+    "cyrene_time_context",
+    "cyrene_cards",
+    "session_management.work_device",
+    "session_management.import",
+})
+
+
 def latest_context_mount(router, tree_id, leaf, *, kind=None, source=None, newest_created=False, root_id=None):
     """Select one matching context record without loading other nodes' bodies.
 
@@ -255,6 +288,27 @@ def latest_context_mount(router, tree_id, leaf, *, kind=None, source=None, newes
         return clone_json_value(node.value) if node else None
 
     with read_view(router, tree_id) as (store, db):
+        # Fast path: reuse the active model_read_scope working path in memory
+        # instead of repeating a full recursive CTE walk per ModelStart hook.
+        # When the cached working path is pruned, only trust it for kinds/sources
+        # that projected_working_path is guaranteed never to prune.
+        if leaf and not newest_created and store._model_path is not None:
+            cached_nodes, pruned = store._model_path.cached_working_nodes(store, leaf)
+            if cached_nodes is not None and (
+                not pruned
+                or kind in _UNPRUNED_REFERENCE_KINDS
+                or source in _UNPRUNED_REFERENCE_SOURCES
+            ):
+                for node in reversed(cached_nodes):
+                    val = node.value
+                    if (
+                        (type(val) is dict or isinstance(val, Mapping))
+                        and val.get("role") == "context"
+                        and (kind is None or val.get("context_kind") == kind)
+                        and (source is None or val.get("context_source") == source)
+                    ):
+                        return clone_json_value(val)
+                return None
         # Walk the compact checkpoint rows. Only examine full JSON on context
         # nodes, so reaching the root never decodes archived task documents.
         ancestry = """WITH RECURSIVE branch(node_id, depth) AS (

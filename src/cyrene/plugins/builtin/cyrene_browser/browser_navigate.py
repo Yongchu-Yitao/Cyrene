@@ -18,7 +18,7 @@ async def _tool_browser_navigate(args: dict[str, Any], context: PluginContext) -
     url = str(args.get("url") or "").strip()
     if not url:
         return plugin_localized(context, "No URL was provided.", "未提供网址。")
-    reason = str(args.get("reason") or "").strip()
+    reason = str(args.get("reason") or "starting_page").strip() or "starting_page"
     snapshot_token = str(args.get("snapshot_token") or "").strip()
     guard = await navigation_guard(url, reason, snapshot_token)
     if guard.get("allowed") is not True:

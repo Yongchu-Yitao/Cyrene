@@ -24,7 +24,7 @@ var WorkbenchStableSurface = React.memo(
   }
 );
 
-function wbOpenPinnedResource(context, resource) {
+function wbOpenPinnedResource(context, resource, latestBrowserPage) {
   if (!resource) return;
   var navigation = context.navigation;
   var sessions = context.sessions;
@@ -45,13 +45,16 @@ function wbOpenPinnedResource(context, resource) {
   var owner = sessions.candidates.find(function (item) {
     return item.kind === "chat" && String(item.id || "") === String(resource.ownerSessionId || "");
   });
-  if (!owner) return;
   if (resource.kind === "browser" && resource.tabId) {
+    var page = { sessionId: resource.ownerSessionId, tabId: resource.tabId };
+    latestBrowserPage.current = page;
     var browserBridge = window.cyrene && window.cyrene.browser;
     if (browserBridge && typeof browserBridge.activateTab === "function") {
-      browserBridge.activateTab({ sessionId: resource.ownerSessionId, tabId: resource.tabId }).catch(function () {});
+      browserBridge.activateTab(page).catch(function () {});
     }
+    if (!owner) return wbOpenBrowserPage(context, page, null, latestBrowserPage);
   }
+  if (!owner) return;
   sessions.openResource(owner, resource.kind === "file"
     ? { type: "file", file: resource.file && Object.keys(resource.file).length ? resource.file : resource }
     : { type: "browser" });
@@ -67,11 +70,24 @@ function wbOpenTopbarSession(context, item) {
   context.sessions.requestWorkspaceTab(item, "open");
 }
 
-function wbOpenBrowserPage(context, page, owner) {
+export async function wbOpenBrowserPage(context, page, owner, latest) {
+  latest.current = page;
   var target = owner || context.sessions.browserOwners.find(function (item) {
     return String(item.id || "") === String(page && page.sessionId || "");
   });
-  if (!target) return;
+  if (!target) {
+    // Assistant tasks have a virtual project and do not appear in browserOwners.
+    try {
+      var assistant = await workbenchServices.api().json("/api/workbench/assistant", { toast: false });
+      if (latest.current !== page) return;
+      if (assistant.assistant_id === page.sessionId || assistant.sessions.some(task => task.session_id === page.sessionId)) {
+        context.assistant.openBrowser(page.sessionId, page.tabId);
+      }
+    } catch (error) {
+      if (latest.current === page) workbenchServices.feedback().showToast(wbErrorText(error), "error");
+    }
+    return;
+  }
   context.sessions.rememberOpened("chat", target.id, context.sessions.candidates
     .filter(function (candidate) { return candidate && candidate.kind === "chat"; })
     .map(function (candidate) { return "chat:" + String(candidate.id || ""); }));
@@ -87,6 +103,7 @@ function wbStopTopbarSession(context, item) {
 }
 
 function WorkbenchShellTopbar({ context }) {
+  var latestBrowserPage = React.useRef(null);
   var appearance = context.appearance;
   var navigation = context.navigation;
   var sessions = context.sessions;
@@ -105,7 +122,7 @@ function WorkbenchShellTopbar({ context }) {
     keyboardEnabled={!dialogs.searchOpen && !dialogs.newProjectOpen && !dialogs.editProject && !dialogs.editMemoryProject}
     onPinResource={context.resources.pin}
     onUnpinResource={context.resources.unpin}
-    onOpenPinnedResource={function (resource) { wbOpenPinnedResource(context, resource); }}
+    onOpenPinnedResource={function (resource) { wbOpenPinnedResource(context, resource, latestBrowserPage); }}
     onTogglePinnedSession={sessions.togglePinned}
     onReorderPinnedSession={sessions.reorderPinned}
     onMovePinnedSession={sessions.movePinned}
@@ -121,7 +138,7 @@ function WorkbenchShellTopbar({ context }) {
     onLoadSessionBrowserPreview={loadSessionTabBrowserPreview}
     onOpenSessionResource={sessions.openResource}
     onOpenSession={function (item) { wbOpenTopbarSession(context, item); }}
-    onOpenBrowserPage={function (page, owner) { wbOpenBrowserPage(context, page, owner); }}
+    onOpenBrowserPage={function (page, owner) { wbOpenBrowserPage(context, page, owner, latestBrowserPage); }}
     onStopSession={function (item) { return wbStopTopbarSession(context, item); }}
     notifications={context.resources.notifications}
     onReloadNotifications={context.resources.reloadNotifications}

@@ -59,7 +59,12 @@ class SubagentManager:
             owner.plugin_context_data.get("session_id") or owner.tree.id
         )
         self._lock = threading.RLock()
-        root = owner.store.get_node(owner.tree.id, owner.tree.root_id)
+        if hasattr(owner.store, "_lease"):
+            from cyrene.core.context.task_storage import working_node
+
+            root = working_node(owner.store, owner.tree.id, owner.tree.root_id, readonly=True)
+        else:
+            root = owner.store.get_node(owner.tree.id, owner.tree.root_id)
         pack_state = plugin_session_state(root.value, _PACK_ID)
         self._records: dict[str, SubagentRecord] = self._load_records(pack_state.get("records"))
         self._history: list[dict[str, Any]] = self._load_history(pack_state.get("history"))
@@ -158,10 +163,20 @@ class SubagentManager:
 
     def _persist(self) -> None:
         with self._lock:
-            root = self.owner.store.get_node(
-                self.owner.tree.id,
-                self.owner.tree.root_id,
-            )
+            use_working = hasattr(self.owner.store, "_lease")
+            if use_working:
+                from cyrene.core.context.task_storage import working_node
+
+                root = working_node(
+                    self.owner.store,
+                    self.owner.tree.id,
+                    self.owner.tree.root_id,
+                )
+            else:
+                root = self.owner.store.get_node(
+                    self.owner.tree.id,
+                    self.owner.tree.root_id,
+                )
             if not isinstance(root.value, Mapping):
                 raise TypeError("AgentSession root context must be a mapping")
             records = {
@@ -199,11 +214,19 @@ class SubagentManager:
                     },
                 },
             )
-            self.owner.store.update_node(
-                self.owner.tree.id,
-                self.owner.tree.root_id,
-                value,
-            )
+            if use_working:
+                self.owner.store.update_node(
+                    self.owner.tree.id,
+                    self.owner.tree.root_id,
+                    value,
+                    _working=True,
+                )
+            else:
+                self.owner.store.update_node(
+                    self.owner.tree.id,
+                    self.owner.tree.root_id,
+                    value,
+                )
 
     def _child_tree_id(self, agent_id: str, generation: int = 1) -> str:
         suffix = "" if generation <= 1 else f".g{generation}"
@@ -533,6 +556,13 @@ class SubagentManager:
             discussion_limits = DiscussionLimits.current(
                 record.discussion_max_messages
             )
+        permission_boundary_note = (
+            " Permission boundary: subagents cannot request permission elevation. "
+            "Stay within the active workspace, prefer Read/Edit/Write/Glob/Grep over "
+            "shell file writes or deletes, and avoid Bash command substitution ($(...) "
+            "or backticks). If an action requires elevated permissions or paths outside "
+            "the workspace, report it to the main Agent instead of retrying."
+        )
         completion_contract = (
             "Before finishing, write the complete result in normal assistant "
             "content, then call `quit` alone with completion_status."
@@ -571,7 +601,8 @@ class SubagentManager:
                 f"{discussion_limits.max_total_messages} total messages, "
                 f"{discussion_limits.max_message_chars} characters per message, "
                 f"{discussion_limits.max_tool_calls} tool calls, and "
-                f"{discussion_limits.max_wall_seconds} seconds.\n"
+                f"{discussion_limits.max_wall_seconds} seconds."
+                + permission_boundary_note + "\n"
                 + completion_contract
             )
         elif mode == SUMMARY_MODE:
@@ -595,8 +626,9 @@ class SubagentManager:
                 + (
                     f"{execution_limits.max_context_tokens} context tokens. "
                     if execution_limits.max_context_tokens else
-                    "the selected model's context limit. "
+                    "the selected model's context limit."
                 )
+                + permission_boundary_note + " "
                 + completion_contract
             )
         if finalization_reason:

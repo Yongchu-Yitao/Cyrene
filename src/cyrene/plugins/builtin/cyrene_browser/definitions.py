@@ -41,8 +41,13 @@ _TOOL_DEFS: tuple[dict[str, Any], ...] = ({'type': 'function',
                                                         'enum': ['starting_page',
                                                                  'user_exact_url',
                                                                  'ui_unreachable'],
+                                                        'default': 'starting_page',
                                                         'description': 'Why direct URL navigation '
-                                                                       'is necessary. Use '
+                                                                       'is necessary. Must be one '
+                                                                       'of: starting_page, '
+                                                                       'user_exact_url, or '
+                                                                       'ui_unreachable (defaults '
+                                                                       'to starting_page). Use '
                                                                        'user_exact_url only when '
                                                                        'the user explicitly '
                                                                        'requested this exact URL.'},
@@ -55,7 +60,7 @@ _TOOL_DEFS: tuple[dict[str, Any], ...] = ({'type': 'function',
                                                                                'browser_snapshot '
                                                                                'for the active '
                                                                                'page.'}},
-                              'required': ['url', 'reason']}}},
+                              'required': ['url']}}},
  {'type': 'function',
   'function': {'name': 'browser_request_takeover',
                'description': 'Hand the browser to the user to log in. Call this AS SOON AS you '

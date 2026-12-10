@@ -11,6 +11,8 @@
 - Improve startup, opening chats, sending messages and continuing long tasks, reducing preparation time with extensive history or many tools. Search starts when needed, while idle sessions and unchanged files require fewer repeated checks. Full conversations, task context, edits and execution records remain available.
 - Prepare neighboring history in advance and load it near scroll edges while preserving the reading position and surrounding messages where possible. A centered Load earlier messages button has touch-friendly sizing. Loading errors keep existing content visible, and the scroll-to-bottom action returns to the live conversation.
 
+- Further reduce preparation before the first reply and long-task continuation. Workspace change baselines are prepared alongside assistant startup, while file-changing tools still wait for the baseline to preserve accurate change comparisons.
+
 #### 2. Task execution, permissions and background work
 
 - Improve synchronization of task context, plugin state and new messages across concurrent edits, chat switches and reopening. Reduce waiting when saving, restoring and inspecting status. Cancellation and failure recovery remain tied to the original execution; shutdown releases background work without letting one unfinished handler block other cleanup.
@@ -18,11 +20,16 @@
 - The personal assistant directs terminal execution to tasks. Eligible read permissions can be reused within the same execution, while denied, one-time, write and terminal permissions retain their own scope. Permission review and visual understanding use reasoning settings suited to the work.
 - Background skill learning reduces work on empty skill catalogs, repeated workflows and oversized execution records. Each learning step receives relevant content and recent representative workflows, reducing its impact on ongoing work.
 
+- Improve failure feedback for file reads, edits, attachment analysis, file delivery and web access. Distinguish invalid paths, directories, insufficient permissions, unsupported formats, network errors and timeouts. Search can recover from temporary failures and rechecks service health after configuration changes instead of remaining unavailable for the rest of a task.
+- Preserve the tail of received output when terminal commands time out, and prevent noninteractive commands from waiting for standard input. Update subassistant and task-tool parameter descriptions and defaults, and fill missing card input defaults correctly.
+
 #### 3. Images, files and content previews
 
 - Vision-capable primary models can observe images directly with less repeated conversion. Attachment, knowledge and diagnostic-record storage and reads reduce duplicate copying while preserving original content, access scope and downloads.
 - Charts, maps, PDFs, mathematical rendering and code highlighting load on demand to reduce initial interface load. Previews, interactive cards, maps and budget trends appear once their display resources are ready, retaining existing interactions and zoom controls.
 - Library lists and card views automatically load the next page as you scroll. Adjust conversation-navigation text wrapping, content spacing, settings controls and popup layout. Fonts and styles update with the release to reduce stale presentation after upgrades.
+
+- Fix opening the wrong task or tab from assistant browser resources when tasks share a tab identifier. Rapid selection changes reject stale requests, and reopening an existing browser pane restores the selected page. Adjust history-button and activity-summary typography and related pane layout.
 
 #### 4. Home and weather updates
 

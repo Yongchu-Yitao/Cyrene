@@ -7,7 +7,12 @@ import ipaddress
 import re
 from typing import Any
 
-from cyrene.core.plugin import PluginContext, PluginExecutionError, PluginFailure
+from cyrene.core.plugin import (
+    PluginContext,
+    PluginExecutionError,
+    PluginFailure,
+    PluginInputValidationError,
+)
 from cyrene.plugins.native_runtime import plugin_localized
 from urllib.parse import urldefrag, urljoin, urlparse
 
@@ -164,15 +169,36 @@ async def _tool_webfetch(args: dict[str, Any], context: PluginContext) -> str:
             except DeepSeekWebSearchError:
                 # Preserve direct retrieval when the API is unavailable or has no content.
                 pass
+    host_hint = (urlparse(url).hostname or url).strip()
     async with httpx.AsyncClient(
         follow_redirects=True,
         timeout=30.0,
         proxy=None if local else get_effective_search_proxy() or None,
         trust_env=False,
     ) as client:
-        response = await client.get(url)
         try:
+            response = await client.get(url)
             response.raise_for_status()
+        except httpx.InvalidURL as exc:
+            raise PluginInputValidationError(
+                f"Invalid URL: {url}",
+                path="arguments.url",
+                reason=f"URL 格式无效：{url}",
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise PluginExecutionError(PluginFailure(
+                error_code="web_fetch_timeout",
+                message=plugin_localized(
+                    context,
+                    "Fetching {host} timed out after 30 seconds.",
+                    "抓取 {host} 超时（30 秒）。",
+                    host=host_hint,
+                ),
+                retryable=True,
+                retry_scope="after_delay",
+                circuit_scope="none",
+                details={"host": host_hint},
+            )) from exc
         except httpx.HTTPStatusError as exc:
             status = response.status_code
             host = response.url.host
@@ -184,7 +210,24 @@ async def _tool_webfetch(args: dict[str, Any], context: PluginContext) -> str:
                 ),
                 retryable=True,
                 retry_scope="after_delay" if status in {408, 429} or status >= 500 else "different_arguments",
+                circuit_scope="none",
                 details={"host": host, "http_status": status},
+            )) from exc
+        except httpx.RequestError as exc:
+            reason = str(exc).strip() or type(exc).__name__
+            raise PluginExecutionError(PluginFailure(
+                error_code="web_fetch_network_error",
+                message=plugin_localized(
+                    context,
+                    "Could not reach {host}: {reason}",
+                    "无法连接到 {host}：{reason}",
+                    host=host_hint,
+                    reason=reason,
+                ),
+                retryable=True,
+                retry_scope="different_arguments",
+                circuit_scope="none",
+                details={"host": host_hint, "error_type": type(exc).__name__},
             )) from exc
     content_type = response.headers.get("content-type", "")
     return truncate(_extract_response_text(response.text, content_type, str(response.url)))

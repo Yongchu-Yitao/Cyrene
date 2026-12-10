@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 class ProviderHealthRegistry:
     """Application-owned circuit state for individual search providers."""
 
+    _CONFIG_FAILURE_COOLDOWN_SECONDS = 300.0
+
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._health: dict[str, dict[str, object]] = {}
@@ -77,7 +79,7 @@ class ProviderHealthRegistry:
                     retry_scope="after_delay",
                     retry_after_ms=1_000,
                     affects_health=False,
-                    circuit_scope="run_plugin",
+                    circuit_scope="none",
                 )
             opened_until = record.get("opened_until")
             if isinstance(opened_until, (int, float)) and now >= float(opened_until):
@@ -87,15 +89,16 @@ class ProviderHealthRegistry:
             retry_after_ms = None
             if isinstance(opened_until, (int, float)):
                 retry_after_ms = max(0, int((float(opened_until) - now) * 1000))
+            retry_scope = str(record.get("retry_scope") or "never")
             return SearchBackendUnavailable(
                 "Search provider circuit is open.",
                 provider=normalized,
                 error_code=str(record.get("error_code") or "provider_circuit_open"),
                 retryable=record.get("retryable") is True,
-                retry_scope=str(record.get("retry_scope") or "never"),
+                retry_scope=retry_scope,
                 retry_after_ms=retry_after_ms,
                 affects_health=False,
-                circuit_scope="run_plugin",
+                circuit_scope="run_plugin" if retry_scope == "after_config_change" else "none",
             )
 
     def record_failure(self, failure: SearchBackendUnavailable) -> None:
@@ -105,11 +108,12 @@ class ProviderHealthRegistry:
         with self._lock:
             previous = self._health.get(provider) or self._closed(provider)
             failures = int(previous.get("consecutive_failures") or 0) + 1
-            opened_until = (
-                None
+            cooldown_seconds = (
+                self._CONFIG_FAILURE_COOLDOWN_SECONDS
                 if failure.retry_scope == "after_config_change"
-                else time.monotonic() + max(1, failure.retry_after_ms or 30_000) / 1000
+                else max(1, failure.retry_after_ms or 30_000) / 1000
             )
+            opened_until = time.monotonic() + cooldown_seconds
             self._health[provider] = {
                 "provider": provider,
                 "state": "open",
@@ -880,17 +884,20 @@ def _search_failure_policy(
     retry_after_values = [
         failure.retry_after_ms
         for failure in failures
-        if failure.retry_after_ms is not None
+        if failure.retry_scope == "after_delay" and failure.retry_after_ms is not None
     ]
     if only_no_results:
         return "search_no_results", "different_arguments", "none", None
     if failures and all(failure.retry_scope == "different_arguments" for failure in failures):
         return "search_invalid_arguments", "different_arguments", "none", None
     if retry_after_values:
+        # ProviderHealthRegistry already enforces per-provider cooldowns and
+        # half-open probes; keep the run-level circuit open-free for transient
+        # after_delay failures so long tasks can recover automatically.
         return (
             "search_providers_unavailable",
             "after_delay",
-            "run_plugin",
+            "none",
             min(retry_after_values),
         )
     retry_scope = (

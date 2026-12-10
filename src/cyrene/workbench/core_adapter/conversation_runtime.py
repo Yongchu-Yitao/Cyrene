@@ -133,6 +133,36 @@ class ConversationConfig:
     assistant_home_cards: Any = None
     chat_metadata: Mapping[str, Any] | None = None
     keep_warm_for_commit: bool = False
+    workspace_baseline_ready: Callable[[], Awaitable[Any]] | None = None
+
+
+def _make_baseline_barrier(
+    owner_loop: asyncio.AbstractEventLoop,
+    ready_fn: Callable[[], Awaitable[Any]],
+) -> Callable[[], Awaitable[None]]:
+    done = False
+
+    async def wait() -> None:
+        nonlocal done
+        if done:
+            return
+        is_ready = getattr(ready_fn, "is_ready", None)
+        if callable(is_ready) and is_ready():
+            done = True
+            return
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is owner_loop:
+            await ready_fn()
+        elif not owner_loop.is_closed():
+            await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(ready_fn(), owner_loop)
+            )
+        done = True
+
+    return wait
 
 
 def _apply_turn_context(turn_metadata, config):
@@ -656,6 +686,11 @@ class ConversationRuntime:
             plugin_services["cards"] = config.assistant_home_cards
         if config.guidance_channel is not None:
             plugin_services["guidance_channel"] = config.guidance_channel
+        if config.workspace_baseline_ready is not None:
+            plugin_services["workspace_baseline_ready"] = _make_baseline_barrier(
+                owner_loop,
+                config.workspace_baseline_ready,
+            )
 
         run_context = {
             "agent_id": "main",
@@ -757,9 +792,11 @@ class ConversationRuntime:
                 run_context.pop("reply_stream_writer", None)
                 run_context.pop("runtime_event_writer", None)
                 plugin_services.pop("guidance_channel", None)
+                plugin_services.pop("workspace_baseline_ready", None)
                 session_services = getattr(bridge.session, "_plugin_service_values", None)
                 if isinstance(session_services, dict):
                     session_services.pop("guidance_channel", None)
+                    session_services.pop("workspace_baseline_ready", None)
                     guidance_svc = session_services.get("guidance")
                     if guidance_svc is not None and hasattr(guidance_svc, "channel"):
                         guidance_svc.channel = None
@@ -845,6 +882,16 @@ class ConversationRuntime:
                     else:
                         session_services.pop("guidance_channel", None)
                         plugin_services.pop("guidance_channel", None)
+                    if effective.workspace_baseline_ready is not None:
+                        barrier = _make_baseline_barrier(
+                            next_owner_loop,
+                            effective.workspace_baseline_ready,
+                        )
+                        session_services["workspace_baseline_ready"] = barrier
+                        plugin_services["workspace_baseline_ready"] = barrier
+                    else:
+                        session_services.pop("workspace_baseline_ready", None)
+                        plugin_services.pop("workspace_baseline_ready", None)
                     guidance_svc = session_services.get("guidance")
                     if guidance_svc is not None and hasattr(guidance_svc, "channel"):
                         guidance_svc.channel = effective.guidance_channel
@@ -1013,7 +1060,7 @@ class ConversationRuntime:
                     foreground_handoff = (
                         not reuse_idle
                         and isinstance(operation_result, WorkbenchChatResult)
-                        and operation_result.status == "completed"
+                        and operation_result.status in {"completed", "awaiting_user"}
                     )
                     outbox_handoff = (
                         reuse_idle

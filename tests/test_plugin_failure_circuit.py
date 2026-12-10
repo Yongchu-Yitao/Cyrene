@@ -297,7 +297,7 @@ async def test_search_provider_health_skips_open_providers(monkeypatch):
 
     assert calls == ["simplexng", "deepseek"]
     assert first.value.error_code == "search_providers_unavailable"
-    assert first.value.circuit_scope == "run_plugin"
+    assert first.value.circuit_scope == "none"
     assert {item["state"] for item in first.value.provider_health} == {"open"}
     assert second.value.error_code == "search_providers_unavailable"
 

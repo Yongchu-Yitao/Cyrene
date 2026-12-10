@@ -212,8 +212,13 @@ def working_path(router, tree_id, leaf):
             root = working_root(store, readonly=True)
             if leaf == root.id:
                 return [root]
-            from .task_path import visible_suffix
+            from .task_path import projected_working_path, visible_suffix
+            pruned = False
             suffix = visible_suffix(store, root, leaf)
+            if suffix is None:
+                suffix = projected_working_path(store, root, leaf)
+                if suffix is not None:
+                    pruned = True
             if suffix is None and any(referenced(doc.get("body")) for doc in documents(root.value).values()):
                 suffix = path_nodes(store, leaf, cached_root=root, clone_values=False)
             if suffix is not None:
@@ -221,5 +226,6 @@ def working_path(router, tree_id, leaf):
                     suffix = tuple(suffix)
                     cache.working_snapshot = (leaf, suffix)
                     cache.working_tail = None
+                    cache.working_pruned = pruned
                 return suffix
     return model_path(router, tree_id, leaf)

@@ -110,6 +110,7 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
   var [editMemoryProject, setEditMemoryProject] = useWorkbenchState(null);
   var [notifications, setNotifications] = useWorkbenchState({ items: [], counts: { all: 0, mention: 0, comment: 0, system: 0 }, unreadByTab: { all: 0, mention: 0, comment: 0, system: 0 }, unreadCount: 0 });
   var [activeChatId, setActiveChatId] = useWorkbenchState("");
+  var [assistantBrowserRequest, setAssistantBrowserRequest] = useWorkbenchState(null);
   var [assistantSessionId, setAssistantSessionId] = useWorkbenchState("");
   var [recentChatsByProject, setRecentChatsByProject] = useWorkbenchState({});
   var [workspaceTabState, setWorkspaceTabState] = useWorkbenchState({ items: [], activeKey: "" });
@@ -401,7 +402,17 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
   }
   var shellContext = {
     model: model, t: t, store: store, setStore: setStore,
-    assistant: { setSessionId: setAssistantSessionId },
+    assistant: {
+      setSessionId: setAssistantSessionId,
+      browserRequest: assistantBrowserRequest,
+      openBrowser: function (sessionId, tabId) {
+        setAssistantBrowserRequest({ sessionId, tabId });
+        setFullPage("cyrene");
+      },
+      browserOpened: function (request) {
+        setAssistantBrowserRequest(current => current === request ? null : current);
+      },
+    },
     appearance: { theme: theme, actualTheme: actualTheme, onToggleTheme: onToggleTheme },
     presentation: modulePresentation,
     navigation: {

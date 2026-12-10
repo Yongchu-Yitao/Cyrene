@@ -228,3 +228,42 @@ Functional validation covers the full Python suite, frontend and Electron suites
 ## Dependency exceptions
 
 Native image reads now use platform attachment preparation from core read; permission-review configuration calls the model router from core session; attachment capability lookup reads the router's candidate selection. These exact edges are recorded as release debt, not generalized exemptions. They couple core to product configuration and should move behind injected services in future work. Preserving the submitted vision and permission behavior takes precedence over a release-only rewiring. Global private-import budgets and cycle checks stay unchanged.
+
+## Final included changes
+
+The final update adds a projected ancestry reader, a scoped read lifetime, and parallel baseline preparation before tool mutation; browser resource identity now includes the task owner. Error classification and timeout output preserve the submitted recovery behavior. The projected reader remains a large branch-heavy function; its measured size is accepted explicitly rather than hidden by a global exemption. Additional exact scoped changes follow.
+
+| Scope | Metric | Previous | Submitted |
+| --- | --- | --- | --- |
+| `src/cyrene/core/context/graph_reads.py::latest_context_mount` | decisions | 21 | 36 |
+| `src/cyrene/core/context/task_path.py::projected_working_path` | lines | 99 | 218 |
+| `src/cyrene/core/context/task_path.py::projected_working_path` | decisions | 20 | 85 |
+| `src/cyrene/core/context/task_path.py::projected_working_path` | nesting | 5 | 6 |
+| `src/cyrene/core/context/tasks.py` | module_lines | 1003 | 1005 |
+| `src/cyrene/core/session.py` | module_lines | 5270 | 5319 |
+| `src/cyrene/core/session.py::AgentSession` | methods | 136 | 138 |
+| `src/cyrene/core/session.py::AgentSession` | fields | 51 | 52 |
+| `src/cyrene/core/session.py::AgentSession._continue_tools` | lines | 214 | 220 |
+| `src/cyrene/core/session.py::AgentSession._continue_tools` | decisions | 49 | 52 |
+| `src/cyrene/plugins/builtin/cyrene_content/web_search.py::_tool_websearch` | decisions | 20 | 24 |
+| `src/cyrene/plugins/builtin/cyrene_delivery/send_file.py::_tool_send_file` | lines | 99 | 100 |
+| `src/cyrene/plugins/builtin/cyrene_delivery/send_file.py::_tool_send_file` | decisions | 22 | 25 |
+| `src/cyrene/plugins/builtin/cyrene_subagent/manager.py::SubagentManager.mode_context` | lines | 100 | 108 |
+| `src/cyrene/workbench/chat/chat_service.py` | module_lines | 1000 | 1041 |
+| `src/cyrene/workbench/chat/chat_service.py::ChatService.dispatch_shell_wake_run` | lines | 316 | 373 |
+| `src/cyrene/workbench/chat/chat_service.py::ChatService.dispatch_shell_wake_run.runner` | lines | 147 | 204 |
+| `src/cyrene/workbench/core_adapter/conversation_runtime.py` | module_lines | 1420 | 1467 |
+| `src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge` | lines | 292 | 309 |
+| `src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge` | decisions | 58 | 59 |
+| `src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge._rebind_for_turn` | lines | 99 | 101 |
+| `src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge._rebind_for_turn` | decisions | 30 | 31 |
+| `src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py` | module_lines | 1672 | 1748 |
+| `src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation._run_builtin` | lines | 125 | 200 |
+| `src/cyrene/workbench/webui/frontend/features/chat/drag-layout.jsx::wbcPaneCard` | decisions | 20 | 21 |
+| `src/cyrene/workbench/webui/frontend/features/chat/page.jsx` | module_lines | 3151 | 3157 |
+| `src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage` | lines | 3078 | 3083 |
+| `src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.<anonymous>#30` | decisions | 20 | 25 |
+| `src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.renderPaneCard` | decisions | 107 | 108 |
+| `src/cyrene/workbench/webui/frontend/features/shell/shell-composition.jsx::wbOpenPinnedResource` | decisions | 26 | 28 |
+| `src/cyrene/workbench/webui/frontend/workbench.jsx::WorkbenchApp` | lines | 461 | 472 |
+| `src/cyrene/workbench/webui/frontend/workbench.jsx::WorkbenchApp` | hooks | 44 | 45 |

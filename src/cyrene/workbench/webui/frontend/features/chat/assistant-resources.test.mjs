@@ -275,3 +275,41 @@ test('a failed resource source retains its last good data and later reconciliati
   fail = false; f.fireTimer(); await settle();
   assert.equal(f.error, ''); f.dispose();
 });
+
+test('browser manager opens the selected assistant task when both tasks have tab_1', async () => {
+  const requests = [], opened = [], ordinary = [];
+  const h = harness('../shell/shell-composition.jsx', {
+    React: { memo: component => component },
+    workbenchServices: { api: () => ({ json: () => new Promise(resolve => requests.push(resolve)) }) },
+  });
+  const open = h.run(mod => mod.wbOpenBrowserPage);
+  const projectOwner = {id: 'ordinary', kind: 'chat', projectId: 'project'};
+  const context = {
+    sessions: {browserOwners: [projectOwner], candidates: [], rememberOpened() {}},
+    navigation: {navigate: target => ordinary.push(target.chatId)},
+    assistant: {openBrowser: (...args) => opened.push(args)},
+  };
+  const latest = {current: null};
+  const first = open(context, {sessionId: 'a', tabId: 'tab_1'}, null, latest);
+  const second = open(context, {sessionId: 'b', tabId: 'tab_1'}, null, latest);
+  const snapshot = {assistant_id: 'main', sessions: [{session_id: 'a'}, {session_id: 'b'}]};
+  requests[1](snapshot); await second;
+  requests[0](snapshot); await first;
+  assert.deepEqual(opened, [['b', 'tab_1']]);
+  await open(context, {sessionId: 'ordinary', tabId: 'tab_1'}, projectOwner, latest);
+  assert.deepEqual(ordinary, ['ordinary']);
+  assert.equal(requests.length, 2);
+});
+
+test('browser split passes the selected task and tab to the native viewport', () => {
+  const React = {createElement(type, props, ...children) { return {type, props: {...props, children}}; }};
+  const viewport = () => {};
+  const h = harness('./resource-splits.jsx', {
+    React, WBC_ICONS: {}, workbenchServices: {browser: () => ({ViewportPanel: viewport})},
+  });
+  h.run(mod => mod.WbcBrowserSplit({browserSessionId: 'task', tabId: 'tab_1',
+    browserState: {activeTabId: 'tab_2', tabs: [{id: 'tab_1'}, {id: 'tab_2'}]}}));
+  const [view] = all(h.value, viewport);
+  assert.equal(view.props.browserSessionId, 'task');
+  assert.equal(view.props.desiredTabId, 'tab_1');
+});

@@ -12,7 +12,15 @@ from .context.graph_reads import model_path, model_read_scope
 from .context.task_storage import working_node, working_path
 from .context.turn_reads import checkpoint_inputs, request_path, run_nodes, stopped_run
 from .context.checkpoint_reads import durable_event_node_count, run_authorization_nodes
-from .context.tasks import TaskContexts, TOOLS as TASK_CONTEXT_TOOLS, task_messages, task_nodes, context_catalog, STATE_KEY as TASK_STATE_KEY
+from .context.tasks import (
+    TaskContexts,
+    TOOLS as TASK_CONTEXT_TOOLS,
+    STANDALONE_TOOLS as STANDALONE_CONTEXT_TOOLS,
+    task_messages,
+    task_nodes,
+    context_catalog,
+    STATE_KEY as TASK_STATE_KEY,
+)
 
 import asyncio
 import hashlib
@@ -436,6 +444,7 @@ class AgentSession:
         self._streamed_transition_keys: set[str] = set()
         self._stream_source_ids: dict[str, str] = {}
         self._stream_attempts: dict[str, int] = {}
+        self._run_read_scope: Any = None
         self._transitions = TransitionDriver(tree_id, TransitionCallbacks(
             key=self._transition_key, run_id=self._node_run_id,
             cancelled=self._is_run_terminated, coroutine=self._transition_coroutine,
@@ -641,7 +650,9 @@ class AgentSession:
         if agent_id != "main":
             return PermissionRequirement(
                 "deny",
-                f"Subagent 无权申请权限提升：{operation}",
+                f"Subagent 无权申请权限提升：{operation}。"
+                "请仅在工作区内使用 Read/Edit/Write/Glob/Grep，避免在 Bash 中使用命令替换（$() 或反引号）或写删操作；"
+                "如需提权或访问工作区外路径，请直接汇报给主 Agent 处理，勿重复尝试。",
             )
         if bool(run_context.get("system_initiated")) or agent_id == "scheduler":
             return PermissionRequirement(
@@ -1897,7 +1908,27 @@ class AgentSession:
             on_retry=retrying,
         )
 
+    def _acquire_run_read_scope(self) -> None:
+        with self._state_lock:
+            if self._run_read_scope is not None or self._transitions.closed:
+                return
+            scope = model_read_scope(self.store, self.tree.id)
+            scope.__enter__()
+            self._run_read_scope = scope
+
+    def _release_run_read_scope(self) -> None:
+        with self._state_lock:
+            scope = self._run_read_scope
+            self._run_read_scope = None
+        if scope is not None:
+            try:
+                scope.__exit__(None, None, None)
+            except Exception:
+                logger.debug("Failed to release run model_read_scope", exc_info=True)
+
     def _transition_attempt(self, kind: str, node: ContextNode):
+        if kind in {"context", "advance", "tools"}:
+            self._acquire_run_read_scope()
         if kind == "context":
             return self._mount_turn_context(node)
         if kind == "advance":
@@ -1945,6 +1976,13 @@ class AgentSession:
                 cancelled_state = self._set_state_locked("idle", _l("Cancelled", "已取消"))
             else:
                 cancelled_state = None
+            settled = (
+                self._status in {"idle", "awaiting_user"}
+                or self._transitions.closed
+                or (bool(run_id) and self._is_run_terminated(run_id))
+            )
+        if settled:
+            self._release_run_read_scope()
         if cancelled_state is not None:
             self._emit_state_snapshot(cancelled_state)
     def _wait_for_transitions(self) -> None:
@@ -3652,7 +3690,11 @@ class AgentSession:
             transition_key
             + json.dumps(calls, ensure_ascii=False, sort_keys=True, default=str),
         )
-        control_batch = any(call.get("name") in TASK_CONTEXT_TOOLS for call in calls) or self._reflection_call(calls) is not None
+        control_batch = (
+            (bool(calls) and all(call.get("name") in TASK_CONTEXT_TOOLS for call in calls))
+            or any(call.get("name") in STANDALONE_CONTEXT_TOOLS for call in calls)
+            or self._reflection_call(calls) is not None
+        )
         with model_read_scope(self.store, self.tree.id):
             owner = (self.task_contexts.field("active") if control_batch
                      else self.task_contexts.ensure(transition_key))
@@ -4276,7 +4318,7 @@ class AgentSession:
         calls = calls if isinstance(calls, list) else []
 
         reflection_call = self._reflection_call(calls)
-        if len(calls) != 1 and (reflection_call is not None or any(c.get("name") in TASK_CONTEXT_TOOLS for c in calls)):
+        if len(calls) != 1 and (reflection_call is not None or any(c.get("name") in STANDALONE_CONTEXT_TOOLS for c in calls)):
             self._context_control_error(assistant, calls, "Context management and deep_reflect must be called alone; no tools in this batch were executed.")
             return
         if reflection_call is not None:
@@ -4358,6 +4400,12 @@ class AgentSession:
                 source_call=call_by_id.get(result.call_id),
                 run_id=run_id,
             )
+
+        baseline_ready = self._plugin_service_values.get("workspace_baseline_ready")
+        if callable(baseline_ready):
+            await baseline_ready()
+            if self._transitions.closed or self._is_cancelled(run_id):
+                return
 
         results = await self.batch.run(
             plugin_calls,
@@ -5247,6 +5295,7 @@ class AgentSession:
                 )
             self._transitions.stop_locked()
         self._transitions.join()
+        self._release_run_read_scope()
         if self._plugins.owns_driver and self._plugins.driver is not None:
             self._plugins.driver.close()
         self._unsubscribe_context_events()

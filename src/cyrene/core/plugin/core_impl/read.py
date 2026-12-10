@@ -39,6 +39,25 @@ async def read(arguments: dict[str, Any], context: PluginContext) -> str | dict[
         raise PluginInputValidationError(
             f"File not found: {path}", path="arguments.path", reason=f"找不到文件 {path}",
         ) from exc
+    except IsADirectoryError as exc:
+        raise PluginInputValidationError(
+            f"Path is a directory, not a file: {path}. Use Glob to list files in this directory.",
+            path="arguments.path",
+            reason=f"{path} 是目录而非文件，请使用 Glob 列出目录中的文件",
+        ) from exc
+    except PermissionError as exc:
+        raise PluginExecutionError(PluginFailure(
+            error_code="read_permission_denied",
+            message=plugin_localized(
+                context,
+                "Permission denied while reading {path}.",
+                "读取 {path} 时权限不足。",
+                path=path,
+            ),
+            retryable=False,
+            retry_scope="different_arguments",
+            circuit_scope="none",
+        )) from exc
     except UnicodeError as exc:
         if start_line is None and end_line is None:
             from cyrene.platform.attachments import (

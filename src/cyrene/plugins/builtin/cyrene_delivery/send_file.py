@@ -7,7 +7,12 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from cyrene.core.plugin import PluginContext
+from cyrene.core.plugin import (
+    PluginContext,
+    PluginExecutionError,
+    PluginFailure,
+    PluginInputValidationError,
+)
 from .definitions import get_native_tool_def
 from cyrene.plugins.native_runtime import (
     json_result,
@@ -37,18 +42,38 @@ async def _tool_send_file(args: dict[str, Any], context: PluginContext) -> str:
 
     try:
         path = resolve_exportable_path(path_arg)
-    except ValueError:
+    except ValueError as exc:
         # The global assistant's workspace is independent of task workspaces.
         # Keep the existing boundary, with access only to its owned tasks.
         tasks = context.services.get("session_management") if context.data.get("personal_assistant") else None
         path = tasks.export_path(str(run_context_value(context, "session_id") or ""), path_arg) if tasks else None
         if path is None:
-            raise
+            detail = str(exc) or f"File path is outside exportable roots: {path_arg}"
+            raise PluginInputValidationError(
+                detail,
+                path="arguments.path",
+                reason=f"路径 {path_arg} 不在允许导出的工作区或任务目录内：{detail}",
+            ) from exc
     if not path.exists() or not path.is_file():
         return plugin_localized(context, "Error: file not found: {path}", "错误：未找到文件：{path}", path=path)
 
     text = str(args.get("text", "") or "").strip()
-    registered = register_generated_attachment(str(path), display_name=str(args.get("name", "") or "").strip() or None)
+    try:
+        registered = register_generated_attachment(str(path), display_name=str(args.get("name", "") or "").strip() or None)
+    except (OSError, ValueError) as exc:
+        raise PluginExecutionError(PluginFailure(
+            error_code="send_file_failed",
+            message=plugin_localized(
+                context,
+                "Could not prepare file {path} for delivery: {reason}",
+                "无法准备发送文件 {path}：{reason}",
+                path=path,
+                reason=str(exc) or type(exc).__name__,
+            ),
+            retryable=True,
+            retry_scope="different_arguments",
+            circuit_scope="none",
+        )) from exc
     attachment = build_public_attachment_payload(registered)
 
     # Register generated files through the knowledge Plugin for the active

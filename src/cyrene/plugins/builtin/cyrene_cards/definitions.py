@@ -38,10 +38,10 @@ INPUT_SCHEMA = obj({
     "properties": {"type": "object", "maxProperties": 64, "propertyNames": ID,
                    "additionalProperties": INPUT_FIELD},
     "required": {**array(ID, 64), "uniqueItems": True},
-}, ["type", "additionalProperties"])
+})
 INPUT_SCHEMA["description"] = (
     'Flat input contract under spec.input_schema (changes.input_schema for updates). '
-    'Always set type="object" and additionalProperties=false. Define each field in properties; '
+    'Defaults to type="object" and additionalProperties=false when omitted. Define each field in properties; '
     'required may only name declared fields. Field names may contain underscores. '
     'Use title/description for annotations; nested objects, $ref and pattern are unsupported. '
     'Example: {"type":"object","additionalProperties":false,"properties":'

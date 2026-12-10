@@ -422,7 +422,7 @@ function wbcPaneCard(kind, payload, options) {
     ? "chat:" + String(payload)
     : normalizedKind === "terminal" && payload
     ? "terminal:" + String(payload)
-    : wbcPaneIdentity(normalizedKind, payload);
+    : wbcPaneIdentity(normalizedKind, normalizedKind === "browser" ? [opts.ownerChatId || "", payload] : payload);
   var stableId = opts.freshInstance
     ? canonicalId + ":instance:" + crypto.randomUUID()
     : canonicalId;

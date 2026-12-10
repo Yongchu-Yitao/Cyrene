@@ -34,6 +34,45 @@ async def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
     await process.wait()
 
 
+_TIMEOUT_PARTIAL_PREVIEW_CHARS = 2000
+
+
+async def _drain_stream(
+    stream: asyncio.StreamReader | None,
+    chunks: list[bytes],
+) -> None:
+    if stream is None:
+        return
+    while True:
+        chunk = await stream.read(8192)
+        if not chunk:
+            return
+        chunks.append(chunk)
+
+
+async def _run_and_collect(
+    process: asyncio.subprocess.Process,
+    stdout_chunks: list[bytes],
+    stderr_chunks: list[bytes],
+) -> None:
+    await asyncio.gather(
+        _drain_stream(process.stdout, stdout_chunks),
+        _drain_stream(process.stderr, stderr_chunks),
+        process.wait(),
+    )
+
+
+def _tail_text(chunks: list[bytes], limit: int = _TIMEOUT_PARTIAL_PREVIEW_CHARS) -> str:
+    if not chunks:
+        return ""
+    text = b"".join(chunks).decode("utf-8", errors="replace").strip()
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return text
+    return f"...[truncated {len(text) - limit} chars]\n{text[-limit:]}"
+
+
 async def bash(arguments: dict[str, Any], context: PluginContext) -> dict[str, Any]:
     command = str(arguments.get("command") or "").strip()
     if not command:
@@ -62,18 +101,27 @@ async def bash(arguments: dict[str, Any], context: PluginContext) -> dict[str, A
         command,
         cwd=str(workspace),
         env=environment,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         **({"start_new_session": True} if os.name != "nt" else {}),
     )
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
     try:
-        stdout, stderr = await asyncio.wait_for(
-            process.communicate(),
+        await asyncio.wait_for(
+            _run_and_collect(process, stdout_chunks, stderr_chunks),
             timeout=timeout_ms / 1000,
         )
     except asyncio.TimeoutError:
         await _kill_process_tree(process)
-        details = {"timeout_ms": timeout_ms}
+        details: dict[str, Any] = {"timeout_ms": timeout_ms}
+        partial_stdout = _tail_text(stdout_chunks)
+        partial_stderr = _tail_text(stderr_chunks)
+        if partial_stdout:
+            details["partial_stdout"] = partial_stdout
+        if partial_stderr:
+            details["partial_stderr"] = partial_stderr
         if file_checks:
             details.update(await asyncio.to_thread(inspect_file_checks, file_checks))
             details.update(command_status="timed_out", recovery_action="inspect_state_before_retry")
@@ -84,6 +132,13 @@ async def bash(arguments: dict[str, Any], context: PluginContext) -> dict[str, A
             "Bash 命令在 {seconds:g} 秒后超时。",
             seconds=seconds,
         )
+        if partial_stdout or partial_stderr:
+            parts = [message]
+            if partial_stdout:
+                parts.append(f"Partial stdout:\n{partial_stdout}")
+            if partial_stderr:
+                parts.append(f"Partial stderr:\n{partial_stderr}")
+            message = "\n\n".join(parts)
         raise PluginExecutionError(PluginFailure(
             error_code="plugin_timeout",
             message=message,
@@ -96,6 +151,8 @@ async def bash(arguments: dict[str, Any], context: PluginContext) -> dict[str, A
     except asyncio.CancelledError:
         await asyncio.shield(_kill_process_tree(process))
         raise
+    stdout = b"".join(stdout_chunks)
+    stderr = b"".join(stderr_chunks)
     result = {
         "exit_code": int(process.returncode or 0),
         "stdout": stdout.decode("utf-8", errors="replace"),

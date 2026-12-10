@@ -28,6 +28,8 @@ STATE_KEY = "_task_contexts"
 SHARED_ID = "shared"
 TOOLS = frozenset({"load_context", "unload_context", "append_context", "replace_context",
                    "switch_context", "edit_context_catalog", "search_context"})
+STANDALONE_TOOLS = frozenset({"load_context", "unload_context", "append_context",
+                              "replace_context", "switch_context"})
 PROMPT = """Before progress messages or task-specific tools, silently select CONTINUE,
 NEW or RESUME for the current request using the active context and catalog.
 A context follows a user goal or an independently resumable workstream within

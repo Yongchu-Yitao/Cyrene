@@ -197,6 +197,13 @@ def normalize(template, supplied, *, read_html=None, previous_blocks=()):
     validate(SPEC, supplied)
     spec = {"schema_version": 1, "subtitle": "", "density": "comfortable", "layout": "stack", "actions": [],
             "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}, **deepcopy(supplied)}
+    if isinstance(spec.get("input_schema"), dict):
+        spec["input_schema"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {},
+            **spec["input_schema"],
+        }
     if "blocks" not in spec:
         spec["blocks"] = [default_block(template)]
     for block in spec["blocks"]:

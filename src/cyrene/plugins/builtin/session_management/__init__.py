@@ -86,19 +86,25 @@ def _tool(name, description, properties, required=(), read_only=False):
             "description": "Task objective, evidence, constraints and expected result. Starts execution immediately on the assistant-selected work device; the main assistant stays local."}
 
     async def handler(args, context):
-        owner, effect = _caller(context)
-        internal = {("session_id" if key == "task_id" else key): value for key, value in args.items()}
-        if public_name == "task_start" and not str(internal.get("message") or "").strip():
-            raise ValueError("Provide a nonempty task objective")
-        service = context.services["session_management"]
-        if name == "session_list":
-            result = await service.list(owner)
-        elif name == "session_context_blocks":
-            result = await service.blocks(owner, internal)
-        elif name == "session_load_context_blocks":
-            result = await load_blocks(internal, context, owner, effect)
-        else:
-            result = await service.command(owner, name, internal, effect, context.workspace)
+        try:
+            owner, effect = _caller(context)
+            internal = {("session_id" if key == "task_id" else key): value for key, value in args.items()}
+            if public_name == "task_start" and not str(internal.get("message") or "").strip():
+                raise ValueError("Provide a nonempty task objective")
+            service = context.services["session_management"]
+            if name == "session_list":
+                result = await service.list(owner)
+            elif name == "session_context_blocks":
+                result = await service.blocks(owner, internal)
+            elif name == "session_load_context_blocks":
+                result = await load_blocks(internal, context, owner, effect)
+            else:
+                result = await service.command(owner, name, internal, effect, context.workspace)
+        except ValueError as exc:
+            from cyrene.core.plugin import PluginInputValidationError
+
+            detail = str(exc) or "Invalid task arguments."
+            raise PluginInputValidationError(detail, path="arguments", reason=detail) from exc
         return task_result(result)
 
     return Plugin(

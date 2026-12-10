@@ -14,7 +14,9 @@ _TOOL_DEFS: tuple[dict[str, Any], ...] = (
             "description": (
                 "Main agent only. Spawn an independent execution worker or a bounded "
                 "discussion participant. Workers have separate ContextTrees and share "
-                "only the session-scoped agent inbox."
+                "only the session-scoped agent inbox. Subagents cannot request "
+                "permission elevation, so do not delegate out-of-workspace file access "
+                "or privileged shell mutations to them."
             ),
             "parameters": {
                 "type": "object",
