@@ -174,7 +174,8 @@ class TransitionDriver:
                     self.active_run_id = run_id
                     self.condition.notify_all()
                 loop.run_until_complete(task)
-                op.finish(**self.callbacks.snapshot())
+                if logger.isEnabledFor(logging.DEBUG):
+                    op.finish(**self.callbacks.snapshot())
         except asyncio.CancelledError as exc:
             log_operation(
                 logger,

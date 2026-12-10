@@ -335,7 +335,11 @@ function usePluginRegistryState(props) {
   var [busy, setBusy] = useStateSt("")
   var [notice, setNotice] = useStateSt("")
   var [noticeKind, setNoticeKind] = useStateSt("info")
-  useEffectSt(function () { return pluginService.subscribe(setRegistry) }, [])
+  useEffectSt(function () {
+    var unsubscribe = pluginService.subscribe(setRegistry)
+    if (typeof pluginService.ensureFull === "function") pluginService.ensureFull()
+    return unsubscribe
+  }, [])
   return {
     t: props.t, pluginService: pluginService, registry: registry, query: query, setQuery: setQuery,
     busy: busy, setBusy: setBusy, notice: notice, setNotice: setNotice,

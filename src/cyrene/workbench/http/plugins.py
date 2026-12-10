@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from cyrene.plugins.management import pack_status, plugin_status, delete_source
 
+import asyncio
 import json
 import logging
 import mimetypes
 import os
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -123,6 +125,8 @@ def _plugin_value(
     host: PluginApplicationHost,
     registered: RegisteredPlugin,
     seeded: frozenset[str],
+    *,
+    pack_statuses: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     registry = host.registry
     plugin = registered.plugin
@@ -137,7 +141,7 @@ def _plugin_value(
         "kind": plugin.kind,
         "pack_id": pack_id,
         "standalone": pack_id is None,
-        **plugin_status(registry, registered, host),
+        **plugin_status(registry, registered, host, pack_statuses=pack_statuses),
         "locked": registry.plugin_locked(plugin.name),
         "model_visible": plugin.metadata.get("model_visible", True),
         "agent_exposure": (
@@ -158,23 +162,30 @@ def _plugin_value(
 def _pack_value(
     host: PluginApplicationHost,
     pack: PluginPack,
-    registered_by_name: dict[str, RegisteredPlugin],
+    plugin_values_by_name: dict[str, dict[str, Any]],
     seeded: frozenset[str],
     entry_visibility: dict[str, bool],
+    *,
+    pack_statuses: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     registry = host.registry
     source_value = registry.pack_source(pack.id)
     source, source_path = _source_values(source_value, seeded)
     plugins = [
-        _plugin_value(host, registered_by_name[plugin.name], seeded)
+        plugin_values_by_name[plugin.name]
         for plugin in pack.plugins
     ]
+    status_dict = (
+        pack_statuses[pack.id]
+        if pack_statuses is not None and pack.id in pack_statuses
+        else pack_status(registry, pack, host)
+    )
     return {
         "id": pack.id,
         "name": pack.id,
         "description": pack.description,
         "i18n": dict(pack.metadata.get("i18n", {})),
-        **pack_status(registry, pack, host),
+        **status_dict,
         "locked": registry.pack_locked(pack.id),
         "plugin_count": len(plugins),
         "tool_count": sum(plugin["kind"] == "tool" for plugin in plugins),
@@ -336,9 +347,47 @@ def _directory_status(host: PluginApplicationHost) -> dict[str, Any]:
     }
 
 
-def plugin_registry_status(host: PluginApplicationHost) -> dict[str, Any]:
-    from cyrene.platform import settings_store
+_PLUGIN_STATUS_CACHE_LOCK = threading.Lock()
+_PLUGIN_STATUS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 
+
+def _directory_cache_token(root: Path) -> tuple[int, int] | None:
+    try:
+        dir_mtime = root.stat().st_mtime_ns
+    except OSError:
+        return None
+    manifest = root / ".upstream-hashes.json"
+    try:
+        manifest_mtime = manifest.stat().st_mtime_ns
+    except OSError:
+        manifest_mtime = -1
+    return (dir_mtime, manifest_mtime)
+
+
+def _mcp_status_token(host: PluginApplicationHost) -> tuple[tuple[str, str, str], ...]:
+    mcp_service = host.service("mcp")
+    status = getattr(mcp_service, "status", None)
+    if not callable(status):
+        return ()
+    return tuple(
+        (
+            str(item.get("name") or ""),
+            str(item.get("status") or ""),
+            str(item.get("error") or ""),
+        )
+        for item in status()
+    )
+
+
+def plugin_registry_status(
+    host: PluginApplicationHost,
+    *,
+    view: str = "full",
+) -> dict[str, Any]:
+    from cyrene.localization import app_language
+    from cyrene.platform import config_store, settings_store
+
+    normalized_view = "shell" if str(view or "").strip().lower() == "shell" else "full"
     registry = host.registry
     raw_visibility = settings_store.get("workbench_entry_visibility", {}) or {}
     entry_visibility = {
@@ -346,38 +395,104 @@ def plugin_registry_status(host: PluginApplicationHost) -> dict[str, Any]:
         for key, value in raw_visibility.items()
         if isinstance(key, str) and isinstance(value, bool)
     } if isinstance(raw_visibility, dict) else {}
-    seeded = _seeded_contribution_names(host.plugin_directory)
-    registered = registry.list_plugins()
-    registered_by_name = {item.plugin.name: item for item in registered}
-    packs = [
-        _pack_value(host, pack, registered_by_name, seeded, entry_visibility)
-        for pack in registry.list_packs()
+    cache_key = (
+        id(host),
+        normalized_view,
+        int(getattr(host, "state_revision", 0)),
+        registry.sync_token,
+        config_store.get_settings_revision(),
+        tuple(sorted(entry_visibility.items())),
+        _mcp_status_token(host),
+        app_language(),
+        _directory_cache_token(host.plugin_directory) if normalized_view == "full" else None,
+    )
+    with _PLUGIN_STATUS_CACHE_LOCK:
+        cached = _PLUGIN_STATUS_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+
+    all_packs = registry.list_packs()
+    workbench_entries = [
+        entry
+        for pack in all_packs
+        for entry in _workbench_entry_values(pack, entry_visibility)
     ]
-    plugins = [_plugin_value(host, item, seeded) for item in registered]
     failures = _failure_values(host)
     frontend = host.workbench_contributions()
-    return {
-        "ok": not failures,
-        "directory": _directory_status(host),
-        "packs": packs,
-        "plugins": plugins,
-        "standalone_plugins": [
-            plugin for plugin in plugins if plugin["standalone"]
-        ],
-        "failures": failures,
-        "attached_application_packs": list(host.attached_packs),
-        "restart_required_packs": list(host.restart_required_packs),
-        "application_restart_required": bool(host.restart_required_packs),
-        "frontend_views": frontend["views"],
-        "project_tools": frontend["project_tools"],
-        "workbench_surfaces": frontend["surfaces"],
-        "workspace_file_types": frontend["file_types"],
-        "workspace_actions": frontend["actions"],
-        "workspace_project_types": frontend["project_types"],
-        "workbench_entries": [
-            entry for pack in packs for entry in pack["workbench_entries"]
-        ],
-    }
+    if normalized_view == "shell":
+        payload = {
+            "ok": not failures,
+            "view": "shell",
+            "directory": {},
+            "packs": [],
+            "plugins": [],
+            "standalone_plugins": [],
+            "failures": failures,
+            "attached_application_packs": list(host.attached_packs),
+            "restart_required_packs": list(host.restart_required_packs),
+            "application_restart_required": bool(host.restart_required_packs),
+            "frontend_views": frontend["views"],
+            "project_tools": frontend["project_tools"],
+            "workbench_surfaces": frontend["surfaces"],
+            "workspace_file_types": frontend["file_types"],
+            "workspace_actions": frontend["actions"],
+            "workspace_project_types": frontend["project_types"],
+            "workbench_entries": workbench_entries,
+        }
+    else:
+        seeded = _seeded_contribution_names(host.plugin_directory)
+        registered = registry.list_plugins()
+        pack_statuses = {
+            pack.id: pack_status(registry, pack, host)
+            for pack in all_packs
+        }
+        plugin_values_by_name = {
+            item.plugin.name: _plugin_value(
+                host,
+                item,
+                seeded,
+                pack_statuses=pack_statuses,
+            )
+            for item in registered
+        }
+        plugins = [plugin_values_by_name[item.plugin.name] for item in registered]
+        packs = [
+            _pack_value(
+                host,
+                pack,
+                plugin_values_by_name,
+                seeded,
+                entry_visibility,
+                pack_statuses=pack_statuses,
+            )
+            for pack in all_packs
+        ]
+        payload = {
+            "ok": not failures,
+            "view": "full",
+            "directory": _directory_status(host),
+            "packs": packs,
+            "plugins": plugins,
+            "standalone_plugins": [
+                plugin for plugin in plugins if plugin["standalone"]
+            ],
+            "failures": failures,
+            "attached_application_packs": list(host.attached_packs),
+            "restart_required_packs": list(host.restart_required_packs),
+            "application_restart_required": bool(host.restart_required_packs),
+            "frontend_views": frontend["views"],
+            "project_tools": frontend["project_tools"],
+            "workbench_surfaces": frontend["surfaces"],
+            "workspace_file_types": frontend["file_types"],
+            "workspace_actions": frontend["actions"],
+            "workspace_project_types": frontend["project_types"],
+            "workbench_entries": workbench_entries,
+        }
+    with _PLUGIN_STATUS_CACHE_LOCK:
+        if len(_PLUGIN_STATUS_CACHE) >= 32:
+            _PLUGIN_STATUS_CACHE.clear()
+        _PLUGIN_STATUS_CACHE[cache_key] = payload
+    return dict(payload)
 
 
 def _hook_tool_options(host: PluginApplicationHost) -> list[dict[str, Any]]:
@@ -415,8 +530,8 @@ def _register_workbench_entry_routes(
     host: PluginApplicationHost,
 ) -> None:
     @router.get("/api/plugins")
-    async def api_list_plugins():
-        return plugin_registry_status(host)
+    async def api_list_plugins(view: str = "full"):
+        return await asyncio.to_thread(plugin_registry_status, host, view=view)
 
     @router.get("/api/plugins/failures")
     async def api_plugin_failures():
@@ -452,6 +567,8 @@ def _register_workbench_entry_routes(
             visibility = dict(current) if isinstance(current, dict) else {}
             visibility[f"{pack_id}/{entry_id}"] = visible
             settings_store.set_("workbench_entry_visibility", visibility)
+            with _PLUGIN_STATUS_CACHE_LOCK:
+                _PLUGIN_STATUS_CACHE.clear()
         except LookupError:
             return localized_error_response(
                 "Workbench entry not found.",

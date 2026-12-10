@@ -35,6 +35,7 @@ _MIGRATION_VERSION = 1
 _LEGACY_IMPORT_VERSION = 1
 _STORE_MUTATION_LOCK = threading.RLock()
 _MAX_PEER_MESSAGE_CHARS = 20_000
+_CONFIRMED_NON_MEMBER_REVISION: dict[tuple[str, str, str], int] = {}
 
 
 def _utc_now_iso() -> str:
@@ -47,6 +48,7 @@ def configure_store(db_path: str) -> None:
     if not normalized:
         raise ValueError("Workbench chat groups require a database path")
     _STORE_DB_PATH = normalized
+    _CONFIRMED_NON_MEMBER_REVISION.clear()
 
 
 def _chat_repository() -> ChatRepository:
@@ -971,28 +973,40 @@ async def reconcile_project_events(project_id: str) -> None:
     )
 
 
-async def reconcile_session(session_id: str) -> None:
+async def reconcile_session(session_id: str, project_id: str = "") -> None:
     """Repair one session's current membership event before an agent run."""
-    project_id = await asyncio.to_thread(_project_id_for_chat, session_id)
-    if not project_id:
+    resolved_project_id = str(project_id or "").strip()
+    if not resolved_project_id:
+        resolved_project_id = await asyncio.to_thread(_project_id_for_chat, session_id)
+    if not resolved_project_id:
         return
-    snapshot = await asyncio.to_thread(get_project_groups, project_id)
+    snapshot = await asyncio.to_thread(get_project_groups, resolved_project_id)
     groups = [dict(item) for item in snapshot.get("groups", []) if isinstance(item, dict)]
+    membership_revision = int(snapshot.get("membershipRevision") or 0)
+    if membership_revision == 0 and not groups:
+        return
     current = _membership(groups).get(str(session_id))
+    cache_key = (_STORE_DB_PATH, resolved_project_id, str(session_id))
     if current is None:
-        latest = await asyncio.to_thread(_latest_group_event, session_id, project_id)
+        if _CONFIRMED_NON_MEMBER_REVISION.get(cache_key) == membership_revision:
+            return
+        latest = await asyncio.to_thread(_latest_group_event, session_id, resolved_project_id)
         if not latest or str(latest.get("access") or "") != "active":
+            if len(_CONFIRMED_NON_MEMBER_REVISION) >= 1024:
+                _CONFIRMED_NON_MEMBER_REVISION.clear()
+            _CONFIRMED_NON_MEMBER_REVISION[cache_key] = membership_revision
             return
         await _append_event(session_id, _revoked_event(
-            project_id=project_id,
-            membership_revision=int(snapshot.get("membershipRevision") or 0),
+            project_id=resolved_project_id,
+            membership_revision=membership_revision,
             session_id=session_id,
             previous_group={"id": latest.get("groupId"), "title": latest.get("groupTitle")},
-            workspace_path=_workspace_path(project_id),
+            workspace_path=_workspace_path(resolved_project_id),
         ))
+        _CONFIRMED_NON_MEMBER_REVISION[cache_key] = membership_revision
         return
-    membership_revision = int(snapshot.get("membershipRevision") or 0)
-    latest = await asyncio.to_thread(_latest_group_event, session_id, project_id)
+    _CONFIRMED_NON_MEMBER_REVISION.pop(cache_key, None)
+    latest = await asyncio.to_thread(_latest_group_event, session_id, resolved_project_id)
     if (
         int((latest or {}).get("projectMembershipRevision") or 0) == membership_revision
         and str((latest or {}).get("groupId") or "") == str(current.get("id") or "")
@@ -1000,11 +1014,11 @@ async def reconcile_session(session_id: str) -> None:
     ):
         return
     await _append_event(session_id, _active_event(
-        project_id=project_id,
+        project_id=resolved_project_id,
         membership_revision=membership_revision,
         session_id=session_id,
         group=current,
-        workspace_path=_workspace_path(project_id),
+        workspace_path=_workspace_path(resolved_project_id),
         event_type="membership_updated",
     ))
 

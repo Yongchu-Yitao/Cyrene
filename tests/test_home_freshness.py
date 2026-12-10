@@ -70,7 +70,7 @@ async def test_multiple_windows_only_one_new_display(home_rig):
 
 
 @pytest.mark.asyncio
-async def test_task_changes_weather_expiry_and_restart(home_rig):
+async def test_scheduled_only_refresh_ignores_dialogue_and_weather_between_slots(home_rig):
     r = home_rig
     await add_overview(r)
     assert (await r.home.refresh('assistant', {}))['status'] == 'updated'
@@ -81,45 +81,69 @@ async def test_task_changes_weather_expiry_and_restart(home_rig):
     assert (await r.home.refresh('assistant', {}))['status'] == 'current'
     r.home = HomeCards(r.service, lambda: r.port, r.prepare)
     assert (await r.home.refresh('assistant', {}))['status'] == 'current'
+    # Dialogue changes and weather expiry between display slots must not wake the agent.
     r.chat['messages'].extend([{'role': 'user', 'id': 'confirm', 'content': '确认预算'},
                                {'role': 'assistant', 'id': 'done', 'content': '已完成', 'attachments': [{'id': 'report'}]}])
-    changed = await r.home.refresh('assistant', {})
-    assert changed['status'] == 'updated'
-    assert not any('weather expired' in reason for reason in changed['reasons'])
     assert (await r.home.refresh('assistant', {}))['status'] == 'current'
     r.siblings.append({'id': 'task1', 'projectId': 'personal', 'status': 'completed', 'updatedAt': 'new'})
     assert (await r.home.refresh('assistant', {}))['status'] == 'current'
     r.clock[0] += 3600
-    assert any('weather expired' in reason for reason in (await r.home.refresh('assistant', {}))['reasons'])
-    # Successful processing without a fresh observation does not make old weather fresh.
     assert (await r.home.refresh('assistant', {}))['status'] == 'current'
     r.clock[0] += 600
-    assert (await r.home.refresh('assistant', {}))['status'] == 'updated'
+    assert (await r.home.refresh('assistant', {}))['status'] == 'current'
+    # Next scheduled preparation window (11:30 for 12:00) triggers once and carries dialogue context.
+    r.clock[0] = datetime.fromisoformat('2026-11-09T11:30:00+08:00').timestamp()
+    updated = await r.home.refresh('assistant', {'timezone': 'Asia/Shanghai'})
+    assert updated['status'] == 'updated'
+    assert any('display period due' in reason for reason in updated['reasons'])
+    assert any('recent dialogue changed' in reason for reason in updated['reasons'])
+    assert (await r.home.refresh('assistant', {'timezone': 'Asia/Shanghai'}))['status'] == 'current'
 
 
 @pytest.mark.asyncio
-async def test_busy_failure_retry_and_maintenance_do_not_loop(home_rig):
+async def test_busy_failure_retry_backoff_and_slot_reset(home_rig):
     r = home_rig
+    body = {'timezone': 'Asia/Shanghai'}
     await add_overview(r)
     r.chat['status'] = 'running'
     r.chat['pendingQuestion'] = {'id': 'foreground-question'}
     before = deepcopy(r.chat)
-    assert (await r.home.refresh('assistant', {}))['status'] == 'updated'
+    assert (await r.home.refresh('assistant', body))['status'] == 'updated'
     assert r.chat == before
-    r.chat['messages'].append({'role': 'user', 'content': 'new task evidence'})
+    # Move to next scheduled slot and simulate repeated failures -> exponential backoff.
+    r.clock[0] = datetime.fromisoformat('2026-11-09T11:30:00+08:00').timestamp()
     r.checkpoint['status'] = 'failed'
-    assert (await r.home.refresh('assistant', {}))['status'] == 'retry_pending'
+    assert (await r.home.refresh('assistant', body))['status'] == 'retry_pending'
     count = len(r.calls)
-    assert (await r.home.refresh('assistant', {}))['status'] == 'retry_pending'
+    assert (await r.home.refresh('assistant', body))['status'] == 'retry_pending'
     assert len(r.calls) == count
+    # 1st backoff = 120s
     r.clock[0] += 120
+    assert (await r.home.refresh('assistant', body))['status'] == 'retry_pending'
+    assert len(r.calls) == count + 1
+    # 2nd backoff = 600s (still pending at +120s)
+    r.clock[0] += 120
+    assert (await r.home.refresh('assistant', body))['status'] == 'retry_pending'
+    assert len(r.calls) == count + 1
+    r.clock[0] += 480
     r.checkpoint['status'] = 'completed'
-    assert (await r.home.refresh('assistant', {}))['status'] == 'updated'
-    assert (await r.home.refresh('assistant', {}))['status'] == 'current'
+    assert (await r.home.refresh('assistant', body))['status'] == 'updated'
+    assert (await r.home.refresh('assistant', body))['status'] == 'current'
+    # A new display slot resets backoff immediately even if prior slot failed.
+    r.clock[0] = datetime.fromisoformat('2026-11-09T17:30:00+08:00').timestamp()
+    r.checkpoint['status'] = 'failed'
+    assert (await r.home.refresh('assistant', body))['status'] == 'retry_pending'
+    r.clock[0] = datetime.fromisoformat('2026-11-09T21:30:00+08:00').timestamp()
+    r.checkpoint['status'] = 'completed'
+    assert (await r.home.refresh('assistant', body))['status'] == 'updated'
 
 
 def test_weather_timestamps_and_fingerprint():
     now = datetime.now(timezone.utc).timestamp()
+    # Missing weather blocks (e.g. home_weather_status text) must not loop as permanently expired.
+    assert not weather_expired([], now)
+    assert not weather_expired([{'spec': {'home_kind': 'overview', 'blocks': [
+        {'type': 'text', 'block_id': 'home_weather_status', 'text': '深圳 · 天气暂不可查'}]}}], now)
     cards = [{'spec': {'home_kind': 'overview', 'blocks': [{'type': 'weather', 'updated_at': datetime.fromtimestamp(now, timezone.utc).isoformat()}]}}]
     assert not weather_expired(cards, now)
     assert weather_expired(cards, now + 3600)
@@ -335,35 +359,75 @@ async def test_first_start_window_uses_startup_time_not_poll_time(home_rig, star
 
 
 @pytest.mark.asyncio
-async def test_home_weather_uses_configured_provider_order_and_handles_unavailable(monkeypatch):
+async def test_home_weather_prefers_open_meteo_and_falls_back_to_web_search(monkeypatch):
     from cyrene.plugins.builtin.cyrene_cards import home_weather
     from cyrene.plugins.builtin.cyrene_content import search_backend
     from cyrene.plugins.builtin.cyrene_content.search_service import WebSearchService
     from cyrene.plugins.builtin.cyrene_content.search_settings import SearchRuntimeSettings
 
-    settings = SearchRuntimeSettings(True, ("brave", "simplexng"))
-    service = WebSearchService()
-    monkeypatch.setattr(home_weather, "application_plugin_service", {"web_search": service}.get)
-    monkeypatch.setattr(search_backend, "runtime_settings", lambda: settings)
-    calls = []
+    cards = [{"spec": {"home_kind": "overview", "blocks": [
+        {"type": "text", "block_id": "home_weather_status", "text": "广州 · 天气暂缺"}]}}]
+    search_calls = []
 
     async def provider(name, query, **options):
         assert "广州" in query
-        calls.append(name)
+        search_calls.append(name)
         if name == "brave":
             raise search_backend.SearchBackendUnavailable("unavailable")
         return "广州 20°C, 09:00 local, station report"
 
+    settings = SearchRuntimeSettings(True, ("brave", "simplexng"))
+    service = WebSearchService()
+    monkeypatch.setattr(home_weather, "application_plugin_service", {"web_search": service}.get)
+    monkeypatch.setattr(search_backend, "runtime_settings", lambda: settings)
     monkeypatch.setattr(search_backend, "_run_search_provider", provider)
-    cards = [{"spec": {"home_kind": "overview", "blocks": [
-        {"type": "text", "block_id": "home_weather_status", "text": "广州 · 天气暂缺"}]}}]
+
+    # 1. Open-Meteo succeeds -> returns structured observation without calling web_search.
+    structured = {
+        "location": "广州",
+        "status": "observation",
+        "observation": {
+            "location": "广州",
+            "temperature_c": 18.5,
+            "condition_code": "cloudy",
+            "condition_label": "阴",
+            "range_c": {"low": 14.0, "high": 21.0},
+            "source": "Open-Meteo",
+            "updated_at": "2026-12-10T20:30:00+08:00",
+        },
+    }
+    async def ok_open_meteo(location):
+        assert location == "广州"
+        return structured
+
+    monkeypatch.setattr(home_weather, "fetch_open_meteo", ok_open_meteo)
+    assert await home_weather.weather_snapshot(cards) == structured
+    assert search_calls == []
+
+    # 2. Open-Meteo fails -> falls back to configured web_search provider order.
+    async def failed_open_meteo(_location):
+        raise RuntimeError("network unreachable")
+
+    monkeypatch.setattr(home_weather, "fetch_open_meteo", failed_open_meteo)
     result = await home_weather.weather_snapshot(cards)
-    assert calls == ["brave", "simplexng"]
+    assert search_calls == ["brave", "simplexng"]
+    assert result["status"] == "search_results"
     assert result["location"] == "广州" and "20°C" in result["evidence"]
+
+    # 3. Both unavailable or empty location -> unavailable.
     settings = SearchRuntimeSettings(False, ())
     assert (await home_weather.weather_snapshot(cards))["status"] == "unavailable"
     assert (await home_weather.weather_snapshot([]))["status"] == "unavailable"
-    assert calls == ["brave", "simplexng"]
+    assert search_calls == ["brave", "simplexng"]
+
+
+def test_home_weather_wmo_and_offset_helpers():
+    from cyrene.plugins.builtin.cyrene_cards import home_weather
+    assert home_weather._map_wmo(0, 1) == ("clear", "晴")
+    assert home_weather._map_wmo(0, 0) == ("night", "晴")
+    assert home_weather._map_wmo(61, 1) == ("rain", "小雨")
+    assert home_weather._map_wmo(95, 0) == ("storm", "雷阵雨")
+    assert home_weather._iso_with_offset("2026-12-10T20:30", 28800) == "2026-12-10T20:30:00+08:00"
 
 
 @pytest.mark.asyncio

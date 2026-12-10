@@ -63,6 +63,23 @@ class _MediaConnection(sqlite3.Connection):
             self.close()
 
 
+class _AnchorConnection:
+    """Thread-safe readonly keepalive anchor so WAL stays pinned without O_RDWR."""
+
+    def __init__(self, conn: sqlite3.Connection, lock: threading.Lock) -> None:
+        self._conn = conn
+        self._lock = lock
+
+    def data_version(self) -> int:
+        with self._lock:
+            row = self._conn.execute("PRAGMA data_version").fetchone()
+            return int(row[0]) if row else 0
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+
 class MediaJobManager:
     """Transactional source of truth for background media generation.
 
@@ -75,9 +92,28 @@ class MediaJobManager:
         self.db_path = Path(db_path)
         self._schema_lock = threading.RLock()
         self._schema_ready = False
+        self._anchor_lock = threading.Lock()
+        self._anchor: _AnchorConnection | None = None
         self.changes = FileChangeFeed(
-            [self.db_path, Path(str(self.db_path) + "-wal")], keepalive=self._connect,
+            [self.db_path, Path(str(self.db_path) + "-wal")],
+            keepalive=self._open_anchor,
+            revision=self._anchor_revision,
         )
+
+    def _open_anchor(self) -> _AnchorConnection:
+        conn = self._connect_readonly()
+        anchor = _AnchorConnection(conn, self._anchor_lock)
+        self._anchor = anchor
+        return anchor
+
+    def _anchor_revision(self) -> object:
+        anchor = self._anchor
+        if anchor is None:
+            return None
+        try:
+            return anchor.data_version()
+        except sqlite3.Error:
+            return None
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +123,21 @@ class MediaJobManager:
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=5000")
         self._ensure_schema(conn)
+        return conn
+
+    def _connect_readonly(self) -> sqlite3.Connection:
+        if not self._schema_ready or not self.db_path.exists():
+            with self._connect():
+                pass
+        conn = sqlite3.connect(
+            f"file:{self.db_path}?mode=ro",
+            uri=True,
+            timeout=5.0,
+            check_same_thread=False,
+            factory=_MediaConnection,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
@@ -312,6 +363,7 @@ class MediaJobManager:
                     ),
                 )
             conn.commit()
+        self.changes.notify()
         return {
             "batch_id": batch_id,
             "wake_id": wake_id,
@@ -323,12 +375,12 @@ class MediaJobManager:
         }
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with self._connect_readonly() as conn:
             row = conn.execute("SELECT * FROM media_jobs WHERE job_id=?", (str(job_id),)).fetchone()
         return self._job(row) if row else None
 
     def get_batch(self, batch_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
+        with self._connect_readonly() as conn:
             batch = conn.execute("SELECT * FROM media_batches WHERE batch_id=?", (str(batch_id),)).fetchone()
             if not batch:
                 return None
@@ -350,12 +402,22 @@ class MediaJobManager:
             values.append(str(batch_id))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         values.append(max(1, min(int(limit or 50), 200)))
-        with self._connect() as conn:
+        with self._connect_readonly() as conn:
             rows = conn.execute(f"SELECT * FROM media_jobs {where} ORDER BY created_at DESC LIMIT ?", values).fetchall()
         return [self._job(row) for row in rows]
 
     def claim_jobs(self, consumer_id: str, *, limit: int = 1, lease_seconds: float = 120.0) -> list[dict[str, Any]]:
         now = time.time()
+        with self._connect_readonly() as conn:
+            candidate = conn.execute(
+                """SELECT 1 FROM media_jobs
+                   WHERE (status='queued' AND available_at <= ?)
+                      OR (status='claimed' AND lease_until < ?)
+                   LIMIT 1""",
+                (now, now),
+            ).fetchone()
+            if candidate is None:
+                return []
         now_iso = _utc_now()
         lease = max(30.0, min(float(lease_seconds or 120.0), 900.0))
         count = max(1, min(int(limit or 1), 16))
@@ -498,6 +560,7 @@ class MediaJobManager:
                 ),
             )
             conn.commit()
+        self.changes.notify()
         return self.get_job(job_id) or {}
 
     def fail_job(
@@ -550,6 +613,7 @@ class MediaJobManager:
                     ),
                 )
             conn.commit()
+        self.changes.notify()
         return self.get_job(job_id) or {}
 
     def cancel_job(self, job_id: str) -> dict[str, Any] | None:
@@ -568,10 +632,11 @@ class MediaJobManager:
                     (now, now, str(job_id)),
                 )
             conn.commit()
+        self.changes.notify()
         return self.get_job(job_id)
 
     def pending_reports(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with self._connect_readonly() as conn:
             rows = conn.execute(
                 """SELECT * FROM media_jobs
                    WHERE status IN ('succeeded','failed','cancelled') AND reported_at=''
@@ -600,6 +665,8 @@ class MediaJobManager:
             if newly_reported:
                 self._ready_batch_wake(conn, str(row["batch_id"]))
             conn.commit()
+        if newly_reported:
+            self.changes.notify()
         return self.get_job(job_id)
 
     def _ready_batch_wake(self, conn: sqlite3.Connection, batch_id: str) -> bool:
@@ -650,6 +717,15 @@ class MediaJobManager:
 
     def claim_wake(self, consumer_id: str, *, lease_seconds: float = 45.0) -> dict[str, Any] | None:
         now = time.time()
+        with self._connect_readonly() as conn:
+            candidate = conn.execute(
+                """SELECT 1 FROM media_wakes
+                   WHERE status='ready' OR (status='claimed' AND lease_until < ?)
+                   LIMIT 1""",
+                (now,),
+            ).fetchone()
+            if candidate is None:
+                return None
         lease = max(10.0, min(float(lease_seconds or 45.0), 300.0))
         token = f"{str(consumer_id or 'web')}:{uuid4().hex}"
         with self._connect() as conn:
@@ -723,11 +799,12 @@ class MediaJobManager:
                 )
             updated = conn.execute("SELECT * FROM media_wakes WHERE wake_id=?", (str(wake_id),)).fetchone()
             conn.commit()
+        self.changes.notify()
         return self._wake(updated) if updated else {}
 
     def next_job_delay(self) -> float | None:
         """Wake at the first available job, abandoned lease, or delivery retry."""
-        with self._connect() as conn:
+        with self._connect_readonly() as conn:
             row = conn.execute("""SELECT MIN(deadline) FROM (
                 SELECT available_at AS deadline FROM media_jobs WHERE status='queued'
                 UNION ALL SELECT lease_until FROM media_jobs WHERE status='claimed'
@@ -738,13 +815,13 @@ class MediaJobManager:
         return min(delay, 0.8) if pending and delay is not None else 0.8 if pending else delay
 
     def next_wake_delay(self) -> float | None:
-        with self._connect() as conn:
+        with self._connect_readonly() as conn:
             row = conn.execute("""SELECT MIN(CASE WHEN status='ready' THEN 0 ELSE lease_until END)
                 FROM media_wakes WHERE status IN ('ready','claimed')""").fetchone()
         return max(0.001, float(row[0]) - time.time() + 0.001) if row[0] is not None else None
 
     def counts(self) -> dict[str, int]:
-        with self._connect() as conn:
+        with self._connect_readonly() as conn:
             rows = conn.execute("SELECT status, COUNT(*) AS count FROM media_jobs GROUP BY status").fetchall()
         return {str(row["status"]): int(row["count"]) for row in rows}
 

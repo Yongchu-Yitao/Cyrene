@@ -1,5 +1,4 @@
 import os
-from pathlib import Path
 
 from cyrene.platform import paths as app_paths
 from cyrene.platform import config_store as _store
@@ -133,28 +132,3 @@ def mask_value(value: str, show: int = 4) -> str:
     if len(value) <= show:
         return "•" * min(len(value), 4)
     return "•" * min(len(value) - show, 24) + value[-show:]
-
-
-def get_chat_workspace(chat_id: int) -> Path:
-    """Get workspace directory for a specific chat.
-
-    Currently all chats share the same workspace (single-user mode).
-    Future: Each chat can have isolated workspace for multi-user/group support.
-
-    Example future structure:
-        workspace/
-        └── chats/
-            ├── 123456/       # user chat
-            │   ├── CLAUDE.md
-            │   └── conversations/
-            └── -987654/      # group chat (negative ID)
-                ├── CLAUDE.md
-                └── conversations/
-    """
-    # Single-user mode: all chats use the same workspace
-    return WORKSPACE_DIR
-
-    # Future multi-user mode (uncomment when needed):
-    # chat_dir = WORKSPACE_DIR / "chats" / str(chat_id)
-    # chat_dir.mkdir(parents=True, exist_ok=True)
-    # return chat_dir

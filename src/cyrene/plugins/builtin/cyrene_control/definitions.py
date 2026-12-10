@@ -6,7 +6,7 @@ from copy import deepcopy
 from typing import Any
 
 _TOOL_DEFS: tuple[dict[str, Any], ...] = ({'type': 'function',
-  'function': {'name': 'DeepReflect',
+  'function': {'name': 'deep_reflect',
                'description': 'Main agent only. Reframe the next working context only when '
                               'multiple consecutive attempts fail to meet the required standards '
                               "or the user's requirements, and none of the approaches tried can "

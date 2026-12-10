@@ -455,8 +455,61 @@ def _acp_resource_candidates(frame: Any) -> list[dict[str, str]]:
     return candidates
 
 
-def _materialize_acp_artifacts(frame: dict[str, Any]) -> list[dict[str, Any]]:
-    """Materialize protocol resources into universal Cyrene attachments."""
+_NON_RESOURCE_SESSION_UPDATES = frozenset({
+    "usage_update",
+    "current_mode_update",
+    "available_commands_update",
+    "config_option_update",
+    "plan",
+    "session_info_update",
+})
+_NON_RESOURCE_METHODS = frozenset({
+    "run/started",
+    "run/completed",
+    "run/failed",
+    "run/cancelled",
+    "usage/updated",
+    "permission/resolved",
+})
+
+
+def _frame_may_have_resources(frame: Any) -> bool:
+    """Fast synchronous check to skip recursive walks / thread hops on plain text deltas."""
+    if not isinstance(frame, dict):
+        return False
+    method = str(frame.get("method") or "")
+    if method in _NON_RESOURCE_METHODS:
+        return False
+    if method == "session/update":
+        params = frame.get("params")
+        if not isinstance(params, dict):
+            return False
+        update = params.get("update")
+        if not isinstance(update, dict):
+            return False
+        kind = str(update.get("sessionUpdate") or "")
+        if kind in _NON_RESOURCE_SESSION_UPDATES:
+            return False
+        if kind in {"agent_message_chunk", "agent_thought_chunk"}:
+            content = update.get("content")
+            if (
+                isinstance(content, dict)
+                and content.get("type") in {"text", "output_text"}
+                and "data" not in content
+                and "blob" not in content
+                and "url" not in content
+                and "uri" not in content
+            ):
+                return False
+    return True
+
+
+def _materialize_acp_resource_candidates(
+    candidates: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Materialize already-extracted protocol resource candidates into attachments."""
+    if not candidates:
+        return []
     from cyrene.platform.attachments import (
         attachment_kind_from_meta,
         build_public_attachment_payload,
@@ -467,7 +520,7 @@ def _materialize_acp_artifacts(frame: dict[str, Any]) -> list[dict[str, Any]]:
 
     attachments: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for candidate in _acp_resource_candidates(frame):
+    for candidate in candidates:
         name_hint = str(candidate.get("name") or "")
         encoded = "".join(str(candidate.get("data") or "").split())
         content = b""
@@ -541,6 +594,14 @@ def _materialize_acp_artifacts(frame: dict[str, Any]) -> list[dict[str, Any]]:
             seen.add(key)
             attachments.append(public)
     return attachments
+
+
+def _materialize_acp_artifacts(frame: dict[str, Any]) -> list[dict[str, Any]]:
+    """Materialize protocol resources into universal Cyrene attachments."""
+    candidates = _acp_resource_candidates(frame)
+    if not candidates:
+        return []
+    return _materialize_acp_resource_candidates(candidates)
 
 
 class AcpStdioDriver:
@@ -992,13 +1053,17 @@ class AcpConnection:
                         str(envelope.get("type") or "")
                     )
                     yield envelope
-                try:
-                    inline_attachments = await asyncio.to_thread(
-                        _materialize_acp_artifacts, frame
-                    )
-                except Exception:
-                    logger.exception("Failed to materialize inline ACP media")
-                    inline_attachments = []
+                inline_attachments: list[dict[str, Any]] = []
+                if _frame_may_have_resources(frame):
+                    try:
+                        candidates = _acp_resource_candidates(frame)
+                        if candidates:
+                            inline_attachments = await asyncio.to_thread(
+                                _materialize_acp_resource_candidates, candidates
+                            )
+                    except Exception:
+                        logger.exception("Failed to materialize inline ACP media")
+                        inline_attachments = []
                 protocol_artifact_id = ""
                 materialized_event_type = "artifact.created"
                 for envelope in envelopes:
@@ -1042,22 +1107,21 @@ class AcpConnection:
             # Transport death surfaces as one stable run.failed event so the
             # ChatRunManager finalizer always sees a terminal event.
             kind = exc.kind if isinstance(exc, AgentRuntimeError) else "agent_crashed"
-            crash_event = {
-                "schemaVersion": 1,
-                "type": "run.failed",
-                "eventId": f"evt_crash_{self.installation_id or 'acp'}",
-                "agentId": self.agent_id,
-                "installationId": self.installation_id,
-                "chatId": self.chat_id,
-                "runId": self.run_id,
-                "sessionId": self.session_id,
-                "actorId": "primary",
-                "payload": {
+            crash_event = event_envelope(
+                type="run.failed",
+                event_id=f"evt_crash_{self.installation_id or 'acp'}",
+                agent_id=self.agent_id,
+                installation_id=self.installation_id,
+                chat_id=self.chat_id,
+                run_id=self.run_id,
+                session_id=self.session_id,
+                payload={
                     "error": localized("ACP transport failed.", "ACP 传输失败。"),
                     "failureKind": kind,
                 },
-                "extensions": {"acp": {"crash": True}},
-            }
+                extensions={"acp": {"crash": True}},
+                already_sanitized=True,
+            )
         if not saw_terminal and not self.mapper.run_terminal:
             if crash_event is not None:
                 yield crash_event
@@ -1065,25 +1129,24 @@ class AcpConnection:
                 # The transport ended without a terminal run event and without
                 # an explicit close by this connection: synthesize one stable
                 # run.failed so callers always observe a terminal event.
-                yield {
-                    "schemaVersion": 1,
-                    "type": "run.failed",
-                    "eventId": f"evt_crash_{self.installation_id or 'acp'}",
-                    "agentId": self.agent_id,
-                    "installationId": self.installation_id,
-                    "chatId": self.chat_id,
-                    "runId": self.run_id,
-                    "sessionId": self.session_id,
-                    "actorId": "primary",
-                    "payload": {
+                yield event_envelope(
+                    type="run.failed",
+                    event_id=f"evt_crash_{self.installation_id or 'acp'}",
+                    agent_id=self.agent_id,
+                    installation_id=self.installation_id,
+                    chat_id=self.chat_id,
+                    run_id=self.run_id,
+                    session_id=self.session_id,
+                    payload={
                         "error": localized(
                             "The ACP session ended without a terminal event.",
                             "ACP 会话在没有终止事件的情况下结束。",
                         ),
                         "failureKind": "agent_crashed",
                     },
-                    "extensions": {"acp": {"crash": True}},
-                }
+                    extensions={"acp": {"crash": True}},
+                    already_sanitized=True,
+                )
 
 
 class AcpRuntimeService:
@@ -1273,8 +1336,12 @@ async def run_external_agent_turn(
         # notifications.  Those describe the already-persisted transcript, not
         # this turn.  Starting the live iterator before clearing them makes the
         # previous assistant reply appear again and masks real token streaming.
-        # No new prompt has been sent yet, so everything in this quiet-window
-        discarded_replay_events = await connection.transport.discard_notifications_until_quiet()
+        # Fresh sessions with no queued notifications skip the quiet wait.
+        discarded_replay_events = (
+            await connection.transport.discard_notifications_until_quiet()
+            if not created_fresh_session or connection.transport.notifications_pending
+            else 0
+        )
         if discarded_replay_events:
             logger.debug(
                 "Discarded %d ACP setup/history notifications before run %s",

@@ -15,7 +15,6 @@ entries whose name matches the filter are counted (a matching directory is
 walked recursively).
 """
 
-import fnmatch
 import os
 import stat
 from pathlib import Path
@@ -27,15 +26,6 @@ from cyrene.config import BASE_DIR, DATA_DIR, STORE_DIR, WORKSPACE_DIR, cyrene_d
 _MAX_SCAN_ENTRIES = 200_000
 
 _NameFilter = Callable[[str], bool]
-
-
-def _name_matches(*patterns: str) -> _NameFilter:
-    return lambda name: any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
-
-
-def _name_excludes(*patterns: str) -> _NameFilter:
-    match = _name_matches(*patterns)
-    return lambda name: not match(name)
 
 
 STORAGE_CATEGORIES: list[tuple[str, tuple[Path, ...], _NameFilter | None]] = [

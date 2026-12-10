@@ -426,22 +426,54 @@ class MCPPluginService:
         errors: dict[str, str] = {}
         configs = self.configs()
         pack_ids = self._allocated_pack_ids(configs)
+        pending: list[tuple[str, MCPServerConnection]] = []
         for config in configs:
             name = str(config.get("name") or "").strip()
             if not name or not config.get("enabled", True):
                 continue
-            connection = MCPServerConnection(config)
+            pending.append((name, MCPServerConnection(config)))
+
+        async def _connect_one(
+            name: str,
+            connection: MCPServerConnection,
+        ) -> tuple[str, MCPServerConnection, str | None]:
             try:
                 await connection.start()
             except asyncio.CancelledError:
                 await connection.stop()
-                for staged in connections.values():
-                    await staged.stop()
                 raise
             except Exception as exc:
-                errors[name] = str(exc)
                 await connection.stop()
                 logger.warning("Failed to connect MCP server '%s': %s", name, exc)
+                return name, connection, str(exc)
+            return name, connection, None
+
+        if len(pending) == 1:
+            results = [await _connect_one(*pending[0])]
+        elif pending:
+            tasks = [
+                asyncio.create_task(_connect_one(name, connection))
+                for name, connection in pending
+            ]
+            try:
+                results = await asyncio.gather(*tasks)
+            except asyncio.CancelledError:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                for _name, connection in pending:
+                    try:
+                        await connection.stop()
+                    except Exception:
+                        pass
+                raise
+        else:
+            results = []
+
+        for name, connection, error in results:
+            if error is not None:
+                errors[name] = error
             else:
                 connections[name] = connection
         packs, pack_errors = self._build_packs(connections, pack_ids)

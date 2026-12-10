@@ -93,9 +93,12 @@ def test_session_persists_failure_and_restores_plugin_circuit(tmp_path, exposure
             )
         )
 
+    seen_tools: list[list[dict]] = []
+
     async def model(arguments, _context):
         nonlocal model_calls
         model_calls += 1
+        seen_tools.append(arguments["tools"])
         if model_calls == 1:
             assert any(
                 item["function"]["name"] == "WebSearch"
@@ -111,12 +114,23 @@ def test_session_persists_failure_and_restores_plugin_circuit(tmp_path, exposure
                     }
                 ],
             }
-        assert all(
-            item["function"]["name"] != "WebSearch"
-            for item in arguments["tools"]
-        )
+        # Tools array must remain byte-stable to preserve the prompt KV cache prefix.
+        assert arguments["tools"] == seen_tools[0]
         projected = json.loads(arguments["messages"][-1]["content"])
-        assert projected["failure"]["error_code"] == "search_providers_unavailable"
+        if model_calls == 2:
+            assert projected["failure"]["error_code"] == "search_providers_unavailable"
+            # Even if the model retries the open-circuit tool, runtime blocks execution.
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "search-two",
+                        "name": "WebSearch",
+                        "arguments": {"query": "weather again"},
+                    }
+                ],
+            }
+        assert projected["failure"]["error_code"] == "plugin_circuit_open"
         return {"content": "fallback used", "tool_calls": []}
 
     def registry() -> PluginRegistry:

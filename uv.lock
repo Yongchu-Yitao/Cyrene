@@ -417,7 +417,7 @@ wheels = [
 
 [[package]]
 name = "cyrene"
-version = "0.9.2.16"
+version = "0.9.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
@@ -486,7 +486,7 @@ requires-dist = [
     { name = "apscheduler", specifier = ">=3.10,<4.0" },
     { name = "croniter", specifier = ">=6.0.0" },
     { name = "cryptography", specifier = ">=42.0" },
-    { name = "fastapi", specifier = ">=0.115.0" },
+    { name = "fastapi", specifier = ">=0.132.0" },
     { name = "google-genai", specifier = ">=2.10.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "jinja2", specifier = ">=3.1.0" },

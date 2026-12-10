@@ -57,19 +57,20 @@ test('actual transcript shows new messages and the latest inline card once acros
 test('home claims time slots, keeps its anchor during updates, and stays hidden on restart', async () => {
   const {harness} = await import('./hook-harness.test.mjs');
   const settle = async () => { for(let i=0;i<10;i++) await Promise.resolve(); };
-  let slot='2026-11-09:00', owner=null, client=0;
+  let slot='2026-11-09:00', owner=null, client=0, displayResponse;
   const mount = () => {
-    let messages=[{id:'old'}], currentHooks;
+    let messages=[{id:'old'}], currentHooks, deferDisplay=false;
     const h=harness('./assistant-home-transcript.jsx', {
       useState:(...args)=>currentHooks.useWbcState(...args),
       useRef:(...args)=>currentHooks.useWbcRef(...args),
       useEffect:(...args)=>currentHooks.useWbcEffect(...args),
       createElement:(type,props)=>({type,props}),
-      AssistantHomeCards:'home', captureHomePosition, wbcProjectTranscript:items=>items,
+      AssistantHomeCards:'home', captureHomePosition,
       requestCard:async(_url,options)=> {
         assert.equal(options.headers['Content-Type'],'application/json');
         const id=JSON.parse(options.body).client_id;
         owner ||= id;
+        await displayResponse;
         return {slot:owner===id ? slot : null};
       },
     });
@@ -78,22 +79,31 @@ test('home claims time slots, keeps its anchor during updates, and stays hidden 
     h.context.clearInterval=h.context.window.clearTimeout;
     h.run((mod,hooks)=> {
       currentHooks=hooks;
-      return mod.AssistantHomeTranscript({Transcript:'transcript',messages,sessionId:'a',active:true});
+      return mod.AssistantHomeTranscript({Transcript:'transcript',messages,sessionId:'a',active:true,deferDisplay});
     });
-    return {h,send:()=>{messages.push({id:'new'});h.flush();}};
+    return {h,append:id=>{messages=[...messages,{id}];h.flush();},
+      setBusy:busy=>{deferDisplay=busy;h.flush();}};
   };
-  const {h,send}=mount();
+  const {h,append,setBusy}=mount();
   assert.equal(h.value.props.homeInsertion.content.props.visible,false);
   h.value.props.homeInsertion.content.props.onReady();h.flush();await settle();h.flush();
   assert.equal(h.value.props.homeInsertion.position.afterId,'old');
-  send();
+  append('new');
   for(const tick of h.timers.values()) tick();
   await settle();h.flush();
   assert.equal(h.value.props.homeInsertion.position.afterId,'old');
   slot='2026-11-09:12';
+  let resolveDisplay;
+  displayResponse=new Promise(resolve=>{resolveDisplay=resolve;});
   for(const tick of h.timers.values()) tick();
+  setBusy(true);
+  resolveDisplay();
   await settle();h.flush();
-  assert.equal(h.value.props.homeInsertion.position.afterId,'new');
+  append('tool');
+  assert.equal(h.value.props.homeInsertion.position.afterId,'old');
+  append('final-reply');
+  setBusy(false);
+  assert.equal(h.value.props.homeInsertion.position.afterId,'final-reply');
   h.unmount();assert.equal(h.timers.size,0);
   const reopened=mount().h;
   reopened.value.props.homeInsertion.content.props.onReady();reopened.flush();await settle();reopened.flush();

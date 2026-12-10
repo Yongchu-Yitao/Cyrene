@@ -41,7 +41,7 @@ COPY guest /opt/cyrene-mobile
 RUN if [ "$TARGETARCH" = arm64 ]; then sed -i s/ttyS0/ttyAMA0/g /opt/cyrene-mobile/cyrene-serial.service; fi \
     && chmod 755 /opt/cyrene-mobile/desktop-control \
     && mkdir -p /workspace /root /etc/systemd/system/multi-user.target.wants \
-    && cp /opt/cyrene-mobile/cyrene-serial.service /etc/systemd/system/ \
+    && cp /opt/cyrene-mobile/cyrene-serial.service /opt/cyrene-mobile/cyrene-desktop.service /etc/systemd/system/ \
     && ln -s /etc/systemd/system/cyrene-serial.service /etc/systemd/system/multi-user.target.wants/cyrene-serial.service \
     && ln -s /dev/null /etc/systemd/system/serial-getty@ttyS0.service \
     && ln -s /dev/null /etc/systemd/system/serial-getty@ttyAMA0.service \

@@ -73,6 +73,16 @@ def parse_tool_arguments(value: Any) -> dict[str, Any]:
     if not isinstance(value, str):
         raise ValueError("Tool arguments must be a JSON object or object value.")
 
+    # Fast path: valid JSON object (99%+ of calls) without regex scanning or copying.
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError, json.JSONDecodeError) as first_error:
+        last_error: Exception | None = first_error
+    else:
+        if isinstance(parsed, dict):
+            return parsed
+        raise ValueError("Tool arguments must decode to a JSON object.")
+
     source = value.strip()
     if not source:
         return {}
@@ -80,12 +90,13 @@ def parse_tool_arguments(value: Any) -> dict[str, Any]:
     if fenced:
         source = fenced.group("body").strip()
 
-    attempts = [source]
+    attempts: list[str] = []
+    if source != value:
+        attempts.append(source)
     without_trailing_commas = _TRAILING_JSON_COMMA_RE.sub("", source)
     if without_trailing_commas != source:
         attempts.append(without_trailing_commas)
 
-    last_error: Exception | None = None
     for candidate in attempts:
         try:
             parsed = json.loads(candidate)
@@ -93,7 +104,7 @@ def parse_tool_arguments(value: Any) -> dict[str, Any]:
             last_error = exc
             continue
         if isinstance(parsed, dict):
-            return dict(parsed)
+            return parsed
         raise ValueError("Tool arguments must decode to a JSON object.")
 
     try:

@@ -1,5 +1,6 @@
 """Persist time snapshots on the active path, never in process-global state."""
 from datetime import datetime, timezone
+from functools import lru_cache
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
@@ -12,6 +13,11 @@ KIND = "current_time"
 SOURCE = "cyrene_time_context"
 HOOK_ID = "cyrene-time-context-model-start"
 PLUGIN_ID = "cyrene_time_context.mount"
+
+
+@lru_cache(maxsize=64)
+def _zone_info(zone_name: str) -> ZoneInfo:
+    return ZoneInfo(zone_name)
 
 
 def _previous(value):
@@ -30,7 +36,7 @@ def setup(context):
     async def mount(event):
         # Read the same setting used by Settings; never infer the server timezone.
         zone_name = settings_store.get("timezone", "Asia/Shanghai") or "Asia/Shanghai"
-        zone = ZoneInfo(zone_name)
+        zone = _zone_info(zone_name)
         now = event.time.astimezone(timezone.utc)
         local = now.astimezone(zone)
         node_id = (event.payload or {}).get("node_id")

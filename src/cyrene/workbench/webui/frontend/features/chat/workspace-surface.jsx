@@ -234,7 +234,6 @@ function WorkspaceReview({ chatId, review }) {
             {hasSnapshot ? <option value="snapshot">Cyrene</option> : null}
             {hasGit ? <option value="git">Git</option> : null}
           </select>
-          <span aria-hidden="true">{WBC_ICONS.chevronRight}</span>
         </label>
         <span className="wbc-workspace-review-kind">{visibleSource === "snapshot" ? wbcT("workspace.review.snapshotKind", "Snapshot") : wbcT("workspace.review.gitKind", "Working tree")}</span>
         <span className="wbc-workspace-review-totals"><b>+{additions}</b><i>−{deletions}</i></span>

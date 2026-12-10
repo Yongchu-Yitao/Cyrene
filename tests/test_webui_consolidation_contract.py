@@ -147,6 +147,7 @@ def test_workbench_cross_script_globals_are_registered():
 
 def test_workbench_uses_one_module_entry_after_ordered_vendor_scripts():
     index = INDEX.read_text(encoding="utf-8")
+    lazy_assets = (WORKBENCH_ROOT / "shared" / "runtime" / "lazy-assets.jsx").read_text(encoding="utf-8")
     scripts = re.findall(r'<script[^>]+src="([^"]+)"', index)
     required_in_order = [
         "react.production.min.js",
@@ -155,18 +156,17 @@ def test_workbench_uses_one_module_entry_after_ordered_vendor_scripts():
         "katex/katex.min.js",
         "purify.min.js",
         "highlight.min.js",
-        "echarts.min.js",
-        "leaflet.js",
-        "pdfjs/pdf.min.js?v=0.9.2.16",
-        "pdfjs/pdf_viewer.js?v=0.9.2.16",
-        "compiled/app.js?v=0.9.2.16",
+        "compiled/app.js?v=0.9.3.0",
     ]
 
     positions = [scripts.index(script) for script in required_in_order]
     assert positions == sorted(positions)
+    for optional_vendor in ("echarts.min.js", "leaflet.js", "pdfjs/pdf.min.js", "pdfjs/pdf_viewer.js"):
+        assert optional_vendor not in index
+        assert optional_vendor in lazy_assets
     compiled_scripts = [script for script in scripts if script.startswith("compiled/")]
-    assert compiled_scripts == ["compiled/app.js?v=0.9.2.16"]
-    assert '<script type="module" src="compiled/app.js?v=0.9.2.16"></script>' in index
+    assert compiled_scripts == ["compiled/app.js?v=0.9.3.0"]
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.0"></script>' in index
 
 
 def test_single_webui_source_build_and_entrypoint_shape():

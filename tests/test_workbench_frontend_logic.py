@@ -1980,7 +1980,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.2.16">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.0">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/app.jsx"
     ).read_text(encoding="utf-8")
@@ -5120,7 +5120,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.2.16"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.0"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -5909,7 +5909,8 @@ def test_plugin_center_combines_runtime_status_with_plugin_owned_intake_apis():
 
     assert '{ id: "plugin-registry", labelKey: "settings.pluginRegistry", icon: "package" }' in overlay
     assert 'tab === "plugin-registry" && React.createElement(PluginRegistryPanel' in overlay
-    assert 'api.json("/api/plugins", { toast: false })' in plugin_service
+    assert '"/api/plugins"' in plugin_service
+    assert '"/api/plugins?view=shell"' in plugin_service
     assert 'api.json("/api/plugins/reload", {' in plugin_service
     assert '"/api/plugins/tools/"' in plugin_service
     assert 'method: remove ? "DELETE" : "PATCH"' in plugin_service
@@ -8345,7 +8346,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.2.16" in index
+    assert "workbench.css?v=0.9.3.0" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8365,7 +8366,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.2.16"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.0"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8812,7 +8813,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.2.16"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.0"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8869,7 +8870,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.2.16"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.0"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -10247,14 +10248,17 @@ def test_compact_chat_surfaces_share_capability_driven_agent_runtime_ui():
     assert "chatService.QuestionPrompt" in quick
 
 
-def test_workbench_library_list_uses_explicit_pagination():
+def test_workbench_library_list_loads_next_page_on_scroll():
     root = Path(__file__).resolve().parent.parent
     source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-library.jsx").read_text(encoding="utf-8")
 
     assert "var PAGE_SIZE = 120" in source
     assert "function loadMore()" in source
-    assert "data.items.length < data.total" in source
-    assert "library.loadMore" in source
+    assert "observer.observe(root.lastElementChild)" in source
+    assert "data.nextOffset >= data.total" in source
+    for layout in ("wb-lib-table-body", "wb-lib-card-grid"):
+        assert f'ref: resultsScrollRef, className: "{layout}"' in source
+    assert '"library.loadMore"' not in source
 
 
 def test_workbench_library_table_header_context_menu_controls_visible_columns():
@@ -10715,11 +10719,12 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.2.16">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.0">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html
-    assert "echarts.min.js" in index_html
+    lazy_assets = (root / "src/cyrene/workbench/webui/frontend/shared/runtime/lazy-assets.jsx").read_text(encoding="utf-8")
+    assert "echarts.min.js" in lazy_assets
     assert "node_modules/echarts/dist/echarts.min.js" in build_script
 
 

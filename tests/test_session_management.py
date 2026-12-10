@@ -1083,3 +1083,151 @@ async def test_rate_limit_waits_from_failure_across_updates_and_restart(tmp_path
     finally:
         session.close()
         await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_notification_failure_backs_off_bounded_and_preserves_busy_deferral(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.session_management import service as service_mod
+
+    clock = [1000.0]
+    monkeypatch.setattr(service_mod.time, "monotonic", lambda: clock[0])
+
+    calls = []
+    mode = ["error"]
+
+    class FakeHost:
+        task_store = None
+
+        async def notify(self, owner, target, event_id, payload):
+            calls.append((event_id, clock[0]))
+            if mode[0] == "error":
+                raise RuntimeError("transient dispatch error")
+            if mode[0] == "busy":
+                return False
+            return True
+
+    service = service_mod.SessionManagementService(tmp_path / "sm", FakeHost())
+    service.notification_lock = asyncio.Lock()
+    service.store.notify("evt-1", "assistant_global", "managed_1", {"event": {"status": "completed"}})
+
+    # 1st failure -> 2s backoff, notification stays persisted unacknowledged.
+    assert await service.notify_tasks() is True
+    assert len(calls) == 1
+    assert len(service.store.notifications()) == 1
+    assert service._next_notification_wait(True) == pytest.approx(2.0)
+
+    # Calling again before 2s elapsed skips host.notify.
+    clock[0] += 1.0
+    assert await service.notify_tasks() is True
+    assert len(calls) == 1
+
+    # 2nd, 3rd, 4th, 5th failures follow bounded backoff: 2 -> 5 -> 15 -> 30 -> 30.
+    for expected_delay in (5.0, 15.0, 30.0, 30.0):
+        clock[0] += 30.0
+        assert await service.notify_tasks() is True
+        assert service._next_notification_wait(True) == pytest.approx(expected_delay)
+    assert len(calls) == 5
+
+    # Normal busy deferral (returns False) clears error backoff and restores 1s cadence.
+    mode[0] = "busy"
+    clock[0] += 30.0
+    assert await service.notify_tasks() is True
+    assert service._next_notification_wait(True) == 1
+
+    # Once accepted, row is acknowledged and failure state cleaned up.
+    mode[0] = "ok"
+    assert await service.notify_tasks() is False
+    assert service.store.notifications() == []
+    assert service._notification_failures == {}
+
+
+@pytest.mark.asyncio
+async def test_notification_stops_without_acknowledging_when_runtime_shutting_down(tmp_path):
+    from types import SimpleNamespace
+    from cyrene.plugins.builtin.session_management import service as service_mod
+
+    calls = []
+    runtime = SimpleNamespace(is_shutting_down=True)
+
+    class FakeHost:
+        task_store = None
+
+        def port(self):
+            return SimpleNamespace(run_manager=SimpleNamespace(conversation_runtime=runtime))
+
+        async def notify(self, owner, target, event_id, payload):
+            calls.append(event_id)
+            return True
+
+    service = service_mod.SessionManagementService(tmp_path / "sm", FakeHost())
+    service.notification_lock = asyncio.Lock()
+    service.store.notify("evt-shutdown", "assistant_global", "managed_1", {"event": {"status": "failed"}})
+
+    # Must not dispatch or lose the durable notification while shutting down.
+    assert await service.notify_tasks() is False
+    assert calls == []
+    assert [row["id"] for row in service.store.notifications()] == ["evt-shutdown"]
+
+    # _notification_worker exits cleanly instead of looping forever.
+    await asyncio.wait_for(service._notification_worker(), timeout=2.0)
+    assert [row["id"] for row in service.store.notifications()] == ["evt-shutdown"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_shutting_down_error_is_not_retried():
+    from cyrene.core.retry import retry_runtime_operation
+    from cyrene.workbench.core_adapter.conversation_runtime import ConversationRuntime, ConversationConfig, RuntimeShuttingDownError
+
+    attempts = 0
+    runtime = ConversationRuntime()
+    runtime._shutting_down = True
+
+    async def op():
+        nonlocal attempts
+        attempts += 1
+        return await runtime._with_bridge(
+            ConversationConfig(session_id="assistant_global", workspace_dir="", db_path=""),
+            lambda _bridge: asyncio.sleep(0),
+            publish=None,
+        )
+
+    with pytest.raises(RuntimeShuttingDownError):
+        await retry_runtime_operation(op)
+    assert attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_plugin_application_host_shutdown_times_out_hung_pack_and_stops_others(tmp_path):
+    from fastapi import APIRouter, FastAPI
+    from cyrene.core.plugin import PluginPack, PluginRegistry
+    from cyrene.plugins.application import PluginApplicationHost
+
+    stopped = []
+
+    def setup_first(ctx):
+        async def stop_first():
+            stopped.append("first")
+        ctx.on_shutdown(stop_first)
+
+    def setup_hung(ctx):
+        async def stop_hung():
+            await asyncio.sleep(60)
+        ctx.on_shutdown(stop_hung)
+
+    registry = PluginRegistry(include_core=False)
+    registry.register_pack(PluginPack("pack_first", "first", (), application_setup=setup_first), source="test")
+    registry.register_pack(PluginPack("pack_hung", "hung", (), application_setup=setup_hung), source="test")
+
+    host = PluginApplicationHost(
+        app=FastAPI(),
+        registry=registry,
+        bot=None,
+        db_path=str(tmp_path / "app.db"),
+        data_directory=tmp_path / "data",
+        plugin_directory=tmp_path / "plugins",
+    )
+    host.attach(APIRouter())
+    await host.startup()
+    await asyncio.wait_for(host.shutdown(timeout_seconds=0.05), timeout=2.0)
+    assert stopped == ["first"]
+    assert host._started is False

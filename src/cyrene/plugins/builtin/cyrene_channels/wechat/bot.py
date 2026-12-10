@@ -208,9 +208,9 @@ async def _handle_message(
             "",
             "[Uploaded attachments]",
             "The user uploaded the following files into the local workspace-accessible runtime data directory.",
-            "Before answering anything about these files, you MUST inspect the relevant attachment with AnalyzeAttachment.",
+            "Before answering anything about these files, you MUST inspect the relevant attachment with analyze_attachment.",
             "Do not answer from the filename, extension, or metadata alone.",
-            "After AnalyzeAttachment returns extracted content, use that extracted content to answer the user.",
+            "After analyze_attachment returns extracted content, use that extracted content to answer the user.",
         ]
         for att in normalized_attachments:
             att_lines.append(f'- {att["name"]} ({att["content_type"]}): {att["path"]}')

@@ -573,7 +573,7 @@ class AcpStdioTransport:
         except Exception:  # pragma: no cover - defensive
             return
         self._stderr_lines.append(text)
-        total = sum(len(line) for line in self._stderr_lines)
+        total = self._stderr_bytes + len(text)
         while total > self.stderr_limit and self._stderr_lines:
             dropped = self._stderr_lines.popleft()
             total -= len(dropped)

@@ -2171,7 +2171,6 @@ function WbcChangesTab({ chatId, changesState, onSelectChange }) {
               return <option value={item.id} key={item.id}>{index === 0 ? wbcT("workbenchChat.changes.latestRun", "Latest run") : wbcFormatTime(item.completedAt)}</option>;
             })}
           </select>
-          <span className="wbc-changes-run-picker-chevron" aria-hidden="true">{WBC_ICONS.chevronDown}</span>
         </div>
       )}
       {loading && !changeSets.length ? (

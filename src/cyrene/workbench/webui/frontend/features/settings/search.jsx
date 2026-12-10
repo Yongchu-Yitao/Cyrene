@@ -1,3 +1,4 @@
+import { ActionIcon } from "./action-icon.jsx"
 import { CustomSearchSources } from "./custom-search-sources.jsx"
 import {
   PageDescription,
@@ -295,7 +296,8 @@ function SearchProviderRow(p) {
           "aria-expanded": expanded, "aria-controls": "simplexng-engine-options",
           onClick: function () { setExpanded(!expanded); },
         }, p.t("settings.searchEngines"),
-          engineState.engines && React.createElement("span", { className: "wb-search-engine-count" }, engineState.enabled.length + "/" + (engineState.rows.length + engineState.customIds.length)))),
+          engineState.engines && React.createElement("span", { className: "wb-search-engine-count" }, engineState.enabled.length + "/" + (engineState.rows.length + engineState.customIds.length)),
+          React.createElement(ActionIcon, { name: "chevron-down" }))),
       React.createElement("small", null, p.t("settings.searchProviderHint." + provider.id))),
     React.createElement("div", { className: "wb-controls wb-search-provider-controls" },
       provider.requires_api_key && React.createElement("div", {

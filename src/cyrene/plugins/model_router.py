@@ -16,7 +16,11 @@ from cyrene.core.plugin.execution import (
     invoke_plugin,
     require_plugin_execution,
 )
-from .tool_call_parsers import GENERIC_TOOL_CALL_PARSER
+from .tool_call_parsers import (
+    CODEX_OAUTH_TOOL_CALL_PARSER_PLUGIN,
+    GENERIC_TOOL_CALL_PARSER,
+    GENERIC_TOOL_CALL_PARSER_PLUGIN,
+)
 from .model_catalog import (
     candidate_identity,
     candidate_provider_id,
@@ -70,6 +74,12 @@ def _tool_call_parser(plugin: Plugin) -> str:
     ).strip()
 
 
+_BUILTIN_PARSER_HANDLERS = (
+    GENERIC_TOOL_CALL_PARSER_PLUGIN.handler,
+    CODEX_OAUTH_TOOL_CALL_PARSER_PLUGIN.handler,
+)
+
+
 async def _parse_tool_calls(
     raw_calls: Any,
     provider_plugin: Plugin,
@@ -86,13 +96,17 @@ async def _parse_tool_calls(
         raise ValueError(
             f"Provider Plugin selected a non-parser Plugin: {parser_name!r}"
         )
+    call_list = raw_calls if isinstance(raw_calls, list) else []
+    if not call_list and parser.handler in _BUILTIN_PARSER_HANDLERS:
+        return []
     parsed = await invoke_plugin(
         parser_name,
         {
-            "tool_calls": raw_calls if isinstance(raw_calls, list) else [],
+            "tool_calls": call_list,
             "tools": tools if isinstance(tools, list) else [],
         },
         review=False,
+        arguments_normalized=True,
     )
     if not isinstance(parsed, Mapping) or not isinstance(
         parsed.get("tool_calls"),
@@ -124,6 +138,40 @@ async def _parse_tool_calls(
     return calls
 
 
+_IMAGE_BLOCK_TYPES = frozenset({"image_url", "input_image", "cyrene_local_image"})
+
+
+def _split_request_token_components(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+) -> tuple[int, list[Mapping[str, Any]]]:
+    """Compute model-independent text/tool tokens and collect image blocks once."""
+
+    from cyrene.observability.context_trace import approx_token_count
+
+    base_total = 0
+    image_blocks: list[Mapping[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        budget_message = message
+        if isinstance(content, list):
+            text_blocks = []
+            for block in content:
+                if isinstance(block, Mapping) and block.get("type") in _IMAGE_BLOCK_TYPES:
+                    image_blocks.append(block)
+                else:
+                    text_blocks.append(block)
+            budget_message = {**message, "content": text_blocks}
+        base_total += 4 + approx_token_count(
+            json.dumps(budget_message, ensure_ascii=False, sort_keys=True, default=str)
+        )
+    if tools:
+        base_total += approx_token_count(
+            json.dumps(tools, ensure_ascii=False, sort_keys=True, default=str)
+        )
+    return base_total, image_blocks
+
+
 def request_token_estimate(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None,
@@ -132,27 +180,14 @@ def request_token_estimate(
 ) -> int:
     """Conservatively gate configured context windows without the old client."""
 
-    from cyrene.observability.context_trace import approx_token_count
     from cyrene.model.image_tokens import estimate_image_tokens
 
-    total = 0
-    for message in messages:
-        content = message.get("content")
-        budget_message = message
-        if isinstance(content, list):
-            text_blocks = []
-            for block in content:
-                if isinstance(block, Mapping) and block.get("type") in {
-                    "image_url", "input_image", "cyrene_local_image",
-                }:
-                    total += estimate_image_tokens(block, model=model)
-                else:
-                    text_blocks.append(block)
-            budget_message = {**message, "content": text_blocks}
-        total += 4 + approx_token_count(json.dumps(budget_message, ensure_ascii=False, sort_keys=True, default=str))
-    if tools:
-        total += approx_token_count(json.dumps(tools, ensure_ascii=False, sort_keys=True, default=str))
-    return total
+    base_total, image_blocks = _split_request_token_components(messages, tools)
+    if not image_blocks:
+        return base_total
+    return base_total + sum(
+        estimate_image_tokens(block, model=model) for block in image_blocks
+    )
 
 
 def _candidate_context_limit(candidate: Mapping[str, Any]) -> int:
@@ -189,26 +224,50 @@ def _eligible_candidates(
         output_tokens = max(0, int(max_tokens or 0))
     except (TypeError, ValueError):
         output_tokens = 0
+    limits = [_candidate_context_limit(candidate) for candidate in candidates]
+    if prepared is None and not any(limits):
+        return list(candidates)
+    base_tokens: int | None = None
+    image_blocks: list[Mapping[str, Any]] = []
+    image_tokens_by_bucket: dict[bool, int] = {}
+    if prepared is None:
+        base_tokens, image_blocks = _split_request_token_components(messages, tools)
     eligible: list[dict[str, Any]] = []
     rejected: list[tuple[str, int, int]] = []
-    for candidate in candidates:
-        input_tokens = prepared
-        if input_tokens is None:
-            input_tokens = request_token_estimate(
-                messages, tools, model=str(candidate.get("model") or ""),
-            )
+    for candidate, limit in zip(candidates, limits):
+        if not limit:
+            eligible.append(candidate)
+            continue
+        if prepared is not None:
+            input_tokens = prepared
+        else:
+            assert base_tokens is not None
+            if not image_blocks:
+                input_tokens = base_tokens
+            else:
+                model_name = str(candidate.get("model") or "")
+                qwen3_bucket = model_name.lower().startswith(("qwen3", "qwen-3"))
+                img_tokens = image_tokens_by_bucket.get(qwen3_bucket)
+                if img_tokens is None:
+                    from cyrene.model.image_tokens import estimate_image_tokens
+
+                    img_tokens = sum(
+                        estimate_image_tokens(block, model=model_name)
+                        for block in image_blocks
+                    )
+                    image_tokens_by_bucket[qwen3_bucket] = img_tokens
+                input_tokens = base_tokens + img_tokens
         required = input_tokens + output_tokens
-        limit = _candidate_context_limit(candidate)
-        if limit and required > limit:
+        if required > limit:
             rejected.append((str(candidate.get("model") or ""), limit, required))
             continue
         eligible.append(candidate)
     if not eligible and rejected:
-        limits = ", ".join(f"{model}={limit}" for model, limit, _ in rejected)
+        limits_text = ", ".join(f"{model}={limit}" for model, limit, _ in rejected)
         required = min(required for _, _, required in rejected)
         raise ValueError(
             "Model request exceeds all configured context windows; "
-            f"requires about {required} tokens; configured limits: {limits}"
+            f"requires about {required} tokens; configured limits: {limits_text}"
         )
     return eligible
 
@@ -228,10 +287,155 @@ def _safe_provider_context(candidate: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+_REASONING_EFFORT_ORDER: tuple[str, ...] = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+)
+_REASONING_EFFORT_RANK: dict[str, int] = {
+    name: index for index, name in enumerate(_REASONING_EFFORT_ORDER)
+}
+
+_LOWEST_EFFORT_CALL_KINDS: frozenset[str] = frozenset({
+    "permission",
+    "permission_review",
+    "vision",
+    "browser_vision",
+    "compaction",
+    "context_compactor",
+    "compactor",
+    "workbench_session_namer",
+    "workbench_chat_group_metadata",
+    "workbench_memory",
+    "memory_steward",
+    "skill_param_extractor",
+    "skill_purpose_namer",
+    "skill_candidate_matcher",
+    "plugin:example_summary",
+    "pdf_context_planner",
+    "doctor_probe",
+})
+
+
+def _extract_effort_names(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return []
+    efforts: list[str] = []
+    for option in raw:
+        if isinstance(option, Mapping):
+            value = str(
+                option.get("reasoningEffort")
+                or option.get("reasoning_effort")
+                or option.get("effort")
+                or ""
+            ).strip().lower()
+        else:
+            value = str(option or "").strip().lower()
+        if value in _REASONING_EFFORT_RANK:
+            efforts.append(value)
+    return efforts
+
+
+def supported_reasoning_efforts_for(
+    candidate: Mapping[str, Any] | None,
+    *,
+    provider_metadata: Mapping[str, Any] | None = None,
+) -> tuple[str, ...]:
+    """Return known selectable reasoning effort levels ordered from lowest to highest."""
+    source = candidate if isinstance(candidate, Mapping) else {}
+    efforts = _extract_effort_names(
+        source.get("supported_reasoning_efforts")
+        or source.get("supportedReasoningEfforts")
+    )
+    if not efforts and isinstance(provider_metadata, Mapping):
+        efforts = _extract_effort_names(
+            provider_metadata.get("supported_reasoning_efforts")
+            or provider_metadata.get("supportedReasoningEfforts")
+        )
+    if not efforts and provider_metadata is None and source:
+        try:
+            from cyrene.core.plugin import application_plugin_scope
+
+            scope = application_plugin_scope()
+            registry = getattr(scope, "registry", None) if scope is not None else None
+            if registry is not None:
+                provider = resolve_registered_model_plugin(
+                    registry,
+                    candidate_provider_id(source),
+                    str(source.get("adapter") or source.get("provider") or ""),
+                )
+                meta = provider.metadata.get("provider") if provider is not None and isinstance(provider.metadata, Mapping) else None
+                if isinstance(meta, Mapping):
+                    efforts = _extract_effort_names(
+                        meta.get("supported_reasoning_efforts")
+                        or meta.get("supportedReasoningEfforts")
+                    )
+        except Exception:
+            efforts = []
+    adapter = str(source.get("adapter") or source.get("provider") or "").strip().lower()
+    model_name = str(source.get("model") or source.get("name") or source.get("id") or "").strip().lower()
+    if not efforts and adapter == "codex_oauth" and model_name:
+        try:
+            from cyrene.model.codex_provider import get_codex_provider
+
+            efforts = _extract_effort_names(
+                get_codex_provider().cached_supported_reasoning_efforts(model_name)
+            )
+        except Exception:
+            efforts = []
+    if not efforts and (adapter == "deepseek" or "deepseek" in model_name):
+        efforts = ["high", "max"]
+    unique = sorted(set(efforts), key=_REASONING_EFFORT_RANK.__getitem__)
+    return tuple(unique)
+
+
+def lowest_selectable_reasoning_effort(
+    candidate: Mapping[str, Any] | None,
+    *,
+    provider_metadata: Mapping[str, Any] | None = None,
+) -> str:
+    """Return the lowest selectable reasoning effort for this model/provider, or ''."""
+    efforts = supported_reasoning_efforts_for(
+        candidate,
+        provider_metadata=provider_metadata,
+    )
+    return efforts[0] if efforts else ""
+
+
+def downgrade_reasoning_effort_to_lowest(
+    effort: Any,
+    candidate: Mapping[str, Any] | None,
+    *,
+    provider_metadata: Mapping[str, Any] | None = None,
+) -> str:
+    """Downgrade an explicit effort to the model's lowest selectable effort (never upgrading or guessing)."""
+    current = str(effort or "").strip().lower()
+    if not current:
+        return ""
+    lowest = lowest_selectable_reasoning_effort(
+        candidate,
+        provider_metadata=provider_metadata,
+    )
+    if not lowest:
+        return current
+    if _REASONING_EFFORT_RANK.get(current, -1) > _REASONING_EFFORT_RANK[lowest]:
+        return lowest
+    return current
+
+
 def _provider_arguments(
     arguments: Mapping[str, Any],
     candidate: Mapping[str, Any],
     messages: list[dict[str, Any]],
+    *,
+    model_call_kind: str = "",
+    caller: str = "",
+    provider_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
         "operation": "complete",
@@ -248,6 +452,15 @@ def _provider_arguments(
         if arguments.get(key) is not None:
             result[key] = arguments[key]
     effort = str(candidate.get("reasoning_effort") or "").strip()
+    if effort and (
+        model_call_kind in _LOWEST_EFFORT_CALL_KINDS
+        or caller in _LOWEST_EFFORT_CALL_KINDS
+    ):
+        effort = downgrade_reasoning_effort_to_lowest(
+            effort,
+            candidate,
+            provider_metadata=provider_metadata,
+        )
     if effort:
         result["reasoning_effort"] = effort
     return result
@@ -395,16 +608,24 @@ async def _publish_llm_event(
     duration_ms: float,
     status: str,
     error: str = "",
+    messages_stripped: bool = False,
 ) -> None:
     try:
+        run_context = context.data.get("run_context")
+        run_context = run_context if isinstance(run_context, Mapping) else {}
+        writer = (
+            context.services.get("runtime_events")
+            or run_context.get("runtime_event_writer")
+            or context.data.get("runtime_event_writer")
+        )
+        if not callable(writer):
+            return
         from cyrene.core.plugin.context import publish_runtime_event
         from cyrene.observability.context_trace import (
             strip_context_metadata,
             summarize_context_trace,
         )
 
-        run_context = context.data.get("run_context")
-        run_context = run_context if isinstance(run_context, Mapping) else {}
         session_id = str(
             context.data.get("session_id")
             or run_context.get("session_id")
@@ -417,6 +638,9 @@ async def _publish_llm_event(
             or run_context.get("run_id")
             or ""
         )
+        stripped_messages = (
+            list(messages) if messages_stripped else strip_context_metadata(messages)
+        )
         event: dict[str, Any] = {
             "type": "llm_call",
             "caller": str(context.data.get("caller") or run_context.get("caller") or "main_agent"),
@@ -427,8 +651,8 @@ async def _publish_llm_event(
             "provider": candidate_provider_id(candidate),
             "provider_plugin": provider_plugin,
             "tools": [str(tool.get("function", {}).get("name") or "") for tool in (tools or []) if isinstance(tool, Mapping)],
-            "messages": strip_context_metadata(messages),
-            "context_trace": summarize_context_trace(messages),
+            "messages": stripped_messages,
+            "context_trace": summarize_context_trace(stripped_messages),
             "response": dict(response or {}),
             "usage": dict((response or {}).get("usage") or {}),
             "usage_observation": dict(
@@ -573,10 +797,20 @@ def _route_call_inputs(
 
 
 async def _prepare_image_request(candidates, model_messages):
-    from cyrene.core.context.images import has_local_images, materialize_images
+    from cyrene.core.context.images import has_local_images, image_references, materialize_images
 
     if has_local_images(model_messages):
         if not candidates or "vision" not in (candidates[0].get("capabilities") or []):
+            # If the user switched from a vision model to a text-only model mid-conversation,
+            # degrade historical tool-loaded image observations instead of failing the turn.
+            degraded = [
+                image_references(msg)
+                if isinstance(msg, Mapping) and msg.get("tool_image_observation")
+                else msg
+                for msg in model_messages
+            ]
+            if not has_local_images(degraded):
+                return candidates, degraded
             from cyrene.core.plugin.plugin import PluginExecutionError, PluginFailure
             raise PluginExecutionError(PluginFailure(
                 error_code="model_vision_required",
@@ -644,6 +878,7 @@ async def route_model_call(
                 duration_ms=0,
                 status="failed",
                 error=error,
+                messages_stripped=True,
             )
             await _publish_next_fallback(context, candidate, eligible, index)
             continue
@@ -657,11 +892,26 @@ async def route_model_call(
             },
         )
         started = time.perf_counter()
+        provider_meta = (
+            provider.metadata.get("provider")
+            if isinstance(provider.metadata, Mapping)
+            and isinstance(provider.metadata.get("provider"), Mapping)
+            else None
+        )
         result = await execution.runtime.call(
             provider.name,
-            _provider_arguments(arguments, candidate, model_messages),
+            _provider_arguments(
+                arguments,
+                candidate,
+                model_messages,
+                model_call_kind=str(context.data.get("model_call_kind") or ""),
+                caller=str(context.data.get("caller") or ""),
+                provider_metadata=provider_meta,
+            ),
             provider_context,
             call_id=f"{execution.call.id}.provider.{index}",
+            arguments_normalized=True,
+            _owned_arguments=True,
         )
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         if not result.success or not isinstance(result.value, Mapping):
@@ -696,6 +946,7 @@ async def route_model_call(
                 duration_ms=elapsed_ms,
                 status="failed",
                 error=error,
+                messages_stripped=True,
             )
             # A malformed request is shared by every candidate. Switching models
             # hides the cause and replays the same invalid tool/message history.
@@ -731,6 +982,7 @@ async def route_model_call(
                 duration_ms=elapsed_ms,
                 status="failed",
                 error=error,
+                messages_stripped=True,
             )
             await _persist_fallback_result(
                 context,
@@ -764,6 +1016,7 @@ async def route_model_call(
             response=output,
             duration_ms=output.get("latency_ms") or elapsed_ms,
             status="completed",
+            messages_stripped=True,
         )
         if index > 0:
             await _persist_fallback_result(

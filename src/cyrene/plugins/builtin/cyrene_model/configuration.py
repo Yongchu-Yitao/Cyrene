@@ -11,11 +11,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from copy import deepcopy
 from typing import Any
 
 from cyrene.model.adapter_registry import list_adapters
-from cyrene.model.cache_invalidation import invalidate_model_runtime_caches
+from cyrene.model.cache_invalidation import (
+    invalidate_model_runtime_caches,
+    register_model_cache_invalidator,
+)
 from cyrene.model.transcript_policy import (
     ProviderFamily,
     ProviderFamilyError,
@@ -342,15 +346,83 @@ def _normalize_stored_configuration(raw: dict[str, Any]) -> dict[str, Any]:
     return normalize_model_configuration(source, previous=raw)
 
 
-def get_model_configuration(*, persist_seed: bool = True) -> dict[str, Any]:
-    """Read the canonical graph, seeding or upgrading Plugin connections."""
+_CONFIG_CACHE_LOCK = threading.Lock()
+_CONFIG_CACHE_ENTRY: tuple[
+    str,
+    int,
+    Any,
+    dict[str, Any],
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+] | None = None
 
+
+def _clear_config_cache() -> None:
+    global _CONFIG_CACHE_ENTRY
+    with _CONFIG_CACHE_LOCK:
+        _CONFIG_CACHE_ENTRY = None
+
+
+register_model_cache_invalidator(_clear_config_cache)
+
+
+def _clone_json(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _clone_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_json(item) for item in value]
+    return value
+
+
+def _index_configuration(
+    config: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    profiles_by_id = {
+        str(item["id"]): item
+        for item in config.get("profiles") or ()
+        if isinstance(item, dict) and "id" in item
+    }
+    connections_by_id = {
+        str(item["id"]): item
+        for item in config.get("connections") or ()
+        if isinstance(item, dict) and "id" in item
+    }
+    return profiles_by_id, connections_by_id
+
+
+def _get_normalized_configuration(
+    *, persist_seed: bool = True
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Return cached read-only normalized config + O(1) profile/connection indexes."""
+
+    global _CONFIG_CACHE_ENTRY
+    enc_path = str(getattr(config_store, "_ENCRYPTED_PATH", ""))
     revision = config_store.get_settings_revision()
     raw = config_store.get_setting("model_configuration", None)
     if isinstance(raw, dict):
+        with _CONFIG_CACHE_LOCK:
+            entry = _CONFIG_CACHE_ENTRY
+            if (
+                entry is not None
+                and entry[0] == enc_path
+                and entry[1] == revision
+                and entry[2] is raw
+            ):
+                return entry[3], entry[4], entry[5]
         configured = _normalize_stored_configuration(raw)
         if _configuration_version(raw) >= CONFIG_VERSION or not persist_seed:
-            return configured
+            profiles_by_id, connections_by_id = _index_configuration(configured)
+            if _configuration_version(raw) >= CONFIG_VERSION:
+                with _CONFIG_CACHE_LOCK:
+                    _CONFIG_CACHE_ENTRY = (
+                        enc_path,
+                        revision,
+                        raw,
+                        configured,
+                        profiles_by_id,
+                        connections_by_id,
+                    )
+            return configured, profiles_by_id, connections_by_id
         try:
             config_store.update_settings_atomic(
                 {"model_configuration": configured},
@@ -360,45 +432,47 @@ def get_model_configuration(*, persist_seed: bool = True) -> dict[str, Any]:
         except config_store.SettingsRevisionConflict:
             latest = config_store.get_setting("model_configuration", None)
             if isinstance(latest, dict):
-                return _normalize_stored_configuration(latest)
+                configured = _normalize_stored_configuration(latest)
+                profiles_by_id, connections_by_id = _index_configuration(configured)
+                return configured, profiles_by_id, connections_by_id
             raise
-        return configured
+        profiles_by_id, connections_by_id = _index_configuration(configured)
+        return configured, profiles_by_id, connections_by_id
 
     seeded = _plugin_seed_configuration()
     if not persist_seed:
-        return seeded
+        profiles_by_id, connections_by_id = _index_configuration(seeded)
+        return seeded, profiles_by_id, connections_by_id
     try:
         config_store.update_settings_atomic(
             {"model_configuration": seeded},
             expected_revision=revision,
         )
+        invalidate_model_runtime_caches()
     except config_store.SettingsRevisionConflict:
         latest = config_store.get_setting("model_configuration", None)
         if isinstance(latest, dict):
-            return _normalize_stored_configuration(latest)
+            configured = _normalize_stored_configuration(latest)
+            profiles_by_id, connections_by_id = _index_configuration(configured)
+            return configured, profiles_by_id, connections_by_id
         raise
-    return seeded
+    profiles_by_id, connections_by_id = _index_configuration(seeded)
+    return seeded, profiles_by_id, connections_by_id
 
 
-def candidate_for_profile(
-    profile_id: str,
-    configuration: dict[str, Any] | None = None,
-    *,
-    require_enabled: bool = True,
-) -> dict[str, Any] | None:
-    config = configuration or get_model_configuration()
-    profile = next(
-        (item for item in config["profiles"] if item["id"] == str(profile_id or "")),
-        None,
+def get_model_configuration(*, persist_seed: bool = True) -> dict[str, Any]:
+    """Read the canonical graph, seeding or upgrading Plugin connections."""
+
+    configured, _profiles, _connections = _get_normalized_configuration(
+        persist_seed=persist_seed
     )
-    if profile is None or (require_enabled and not profile.get("enabled", True)):
-        return None
-    connection = next(
-        (item for item in config["connections"] if item["id"] == profile["connection_id"]),
-        None,
-    )
-    if connection is None or (require_enabled and not connection.get("enabled", True)):
-        return None
+    return _clone_json(configured)
+
+
+def _build_candidate(
+    profile: dict[str, Any],
+    connection: dict[str, Any],
+) -> dict[str, Any]:
     adapter = str(connection.get("adapter") or "openai_compatible")
     limit = int(profile.get("context_limit") or 0)
     runtime_provider = (
@@ -408,6 +482,8 @@ def candidate_for_profile(
         if adapter in {"anthropic", "openai", "openai_responses", "gemini"}
         else "openai_compatible"
     )
+    conn_options = connection.get("options")
+    prof_options = profile.get("options")
     return {
         "id": profile["id"],
         "profile_id": profile["id"],
@@ -427,22 +503,60 @@ def candidate_for_profile(
         "max_concurrency": int(profile.get("max_concurrency") or 0),
         "use_proxy": connection.get("use_proxy") is True,
         "options": {
-            **(
-                deepcopy(connection.get("options"))
-                if isinstance(connection.get("options"), dict)
-                else {}
-            ),
-            **(
-                deepcopy(profile.get("options"))
-                if isinstance(profile.get("options"), dict)
-                else {}
-            ),
+            **(_clone_json(conn_options) if isinstance(conn_options, dict) else {}),
+            **(_clone_json(prof_options) if isinstance(prof_options, dict) else {}),
         },
         "desc": profile.get("description", ""),
         "price": profile.get("price", ""),
         "base_url": str(connection.get("base_url") or "").rstrip("/"),
         "api_key": str(connection.get("api_key") or ""),
     }
+
+
+def _candidate_from_indexes(
+    profile_id: str,
+    profiles_by_id: dict[str, dict[str, Any]],
+    connections_by_id: dict[str, dict[str, Any]],
+    *,
+    require_enabled: bool = True,
+) -> dict[str, Any] | None:
+    profile = profiles_by_id.get(str(profile_id or ""))
+    if profile is None or (require_enabled and not profile.get("enabled", True)):
+        return None
+    connection = connections_by_id.get(str(profile["connection_id"]))
+    if connection is None or (require_enabled and not connection.get("enabled", True)):
+        return None
+    return _build_candidate(profile, connection)
+
+
+def candidate_for_profile(
+    profile_id: str,
+    configuration: dict[str, Any] | None = None,
+    *,
+    require_enabled: bool = True,
+) -> dict[str, Any] | None:
+    if configuration is None:
+        _config, profiles_by_id, connections_by_id = _get_normalized_configuration()
+        return _candidate_from_indexes(
+            profile_id,
+            profiles_by_id,
+            connections_by_id,
+            require_enabled=require_enabled,
+        )
+    pid = str(profile_id or "")
+    profile = next(
+        (item for item in configuration["profiles"] if item["id"] == pid),
+        None,
+    )
+    if profile is None or (require_enabled and not profile.get("enabled", True)):
+        return None
+    connection = next(
+        (item for item in configuration["connections"] if item["id"] == profile["connection_id"]),
+        None,
+    )
+    if connection is None or (require_enabled and not connection.get("enabled", True)):
+        return None
+    return _build_candidate(profile, connection)
 
 
 def provider_preset_for_connection(connection: Any) -> str:
@@ -462,10 +576,16 @@ def candidates_for_route(
 ) -> list[dict[str, Any]]:
     if route_name not in ROUTE_NAMES:
         raise ValueError(f"unknown model route: {route_name}")
-    config = configuration or get_model_configuration()
+    if configuration is None:
+        config, profiles_by_id, connections_by_id = _get_normalized_configuration()
+    else:
+        config = configuration
+        profiles_by_id, connections_by_id = _index_configuration(config)
     result: list[dict[str, Any]] = []
     for profile_id in config["routes"][route_name]:
-        candidate = candidate_for_profile(profile_id, config)
+        candidate = _candidate_from_indexes(
+            profile_id, profiles_by_id, connections_by_id
+        )
         if candidate is not None:
             result.append(candidate)
     return result
@@ -481,16 +601,23 @@ def selectable_model_candidates(
     other enabled chat or vision profile in configuration order. Embedding-only
     profiles are intentionally excluded because they cannot produce a reply.
     """
-    config = configuration or get_model_configuration()
+    if configuration is None:
+        config, profiles_by_id, connections_by_id = _get_normalized_configuration()
+    else:
+        config = configuration
+        profiles_by_id, connections_by_id = _index_configuration(config)
     ordered_ids = list(config["routes"]["primary"])
-    ordered_ids.extend(
-        profile["id"]
-        for profile in config["profiles"]
-        if profile["id"] not in ordered_ids
-    )
+    seen_ids = set(ordered_ids)
+    for profile in config["profiles"]:
+        pid = profile["id"]
+        if pid not in seen_ids:
+            ordered_ids.append(pid)
+            seen_ids.add(pid)
     result: list[dict[str, Any]] = []
     for profile_id in ordered_ids:
-        candidate = candidate_for_profile(profile_id, config)
+        candidate = _candidate_from_indexes(
+            profile_id, profiles_by_id, connections_by_id
+        )
         if candidate is None:
             continue
         capabilities = set(candidate.get("capabilities") or [])

@@ -11,7 +11,9 @@ import re
 import sys
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, replace as dataclass_replace
+from functools import lru_cache
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, Mapping
@@ -21,7 +23,10 @@ from cyrene.path_policy import user_data_dir
 
 from ..observability import log_operation
 from ..plugin_boundary import PLUGIN_BOUNDARY_ERRORS
-from .source import python_source_signature as _python_source_signature
+from .source import (
+    has_python_source as _has_python_source,
+    python_source_signature as _python_source_signature,
+)
 from .activation import (
     PluginActivationState,
     active_plugin_activation_state,
@@ -36,6 +41,16 @@ logger = logging.getLogger(__name__)
 
 _SOURCE_AVAILABILITY_LOCK = threading.RLock()
 _USER_SOURCE_STATES: dict[str, tuple[int, bool]] = {}
+
+_I18N_CATALOG_CACHE_LOCK = threading.Lock()
+_I18N_CATALOG_CACHE: OrderedDict[bytes, dict[str, Any]] = OrderedDict()
+_I18N_CATALOG_CACHE_LIMIT = 16
+
+_MODULE_CACHE_LOCK = threading.Lock()
+_MODULE_CONTRIBUTION_CACHE: OrderedDict[
+    tuple[str, str], _CachedModuleContribution
+] = OrderedDict()
+_MODULE_CONTRIBUTION_CACHE_LIMIT = 256
 
 _I18N_FILE_NAME = "i18n.json"
 _I18N_LOCALES = ("en", "zh")
@@ -55,6 +70,17 @@ class PluginNotFoundError(PluginRegistryError):
 
 class PluginUnavailableError(PluginRegistryError):
     """Raised when activation or Agent scope prevents Plugin execution."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        zh_message: str | None = None,
+        guidance: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.zh_message = zh_message
+        self.guidance = guidance
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +102,14 @@ class _LoadedContribution:
     kind: Literal["pack", "plugin"]
     identity: str
     source_signature: str
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedModuleContribution:
+    module_name: str
+    kind: Literal["pack", "plugin"]
+    identity: str
+    contribution: Plugin | PluginPack
 
 
 def _set_user_source_available(source: str, available: bool) -> int | None:
@@ -123,26 +157,26 @@ def _contains_python_source(directory: Path) -> bool:
     """Ignore empty/cache-only folders left after a managed pack is retired."""
 
     try:
-        return any(
-            candidate.is_file()
-            for candidate in directory.rglob("*.py")
-            if "__pycache__" not in candidate.parts
-        )
+        return _has_python_source(directory)
     except OSError:
         # Let the normal loader surface an actionable failure for unreadable
         # directories instead of silently hiding them.
         return True
 
 
-def _contribution_signature(entry: Path, catalog: Path) -> str:
+def _contribution_signature(entry: Path, catalog: Path | bytes) -> str:
     """Include shared catalog changes in each contribution's reload key."""
 
     digest = hashlib.sha256((_python_source_signature(entry) or "").encode("ascii"))
-    if catalog.is_file():
+    if isinstance(catalog, (bytes, bytearray)):
+        if catalog:
+            digest.update(catalog)
+    elif catalog.is_file():
         digest.update(catalog.read_bytes())
     return digest.hexdigest()
 
 
+@lru_cache(maxsize=1024)
 def _humanize_identity(identity: str) -> str:
     """Turn a stable Plugin identifier into a readable fallback label."""
 
@@ -197,6 +231,13 @@ class PluginRegistry:
         self._user_source_revisions: dict[str, int] = {}
         self._user_directories: set[Path] = set()
         self._i18n_catalogs: dict[Path, dict[str, Any]] = {}
+        self._i18n_raw_bytes: dict[Path, bytes | None] = {}
+        self._i18n_raw_digests: dict[Path, str] = {}
+        self._merged_i18n_catalog: dict[str, dict[str, Any]] = {
+            "packs": {},
+            "plugins": {},
+        }
+        self._applied_customization_revision: int = self._customizations.revision
         if include_core:
             from .core_impl import create_core_plugin_pack
 
@@ -308,27 +349,45 @@ class PluginRegistry:
                 normalized[section][identity] = translations
         return normalized
 
-    def _catalog_i18n(self, section: str, identity: str) -> dict[str, Any]:
-        merged: dict[str, dict[str, str]] = {}
+    def _rebuild_merged_i18n_locked(self) -> None:
+        if not self._i18n_catalogs:
+            self._merged_i18n_catalog = {"packs": {}, "plugins": {}}
+            return
+        if len(self._i18n_catalogs) == 1:
+            only = next(iter(self._i18n_catalogs.values()))
+            self._merged_i18n_catalog = {
+                "packs": only.get("packs", {}),
+                "plugins": only.get("plugins", {}),
+            }
+            return
+        merged: dict[str, dict[str, dict[str, dict[str, str]]]] = {
+            "packs": {},
+            "plugins": {},
+        }
+        for root in sorted(self._i18n_catalogs, key=str):
+            catalog = self._i18n_catalogs[root]
+            for section in ("packs", "plugins"):
+                target_section = merged[section]
+                for identity, translations in catalog.get(section, {}).items():
+                    if not isinstance(translations, Mapping):
+                        continue
+                    target_translations = target_section.setdefault(identity, {})
+                    for locale, fields in translations.items():
+                        if isinstance(fields, Mapping):
+                            target_translations.setdefault(str(locale), {}).update(
+                                {
+                                    str(field): str(value)
+                                    for field, value in fields.items()
+                                    if str(value or "").strip()
+                                }
+                            )
+        self._merged_i18n_catalog = merged
+
+    def _catalog_i18n(self, section: str, identity: str) -> Mapping[str, Any]:
         with self._lock:
-            catalogs = tuple(
-                self._i18n_catalogs[root]
-                for root in sorted(self._i18n_catalogs, key=str)
-            )
-        for catalog in catalogs:
-            translations = catalog.get(section, {}).get(identity, {})
-            if not isinstance(translations, Mapping):
-                continue
-            for locale, fields in translations.items():
-                if isinstance(fields, Mapping):
-                    merged.setdefault(str(locale), {}).update(
-                        {
-                            str(field): str(value)
-                            for field, value in fields.items()
-                            if str(value or "").strip()
-                        }
-                    )
-        return merged
+            merged = self._merged_i18n_catalog
+        translations = merged.get(section, {}).get(identity)
+        return translations if isinstance(translations, Mapping) else {}
 
     def _complete_i18n(
         self,
@@ -343,60 +402,61 @@ class PluginRegistry:
                 for locale, fields in authored.items()
                 if isinstance(fields, Mapping)
             }
-            if isinstance(authored, Mapping)
+            if isinstance(authored, Mapping) and authored
             else {}
         )
         catalog = self._catalog_i18n(section, identity)
         readable_name = _humanize_identity(identity)
-        completed = {
-            locale: dict(fields)
-            for locale, fields in authored_translations.items()
-        }
-        for locale in _I18N_LOCALES:
-            fields = {
-                "name": readable_name,
+        completed = (
+            {
+                locale: dict(fields)
+                for locale, fields in authored_translations.items()
             }
+            if authored_translations
+            else {}
+        )
+        for locale in _I18N_LOCALES:
+            fields: dict[str, str] = {"name": readable_name}
             catalog_fields = catalog.get(locale)
             if locale == "zh" and not isinstance(catalog_fields, Mapping):
                 catalog_fields = catalog.get("zh-CN")
             if isinstance(catalog_fields, Mapping):
-                fields.update(
-                    {
-                        field: str(value).strip()
-                        for field, value in catalog_fields.items()
-                        if field in {"name", "description"}
-                        and str(value or "").strip()
-                    }
-                )
-            authored_fields = authored_translations.get(locale)
-            if locale == "zh" and not isinstance(authored_fields, Mapping):
-                authored_fields = authored_translations.get("zh-CN")
-            if isinstance(authored_fields, Mapping):
-                fields.update(
-                    {
-                        field: str(value).strip()
-                        for field, value in authored_fields.items()
-                        if field in {"name", "description"}
-                        and str(value or "").strip()
-                    }
-                )
+                for field, value in catalog_fields.items():
+                    if field in ("name", "description"):
+                        text = value.strip() if type(value) is str else str(value or "").strip()
+                        if text:
+                            fields[field] = text
+            if authored_translations:
+                authored_fields = authored_translations.get(locale)
+                if locale == "zh" and not isinstance(authored_fields, Mapping):
+                    authored_fields = authored_translations.get("zh-CN")
+                if isinstance(authored_fields, Mapping):
+                    for field, value in authored_fields.items():
+                        if field in ("name", "description"):
+                            text = value.strip() if type(value) is str else str(value or "").strip()
+                            if text:
+                                fields[field] = text
             completed[locale] = fields
         return completed
 
     def _localized_plugin(self, plugin: Plugin) -> Plugin:
         metadata = dict(plugin.metadata)
         authored_i18n = metadata.get("_authored_i18n", metadata.get("i18n"))
-        metadata["_authored_i18n"] = {
-            str(locale): dict(fields)
-            for locale, fields in authored_i18n.items()
-            if isinstance(fields, Mapping)
-        } if isinstance(authored_i18n, Mapping) else {}
+        metadata["_authored_i18n"] = (
+            {
+                str(locale): dict(fields)
+                for locale, fields in authored_i18n.items()
+                if isinstance(fields, Mapping)
+            }
+            if isinstance(authored_i18n, Mapping) and authored_i18n
+            else {}
+        )
         metadata["i18n"] = self._complete_i18n(
             section="plugins",
             identity=plugin.name,
             authored=metadata["_authored_i18n"],
         )
-        return dataclass_replace(plugin, metadata=metadata)
+        return plugin._with_registry_updates(metadata=metadata)
 
     def _relocalize_standalone_core_plugins(self) -> None:
         """Apply a newly loaded catalog to core Plugins registered earlier."""
@@ -440,8 +500,7 @@ class PluginRegistry:
             identity=pack.id,
             authored=metadata.get("i18n"),
         )
-        return dataclass_replace(
-            pack,
+        return pack._with_registry_updates(
             plugins=tuple(self._localized_plugin(plugin) for plugin in pack.plugins),
             metadata=metadata,
         )
@@ -449,17 +508,48 @@ class PluginRegistry:
     def _reload_i18n_catalog(self, root: Path) -> PluginLoadFailure | None:
         path = root / _I18N_FILE_NAME
         previous = self._i18n_catalogs.get(root)
+        previous_digest = self._i18n_raw_digests.get(root)
         try:
-            if path.is_file():
-                catalog = self._validated_i18n_catalog(
-                    json.loads(path.read_text(encoding="utf-8"))
-                )
+            raw_bytes = path.read_bytes() if path.is_file() else None
+        except OSError as exc:
+            return PluginLoadFailure(path, str(exc))
+        if root in self._i18n_raw_bytes and self._i18n_raw_bytes[root] == raw_bytes:
+            return None
+        raw_digest = ""
+        try:
+            if raw_bytes is not None:
+                raw_digest_bytes = hashlib.sha256(raw_bytes).digest()
+                raw_digest = raw_digest_bytes.hex()
+                with _I18N_CATALOG_CACHE_LOCK:
+                    cached_catalog = _I18N_CATALOG_CACHE.get(raw_digest_bytes)
+                    if cached_catalog is not None:
+                        _I18N_CATALOG_CACHE.move_to_end(raw_digest_bytes)
+                if cached_catalog is not None:
+                    catalog = cached_catalog
+                else:
+                    catalog = self._validated_i18n_catalog(
+                        json.loads(raw_bytes.decode("utf-8"))
+                    )
+                    with _I18N_CATALOG_CACHE_LOCK:
+                        _I18N_CATALOG_CACHE[raw_digest_bytes] = catalog
+                        _I18N_CATALOG_CACHE.move_to_end(raw_digest_bytes)
+                        while len(_I18N_CATALOG_CACHE) > _I18N_CATALOG_CACHE_LIMIT:
+                            _I18N_CATALOG_CACHE.popitem(last=False)
             else:
                 catalog = {"version": 1, "packs": {}, "plugins": {}}
         except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
             return PluginLoadFailure(path, str(exc))
+        empty_catalog = not catalog["packs"] and not catalog["plugins"]
+        had_nonempty = bool(
+            previous is not None and (previous.get("packs") or previous.get("plugins"))
+        )
         with self._lock:
             self._i18n_catalogs[root] = catalog
+            self._i18n_raw_bytes[root] = raw_bytes
+            self._i18n_raw_digests[root] = raw_digest
+            self._rebuild_merged_i18n_locked()
+        if empty_catalog and not had_nonempty:
+            return None
         try:
             if self._pack_sources.get("core") == "core":
                 from .core_impl import create_core_plugin_pack
@@ -474,10 +564,81 @@ class PluginRegistry:
             with self._lock:
                 if previous is None:
                     self._i18n_catalogs.pop(root, None)
+                    self._i18n_raw_bytes.pop(root, None)
+                    self._i18n_raw_digests.pop(root, None)
                 else:
                     self._i18n_catalogs[root] = previous
+                    if previous_digest is None:
+                        self._i18n_raw_digests.pop(root, None)
+                    else:
+                        self._i18n_raw_digests[root] = previous_digest
+                self._rebuild_merged_i18n_locked()
             return PluginLoadFailure(path, str(exc))
         return None
+
+    def _prepare_plugin(self, plugin: Plugin, source: str) -> Plugin | None:
+        existing_metadata = plugin.metadata
+        canonical = str(existing_metadata.get("canonical_name") or plugin.name)
+        override: Mapping[str, Any] = {}
+        if source != "core":
+            override = self._customizations.get(canonical)
+            if override.get("deleted") is True:
+                return None
+        metadata = dict(existing_metadata)
+        authored_i18n = metadata.get("_authored_i18n", metadata.get("i18n"))
+        authored_copy = (
+            {
+                str(locale): dict(fields)
+                for locale, fields in authored_i18n.items()
+                if isinstance(fields, Mapping)
+            }
+            if isinstance(authored_i18n, Mapping) and authored_i18n
+            else {}
+        )
+        metadata["_authored_i18n"] = authored_copy
+        metadata["i18n"] = self._complete_i18n(
+            section="plugins",
+            identity=plugin.name,
+            authored=authored_copy,
+        )
+        metadata.setdefault("canonical_name", canonical)
+        metadata.setdefault("source_name", plugin.name)
+        metadata.setdefault("source_description", plugin.description)
+        if source == "core":
+            if plugin.kind == "tool":
+                metadata["agent_exposure"] = "direct"
+            return plugin._with_registry_updates(metadata=metadata)
+        if plugin.kind == "tool" and "agent_exposure" in override:
+            metadata["agent_exposure"] = override["agent_exposure"]
+            if metadata.get("model_visible") != "assistant":
+                metadata["model_visible"] = override["agent_exposure"] != "hidden"
+        metadata["customized_description"] = "description" in override
+        return plugin._with_registry_updates(
+            name=str(override.get("name") or plugin.name),
+            description=(
+                str(override["description"])
+                if "description" in override
+                else plugin.description
+            ),
+            metadata=metadata,
+        )
+
+    def _prepare_pack(self, pack: PluginPack, source: str) -> PluginPack:
+        metadata = dict(pack.metadata)
+        metadata["i18n"] = self._complete_i18n(
+            section="packs",
+            identity=pack.id,
+            authored=metadata.get("i18n"),
+        )
+        prepared_plugins = tuple(
+            prepared
+            for plugin in pack.plugins
+            if (prepared := self._prepare_plugin(plugin, source)) is not None
+        )
+        return pack._with_registry_updates(
+            plugins=prepared_plugins,
+            metadata=metadata,
+        )
 
     def _customized_plugin(self, plugin: Plugin, source: str) -> Plugin | None:
         metadata = dict(plugin.metadata)
@@ -486,9 +647,9 @@ class PluginRegistry:
         metadata.setdefault("source_name", plugin.name)
         metadata.setdefault("source_description", plugin.description)
         if source == "core":
-            if source == "core" and plugin.kind == "tool":
+            if plugin.kind == "tool":
                 metadata["agent_exposure"] = "direct"
-            return dataclass_replace(plugin, metadata=metadata)
+            return plugin._with_registry_updates(metadata=metadata)
         override = self._customizations.get(canonical)
         if override.get("deleted") is True:
             return None
@@ -497,8 +658,7 @@ class PluginRegistry:
             if metadata.get("model_visible") != "assistant":
                 metadata["model_visible"] = override["agent_exposure"] != "hidden"
         metadata["customized_description"] = "description" in override
-        return dataclass_replace(
-            plugin,
+        return plugin._with_registry_updates(
             name=str(override.get("name") or plugin.name),
             description=(
                 str(override["description"])
@@ -529,14 +689,7 @@ class PluginRegistry:
         normalized_source = str(source).strip()
         if not normalized_source:
             raise ValueError("Plugin pack source cannot be empty")
-        pack = self._localized_pack(pack)
-        customized_plugins = tuple(
-            customized
-            for plugin in pack.plugins
-            if (customized := self._customized_plugin(plugin, normalized_source))
-            is not None
-        )
-        pack = dataclass_replace(pack, plugins=customized_plugins)
+        pack = self._prepare_pack(pack, normalized_source)
         with self._lock:
             existing_pack = self._packs.get(pack.id)
             existing_source = self._pack_sources.get(pack.id)
@@ -632,11 +785,10 @@ class PluginRegistry:
         normalized_source = str(source).strip()
         if not normalized_source:
             raise ValueError("Plugin source cannot be empty")
-        plugin = self._localized_plugin(plugin)
-        customized = self._customized_plugin(plugin, normalized_source)
-        if customized is None:
+        prepared = self._prepare_plugin(plugin, normalized_source)
+        if prepared is None:
             return
-        plugin = customized
+        plugin = prepared
         with self._lock:
             existing = self._plugins.get(plugin.name)
             if existing is not None:
@@ -1127,30 +1279,37 @@ class PluginRegistry:
     def list_plugins(self) -> tuple[RegisteredPlugin, ...]:
         with self._lock:
             result = tuple(self._plugins[name] for name in sorted(self._plugins))
-        log_operation(
-            logger,
-            "plugin.registry",
-            "list_plugins",
-            phase="completed",
-            level=logging.DEBUG,
-            count=len(result),
-            plugins=[item.plugin.name for item in result],
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "plugin.registry",
+                "list_plugins",
+                phase="completed",
+                level=logging.DEBUG,
+                count=len(result),
+                plugins=[item.plugin.name for item in result],
+            )
         return result
 
     def list_packs(self) -> tuple[PluginPack, ...]:
         with self._lock:
             result = tuple(self._packs[pack_id] for pack_id in sorted(self._packs))
-        log_operation(
-            logger,
-            "plugin.registry",
-            "list_packs",
-            phase="completed",
-            level=logging.DEBUG,
-            count=len(result),
-            packs=[pack.id for pack in result],
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "plugin.registry",
+                "list_packs",
+                phase="completed",
+                level=logging.DEBUG,
+                count=len(result),
+                packs=[pack.id for pack in result],
+            )
         return result
+
+    def get_pack(self, pack_id: str) -> PluginPack | None:
+        normalized = str(pack_id)
+        with self._lock:
+            return self._packs.get(normalized)
 
     def registered_by_canonical(self, canonical_name: str) -> RegisteredPlugin:
         normalized = str(canonical_name)
@@ -1216,8 +1375,7 @@ class PluginRegistry:
         source_description = str(
             metadata.get("source_description") or registered.plugin.description
         )
-        source_plugin = dataclass_replace(
-            registered.plugin,
+        source_plugin = registered.plugin._with_registry_updates(
             name=source_name,
             description=source_description,
             metadata=metadata,
@@ -1259,7 +1417,10 @@ class PluginRegistry:
     def refresh_customizations(self) -> None:
         """Project the shared customization state onto already-loaded tools."""
 
+        current_revision = self._customizations.revision
         with self._lock:
+            if current_revision == self._applied_customization_revision:
+                return
             packs = dict(self._packs)
             rebuilt: dict[str, RegisteredPlugin] = {}
             rebuilt_pack_plugins: dict[str, list[Plugin]] = {
@@ -1269,8 +1430,7 @@ class PluginRegistry:
                 plugin = registered.plugin
                 if registered.source != "core" and plugin.kind == "tool":
                     metadata = dict(plugin.metadata)
-                    plugin = dataclass_replace(
-                        plugin,
+                    plugin = plugin._with_registry_updates(
                         name=str(metadata.get("source_name") or plugin.canonical_name),
                         description=str(
                             metadata.get("source_description") or plugin.description
@@ -1300,6 +1460,7 @@ class PluginRegistry:
                 )
                 for pack_id, pack in packs.items()
             }
+            self._applied_customization_revision = current_revision
 
     def pack_source(self, pack_id: str) -> str:
         with self._lock:
@@ -1441,6 +1602,7 @@ class PluginRegistry:
         directory: str | Path | None = None,
         *,
         replace: bool = False,
+        _retired: bool = False,
     ) -> tuple[PluginLoadFailure, ...]:
         """Implementation shared by initial loading and locked refreshes."""
 
@@ -1456,12 +1618,16 @@ class PluginRegistry:
         )
         with self._lock:
             self._user_directories.add(root)
-            self._directory_revision += 1
+            if not replace or _retired:
+                self._directory_revision += 1
         failures: list[PluginLoadFailure] = []
         catalog_failure = self._reload_i18n_catalog(root)
         if catalog_failure is not None:
             failures.append(catalog_failure)
         if not root.exists():
+            if replace and failures and not _retired:
+                with self._lock:
+                    self._directory_revision += 1
             log_operation(
                 logger,
                 "plugin.registry",
@@ -1484,26 +1650,64 @@ class PluginRegistry:
                 tracked = tuple(
                     path for path in self._user_contributions if path.parent == root
                 )
+                if replace and not _retired:
+                    self._directory_revision += 1
             for entry in tracked:
                 self._retire_loaded_entry(entry, reason="directory_unreadable")
             failures.append(PluginLoadFailure(root, str(exc)))
             return tuple(failures)
         from cyrene.core.startup_progress import report_startup_progress
 
-        entries = [entry for entry in entries
-                   if not entry.name.startswith((".", "_"))
-                   and (entry.is_dir() or (entry.is_file() and entry.suffix == ".py"))
-                   and (not entry.is_dir() or _contains_python_source(entry))]
-        for completed, entry in enumerate(entries):
-            report_startup_progress("backend_plugins", completed, len(entries))
+        if catalog_failure is None:
+            catalog_digest = self._i18n_raw_digests.get(root, "")
+        else:
+            catalog_path = root / _I18N_FILE_NAME
+            try:
+                catalog_digest = (
+                    hashlib.sha256(catalog_path.read_bytes()).hexdigest()
+                    if catalog_path.is_file()
+                    else ""
+                )
+            except OSError:
+                catalog_digest = ""
+
+        loadable_entries: list[tuple[Path, bool, str | None]] = []
+        for entry in entries:
+            if entry.name.startswith((".", "_")):
+                continue
+            is_dir = entry.is_dir()
+            if not is_dir and not (entry.is_file() and entry.suffix == ".py"):
+                continue
+            if is_dir:
+                try:
+                    py_sig = _python_source_signature(entry)
+                except OSError:
+                    loadable_entries.append((entry, True, None))
+                    continue
+                if py_sig is None:
+                    continue
+                loadable_entries.append((entry, True, py_sig))
+            else:
+                try:
+                    py_sig = _python_source_signature(entry)
+                except OSError:
+                    py_sig = None
+                loadable_entries.append((entry, False, py_sig))
+        for completed, (entry, is_dir, py_sig) in enumerate(loadable_entries):
+            if not replace:
+                report_startup_progress(
+                    "backend_plugins", completed, len(loadable_entries)
+                )
             module_name = ""
+            from_cache = False
             contribution_kind: Literal["pack", "plugin"]
             contribution_identity = ""
             source_signature = ""
             try:
-                source_signature = _contribution_signature(
-                    entry,
-                    root / _I18N_FILE_NAME,
+                if py_sig is None:
+                    py_sig = _python_source_signature(entry) or ""
+                source_signature = (
+                    f"{py_sig}:{catalog_digest}" if catalog_digest else py_sig
                 )
                 with self._lock:
                     existing = self._user_contributions.get(entry)
@@ -1525,29 +1729,44 @@ class PluginRegistry:
                         }
                     )
                     continue
-                module, module_name = self._load_module(entry)
-                if entry.is_dir():
-                    pack = getattr(module, "plugin_pack", None)
-                    if not isinstance(pack, PluginPack):
-                        raise PluginRegistryError(
-                            "Plugin pack __init__.py must export PluginPack as plugin_pack"
-                        )
-                    if pack.id != entry.name:
-                        raise PluginRegistryError(
-                            f"PluginPack id must match directory name: {entry.name}"
-                        )
-                    contribution_kind = "pack"
-                    contribution_identity = pack.id
-                    contribution: Plugin | PluginPack = pack
+                cached_contribution: _CachedModuleContribution | None = None
+                if py_sig:
+                    cache_key = (str(entry), py_sig)
+                    with _MODULE_CACHE_LOCK:
+                        hit = _MODULE_CONTRIBUTION_CACHE.get(cache_key)
+                        if hit is not None and hit.module_name in sys.modules:
+                            _MODULE_CONTRIBUTION_CACHE.move_to_end(cache_key)
+                            cached_contribution = hit
+                if cached_contribution is not None:
+                    from_cache = True
+                    module_name = cached_contribution.module_name
+                    contribution_kind = cached_contribution.kind
+                    contribution_identity = cached_contribution.identity
+                    contribution = cached_contribution.contribution
                 else:
-                    plugin = getattr(module, "plugin", None)
-                    if not isinstance(plugin, Plugin):
-                        raise PluginRegistryError(
-                            "standalone Plugin module must export Plugin as plugin"
-                        )
-                    contribution_kind = "plugin"
-                    contribution_identity = plugin.name
-                    contribution = plugin
+                    module, module_name = self._load_module(entry)
+                    if is_dir:
+                        pack = getattr(module, "plugin_pack", None)
+                        if not isinstance(pack, PluginPack):
+                            raise PluginRegistryError(
+                                "Plugin pack __init__.py must export PluginPack as plugin_pack"
+                            )
+                        if pack.id != entry.name:
+                            raise PluginRegistryError(
+                                f"PluginPack id must match directory name: {entry.name}"
+                            )
+                        contribution_kind = "pack"
+                        contribution_identity = pack.id
+                        contribution = pack
+                    else:
+                        plugin = getattr(module, "plugin", None)
+                        if not isinstance(plugin, Plugin):
+                            raise PluginRegistryError(
+                                "standalone Plugin module must export Plugin as plugin"
+                            )
+                        contribution_kind = "plugin"
+                        contribution_identity = plugin.name
+                        contribution = plugin
                 self._install_loaded_contribution(
                     entry,
                     contribution,
@@ -1555,7 +1774,7 @@ class PluginRegistry:
                     replace=replace,
                 )
             except PLUGIN_BOUNDARY_ERRORS as exc:
-                if module_name:
+                if module_name and not from_cache:
                     self._unload_module_tree(module_name)
                 if replace:
                     self._retire_loaded_entry(
@@ -1575,6 +1794,23 @@ class PluginRegistry:
                     error=exc,
                 )
             else:
+                if not from_cache and py_sig:
+                    cache_key = (str(entry), py_sig)
+                    with _MODULE_CACHE_LOCK:
+                        _MODULE_CONTRIBUTION_CACHE[cache_key] = (
+                            _CachedModuleContribution(
+                                module_name=module_name,
+                                kind=contribution_kind,
+                                identity=contribution_identity,
+                                contribution=contribution,
+                            )
+                        )
+                        _MODULE_CONTRIBUTION_CACHE.move_to_end(cache_key)
+                        while (
+                            len(_MODULE_CONTRIBUTION_CACHE)
+                            > _MODULE_CONTRIBUTION_CACHE_LIMIT
+                        ):
+                            _MODULE_CONTRIBUTION_CACHE.popitem(last=False)
                 revision = _set_user_source_available(str(entry), True)
                 if revision is not None:
                     with self._lock:
@@ -1602,19 +1838,26 @@ class PluginRegistry:
                     identity=contribution_identity,
                     replaced=previous is not None,
                 )
-        report_startup_progress("backend_plugins", len(entries), len(entries))
-        log_operation(
-            logger,
-            "plugin.registry",
-            "load_directory",
-            phase="completed",
-            directory=root,
-            replace=replace,
-            loaded=loaded,
-            reused=reused,
-            failures=[{"path": item.path, "error": item.error} for item in failures],
-            duration_ms=round((time.perf_counter() - started) * 1_000, 3),
-        )
+        if not replace:
+            report_startup_progress(
+                "backend_plugins", len(loadable_entries), len(loadable_entries)
+            )
+        if replace and not _retired and (loaded or failures):
+            with self._lock:
+                self._directory_revision += 1
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "plugin.registry",
+                "load_directory",
+                phase="completed",
+                directory=root,
+                replace=replace,
+                loaded=loaded,
+                reused=reused,
+                failures=[{"path": item.path, "error": item.error} for item in failures],
+                duration_ms=round((time.perf_counter() - started) * 1_000, 3),
+            )
         return tuple(failures)
 
     def refresh_directory(
@@ -1653,9 +1896,11 @@ class PluginRegistry:
             for entry in tracked:
                 self._retire_loaded_entry(entry, reason="directory_unreadable")
             return (PluginLoadFailure(root, str(exc)),)
+        retired = False
         for entry in sorted(tracked - present, key=lambda path: path.name):
-            self._retire_loaded_entry(entry, reason="source_deleted")
-        return self._load_directory(root, replace=True)
+            if self._retire_loaded_entry(entry, reason="source_deleted") is not None:
+                retired = True
+        return self._load_directory(root, replace=True, _retired=retired)
 
     def refresh(self) -> tuple[PluginLoadFailure, ...]:
         """Refresh every user Plugin directory already attached to this Registry."""

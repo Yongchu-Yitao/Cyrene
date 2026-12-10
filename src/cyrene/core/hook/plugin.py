@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 from ..observability import log_operation
 from .errors import HookError
-from .hook import HookPlugin
+from .hook import HookEvent, HookPlugin
 
 logger = logging.getLogger(__name__)
 
@@ -75,3 +75,18 @@ class PluginRegistry:
             found=plugin is not None,
         )
         return plugin
+
+    def is_active(self, plugin_id: str, event: HookEvent) -> bool:
+        """Return False only when a bound plugin declares an inactive prefilter."""
+
+        with self._lock:
+            plugin = self._plugins.get(str(plugin_id))
+        if plugin is None:
+            return True
+        prefilter = getattr(plugin, "_cyrene_hook_prefilter", None)
+        if not callable(prefilter):
+            return True
+        try:
+            return bool(prefilter(event))
+        except Exception:
+            return True

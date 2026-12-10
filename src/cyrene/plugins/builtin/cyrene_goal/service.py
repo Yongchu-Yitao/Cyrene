@@ -107,8 +107,7 @@ class ConversationGoalService:
 
     async def startup(self) -> None:
         self._closed = False
-        await self.repository.ensure_schema()
-        for goal in await self.repository.active():
+        for goal in await self.repository.ensure_and_active():
             status = str(goal.get("status") or "")
             if status == "paused" and str(goal.get("stopReason") or "") == "goal_plugin_shutdown":
                 restored = str(goal.get("pausedFromStatus") or "active")
@@ -960,7 +959,7 @@ class ConversationGoalService:
 
     def _reflection_prompt(self, goal: Mapping[str, Any]) -> str:
         return (
-            "The independent Goal review failed. Call DeepReflect immediately as the only tool in the first tool-call turn. "
+            "The independent Goal review failed. Call deep_reflect immediately as the only tool in the first tool-call turn. "
             "Use the confirmed Goal and review gaps to discard wrong assumptions, rebuild the working context, and continue with the first useful repair action.\n\n"
             + json.dumps({
                 "goal": goal.get("objective"),

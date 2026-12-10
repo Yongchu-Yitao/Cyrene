@@ -451,13 +451,20 @@ class OscMetadataParser:
             self._next_seq = absolute_start + len(payload)
             return []
         events: list[dict[str, Any]] = []
-        for offset, value in enumerate(payload):
-            seq = absolute_start + offset
+        offset = 0
+        length = len(payload)
+        while offset < length:
             if self._mode == "normal":
-                if value == 0x1B:
-                    self._mode = "escape"
-                    self._escape_seq = seq
+                next_esc = payload.find(b"\x1b", offset)
+                if next_esc < 0:
+                    break
+                self._mode = "escape"
+                self._escape_seq = absolute_start + next_esc
+                offset = next_esc + 1
                 continue
+            value = payload[offset]
+            seq = absolute_start + offset
+            offset += 1
             if self._mode == "escape":
                 if value == ord("]"):
                     self._mode = "osc"

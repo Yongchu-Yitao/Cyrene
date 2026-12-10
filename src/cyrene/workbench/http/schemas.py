@@ -71,24 +71,6 @@ class WorkbenchActivateBody(APIBody):
     projectId: str | None = Field(default=None, max_length=200)
 
 
-class AgentInputBody(APIBody):
-    input: str | None = Field(default=None, max_length=200_000)
-    message: str | None = Field(default=None, max_length=200_000)
-    clientRequestId: str | None = Field(default=None, max_length=200)
-    attachments: list[Any] = Field(default_factory=list, max_length=100)
-    mode: str | None = Field(default=None, max_length=80)
-    command: str | None = Field(default=None, max_length=20_000)
-    model: str | None = Field(default=None, max_length=500)
-    reasoningEffort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
-    stepId: str | None = Field(default=None, max_length=200)
-    stepTitle: str | None = Field(default=None, max_length=1000)
-    action: str | None = Field(default=None, max_length=200)
-    meta: dict[str, Any] | None = None
-    planDefinitionRevision: int | None = Field(default=None, ge=0)
-    basePlanRevision: int | None = Field(default=None, ge=0)
-    uiInstanceId: str | None = Field(default=None, max_length=200)
-
-
 class AnswerBody(APIBody):
     question_id: str = Field(min_length=1, max_length=500)
     answer: str | None = Field(default=None, max_length=200_000)
@@ -267,10 +249,3 @@ class ScheduleUpdateBody(APIBody):
     schedule_timezone: str | None = Field(default=None, min_length=1, max_length=100)
     status: Literal["active", "paused"] | None = None
     action_type: Literal["message", "agent_task"] | None = None
-
-
-class KnowledgeUpdateBody(APIBody):
-    title: str | None = Field(default=None, max_length=1000)
-    tags: list[Any] | None = None
-    summary: str | None = Field(default=None, max_length=100_000)
-    entity_id: str | None = Field(default=None, max_length=500)

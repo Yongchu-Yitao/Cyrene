@@ -8,7 +8,7 @@ fields without importing or understanding that pack.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from copy import deepcopy
+from ..context.serialization import clone_json_value
 from typing import Any
 
 
@@ -24,7 +24,7 @@ def plugin_session_state(root_value: Any, pack_id: str) -> dict[str, Any]:
     if not isinstance(states, Mapping):
         return {}
     state = states.get(str(pack_id or "").strip())
-    return deepcopy(dict(state)) if isinstance(state, Mapping) else {}
+    return clone_json_value(dict(state)) if isinstance(state, Mapping) else {}
 
 
 def with_plugin_session_state(
@@ -39,17 +39,17 @@ def with_plugin_session_state(
     normalized = str(pack_id or "").strip()
     if not normalized:
         raise ValueError("pack_id is required")
-    value = deepcopy(dict(root_value))
+    value = clone_json_value(dict(root_value))
     raw_states = value.get(PLUGIN_SESSION_STATE_KEY)
     states = {
-        str(key): deepcopy(dict(item))
+        str(key): clone_json_value(dict(item))
         for key, item in raw_states.items()
         if str(key).strip() and isinstance(item, Mapping)
     } if isinstance(raw_states, Mapping) else {}
     if state is None:
         states.pop(normalized, None)
     else:
-        states[normalized] = deepcopy(dict(state))
+        states[normalized] = clone_json_value(dict(state))
     if states:
         value[PLUGIN_SESSION_STATE_KEY] = states
     else:
@@ -61,8 +61,8 @@ def without_plugin_session_state(root_value: Any) -> Any:
     """Copy a root value without runtime state from any Plugin pack."""
 
     if not isinstance(root_value, Mapping):
-        return deepcopy(root_value)
-    value = deepcopy(dict(root_value))
+        return clone_json_value(root_value)
+    value = clone_json_value(dict(root_value))
     value.pop(PLUGIN_SESSION_STATE_KEY, None)
     return value
 
@@ -110,7 +110,7 @@ def plugin_public_session_snapshot(root_value: Any) -> dict[str, Any]:
         for key, item in public.items():
             normalized = str(key or "").strip()
             if normalized and normalized not in snapshot:
-                snapshot[normalized] = deepcopy(item)
+                snapshot[normalized] = clone_json_value(item)
     return snapshot
 
 

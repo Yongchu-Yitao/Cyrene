@@ -281,12 +281,14 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
         if window is not None:
             chat = await asyncio.to_thread(service.repository.message_window, chat_id, min(200, max(1, window)), before, after)
         else:
-            summary_payload = await asyncio.to_thread(_read_chat_summaries_store)
-            if _prune_orphaned_fork_metadata(summary_payload):
-                full_payload = await asyncio.to_thread(_read_chats_store)
-                if _prune_orphaned_fork_metadata(full_payload):
-                    await asyncio.to_thread(_write_chats_store, full_payload)
             chat = await asyncio.to_thread(_get_workbench_chat, chat_id)
+            if chat and (parent_id := str(chat.get("forkedFromChatId") or "").strip()):
+                parent_meta = await asyncio.to_thread(service.repository.get_metadata, parent_id)
+                if parent_meta is None:
+                    full_payload = await asyncio.to_thread(_read_chats_store)
+                    if _prune_orphaned_fork_metadata(full_payload):
+                        await asyncio.to_thread(_write_chats_store, full_payload)
+                    chat = await asyncio.to_thread(_get_workbench_chat, chat_id)
         if not chat:
             return localized_error_response(
                 "Chat not found.", "未找到对话。", 404, "chat_not_found"

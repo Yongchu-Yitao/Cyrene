@@ -23,7 +23,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import sqlite3
 
 import aiosqlite
@@ -96,10 +95,6 @@ _SCHEDULED_CHECK_IN_LABEL = "Scheduled proactive check-in"
 _IMAGE_ARTIFACT_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 _MAX_IMAGE_ARTIFACT_BYTES = 20 * 1024 * 1024
 _MAX_IMAGE_ARTIFACTS_PER_ACTION = 8
-_IMAGE_ARTIFACT_PATH_RE = re.compile(
-    r"(?P<path>(?:/[^\s\"'<>]+|[A-Za-z]:\\[^\s\"'<>]+)\.(?:png|jpg|jpeg|webp|gif))",
-    re.IGNORECASE,
-)
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -220,6 +215,15 @@ async def _ensure_tables() -> None:
     if _DB_FILE is None:
         raise RuntimeError("cyrene_skills learning database is not configured")
     await LearningRepository(_DB_FILE, _SQLITE_BUSY_TIMEOUT).initialize()
+
+
+def configure_initialized_roots(data_dir: Path, workspace_dir: Path) -> None:
+    """Bind process paths after LearningRepository.initialize() ran during startup."""
+    global _DATA_DIR, _WORKSPACE_DIR, _DB_FILE, _INIT_DONE
+    _DATA_DIR = Path(data_dir).expanduser().resolve()
+    _WORKSPACE_DIR = Path(workspace_dir).expanduser().resolve()
+    _DB_FILE = _DATA_DIR / "behavior-learning.db"
+    _INIT_DONE = True
 
 
 async def init(data_dir: Path, workspace_dir: Path) -> None:
@@ -475,7 +479,12 @@ async def abort_turn(*, turn_id: str, reason: str = '') -> None:
     return await _capture_service().abort_turn(turn_id=turn_id, reason=reason)
 
 
-async def _call_llm_json(prompt: str, *, caller: str = "behavior_learning") -> dict[str, Any]:
+async def _call_llm_json(
+    prompt: str,
+    *,
+    caller: str = "behavior_learning",
+    system_prompt: str = "",
+) -> dict[str, Any]:
     from cyrene.core.plugin import application_plugin_service
     from cyrene.model.messages import assistant_text
 
@@ -484,8 +493,12 @@ async def _call_llm_json(prompt: str, *, caller: str = "behavior_learning") -> d
         complete = getattr(gateway, "complete", None)
         if not callable(complete):
             raise RuntimeError("active model Plugin gateway is unavailable")
+        messages: list[dict[str, Any]] = []
+        if system_prompt.strip():
+            messages.append({"role": "system", "content": system_prompt.strip()})
+        messages.append({"role": "user", "content": prompt})
         response = await complete(
-            [{"role": "user", "content": prompt}],
+            messages,
             tools=None,
             max_tokens=6000,
             response_format={"type": "json_object"},

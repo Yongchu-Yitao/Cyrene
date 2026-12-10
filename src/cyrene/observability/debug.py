@@ -11,6 +11,7 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
+from typing import Any
 from weakref import WeakValueDictionary
 
 from cyrene.config import DATA_DIR, DB_PATH
@@ -29,6 +30,9 @@ _PERMISSION_EVENT_TYPES = frozenset({
     "self_configuration_confirmation",
     "host_lifecycle_confirmation",
 })
+_FULL_EVENT_TYPES = frozenset({"llm_call", "tool_call"}) | _PERMISSION_EVENT_TYPES
+_HEARTBEAT_SENTINEL = object()
+_HEARTBEAT_INTERVAL_SECONDS = 15.0
 
 # Usage/stats writes used to run synchronously on the main path (several
 # SQLite commits per LLM call). They are now batched off the hot path: events
@@ -155,25 +159,6 @@ def log_llm_call(
     _full_events[event_id] = dict(entry)
 
 
-def log_tool_call(caller: str, tool_name: str, args: dict, result: str, duration_ms: float) -> None:
-    """Log one tool execution — FULL args and result."""
-    if not VERBOSE:
-        return
-    import uuid as _uuid
-    event_id = f"evt_{_uuid.uuid4().hex[:12]}"
-    entry = {
-        "type": "tool_call",
-        "event_id": event_id,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "caller": caller,
-        "tool": tool_name,
-        "args": args,
-        "result": str(result),
-        "duration_ms": round(duration_ms, 1),
-    }
-    _write_entry(entry)
-    _full_events[event_id] = dict(entry)
-
 
 
 def _clean_for_json(obj):
@@ -198,7 +183,9 @@ def get_log_path() -> str:
 # Event bus — 实时事件推送给 Web UI
 # ---------------------------------------------------------------------------
 
-_event_subscribers: dict[asyncio.Queue[dict], str] = {}
+_event_subscribers: dict[asyncio.Queue[Any], str] = {}
+_subscribers_by_session: dict[str, set[asyncio.Queue[Any]]] = {}
+_indexed_subscriber_count = 0
 _event_loop: asyncio.AbstractEventLoop | None = None
 _recent_events: deque[dict] = deque(maxlen=500)
 _full_events: dict[str, dict] = {}
@@ -386,26 +373,38 @@ def _publish_event_now(event: dict, session_id: str = "") -> None:
     event = dict(event)
     _share_event_images(event)
     if "timestamp" not in event:
-        event = {**event, "timestamp": datetime.now(timezone.utc).isoformat()}
-
-    # Tag session_id for downstream filtering
+        event["timestamp"] = datetime.now(timezone.utc).isoformat()
     if session_id:
-        event = {**event, "session_id": session_id}
+        event["session_id"] = session_id
 
-    # Operationally significant events retain a full, addressable record.
-    if event.get("type") in {"llm_call", "tool_call"} | _PERMISSION_EVENT_TYPES:
+    if event.get("type") in _FULL_EVENT_TYPES:
         event_id = f"evt_{_uuid.uuid4().hex[:12]}"
         event["event_id"] = event_id
         _full_events[event_id] = dict(event)
-        # 控制 _full_events 大小
         if len(_full_events) > _MAX_FULL_EVENTS:
             overflow = len(_full_events) - _MAX_FULL_EVENTS
             for key in list(_full_events.keys())[:overflow]:
                 _full_events.pop(key, None)
-        # Stats persistence is queued off the hot path (see module docstring).
         _enqueue_telemetry(dict(event))
 
     _recent_events.append(event)
+    if not _event_subscribers:
+        return
+    if _indexed_subscriber_count == len(_event_subscribers):
+        event_session = str(event.get("session_id") or "")
+        if not event_session:
+            for queue in tuple(_event_subscribers):
+                queue.put_nowait(event)
+        else:
+            global_subs = _subscribers_by_session.get("")
+            if global_subs:
+                for queue in tuple(global_subs):
+                    queue.put_nowait(event)
+            scoped_subs = _subscribers_by_session.get(event_session)
+            if scoped_subs:
+                for queue in tuple(scoped_subs):
+                    queue.put_nowait(event)
+        return
     for queue, subscriber_session_id in tuple(_event_subscribers.items()):
         if (
             subscriber_session_id
@@ -497,23 +496,70 @@ async def subscribe(session_id: str = ""):
     event enters the queue, and therefore cannot consume another subscriber's
     event.
     """
-    global _event_loop
+    global _event_loop, _indexed_subscriber_count
     running_loop = asyncio.get_running_loop()
     if _event_loop is None or _event_loop.is_closed():
         _event_loop = running_loop
-    queue: asyncio.Queue[dict] = asyncio.Queue()
+    queue: asyncio.Queue[Any] = asyncio.Queue()
     _event_subscribers[queue] = session_id
+    bucket = _subscribers_by_session.setdefault(session_id, set())
+    bucket.add(queue)
+    _indexed_subscriber_count += 1
+    heartbeat_interval = float(_HEARTBEAT_INTERVAL_SECONDS)
+    tolerance = min(0.01, heartbeat_interval * 0.1) if heartbeat_interval > 0 else 0.0
+    last_activity = running_loop.time()
+    heartbeat_handle: asyncio.TimerHandle | None = None
+
+    def _schedule_heartbeat(delay: float | None = None) -> None:
+        nonlocal heartbeat_handle
+        if heartbeat_handle is not None:
+            return
+        if delay is None:
+            delay = max(
+                tolerance,
+                (last_activity + heartbeat_interval) - running_loop.time(),
+            )
+        heartbeat_handle = running_loop.call_later(delay, _on_heartbeat_timer)
+
+    def _on_heartbeat_timer() -> None:
+        nonlocal heartbeat_handle
+        heartbeat_handle = None
+        now = running_loop.time()
+        remaining = (last_activity + heartbeat_interval) - now
+        if remaining > tolerance:
+            _schedule_heartbeat(remaining)
+            return
+        if queue.empty():
+            queue.put_nowait(_HEARTBEAT_SENTINEL)
+        # Do not re-arm while the queue already has an unconsumed heartbeat or
+        # event; the consumer loop re-arms once it drains the queue and awaits.
+
     try:
         while True:
-            try:
-                yield await asyncio.wait_for(queue.get(), timeout=15.0)
-            except asyncio.TimeoutError:
+            if not queue.empty():
+                item = queue.get_nowait()
+            else:
+                if heartbeat_handle is None:
+                    _schedule_heartbeat()
+                item = await queue.get()
+            last_activity = running_loop.time()
+            if item is _HEARTBEAT_SENTINEL:
                 yield {
                     "type": "heartbeat",
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }
+            else:
+                yield item
     finally:
-        _event_subscribers.pop(queue, None)
+        if heartbeat_handle is not None:
+            heartbeat_handle.cancel()
+        if _event_subscribers.pop(queue, None) is not None:
+            _indexed_subscriber_count = max(0, _indexed_subscriber_count - 1)
+        sub_bucket = _subscribers_by_session.get(session_id)
+        if sub_bucket is not None:
+            sub_bucket.discard(queue)
+            if not sub_bucket:
+                _subscribers_by_session.pop(session_id, None)
 
 
 def get_recent_events(limit: int = 200) -> list[dict]:

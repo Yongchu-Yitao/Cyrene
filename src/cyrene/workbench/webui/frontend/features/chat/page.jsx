@@ -756,7 +756,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     if (!requestedProjectId) return Promise.resolve([]);
     var selectionAtRequest = String(activeChatIdRef.current || "");
     var requestSequence = beginChatListRequest(requestedProjectId);
-    return model.listChats(requestedProjectId).then(function (list) {
+    return model.listChats(requestedProjectId, { fresh: true }).then(function (list) {
       // A background run may finish after the user has switched projects.
       if (projectIdRef.current !== requestedProjectId) return list;
       // Multiple lifecycle/navigation refreshes can overlap. An older list

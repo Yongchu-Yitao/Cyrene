@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -138,19 +140,32 @@ class SkillsApplication:
     db_path: str
 
     async def startup(self) -> None:
-        from . import orchestrator, skills
+        from . import skills
+        from .learning_capture import background_learning_enabled
+        from .repository import LearningRepository
 
-        migrate_legacy_learning_data(
-            self.legacy_data_directory,
-            self.data_directory,
-        )
+        if not (self.data_directory / _MIGRATION_MARKER).exists():
+            await asyncio.to_thread(
+                migrate_legacy_learning_data,
+                self.legacy_data_directory,
+                self.data_directory,
+            )
         skills.configure_skills_storage(self.data_directory / "installed_skills")
-        await orchestrator.init(self.data_directory, self.workspace)
+        orchestrator_mod = sys.modules.get(f"{__package__}.orchestrator")
+        if orchestrator_mod is not None or background_learning_enabled():
+            from . import orchestrator
+
+            await orchestrator.init(self.data_directory, self.workspace)
+            return
+        db_file = self.data_directory.expanduser().resolve() / "behavior-learning.db"
+        await LearningRepository(db_file, 15.0).initialize()
 
     async def shutdown(self) -> None:
-        from . import orchestrator, skills
+        from . import skills
 
-        await orchestrator.shutdown()
+        orchestrator_mod = sys.modules.get(f"{__package__}.orchestrator")
+        if orchestrator_mod is not None:
+            await orchestrator_mod.shutdown()
         skills.configure_skills_storage(None)
 
     async def reset_data(self) -> None:
@@ -162,17 +177,19 @@ class SkillsApplication:
         await self.startup()
 
     async def tick(self) -> None:
-        from .orchestrator import tick
+        from . import orchestrator
 
-        await tick(self.bot, self.db_path)
+        await orchestrator.ensure_initialized(self.data_directory, self.workspace)
+        await orchestrator.tick(self.bot, self.db_path)
 
     async def record_browser_user_event(self, **event: Any) -> None:
         from .learning_capture import background_learning_enabled
 
         if background_learning_enabled():
-            from .orchestrator import record_browser_user_event
+            from . import orchestrator
 
-            await record_browser_user_event(**event)
+            await orchestrator.ensure_initialized(self.data_directory, self.workspace)
+            await orchestrator.record_browser_user_event(**event)
 
     async def list_recent_browser_user_events(
         self,
@@ -181,9 +198,10 @@ class SkillsApplication:
         round_id: str = "",
         limit: int = 20,
     ) -> list[dict[str, Any]]:
-        from .orchestrator import list_recent_browser_user_events
+        from . import orchestrator
 
-        return await list_recent_browser_user_events(
+        await orchestrator.ensure_initialized(self.data_directory, self.workspace)
+        return await orchestrator.list_recent_browser_user_events(
             session_id=session_id,
             round_id=round_id,
             limit=limit,
@@ -324,6 +342,7 @@ def setup_application(context: PluginApplicationContext) -> None:
         MediaRepository,
         ProjectResolver,
         ToolChainProjection,
+        configure_lazy_learning_roots,
     )
     from cyrene.workbench.sessions.context import resolve_workbench_project_id
     from cyrene.workbench.artifacts.presentation_runtime import build_status
@@ -332,10 +351,12 @@ def setup_application(context: PluginApplicationContext) -> None:
     data_root = (
         context.data_directory / "plugin_data" / "cyrene_skills"
     ).expanduser().resolve()
+    workspace_root = Path(WORKSPACE_DIR).expanduser().resolve()
+    configure_lazy_learning_roots(data_root, workspace_root)
     service = SkillsApplication(
         data_directory=data_root,
         legacy_data_directory=context.data_directory.expanduser().resolve(),
-        workspace=Path(WORKSPACE_DIR).expanduser().resolve(),
+        workspace=workspace_root,
         bot=context.bot,
         db_path=context.db_path,
     )

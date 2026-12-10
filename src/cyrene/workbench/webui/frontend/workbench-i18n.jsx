@@ -100,12 +100,30 @@ function workbenchLocale(lang) {
   return (lang || workbenchI18nLang) === "zh" ? "zh-CN" : "en-US";
 }
 
+var __dateFormatterCache = new Map();
+var __numberFormatterCache = new Map();
+
+function cachedIntlFormatter(cache, Ctor, locale, options) {
+  var key = null;
+  try {
+    key = locale + ":" + (options ? JSON.stringify(options) : "");
+  } catch (e) {
+    return new Ctor(locale, options || {});
+  }
+  var existing = cache.get(key);
+  if (existing) return existing;
+  var formatter = new Ctor(locale, options || {});
+  if (cache.size >= 64) cache.clear();
+  cache.set(key, formatter);
+  return formatter;
+}
+
 function workbenchFormatDate(value, options) {
   if (value === undefined || value === null || value === "") return "";
   try {
     var date = value instanceof Date ? value : new Date(value);
     if (Number.isNaN(date.getTime())) return String(value);
-    return new Intl.DateTimeFormat(workbenchLocale(), options || {}).format(date);
+    return cachedIntlFormatter(__dateFormatterCache, Intl.DateTimeFormat, workbenchLocale(), options).format(date);
   } catch (e) {
     return String(value);
   }
@@ -114,7 +132,7 @@ function workbenchFormatDate(value, options) {
 function workbenchFormatNumber(value, options) {
   var number = Number(value);
   if (!Number.isFinite(number)) return String(value == null ? "" : value);
-  try { return new Intl.NumberFormat(workbenchLocale(), options || {}).format(number); }
+  try { return cachedIntlFormatter(__numberFormatterCache, Intl.NumberFormat, workbenchLocale(), options).format(number); }
   catch (e) { return String(number); }
 }
 

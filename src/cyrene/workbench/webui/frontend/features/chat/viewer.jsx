@@ -1,6 +1,7 @@
 import { protectMarkdownResize } from "./transcript-resize.mjs"
 import { wbcWgs84ToGcj02, wbcMapProvider, wbcTileConfig } from "./map-provider.mjs"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { ensureLeaflet } from "../../shared/runtime/lazy-assets.jsx"
 import { PluginFrontendService } from "../../platform/plugins.jsx"
 import { WBC_ICONS, WBC_OFFICE_MAX_FILE_BYTES, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcFileViewKind, wbcHardenOfficeLinks, wbcLoadOfficeRenderer, wbcRenderMapMarkdown, wbcRenderMarkdown, wbcT, wbcValidateOfficeArchive } from "../../workbench-chat.jsx"
 import { WBC_PROJECT_FILE_DRAFTS, useWbcMapData, wbcCanEditProjectTextFile, wbcMapItemKey, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcZoomAnchorRestorer } from "./split-pane.jsx"
@@ -28,7 +29,9 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
     var container = containerRef.current;
     if (!container) { setFailReason('container not mounted'); setFailed(true); setLoading(false); return; }
     if (!url) { setFailReason('no URL'); setFailed(true); setLoading(false); return; }
-    if (!pdf.lib || !pdf.viewer || !pdf.setupViewer) { setFailReason('PDF.js not loaded'); setFailed(true); setLoading(false); return; }
+    setLoading(true);
+    setFailed(false);
+    setFailReason("");
 
     var cancelled = false;
     var abortLoader = new AbortController();
@@ -40,63 +43,91 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
       setFailed(true);
       setLoading(false);
     }, 60000);
-
-    var result = pdf.setupViewer(container, function (fittedScale) {
-      fitScaleRef.current = fittedScale;
-      setScale(fittedScale);
-    });
-    var viewer = result.viewer;
-    var eventBus = result.eventBus;
+    var result = null;
+    var eventBus = null;
     var loadedDocument = null;
-    viewerRef.current = viewer;
+    var selectionSanitizer = null;
     var gestureSurface = gestureRef.current;
-    if (gestureSurface) {
-      gestureSurface.addEventListener("wheel", handlePdfWheel, { passive: false });
-      gestureSurface.addEventListener("touchstart", handlePdfTouchStart, { passive: true });
-      gestureSurface.addEventListener("touchmove", handlePdfTouchMove, { passive: false });
-    }
 
-    // Track page changes
     function onPageChanging(evt) {
       if (!cancelled) setPageNum(evt.pageNumber);
     }
-    eventBus.on('pagechanging', onPageChanging);
 
-    var selectionSanitizer = pdf.installSelectionSanitizer(container, viewer, eventBus);
-
-    // Fetch and load PDF document
-    pdf.loadPdf(url, viewer, abortLoader.signal).then(function (doc) {
-      loadedDocument = doc;
-      if (cancelled) {
-        try { doc.destroy(); } catch (e) {}
-        return;
-      }
-      clearTimeout(timer);
-      setPageCount(doc.numPages);
-      setPageNum(1);
-      setLoading(false);
-      if (onViewed) onViewed();
-    }).catch(function (err) {
-      if (!cancelled) {
+    function startPdfViewer() {
+      if (cancelled || !containerRef.current) return;
+      if (!pdf.lib || !pdf.viewer || !pdf.setupViewer) {
         clearTimeout(timer);
-        setFailReason(loadTimedOut ? 'timeout (60s)' : String(err && err.message || err));
+        setFailReason('PDF.js not loaded');
         setFailed(true);
         setLoading(false);
+        return;
       }
-    });
+      result = pdf.setupViewer(container, function (fittedScale) {
+        fitScaleRef.current = fittedScale;
+        setScale(fittedScale);
+      });
+      var viewer = result.viewer;
+      eventBus = result.eventBus;
+      viewerRef.current = viewer;
+      if (gestureSurface) {
+        gestureSurface.addEventListener("wheel", handlePdfWheel, { passive: false });
+        gestureSurface.addEventListener("touchstart", handlePdfTouchStart, { passive: true });
+        gestureSurface.addEventListener("touchmove", handlePdfTouchMove, { passive: false });
+      }
+      eventBus.on('pagechanging', onPageChanging);
+      selectionSanitizer = pdf.installSelectionSanitizer(container, viewer, eventBus);
+
+      pdf.loadPdf(url, viewer, abortLoader.signal).then(function (doc) {
+        loadedDocument = doc;
+        if (cancelled) {
+          try { doc.destroy(); } catch (e) {}
+          return;
+        }
+        clearTimeout(timer);
+        setPageCount(doc.numPages);
+        setPageNum(1);
+        setLoading(false);
+        if (onViewed) onViewed();
+      }).catch(function (err) {
+        if (!cancelled) {
+          clearTimeout(timer);
+          setFailReason(loadTimedOut ? 'timeout (60s)' : String(err && err.message || err));
+          setFailed(true);
+          setLoading(false);
+        }
+      });
+    }
+
+    if (pdf.lib && pdf.viewer) {
+      startPdfViewer();
+    } else if (typeof pdf.ensureReady === "function") {
+      pdf.ensureReady().then(startPdfViewer).catch(function (err) {
+        if (!cancelled) {
+          clearTimeout(timer);
+          setFailReason(String(err && err.message || 'PDF.js not loaded'));
+          setFailed(true);
+          setLoading(false);
+        }
+      });
+    } else {
+      clearTimeout(timer);
+      setFailReason('PDF.js not loaded');
+      setFailed(true);
+      setLoading(false);
+    }
 
     return function () {
       cancelled = true;
       clearTimeout(timer);
       abortLoader.abort();
-      selectionSanitizer.abort();
-      result.disconnect();
+      if (selectionSanitizer) selectionSanitizer.abort();
+      if (result) result.disconnect();
       if (gestureSurface) {
         gestureSurface.removeEventListener("wheel", handlePdfWheel);
         gestureSurface.removeEventListener("touchstart", handlePdfTouchStart);
         gestureSurface.removeEventListener("touchmove", handlePdfTouchMove);
       }
-      eventBus.off('pagechanging', onPageChanging);
+      if (eventBus) eventBus.off('pagechanging', onPageChanging);
       if (viewerRef.current) {
         try { viewerRef.current.setDocument(null); } catch (e) {}
       }
@@ -1107,39 +1138,57 @@ function WbcMapTab({ chatId, focusItem }) {
   var tileRef = useWbcRef(null);
   var switchedRef = useWbcRef(false);
   var [provider, setProvider] = useWbcState(wbcMapProvider());
+  var [mapReady, setMapReady] = useWbcState(Boolean(typeof window !== "undefined" && window.L));
   var mapData = useWbcMapData(chatId);
   var data = mapData.loading ? null : mapData;
 
   useWbcEffect(function () {
-    if (!window.L || !holderRef.current || mapRef.current) return;
-    var L = window.L;
-    var map = L.map(holderRef.current, { zoomControl: true, attributionControl: false }).setView([35, 105], 4);
-    mapRef.current = map;
-    layerRef.current = L.layerGroup().addTo(map);
-    var frame = 0;
-    var invalidate = function () {
-      if (document.body.classList.contains("wbc-resizing-side-agent")) return;
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(function () {
-        try { map.invalidateSize({ pan: false, animate: false }); } catch (e) {}
-      });
-    };
-    var observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidate) : null;
-    if (observer) observer.observe(holderRef.current);
-    window.addEventListener("resize", invalidate);
-    window.addEventListener("workbench:split-resize-end", invalidate);
-    var settleTimer = setTimeout(invalidate, 560);
-    invalidate();
+    var cancelled = false;
+    var cleanup = null;
+
+    function mountMap() {
+      if (cancelled || !window.L || !holderRef.current || mapRef.current) return;
+      var L = window.L;
+      var map = L.map(holderRef.current, { zoomControl: true, attributionControl: false }).setView([35, 105], 4);
+      mapRef.current = map;
+      layerRef.current = L.layerGroup().addTo(map);
+      setMapReady(true);
+      var frame = 0;
+      var invalidate = function () {
+        if (document.body.classList.contains("wbc-resizing-side-agent")) return;
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(function () {
+          try { map.invalidateSize({ pan: false, animate: false }); } catch (e) {}
+        });
+      };
+      var observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidate) : null;
+      if (observer) observer.observe(holderRef.current);
+      window.addEventListener("resize", invalidate);
+      window.addEventListener("workbench:split-resize-end", invalidate);
+      var settleTimer = setTimeout(invalidate, 560);
+      invalidate();
+      cleanup = function () {
+        clearTimeout(settleTimer);
+        cancelAnimationFrame(frame);
+        if (observer) observer.disconnect();
+        window.removeEventListener("resize", invalidate);
+        window.removeEventListener("workbench:split-resize-end", invalidate);
+        try { map.remove(); } catch (e) {}
+        mapRef.current = null;
+        layerRef.current = null;
+        tileRef.current = null;
+      };
+    }
+
+    if (window.L) {
+      mountMap();
+    } else {
+      ensureLeaflet().then(mountMap).catch(function () {});
+    }
+
     return function () {
-      clearTimeout(settleTimer);
-      cancelAnimationFrame(frame);
-      if (observer) observer.disconnect();
-      window.removeEventListener("resize", invalidate);
-      window.removeEventListener("workbench:split-resize-end", invalidate);
-      try { map.remove(); } catch (e) {}
-      mapRef.current = null;
-      layerRef.current = null;
-      tileRef.current = null;
+      cancelled = true;
+      if (cleanup) cleanup();
     };
   }, []);
 
@@ -1147,7 +1196,7 @@ function WbcMapTab({ chatId, focusItem }) {
   // to the other provider once (e.g. CARTO unreachable → 高德, and vice versa).
   useWbcEffect(function () {
     var map = mapRef.current;
-    if (!map || !window.L) return;
+    if (!mapReady || !map || !window.L) return;
     var L = window.L;
     if (tileRef.current) { try { map.removeLayer(tileRef.current); } catch (e) {} }
     var config = wbcTileConfig(provider);
@@ -1162,12 +1211,12 @@ function WbcMapTab({ chatId, focusItem }) {
     });
     tiles.addTo(map);
     tileRef.current = tiles;
-  }, [provider]);
+  }, [mapReady, provider]);
 
   // Render pins + routes; AMap needs GCJ-02 coordinates.
   useWbcEffect(function () {
     var layer = layerRef.current;
-    if (!layer || !window.L || !data) return;
+    if (!mapReady || !layer || !window.L || !data) return;
     var L = window.L;
     layer.clearLayers();
     var pins = Array.isArray(data.pins) ? data.pins : [];
@@ -1222,7 +1271,7 @@ function WbcMapTab({ chatId, focusItem }) {
     if (latlngs.length && mapRef.current) {
       try { mapRef.current.fitBounds(latlngs, { padding: [28, 28], maxZoom: 12 }); } catch (e) {}
     }
-  }, [data, provider, wbcMapItemKey(focusItem)]);
+  }, [mapReady, data, provider, wbcMapItemKey(focusItem)]);
 
   useWbcEffect(function () {
     if (!focusItem || !data || !mapRef.current) return;
@@ -1243,7 +1292,7 @@ function WbcMapTab({ chatId, focusItem }) {
       if (targets.length > 1) mapRef.current.fitBounds(targets, { padding: [48, 48], maxZoom: 11 });
       else if (targets.length === 1) mapRef.current.setView(targets[0], 12);
     } catch (e) {}
-  }, [wbcMapItemKey(focusItem), data, provider]);
+  }, [mapReady, wbcMapItemKey(focusItem), data, provider]);
 
   var empty = data && (!Array.isArray(data.pins) || data.pins.length === 0);
 

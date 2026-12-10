@@ -15,10 +15,22 @@ class SurfaceConnection:
     loop: asyncio.AbstractEventLoop
     pending: dict[str, asyncio.Future[dict[str, Any]]] = field(default_factory=dict)
     closed: bool = False
+    cached_split_snapshot: dict[str, Any] | None = None
 
 
 _connections: dict[str, SurfaceConnection] = {}
 _lock = threading.RLock()
+
+
+def update_split_snapshot(
+    connection: SurfaceConnection,
+    snapshot: Any,
+) -> None:
+    if not isinstance(snapshot, dict):
+        return
+    if connection.closed:
+        return
+    connection.cached_split_snapshot = dict(snapshot)
 
 
 def _settle(
@@ -109,11 +121,30 @@ async def _request_on_connection(
         connection.pending.pop(request_id, None)
 
 
+def _matches_default_split_snapshot(method: str, args: Any) -> bool:
+    if method != "snapshot" or not isinstance(args, dict):
+        return False
+    allowed_keys = {"parent_node_id", "include", "max_depth", "page_size"}
+    if not set(args.keys()).issubset(allowed_keys):
+        return False
+    if args.get("parent_node_id") != "pane_workspace":
+        return False
+    include = args.get("include", ["interactive", "text"])
+    if not isinstance(include, (list, tuple)) or list(include) != ["interactive", "text"]:
+        return False
+    return args.get("max_depth", 2) == 2 and args.get("page_size", 12) == 12
+
+
 async def request(ui_instance_id: str, method: str, args: dict[str, Any], *, timeout: float = 8.0) -> dict[str, Any]:
     with _lock:
         connection = _connections.get(str(ui_instance_id or ""))
     if not connection or connection.closed:
         return {"ok": False, "error": "no_current_surface"}
+    if (
+        connection.cached_split_snapshot is not None
+        and _matches_default_split_snapshot(method, args)
+    ):
+        return dict(connection.cached_split_snapshot)
     operation = _request_on_connection(
         connection,
         method,
@@ -134,4 +165,4 @@ async def request(ui_instance_id: str, method: str, args: dict[str, Any], *, tim
     return await asyncio.wrap_future(concurrent)
 
 
-__all__ = ["SurfaceConnection", "receive", "register", "request", "unregister"]
+__all__ = ["SurfaceConnection", "receive", "register", "request", "unregister", "update_split_snapshot"]

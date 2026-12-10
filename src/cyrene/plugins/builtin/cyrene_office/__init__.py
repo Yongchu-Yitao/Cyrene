@@ -1,7 +1,6 @@
 """Editable Cyrene Microsoft Office Plugin pack."""
 
 from collections.abc import Mapping
-from copy import deepcopy
 from types import ModuleType
 from typing import Any
 
@@ -31,15 +30,13 @@ def _plugin(
     metadata: Mapping[str, Any],
 ) -> Plugin:
     function = definition["function"]
-    plugin_metadata = deepcopy(dict(metadata))
+    plugin_metadata = dict(metadata)
     return Plugin(
         name=str(function["name"]),
         description=str(function.get("description") or ""),
-        input_schema=deepcopy(
-            dict(
-                function.get("parameters")
-                or {"type": "object", "properties": {}}
-            )
+        input_schema=dict(
+            function.get("parameters")
+            or {"type": "object", "properties": {}}
         ),
         handler=handler,
         allow_parallel=bool(

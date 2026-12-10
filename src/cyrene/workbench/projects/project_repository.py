@@ -8,27 +8,76 @@ import threading
 from typing import Any
 
 from cyrene.config import DB_PATH, WORKSPACE_DIR
+from cyrene.workbench.persistence.document_merge import (
+    plain as _clone_json,
+    tracked as _tracked,
+)
+from cyrene.workbench.persistence.schema import connect as _pooled_connect
 from cyrene.workbench.persistence.store import patch_document_fields, read_document, write_document
 from cyrene.workbench.projects import project_runtime
 
 logger = logging.getLogger(__name__)
 _WORKBENCH_STORE_LOCK = threading.RLock()
 _db_path = str(DB_PATH)
+_DEFAULT_READ_DOCUMENT = read_document
+_STORE_CACHE_KEY: tuple[str, str, str, int] | None = None
+_STORE_CACHE_VALUE: dict[str, Any] | None = None
+
+
+def _invalidate_store_cache() -> None:
+    global _STORE_CACHE_KEY, _STORE_CACHE_VALUE
+    _STORE_CACHE_KEY = None
+    _STORE_CACHE_VALUE = None
+
+
+def _projects_stamp(db_path: str) -> tuple[str, int] | None:
+    try:
+        conn = _pooled_connect(db_path)
+    except Exception:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT updated_at, length(payload_json) FROM workbench_state WHERE key = 'projects'"
+        ).fetchone()
+    except Exception:
+        return None
+    finally:
+        conn.close()
+    if row is None or not row[0]:
+        return None
+    return (str(row[0]), int(row[1] or 0))
 
 
 def _configure_workbench_store(db_path: str) -> None:
     global _db_path
-    _db_path = str(db_path or DB_PATH)
+    with _WORKBENCH_STORE_LOCK:
+        _db_path = str(db_path or DB_PATH)
+        _invalidate_store_cache()
 
 
 def _read_workbench_store() -> dict[str, Any]:
+    global _STORE_CACHE_KEY, _STORE_CACHE_VALUE
     with _WORKBENCH_STORE_LOCK:
+        cacheable = read_document is _DEFAULT_READ_DOCUMENT and bool(_db_path)
+        stamp = _projects_stamp(_db_path) if cacheable else None
+        cache_key = (_db_path, str(WORKSPACE_DIR), stamp[0], stamp[1]) if stamp else None
+        if (
+            cache_key is not None
+            and _STORE_CACHE_KEY == cache_key
+            and _STORE_CACHE_VALUE is not None
+        ):
+            return _tracked(_STORE_CACHE_VALUE, "projects")
         raw = read_document(_db_path, "projects", project_runtime._workbench_default_project)
         if not isinstance(raw, dict) or not isinstance(raw.get("projects"), list):
             raw = project_runtime._workbench_default_project()
         if not raw["projects"]:
             raw = project_runtime._workbench_default_project()
         _workbench_ensure_invariants(raw)
+        if cacheable:
+            fresh_stamp = _projects_stamp(_db_path)
+            if fresh_stamp:
+                _STORE_CACHE_KEY = (_db_path, str(WORKSPACE_DIR), fresh_stamp[0], fresh_stamp[1])
+                _STORE_CACHE_VALUE = _clone_json(raw)
         return raw
 
 
@@ -90,6 +139,7 @@ def _write_workbench_store(
         payload.update(merged)
         if hasattr(payload, "_workbench_base"):
             payload._workbench_base = getattr(merged, "_workbench_base", dict(merged))
+        _invalidate_store_cache()
     from cyrene.observability.debug import publish_event_sync
 
     publish_event_sync({"type": "project_board_changed"})
@@ -99,12 +149,14 @@ def _persist_workbench_selection(project_id: str | None) -> dict[str, Any]:
     if project_id is None:
         return {}
     with _WORKBENCH_STORE_LOCK:
-        return patch_document_fields(
+        result = patch_document_fields(
             _db_path,
             "projects",
             {"activeProjectId": str(project_id).strip()},
             project_runtime._workbench_default_project,
         )
+        _invalidate_store_cache()
+        return result
 
 
 def _workbench_ensure_invariants(payload: dict[str, Any]) -> bool:

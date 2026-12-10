@@ -2,11 +2,77 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import sqlite3
+import threading
+from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 from typing import Any
 
 import aiosqlite
+
+_GOAL_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS conversation_goals (
+    chat_id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_goals_status
+    ON conversation_goals(status, updated_at);
+CREATE TABLE IF NOT EXISTS conversation_goal_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_goal_events_chat
+    ON conversation_goal_events(chat_id, id DESC);
+"""
+
+_INITIALIZED_GOAL_LOCK = threading.Lock()
+_INITIALIZED_GOAL_DBS: set[tuple[str, int, int]] = set()
+_REQUIRED_GOAL_TABLES = frozenset({"conversation_goals", "conversation_goal_events"})
+
+
+def _goal_db_identity(db_path: str) -> tuple[str, int, int] | None:
+    try:
+        resolved = os.path.abspath(db_path)
+        st = os.stat(resolved)
+        return (resolved, st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _ensure_goal_schema_on_connection(db: sqlite3.Connection, db_path: str) -> None:
+    identity = _goal_db_identity(db_path)
+    if identity is not None and identity in _INITIALIZED_GOAL_DBS:
+        return
+    existing = {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('conversation_goals', 'conversation_goal_events')"
+        ).fetchall()
+    }
+    if not _REQUIRED_GOAL_TABLES.issubset(existing):
+        mode = db.execute("PRAGMA journal_mode").fetchone()
+        if not mode or str(mode[0]).lower() != "wal":
+            db.execute("PRAGMA journal_mode = WAL")
+        db.executescript(_GOAL_SCHEMA_SQL)
+        db.commit()
+    identity = _goal_db_identity(db_path)
+    if identity is not None:
+        with _INITIALIZED_GOAL_LOCK:
+            _INITIALIZED_GOAL_DBS.add(identity)
 
 
 def utc_iso() -> str:
@@ -18,42 +84,63 @@ class ConversationGoalRepository:
         self.db_path = str(db_path)
         self._ready = False
 
+    @asynccontextmanager
+    async def _connect(self):
+        async with aiosqlite.connect(self.db_path, timeout=15) as db:
+            await db.execute("PRAGMA busy_timeout = 5000")
+            await db.execute("PRAGMA synchronous = NORMAL")
+            await db.execute("PRAGMA temp_store = MEMORY")
+            yield db
+
+    def _ensure_schema_sync(self) -> None:
+        identity = _goal_db_identity(self.db_path)
+        if identity is not None and identity in _INITIALIZED_GOAL_DBS:
+            return
+        with closing(sqlite3.connect(self.db_path, timeout=15)) as db:
+            db.execute("PRAGMA busy_timeout = 5000")
+            db.execute("PRAGMA synchronous = NORMAL")
+            db.execute("PRAGMA temp_store = MEMORY")
+            _ensure_goal_schema_on_connection(db, self.db_path)
+
     async def ensure_schema(self) -> None:
         if self._ready:
             return
-        async with aiosqlite.connect(self.db_path, timeout=15) as db:
-            await db.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS conversation_goals (
-                    chat_id TEXT PRIMARY KEY,
-                    goal_id TEXT NOT NULL,
-                    revision INTEGER NOT NULL DEFAULT 1,
-                    status TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_conversation_goals_status
-                    ON conversation_goals(status, updated_at);
-                CREATE TABLE IF NOT EXISTS conversation_goal_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    chat_id TEXT NOT NULL,
-                    goal_id TEXT NOT NULL,
-                    attempt INTEGER NOT NULL DEFAULT 0,
-                    event_type TEXT NOT NULL,
-                    payload_json TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_conversation_goal_events_chat
-                    ON conversation_goal_events(chat_id, id DESC);
-                """
-            )
-            await db.commit()
+        identity = _goal_db_identity(self.db_path)
+        if identity is not None and identity in _INITIALIZED_GOAL_DBS:
+            self._ready = True
+            return
+        await asyncio.to_thread(self._ensure_schema_sync)
         self._ready = True
+
+    def _ensure_and_active_sync(self) -> list[dict[str, Any]]:
+        with closing(sqlite3.connect(self.db_path, timeout=15)) as db:
+            db.execute("PRAGMA busy_timeout = 5000")
+            db.execute("PRAGMA synchronous = NORMAL")
+            db.execute("PRAGMA temp_store = MEMORY")
+            _ensure_goal_schema_on_connection(db, self.db_path)
+            rows = db.execute(
+                "SELECT payload_json FROM conversation_goals "
+                "WHERE status NOT IN (?, ?) ORDER BY updated_at",
+                ("completed", "aborted"),
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                value = json.loads(str(row[0]))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if isinstance(value, dict):
+                result.append(value)
+        return result
+
+    async def ensure_and_active(self) -> list[dict[str, Any]]:
+        result = await asyncio.to_thread(self._ensure_and_active_sync)
+        self._ready = True
+        return result
 
     async def get(self, chat_id: str) -> dict[str, Any] | None:
         await self.ensure_schema()
-        async with aiosqlite.connect(self.db_path, timeout=15) as db:
+        async with self._connect() as db:
             row = await (
                 await db.execute(
                     "SELECT payload_json FROM conversation_goals WHERE chat_id = ?",
@@ -74,7 +161,7 @@ class ConversationGoalRepository:
         now = utc_iso()
         value.setdefault("createdAt", now)
         value["updatedAt"] = now
-        async with aiosqlite.connect(self.db_path, timeout=15) as db:
+        async with self._connect() as db:
             await db.execute(
                 """
                 INSERT INTO conversation_goals(
@@ -103,7 +190,7 @@ class ConversationGoalRepository:
 
     async def delete(self, chat_id: str) -> None:
         await self.ensure_schema()
-        async with aiosqlite.connect(self.db_path, timeout=15) as db:
+        async with self._connect() as db:
             await db.execute(
                 "DELETE FROM conversation_goal_events WHERE chat_id = ?",
                 (str(chat_id),),
@@ -123,7 +210,7 @@ class ConversationGoalRepository:
         """Remove one failed Goal creation without erasing older Goal history."""
 
         await self.ensure_schema()
-        async with aiosqlite.connect(self.db_path, timeout=15) as db:
+        async with self._connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             await db.execute(
                 "DELETE FROM conversation_goal_events WHERE chat_id = ? AND goal_id = ?",
@@ -165,7 +252,7 @@ class ConversationGoalRepository:
     async def active(self) -> list[dict[str, Any]]:
         await self.ensure_schema()
         terminal = ("completed", "aborted")
-        async with aiosqlite.connect(self.db_path, timeout=15) as db:
+        async with self._connect() as db:
             rows = await (
                 await db.execute(
                     "SELECT payload_json FROM conversation_goals "
@@ -190,7 +277,7 @@ class ConversationGoalRepository:
         payload: dict[str, Any] | None = None,
     ) -> None:
         await self.ensure_schema()
-        async with aiosqlite.connect(self.db_path, timeout=15) as db:
+        async with self._connect() as db:
             await db.execute(
                 """
                 INSERT INTO conversation_goal_events(
@@ -210,7 +297,7 @@ class ConversationGoalRepository:
 
     async def events(self, chat_id: str, limit: int = 100) -> list[dict[str, Any]]:
         await self.ensure_schema()
-        async with aiosqlite.connect(self.db_path, timeout=15) as db:
+        async with self._connect() as db:
             db.row_factory = aiosqlite.Row
             rows = await (
                 await db.execute(

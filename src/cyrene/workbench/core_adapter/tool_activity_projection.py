@@ -173,26 +173,41 @@ def project_tool_activity_messages(
     """
 
     raw_nodes = snapshot.get("nodes")
-    nodes = (
-        [item for item in raw_nodes if isinstance(item, Mapping)]
-        if isinstance(raw_nodes, list)
-        else []
-    )
+    if not isinstance(raw_nodes, list) or not raw_nodes:
+        return ()
+    nodes = [item for item in raw_nodes if isinstance(item, Mapping)]
+    if not nodes:
+        return ()
     requested_run_id = str(run_id or "")
-    terminal_run_ids = _terminal_run_ids(nodes)
-    results_by_call_id = _tool_results_by_call(nodes, requested_run_id, terminal_run_ids)
+    terminal_run_ids = set() if requested_run_id else _terminal_run_ids(nodes)
 
-    activities: list[dict[str, Any]] = []
+    eligible_assistants: list[tuple[Mapping[str, Any], Mapping[str, Any], list[Any], list[Any]]] = []
+    has_calls = False
     for item in nodes:
         value = _eligible_value(item, "assistant", requested_run_id, terminal_run_ids)
         if value is None:
             continue
         calls = value.get("tool_calls")
-        calls = calls if isinstance(calls, list) else []
+        calls_list = calls if isinstance(calls, list) else []
         stored_reviews = value.get("permission_reviews")
-        reviews = stored_reviews if isinstance(stored_reviews, list) else []
-        if not calls and not reviews:
+        reviews_list = stored_reviews if isinstance(stored_reviews, list) else []
+        if not calls_list and not reviews_list:
             continue
+        if calls_list:
+            has_calls = True
+        eligible_assistants.append((item, value, calls_list, reviews_list))
+
+    if not eligible_assistants:
+        return ()
+
+    results_by_call_id = (
+        _tool_results_by_call(nodes, requested_run_id, terminal_run_ids)
+        if has_calls
+        else {}
+    )
+
+    activities: list[dict[str, Any]] = []
+    for item, value, calls, reviews in eligible_assistants:
         trace = _activity_trace(item, calls, reviews, results_by_call_id)
         reasoning = str(
             value.get("reasoning") or value.get("reasoning_content") or ""

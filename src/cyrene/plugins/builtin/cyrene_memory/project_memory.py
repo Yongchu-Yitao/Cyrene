@@ -540,6 +540,7 @@ def pending_structured_memory_threshold(
     *,
     ctx_limit: int | None = None,
     observed_percent: int | None = None,
+    snapshot: dict[str, Any] | None = None,
 ) -> int | None:
     """Return an unprocessed 5%..70% structured-memory threshold."""
 
@@ -557,10 +558,10 @@ def pending_structured_memory_threshold(
     )
     if reached < _STRUCTURED_CONTEXT_START_PERCENT:
         return None
-    snapshot = _load_context_snapshot(chat_id)
-    if snapshot is None:
+    resolved_snapshot = snapshot if snapshot is not None else _load_context_snapshot(chat_id)
+    if resolved_snapshot is None:
         return None
-    previous = int(snapshot.get("structuredMemoryThresholdPercent") or 0)
+    previous = int(resolved_snapshot.get("structuredMemoryThresholdPercent") or 0)
     return reached if reached > previous else None
 
 

@@ -207,6 +207,7 @@ class BackgroundPluginHost:
             )
         self.runtime = PluginRuntime(self.registry)
         self._installed: dict[str, _BackgroundJobBinding] = {}
+        self._last_sync_token: tuple[Any, ...] | None = None
         self._running_tasks: dict[
             asyncio.Task[Any], tuple[str, str | None, str, int]
         ] = {}
@@ -273,6 +274,8 @@ class BackgroundPluginHost:
         resolved_sources: dict[str, str] = {}
         desired: dict[str, _BackgroundJobBinding] = {}
         for registered in registry.list_plugins():
+            if BACKGROUND_JOB_METADATA not in registered.plugin.metadata:
+                continue
             if failed_sources:
                 if registered.source not in resolved_sources:
                     try:
@@ -321,6 +324,19 @@ class BackgroundPluginHost:
         application_host: Any | None = None,
     ) -> dict[str, _BackgroundJobBinding]:
         application_host = self._application_host(application_host)
+        sync_token: tuple[Any, ...] | None = None
+        if application_host is not None:
+            from cyrene.platform import config_store
+
+            sync_token = (
+                id(application_host),
+                bool(application_host.started),
+                int(getattr(application_host, "state_revision", 0)),
+                application_host.registry.sync_token,
+                config_store.get_settings_revision(),
+            )
+            if sync_token == self._last_sync_token:
+                return dict(self._installed)
         desired = self._desired_bindings(application_host, refresh=refresh)
 
         for job_id in tuple(self._installed):
@@ -358,6 +374,8 @@ class BackgroundPluginHost:
                 **options,
             )
             self._installed[job_id] = binding
+        if sync_token is not None:
+            self._last_sync_token = sync_token
         return desired
 
     async def reconcile(

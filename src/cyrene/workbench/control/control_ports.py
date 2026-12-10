@@ -181,8 +181,9 @@ class WorkbenchChatApplicationPort:
             import sqlite3
             from contextlib import closing
             from cyrene.workbench.application.inbox import inbox_payload
+            from cyrene.workbench.persistence.schema import connect as _pooled_connect
 
-            with closing(sqlite3.connect(self.service.repository._database())) as db:
+            with closing(_pooled_connect(self.service.repository._database())) as db:
                 try:
                     rows = db.execute(
                         "SELECT payload_json FROM workbench_agent_inbox "

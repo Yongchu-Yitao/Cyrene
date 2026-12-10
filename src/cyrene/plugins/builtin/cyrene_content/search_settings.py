@@ -398,11 +398,14 @@ def install_search_settings(
         return service.get_settings()
 
     @context.router.get("/api/settings/search/engines")
-    def api_get_search_engines():
-        from .search_backend import get_simplexng_engines
+    async def api_get_search_engines():
+        from .search_backend import _get_simplexng_url, get_simplexng_engines
+        from .search_service import get_search_service
 
+        if not _get_simplexng_url():
+            await get_search_service().ensure_started()
         try:
-            return {"engines": get_simplexng_engines()}
+            return {"engines": await asyncio.to_thread(get_simplexng_engines)}
         except Exception:
             return JSONResponse(
                 {"error": "SimpleXNG engine list is unavailable. Check the search service and retry."},

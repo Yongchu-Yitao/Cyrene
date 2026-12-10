@@ -156,12 +156,24 @@ def test_home_model_uses_current_selection(monkeypatch):
     selected = {'id': 'new-profile', 'model': 'new-model', 'adapter': 'openai'}
     monkeypatch.setattr('cyrene.plugins.model_catalog.resolve_session_model_candidate', lambda _: selected)
     assert home_model_identity('assistant')['candidateId'] == 'new-profile'
+    assert home_model_identity('assistant')['reasoningEffort'] == ''
+    # With declared selectable efforts, downgrades strictly to the lowest selectable effort.
     selected['id'] = 'changed-profile'
-    assert home_model_identity('assistant')['candidateId'] == 'changed-profile'
+    selected['reasoning_effort'] = 'high'
+    selected['supported_reasoning_efforts'] = ['low', 'medium', 'high', 'xhigh']
+    identity = home_model_identity('assistant')
+    assert identity['candidateId'] == 'changed-profile'
+    assert identity['reasoningEffort'] == 'low'
+    # DeepSeek selectable efforts are ('high', 'max') -> max downgrades to high, never low.
+    ds = {'id': 'ds-profile', 'model': 'deepseek-v4.1-flash', 'adapter': 'openai', 'reasoning_effort': 'max'}
+    monkeypatch.setattr('cyrene.plugins.model_catalog.resolve_session_model_candidate', lambda _: ds)
+    assert home_model_identity('assistant')['reasoningEffort'] == 'high'
+    ds['reasoning_effort'] = 'high'
+    assert home_model_identity('assistant')['reasoningEffort'] == 'high'
 
 
 def test_runtime_scopes_background_assistant_and_redirects_cards_only(tmp_path, monkeypatch):
-    from cyrene.core.plugin import PluginRegistry
+    from cyrene.core.plugin import Plugin, PluginRegistry, PluginUnavailableError
     from cyrene.plugins.builtin.cyrene_cards import plugin_pack
     from cyrene.plugins.builtin.session_management import plugin_pack as management_pack
     from cyrene.workbench.core_adapter import conversation_runtime as module
@@ -188,13 +200,12 @@ def test_runtime_scopes_background_assistant_and_redirects_cards_only(tmp_path, 
     assert 'context_projection' not in opened['plugin_context_data']
     assert opened['extra_direct_tool_names'] == HOME_CARD_TOOLS
     view = opened['registry']
-    assert view.resolve('card.update').name == 'card.update'
-    for tool in ('task_start', 'card.pin'):
+    for tool in HOME_CARD_TOOLS:
         assert view.resolve(tool).name == tool
-    # The view must include plugins installed after session creation, too.
-    from cyrene.core.plugin import Plugin
     registry.register_plugin(Plugin('custom.lookup', 'User lookup', {'type': 'object'}, lambda args, ctx: 'ok'), source='user')
-    assert view.resolve('custom.lookup').name == 'custom.lookup'
+    for blocked in ('Bash', 'Read', 'Write', 'toolbox', 'task_start', 'card.pin', 'custom.lookup'):
+        with pytest.raises(PluginUnavailableError):
+            view.resolve(blocked)
 
 
 @pytest.mark.asyncio
@@ -218,25 +229,13 @@ async def test_real_agent_tools_write_only_owner_draft(tmp_path, monkeypatch, wi
         calls.append(args)
         assert context.data['session_id'] == 'isolated'
         system = [m['content'] for m in args['messages'] if m['role'] == 'system']
-        assert HOME_SYSTEM_PROMPT.replace('{workspace}', str(tmp_path)).strip() in '\n'.join(system)
+        assert HOME_SYSTEM_PROMPT.strip() in '\n'.join(system)
         serialized = json.dumps(args['messages'])
         assert 'UNRELATED_PLUGIN_INSTRUCTIONS' in serialized
         assert 'Prepare overview' in serialized
         if len(calls) == 1:
             names = {tool['function']['name'] for tool in args['tools']}
-            assert 'card.create' in names
-            assert {'Bash', 'Read', 'Write', 'toolbox'} <= names
-            if operation == 'update':
-                assert 'call WebSearch directly' in '\n'.join(system)
-                assert 'WebSearch' in names
-                return {'content': '', 'tool_calls': [{'id': 'lookup', 'function': {'name': 'WebSearch',
-                    'arguments': json.dumps({'query': '广州 current weather'})}}]}
-            return {'content': '', 'tool_calls': [{'id': 'lookup', 'function': {'name': 'toolbox',
-                'arguments': json.dumps({'operation': 'invoke', 'name': 'custom.lookup', 'arguments': {}})}}]}
-        if len(calls) == 2:
-            tool = next(message for message in reversed(args['messages']) if message['role'] == 'tool')
-            evidence = 'station observation' if operation == 'update' else 'fresh custom evidence'
-            assert evidence in tool['content']
+            assert names == set(HOME_CARD_TOOLS)
             arguments = ({'card_id': card['card_id'], 'expected_revision': 1, 'changes': {'title': 'Prepared'}}
                          if card else {'template': 'content', 'spec': {'title': 'Prepared', 'home_kind': 'overview'}})
             return {'content': '', 'tool_calls': [{'id': operation, 'function': {'name': f'card.{operation}',
@@ -245,13 +244,8 @@ async def test_real_agent_tools_write_only_owner_draft(tmp_path, monkeypatch, wi
         assert json.loads(tool['content']).get('success') is True, tool['content']
         return {'content': 'done', 'tool_calls': []}
     registry = PluginRegistry()
-    async def lookup(args, context):
-        return 'fresh custom evidence'
-    registry.register_plugin(Plugin('custom.lookup', 'User-installed lookup', {'type': 'object'}, lookup), source='user')
+    registry.register_plugin(Plugin('custom.lookup', 'User-installed lookup', {'type': 'object'}, lambda args, ctx: 'ok'), source='user')
     registry.register_plugin(next(plugin for plugin in content_pack.plugins if plugin.name == 'WebSearch'), source='test')
-    async def search(query, **options):
-        assert query == '广州 current weather'
-        return 'station observation'
 
     # Use the real application host and session reconciliation, but omit the
     # production scheduler/routes: the host owns live cards, the Agent gets a draft.
@@ -273,7 +267,7 @@ async def test_real_agent_tools_write_only_owner_draft(tmp_path, monkeypatch, wi
         assert host.active_services['cards'] is live
     session = AgentSession(tmp_path / 'agent', tmp_path, tmp_path / 'plugins', tree_id='isolated',
         registry=ScopedPluginRegistry(registry, home_tool_scope()), load_plugins=False, model_plugin=model_router.MODEL_ROUTER_PLUGIN,
-        extra_direct_tool_names=HOME_CARD_TOOLS, plugin_services={'cards': draft, 'web_search': SimpleNamespace(search=search)},
+        extra_direct_tool_names=HOME_CARD_TOOLS, plugin_services={'cards': draft},
         application_scope=host, inherit_application_scope=False,
         plugin_context_data={'session_id': 'isolated', 'personal_assistant': True, 'assistant_home_owner': 'assistant'})
     session._configured_compaction_limit = lambda: 0
@@ -291,7 +285,7 @@ async def test_real_agent_tools_write_only_owner_draft(tmp_path, monkeypatch, wi
         from cyrene.core.context.projection import project_model_messages
         path = session.store.get_path(session.tree.id, session._leaf_id)
         replay = project_model_messages(path)
-        assert HOME_SYSTEM_PROMPT.replace('{workspace}', str(tmp_path)).strip() in '\n'.join(
+        assert HOME_SYSTEM_PROMPT.strip() in '\n'.join(
             m['content'] for m in replay if m['role'] == 'system')
         assert 'UNRELATED_PLUGIN_INSTRUCTIONS' in json.dumps(replay)
         session.reconcile_plugins(force=True)

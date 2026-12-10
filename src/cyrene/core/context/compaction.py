@@ -9,24 +9,25 @@ from typing import Any
 COMPACT_TRIGGER_RATIO = 0.6
 COMPACT_RECENT_RATIO = 0.3
 COMPACT_BLOCK_PREFIX = "[Compacted earlier context]"
+_TOKEN_JSON_ENCODE = json.JSONEncoder(
+    ensure_ascii=False,
+    separators=(",", ":"),
+    default=str,
+).encode
 
 
 def message_token_estimate(message: dict[str, Any]) -> int:
-    from .image_tokens import estimate_image_tokens
     visual_tokens = 0
     content = message.get("content")
     if isinstance(content, list):
+        from .image_tokens import estimate_image_tokens
+
         images = [block for block in content if isinstance(block, dict)
                   and block.get("type") in {"cyrene_local_image", "image_url", "input_image"}]
-        visual_tokens = sum(estimate_image_tokens(block) for block in images)
-        message = {**message, "content": [block for block in content if block not in images]}
-    encoded = json.dumps(
-        message,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    ).encode("utf-8")
+        if images:
+            visual_tokens = sum(estimate_image_tokens(block) for block in images)
+            message = {**message, "content": [block for block in content if block not in images]}
+    encoded = _TOKEN_JSON_ENCODE(message).encode("utf-8")
     return visual_tokens + max(1, (len(encoded) + 3) // 4)
 
 
@@ -127,13 +128,18 @@ def compact_messages(
     context_limit: int,
     force: bool = False,
     reserved_tokens: int = 0,
+    before_tokens: int | None = None,
 ) -> ContextCompaction:
     """Keep the exact recent 30% and fold the older prefix at 60% usage."""
 
     original = [dict(message) for message in messages]
     limit = max(0, int(context_limit or 0))
     reserved = max(0, int(reserved_tokens or 0))
-    before = messages_token_estimate(original) + reserved
+    before = (
+        max(0, int(before_tokens))
+        if before_tokens is not None
+        else messages_token_estimate(original) + reserved
+    )
     if not original or (
         not force
         and (not limit or before <= int(limit * COMPACT_TRIGGER_RATIO))

@@ -228,14 +228,14 @@ def test_deep_reflect_tool_rewrites_context_then_continues_without_changing_ui(
             "tool_calls": [
                 {
                     "id": "reflect-call",
-                    "name": "DeepReflect",
+                    "name": "deep_reflect",
                     "arguments": {"goal_gap": "wrong approach"},
                 }
             ],
         }
 
     async def forbidden_handler(_arguments, _context):
-        raise AssertionError("DeepReflect must be handled as a session transition")
+        raise AssertionError("deep_reflect must be handled as a session transition")
 
     gateway = _RetryingReflectionGateway()
 
@@ -257,7 +257,7 @@ def test_deep_reflect_tool_rewrites_context_then_continues_without_changing_ui(
             "test reflection control",
             (
                 Plugin(
-                    "DeepReflect",
+                    "deep_reflect",
                     "rewrite context",
                     {"type": "object"},
                     forbidden_handler,

@@ -1,6 +1,7 @@
 {
   "src/cyrene/agents/acp_events.py::AcpEventMapper._session_update": {
-    "nesting": 6
+    "nesting": 6,
+    "decisions": 26
   },
   "src/cyrene/agents/acp_transport.py::AcpStdioTransport": {
     "methods": 30,
@@ -15,11 +16,11 @@
     "decisions": 26
   },
   "src/cyrene/agents/runtime_service.py": {
-    "module_lines": 1499
+    "module_lines": 1566
   },
   "src/cyrene/agents/runtime_service.py::AcpConnection._event_iterator": {
-    "lines": 119,
-    "decisions": 37
+    "lines": 121,
+    "decisions": 39
   },
   "src/cyrene/agents/runtime_service.py::AcpConnection.apply_config_values": {
     "decisions": 22
@@ -31,8 +32,8 @@
     "decisions": 34
   },
   "src/cyrene/agents/runtime_service.py::run_external_agent_turn": {
-    "lines": 269,
-    "decisions": 73,
+    "lines": 273,
+    "decisions": 75,
     "nesting": 6
   },
   "src/cyrene/cli.py": {
@@ -103,41 +104,41 @@
     "nesting": 8
   },
   "src/cyrene/core/context/router.py::ContextStoreRouter": {
-    "methods": 43
+    "methods": 44
   },
   "src/cyrene/core/context/router.py::ContextStoreRouter.create_tree": {
-    "lines": 113
+    "lines": 116
   },
   "src/cyrene/core/context/store.py": {
-    "module_lines": 1109
+    "module_lines": 1579
   },
   "src/cyrene/core/context/store.py::ContextTreeStore": {
-    "methods": 38
+    "methods": 45
   },
   "src/cyrene/core/context/tasks.py::fork_task_state": {
     "decisions": 28,
     "nesting": 7
   },
   "src/cyrene/core/context/tasks.py::project_tasks": {
-    "decisions": 54,
-    "lines": 100
+    "decisions": 55,
+    "lines": 111
   },
   "src/cyrene/core/hook/actions.py::validate_action": {
     "decisions": 34,
     "nesting": 6
   },
   "src/cyrene/core/hook/registry.py": {
-    "module_lines": 1710
+    "module_lines": 1907
   },
   "src/cyrene/core/hook/registry.py::HookSet": {
-    "methods": 46
+    "methods": 48
   },
   "src/cyrene/core/hook/registry.py::HookSet._run_pre_tool": {
-    "lines": 134,
+    "lines": 136,
     "decisions": 22
   },
   "src/cyrene/core/hook/registry.py::HookSet._run_pre_tool_batch": {
-    "lines": 171,
+    "lines": 186,
     "decisions": 37,
     "nesting": 6
   },
@@ -147,59 +148,60 @@
     "nesting": 7
   },
   "src/cyrene/core/observability.py::safe_log_value": {
-    "decisions": 27
+    "decisions": 29
   },
   "src/cyrene/core/plugin/batch_runner.py::PluginBatchRunner.run": {
-    "lines": 139,
-    "decisions": 21
+    "lines": 162,
+    "decisions": 27
   },
   "src/cyrene/core/plugin/core_impl/permission.py::PermissionReviewPlugin.review_batch": {
-    "lines": 104,
-    "decisions": 34
+    "lines": 132,
+    "decisions": 42
   },
   "src/cyrene/core/plugin/core_impl/permission_boundaries.py::_is_safe_review_directory_refresh": {
     "decisions": 21
   },
   "src/cyrene/core/plugin/plugin.py::Plugin.__post_init__": {
-    "lines": 106,
-    "decisions": 41
+    "lines": 116,
+    "decisions": 42
   },
   "src/cyrene/core/plugin/registry.py": {
-    "module_lines": 1693
+    "module_lines": 1938
   },
   "src/cyrene/core/plugin/registry.py::PluginRegistry": {
-    "methods": 57
+    "methods": 61
   },
   "src/cyrene/core/plugin/registry.py::PluginRegistry._load_directory": {
-    "lines": 180,
-    "decisions": 31
+    "lines": 262,
+    "decisions": 61
   },
   "src/cyrene/core/plugin/registry.py::PluginRegistry.register_pack": {
     "decisions": 21
   },
   "src/cyrene/core/plugin/runtime.py": {
-    "module_lines": 1016
+    "module_lines": 1140
   },
   "src/cyrene/core/plugin/runtime.py::PluginRuntime.execute": {
     "lines": 126
   },
   "src/cyrene/core/plugin/runtime.py::PluginRuntime.review_batch": {
-    "lines": 245,
-    "decisions": 36,
-    "nesting": 6
+    "lines": 281,
+    "decisions": 46,
+    "nesting": 7
   },
   "src/cyrene/core/plugin/session_plugins.py::SessionPlugins.reconcile_plugins": {
-    "decisions": 25
+    "decisions": 36,
+    "lines": 131
   },
   "src/cyrene/core/plugin/validation.py::_promote_operation_to_invocation": {
     "decisions": 27
   },
   "src/cyrene/core/session.py": {
-    "module_lines": 5099
+    "module_lines": 5270
   },
   "src/cyrene/core/session.py::AgentSession": {
-    "methods": 131,
-    "fields": 49
+    "methods": 136,
+    "fields": 51
   },
   "src/cyrene/core/session.py::AgentSession.__init__": {
     "lines": 256,
@@ -214,15 +216,15 @@
     "decisions": 39
   },
   "src/cyrene/core/session.py::AgentSession._compact_task_at_node": {
-    "lines": 151,
-    "decisions": 33
+    "lines": 155,
+    "decisions": 35
   },
   "src/cyrene/core/session.py::AgentSession._continue_reflection": {
     "decisions": 25
   },
   "src/cyrene/core/session.py::AgentSession._continue_tools": {
-    "lines": 199,
-    "decisions": 48
+    "lines": 214,
+    "decisions": 49
   },
   "src/cyrene/core/session.py::AgentSession._event_for_node": {
     "nesting": 6
@@ -268,11 +270,11 @@
     "decisions": 33
   },
   "src/cyrene/model/codex_provider.py": {
-    "module_lines": 1645
+    "module_lines": 1693
   },
   "src/cyrene/model/codex_provider.py::CodexAppServer.complete": {
     "lines": 293,
-    "decisions": 56,
+    "decisions": 60,
     "nesting": 10
   },
   "src/cyrene/model/codex_provider.py::CodexAppServer.generate_image": {
@@ -290,7 +292,7 @@
     "decisions": 41
   },
   "src/cyrene/model/protocol_adapters.py": {
-    "module_lines": 1476
+    "module_lines": 1497
   },
   "src/cyrene/model/protocol_adapters.py::_anthropic_messages": {
     "decisions": 28
@@ -350,7 +352,8 @@
     "lines": 141
   },
   "src/cyrene/platform/attachments.py::analyze_attachment": {
-    "decisions": 22
+    "decisions": 30,
+    "lines": 105
   },
   "src/cyrene/platform/backup.py::_commit_stage": {
     "decisions": 22
@@ -472,8 +475,8 @@
     "decisions": 21
   },
   "src/cyrene/plugins/application.py::PluginApplicationHost": {
-    "methods": 33,
-    "fields": 27
+    "methods": 37,
+    "fields": 28
   },
   "src/cyrene/plugins/background.py::BackgroundPluginHost._invoke": {
     "decisions": 23
@@ -537,7 +540,7 @@
     "decisions": 30
   },
   "src/cyrene/plugins/builtin/cyrene_cards/application.py::setup_application": {
-    "lines": 115
+    "lines": 118
   },
   "src/cyrene/plugins/builtin/cyrene_channels/wechat/bot.py::_handle_message": {
     "lines": 112
@@ -556,7 +559,7 @@
     "lines": 120
   },
   "src/cyrene/plugins/builtin/cyrene_cli/hooks.py::CliHookService._dispatch": {
-    "decisions": 35
+    "decisions": 40
   },
   "src/cyrene/plugins/builtin/cyrene_cli/hooks.py::CliHookService.dispatch": {
     "decisions": 31
@@ -578,7 +581,7 @@
     "decisions": 23
   },
   "src/cyrene/plugins/builtin/cyrene_code/terminal/client.py::TerminalDaemonClient": {
-    "methods": 35
+    "methods": 40
   },
   "src/cyrene/plugins/builtin/cyrene_code/terminal/daemon.py::TerminalDaemon._create_terminal": {
     "decisions": 28
@@ -632,7 +635,7 @@
     "lines": 100
   },
   "src/cyrene/plugins/builtin/cyrene_code/terminal_wake.py::TerminalWakeBridge._daemon_poll_loop": {
-    "decisions": 21
+    "decisions": 25
   },
   "src/cyrene/plugins/builtin/cyrene_code/workspace_action.py::handler": {
     "decisions": 23,
@@ -648,7 +651,7 @@
     "decisions": 23
   },
   "src/cyrene/plugins/builtin/cyrene_composer_context/application.py::ComposerContextService": {
-    "methods": 29
+    "methods": 33
   },
   "src/cyrene/plugins/builtin/cyrene_composer_context/application.py::ComposerContextService._mcp_catalog": {
     "decisions": 24
@@ -732,7 +735,7 @@
     "nesting": 6
   },
   "src/cyrene/plugins/builtin/cyrene_extensions/agent_model_gateway_routes.py::register_agent_model_gateway_routes": {
-    "lines": 143
+    "lines": 470
   },
   "src/cyrene/plugins/builtin/cyrene_extensions/agent_routes.py::register_agent_routes": {
     "lines": 106
@@ -851,7 +854,7 @@
     "decisions": 26
   },
   "src/cyrene/plugins/builtin/cyrene_knowledge/service.py": {
-    "module_lines": 1219
+    "module_lines": 1224
   },
   "src/cyrene/plugins/builtin/cyrene_knowledge/service.py::KnowledgeService": {
     "methods": 66
@@ -863,10 +866,10 @@
     "lines": 136
   },
   "src/cyrene/plugins/builtin/cyrene_knowledge/store.py": {
-    "module_lines": 2007
+    "module_lines": 2024
   },
   "src/cyrene/plugins/builtin/cyrene_knowledge/store.py::KnowledgeStore": {
-    "methods": 60
+    "methods": 61
   },
   "src/cyrene/plugins/builtin/cyrene_knowledge/store.py::KnowledgeStore._hydrate": {
     "decisions": 27
@@ -883,7 +886,7 @@
     "decisions": 52
   },
   "src/cyrene/plugins/builtin/cyrene_map/application.py::setup_application": {
-    "lines": 139
+    "lines": 143
   },
   "src/cyrene/plugins/builtin/cyrene_mcp/content.py::serialize_mcp_result": {
     "decisions": 25
@@ -899,10 +902,10 @@
     "decisions": 47
   },
   "src/cyrene/plugins/builtin/cyrene_media/manager.py::MediaJobManager": {
-    "methods": 27
+    "methods": 30
   },
   "src/cyrene/plugins/builtin/cyrene_media/manager.py::MediaJobManager.create_batch": {
-    "lines": 129,
+    "lines": 130,
     "decisions": 36
   },
   "src/cyrene/plugins/builtin/cyrene_media/providers/comfyui.py::ComfyUIProvider.generate": {
@@ -995,7 +998,9 @@
     "decisions": 27
   },
   "src/cyrene/plugins/builtin/cyrene_memory/archive.py::archive_session_exchange": {
-    "decisions": 25
+    "decisions": 44,
+    "lines": 161,
+    "nesting": 7
   },
   "src/cyrene/plugins/builtin/cyrene_memory/list_memories.py::_tool_list_memories": {
     "decisions": 25
@@ -1004,7 +1009,7 @@
     "decisions": 27
   },
   "src/cyrene/plugins/builtin/cyrene_memory/project_memory.py": {
-    "module_lines": 1772
+    "module_lines": 1773
   },
   "src/cyrene/plugins/builtin/cyrene_memory/project_memory.py::_learn_prompt": {
     "lines": 101
@@ -1027,10 +1032,10 @@
     "methods": 32
   },
   "src/cyrene/plugins/builtin/cyrene_memory/service.py::MemoryService._committed_learning_context": {
-    "decisions": 29
+    "decisions": 30
   },
   "src/cyrene/plugins/builtin/cyrene_memory/service.py::MemoryService._process_committed_turn": {
-    "lines": 101,
+    "lines": 127,
     "decisions": 26
   },
   "src/cyrene/plugins/builtin/cyrene_memory/service.py::MemoryService.context_block": {
@@ -1056,11 +1061,11 @@
     "decisions": 37
   },
   "src/cyrene/plugins/builtin/cyrene_model/_shared.py": {
-    "module_lines": 1334
+    "module_lines": 1377
   },
   "src/cyrene/plugins/builtin/cyrene_model/_shared.py::_complete_stream_endpoint": {
     "lines": 142,
-    "decisions": 24
+    "decisions": 25
   },
   "src/cyrene/plugins/builtin/cyrene_model/_shared.py::discover_models": {
     "decisions": 25
@@ -1212,13 +1217,13 @@
     "decisions": 21
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py": {
-    "module_lines": 2705
+    "module_lines": 2774
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteControlStore": {
-    "methods": 39
+    "methods": 40
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteControlStore._initialize": {
-    "lines": 128
+    "lines": 157
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteControlStore.complete_pairing_response": {
     "decisions": 22
@@ -1440,7 +1445,7 @@
     "decisions": 25
   },
   "src/cyrene/plugins/builtin/session_management/store.py::Store": {
-    "methods": 29
+    "methods": 30
   },
   "src/cyrene/plugins/contributions.py::_validate_project_tools": {
     "decisions": 36
@@ -1459,18 +1464,18 @@
     "decisions": 25
   },
   "src/cyrene/plugins/model_router.py::_publish_llm_event": {
-    "decisions": 24
+    "decisions": 28
   },
   "src/cyrene/plugins/model_router.py::route_model_call": {
-    "lines": 214,
-    "decisions": 37
+    "lines": 233,
+    "decisions": 41
   },
   "src/cyrene/plugins/native_runtime.py::guard_shell_command_workspace_write": {
     "decisions": 24
   },
   "src/cyrene/plugins/native_tools.py::_seed_canonical_directory": {
-    "lines": 193,
-    "decisions": 45
+    "lines": 263,
+    "decisions": 73
   },
   "src/cyrene/plugins/update.py::update_source": {
     "decisions": 24
@@ -1497,14 +1502,14 @@
     "decisions": 40
   },
   "src/cyrene/workbench/application/inbox.py": {
-    "module_lines": 1898
+    "module_lines": 1912
   },
   "src/cyrene/workbench/application/inbox.py::WorkbenchAgentInbox": {
     "methods": 45,
-    "fields": 30
+    "fields": 31
   },
   "src/cyrene/workbench/application/inbox.py::WorkbenchAgentInbox.close": {
-    "decisions": 23
+    "decisions": 24
   },
   "src/cyrene/workbench/application/inbox.py::WorkbenchAgentInbox.submit_tool_batch": {
     "lines": 116
@@ -1517,7 +1522,7 @@
     "decisions": 48
   },
   "src/cyrene/workbench/artifacts/presentation_runtime.py::_build_dashboard": {
-    "lines": 116,
+    "lines": 127,
     "decisions": 75
   },
   "src/cyrene/workbench/artifacts/presentation_runtime.py::_calc_messages_spend": {
@@ -1560,7 +1565,7 @@
     "nesting": 10
   },
   "src/cyrene/workbench/chat/chat_groups.py": {
-    "module_lines": 1226
+    "module_lines": 1240
   },
   "src/cyrene/workbench/chat/chat_groups.py::_apply_mutation_intent": {
     "decisions": 47
@@ -1587,20 +1592,21 @@
     "decisions": 21
   },
   "src/cyrene/workbench/chat/chat_runs.py": {
-    "module_lines": 1769
+    "module_lines": 2022
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRun": {
-    "fields": 31
+    "fields": 38
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRunManager._drive": {
-    "lines": 174,
-    "decisions": 33
+    "lines": 178,
+    "decisions": 34
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRunManager._reconcile_inbox_guidance_messages": {
     "decisions": 29
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRunManager.startup": {
-    "decisions": 38
+    "decisions": 38,
+    "lines": 117
   },
   "src/cyrene/workbench/chat/chat_service.py::ChatService": {
     "methods": 50
@@ -1627,7 +1633,7 @@
     "decisions": 49
   },
   "src/cyrene/workbench/chat/conversation_context_service.py": {
-    "module_lines": 2109
+    "module_lines": 2241
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::AgentContextRepository._read_tree": {
     "lines": 197,
@@ -1674,10 +1680,10 @@
     "nesting": 15
   },
   "src/cyrene/workbench/core_adapter/bridge.py": {
-    "module_lines": 1143
+    "module_lines": 1157
   },
   "src/cyrene/workbench/core_adapter/bridge.py::_turn_metrics": {
-    "lines": 102,
+    "lines": 109,
     "decisions": 40
   },
   "src/cyrene/workbench/core_adapter/bridge.py::workbench_events": {
@@ -1692,18 +1698,19 @@
     "decisions": 21
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py": {
-    "module_lines": 1094
+    "module_lines": 1420
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge": {
-    "lines": 175,
-    "decisions": 50
+    "lines": 292,
+    "decisions": 58
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._own_bridge": {
-    "decisions": 21,
-    "nesting": 6
+    "decisions": 64,
+    "nesting": 7,
+    "lines": 196
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime.fork_context": {
-    "lines": 124,
+    "lines": 126,
     "decisions": 34
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime.send.operate": {
@@ -1727,10 +1734,10 @@
     "decisions": 31
   },
   "src/cyrene/workbench/http/workbench/chat_routes/collection_routes.py::_register_create_route": {
-    "lines": 154
+    "lines": 156
   },
   "src/cyrene/workbench/http/workbench/chat_routes/collection_routes.py::_register_create_route.api_workbench_create_chat": {
-    "lines": 147,
+    "lines": 149,
     "decisions": 28
   },
   "src/cyrene/workbench/http/workbench/chat_routes/collection_routes.py::_register_quick_targets_route.api_workbench_quick_chat_targets": {
@@ -1765,10 +1772,10 @@
     "decisions": 22
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_answer_routes.py::_AnswerOperation": {
-    "fields": 32
+    "fields": 35
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py": {
-    "module_lines": 1631
+    "module_lines": 1672
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation": {
     "methods": 36,
@@ -1782,10 +1789,10 @@
     "decisions": 44
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation._load_project_and_model": {
-    "lines": 103
+    "lines": 104
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation._run_builtin": {
-    "lines": 112
+    "lines": 125
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation._select_model": {
     "decisions": 23
@@ -1838,10 +1845,10 @@
     "decisions": 39
   },
   "src/cyrene/workbench/webui/server.py::create_app": {
-    "lines": 107
+    "lines": 116
   },
   "src/cyrene/workbench/workspaces/workspace_changes.py": {
-    "module_lines": 1121
+    "module_lines": 1155
   },
   "src/cyrene/workbench/workspaces/workspace_changes.py::_capture_incremental_snapshot": {
     "lines": 112
@@ -1867,25 +1874,25 @@
     "decisions": 38
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime": {
-    "methods": 27
+    "methods": 35
   },
   "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService": {
-    "methods": 26
+    "methods": 29
   },
   "src/cyrene/core/context/body.py::sync_bodies": {
     "decisions": 24
   },
   "src/cyrene/core/context/schema.py::ensure_tree_schema": {
-    "lines": 106
+    "lines": 129
   },
   "src/cyrene/core/context/task_path.py::visible_suffix": {
-    "decisions": 25
+    "decisions": 30
   },
   "src/cyrene/core/context/tasks.py::TaskContexts.initialize": {
     "decisions": 23
   },
   "src/cyrene/workbench/chat/chat_repository.py::ChatRepository": {
-    "methods": 29
+    "methods": 32
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime.drain_commit_outbox.operate": {
     "nesting": 6
@@ -1898,5 +1905,204 @@
   },
   "src/cyrene/plugins/builtin/cyrene_skills/learning_capture.py::LearningCaptureHooks._history_before": {
     "nesting": 8
+  },
+  "src/cyrene/agents/runtime_service.py::_materialize_acp_resource_candidates": {
+    "decisions": 35
+  },
+  "src/cyrene/core/context/hook_store.py::TreeHookStore": {
+    "methods": 32
+  },
+  "src/cyrene/core/context/images.py::retire_historical_images": {
+    "decisions": 36
+  },
+  "src/cyrene/core/context/interrupted_tools.py::settle_interrupted_tool_calls": {
+    "decisions": 22
+  },
+  "src/cyrene/core/context/projection.py::_project_prepared_messages": {
+    "lines": 299,
+    "decisions": 124,
+    "nesting": 6
+  },
+  "src/cyrene/core/context/store.py::ContextTreeStore.mount": {
+    "lines": 128
+  },
+  "src/cyrene/core/context/store.py::ContextTreeStore.update_node": {
+    "lines": 186,
+    "decisions": 40,
+    "nesting": 6
+  },
+  "src/cyrene/core/context/store.py::ContextTreeStore.get_subtree": {
+    "lines": 101,
+    "nesting": 6
+  },
+  "src/cyrene/core/context/task_storage.py::pack": {
+    "decisions": 21
+  },
+  "src/cyrene/core/context/tasks.py": {
+    "module_lines": 1003
+  },
+  "src/cyrene/core/hook/registry.py::HookSet._drain_persisted": {
+    "lines": 219,
+    "decisions": 28
+  },
+  "src/cyrene/core/plugin/registry.py::PluginRegistry._complete_i18n": {
+    "decisions": 24,
+    "nesting": 6
+  },
+  "src/cyrene/core/plugin/source.py::_collect_py_files": {
+    "nesting": 7
+  },
+  "src/cyrene/core/plugin/source.py::has_python_source": {
+    "nesting": 6
+  },
+  "src/cyrene/core/plugin/validation.py::_is_exact_json_value": {
+    "decisions": 22
+  },
+  "src/cyrene/model/protocol_adapters.py::_openai_strict_schema": {
+    "decisions": 23
+  },
+  "src/cyrene/model/stream_decoder.py::StreamDecoder.openai": {
+    "decisions": 22
+  },
+  "src/cyrene/model/stream_encoding.py::strict_utf8_lines": {
+    "decisions": 28,
+    "nesting": 6
+  },
+  "src/cyrene/model/tool_names.py::ToolNames.request": {
+    "decisions": 31,
+    "nesting": 6
+  },
+  "src/cyrene/observability/context_trace.py::strip_context_metadata": {
+    "nesting": 6
+  },
+  "src/cyrene/platform/attachments.py": {
+    "module_lines": 1002
+  },
+  "src/cyrene/platform/persistence/sqlite_pool.py::pooled_connection": {
+    "lines": 136,
+    "decisions": 30
+  },
+  "src/cyrene/plugins/application.py": {
+    "module_lines": 1030
+  },
+  "src/cyrene/plugins/application.py::PluginApplicationHost.attach": {
+    "lines": 106,
+    "decisions": 25
+  },
+  "src/cyrene/plugins/builtin/cyrene_cards/home_weather.py::fetch_open_meteo": {
+    "decisions": 22
+  },
+  "src/cyrene/plugins/builtin/cyrene_extensions/agent_model_gateway_routes.py::register_agent_model_gateway_routes.api_agent_model_gateway_chat": {
+    "lines": 190,
+    "decisions": 22
+  },
+  "src/cyrene/plugins/builtin/cyrene_extensions/agent_model_gateway_routes.py::register_agent_model_gateway_routes.api_agent_model_gateway_chat.stream": {
+    "decisions": 30,
+    "nesting": 7
+  },
+  "src/cyrene/plugins/builtin/cyrene_extensions/agent_model_gateway_routes.py::register_agent_model_gateway_routes.api_agent_model_gateway_responses": {
+    "lines": 276,
+    "decisions": 26
+  },
+  "src/cyrene/plugins/builtin/cyrene_extensions/agent_model_gateway_routes.py::register_agent_model_gateway_routes.api_agent_model_gateway_responses.stream": {
+    "lines": 177,
+    "decisions": 22,
+    "nesting": 6
+  },
+  "src/cyrene/plugins/builtin/cyrene_memory/service.py::MemoryService.verified_evidence": {
+    "decisions": 21
+  },
+  "src/cyrene/plugins/builtin/cyrene_model/deepseek_requests.py::restore_reasoning": {
+    "decisions": 30
+  },
+  "src/cyrene/plugins/builtin/cyrene_skills/candidate.py::CandidateService._assign_candidate": {
+    "decisions": 22
+  },
+  "src/cyrene/plugins/builtin/cyrene_skills/skills.py::_scan_skill_directory": {
+    "nesting": 8
+  },
+  "src/cyrene/plugins/builtin/glob.py::_segment_to_regex": {
+    "nesting": 7
+  },
+  "src/cyrene/plugins/builtin/glob.py::_scan": {
+    "lines": 171,
+    "decisions": 82,
+    "nesting": 8
+  },
+  "src/cyrene/plugins/builtin/grep.py::_segment_to_regex": {
+    "nesting": 7
+  },
+  "src/cyrene/plugins/builtin/grep.py::_iter_pruned_files": {
+    "lines": 190,
+    "decisions": 94,
+    "nesting": 9
+  },
+  "src/cyrene/plugins/model_catalog.py::remember_model_success": {
+    "decisions": 26
+  },
+  "src/cyrene/plugins/model_router.py": {
+    "module_lines": 1100
+  },
+  "src/cyrene/plugins/model_router.py::supported_reasoning_efforts_for": {
+    "decisions": 29
+  },
+  "src/cyrene/plugins/native_tools.py": {
+    "module_lines": 1147
+  },
+  "src/cyrene/plugins/native_tools.py::_load_seed_stat_cache": {
+    "decisions": 29
+  },
+  "src/cyrene/workbench/application/guidance_payloads.py::release_shared_inbox_writer": {
+    "nesting": 6
+  },
+  "src/cyrene/workbench/chat/chat_application.py::merge_chat_messages_chronologically": {
+    "decisions": 22
+  },
+  "src/cyrene/workbench/chat/chat_groups.py::reconcile_session": {
+    "decisions": 24
+  },
+  "src/cyrene/workbench/chat/chat_runs.py::ChatRun._publish_one": {
+    "lines": 106,
+    "decisions": 40
+  },
+  "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge._rebind_for_turn": {
+    "decisions": 30
+  },
+  "src/cyrene/workbench/core_adapter/tool_activity_projection.py::project_tool_activity_messages": {
+    "decisions": 26
+  },
+  "src/cyrene/workbench/http/plugins.py::plugin_registry_status": {
+    "lines": 114
+  },
+  "src/cyrene/workbench/http/workbench/chat_routes/delete_routes.py::register_delete_routes.api_workbench_delete_chat": {
+    "decisions": 22
+  },
+  "src/cyrene/workbench/http/workbench/chat_routes/detail_routes.py::_register_get_route.api_workbench_get_chat": {
+    "decisions": 23
+  },
+  "src/cyrene/workbench/http/workbench/chat_routes/run_answer_routes.py::_AnswerOperation._run": {
+    "decisions": 24
+  },
+  "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation._run_turn": {
+    "decisions": 21
+  },
+  "src/cyrene/workbench/persistence/chat_append.py::write_append": {
+    "decisions": 27
+  },
+  "src/cyrene/workbench/persistence/chat_append.py::upsert_live_message": {
+    "lines": 102,
+    "decisions": 32
+  },
+  "src/cyrene/workbench/persistence/chat_repository.py::ChatRepository": {
+    "methods": 26
+  },
+  "src/cyrene/workbench/persistence/chat_repository.py::ChatRepository.delete_chats": {
+    "nesting": 6
+  },
+  "src/cyrene/workbench/webui/server.py::_SelectiveGZipMiddleware.__call__.send_wrapper": {
+    "decisions": 22
+  },
+  "src/cyrene/workbench/workspaces/workspace_changes.py::_scan_workspace_and_matcher": {
+    "decisions": 34
   }
 }

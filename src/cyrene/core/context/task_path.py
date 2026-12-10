@@ -22,6 +22,12 @@ def visible_suffix(store, root, leaf, *, reconcile=False):
         return None
     docs = state["documents"]
     active = state.get("active")
+    if leaf == root.id:
+        return [root]
+    if not reconcile and active and len(docs) == 1 and active in docs:
+        from .graph_reads import path_nodes
+
+        return path_nodes(store, leaf, cached_root=root, clone_values=False)
     selected = docs.values() if reconcile else [docs.get(active, {})]
     needed = set()
     for doc in [*selected, state.get("shared", {})]:
@@ -53,14 +59,34 @@ def visible_suffix(store, root, leaf, *, reconcile=False):
             return None
         needed.update(row[0] for row in rows)
     needed.discard(root.id)
-    suffix = []
+    if leaf == root.id:
+        return [root]
     walk_budget = 2 * len(needed) + _LIMIT
-    while leaf and leaf != root.id and len(suffix) <= walk_budget:
-        node = store._node_from_row(store._require_node_row(leaf))
+    rows = db.execute(
+        """
+        WITH RECURSIVE ancestors(node_id, depth) AS (
+            SELECT node_id, 0 FROM context_nodes WHERE node_id = ?
+            UNION ALL
+            SELECT node.parent_id, ancestors.depth + 1
+            FROM ancestors JOIN context_nodes AS node USING (node_id)
+            WHERE node.parent_id IS NOT NULL AND node.parent_id != ? AND ancestors.depth < ?
+        )
+        SELECT node.node_id, node.parent_id, node.value_json, node.created_at, node.updated_at
+        FROM ancestors JOIN context_nodes AS node USING (node_id)
+        ORDER BY ancestors.depth ASC
+        """,
+        (leaf, root.id, walk_budget),
+    ).fetchall()
+    if not rows:
+        store._require_node_row(leaf)
+    suffix = []
+    next_parent = leaf
+    for row in rows:
+        node = store._node_from_row(row)
         suffix.append(node)
         needed.discard(node.id)
         value = node.value
         if not needed and value.get("role") == "user" and not value.get("runtime_guidance"):
             return [root, *reversed(suffix)]
-        leaf = node.parent_id
-    return [root, *reversed(suffix)] if leaf == root.id else None
+        next_parent = node.parent_id
+    return [root, *reversed(suffix)] if next_parent == root.id else None

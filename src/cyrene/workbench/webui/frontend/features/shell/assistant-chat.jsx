@@ -290,7 +290,8 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
         {history.control}
         {showWelcome && <AssistantWelcome personalAssistant={personalAssistant} welcomeRef={welcomeRef} />}
         {personalAssistant && chat
-          ? <AssistantHomeTranscript key={sessionId} Transcript={chatService.Transcript} messages={visible} runtime={displayedRuntime} sessionId={sessionId} active={active} onOpenResult={onOpenResult} onOpenFile={onOpenFile} />
+          ? <AssistantHomeTranscript key={sessionId} Transcript={chatService.Transcript} messages={visible} runtime={displayedRuntime}
+              sessionId={sessionId} active={active} deferDisplay={running || !!pending || history.browsing} onOpenResult={onOpenResult} onOpenFile={onOpenFile} />
           : React.createElement(chatService.Transcript, { messages: visible, runtime: displayedRuntime, chatId: sessionId, onOpenFile: onOpenFile })}
         {permissionRequests.map(function (task) {
           return <AssistantTaskPermission key={task.session_id + ":" + task.pending_question.id} task={task} />;

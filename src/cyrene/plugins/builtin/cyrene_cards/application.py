@@ -17,6 +17,9 @@ def setup_application(context):
 
     service = CardService(context.data_directory / "plugin_data" / "cyrene_cards")
     context.provide("cards", service)
+    async def _startup_cards_store() -> None:
+        await asyncio.to_thread(service.store.ensure_initialized)
+    context.on_startup(_startup_cards_store)
     from .home import HomeCards
     home = HomeCards(service, chat_application_port)
     context.on_startup(home.start)

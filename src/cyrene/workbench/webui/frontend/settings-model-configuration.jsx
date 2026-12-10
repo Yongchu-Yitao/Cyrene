@@ -1212,7 +1212,7 @@ function useConnectionMenuLifecycle(v) {
           "aria-label": open ? label(props, "settings.collapseModelOptions", "Collapse model options") : label(props, "settings.expandModelOptions", "Expand model options"),
           "aria-expanded": open,
           onClick: function () { setFilter(""); setActiveIndex(0); setOpen(!open); },
-        }, props.loading ? h("span", { className: "wb-spinner small" }) : settingsGlyph("arrow-down", 15))
+        }, props.loading ? h("span", { className: "wb-spinner small" }) : null)
       ),
       open ? h("div", { id: listId, className: "wb-mcfg-model-combobox-list", role: "listbox", "aria-label": label(props, "settings.availableModels", "Available models") },
         props.loading ? h("div", { className: "wb-mcfg-model-combobox-state", role: "status" }, label(props, "settings.fetchingProviderModels", "Fetching models from the provider…")) : null,

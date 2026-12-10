@@ -101,23 +101,3 @@ async def wait_for_tasks(
             task.exception()
     if pending:
         raise TaskShutdownTimeout(pending)
-
-
-async def drain_or_cancel(
-    tasks: Iterable[asyncio.Task[Any]],
-    *,
-    grace_seconds: float = 1.0,
-) -> None:
-    """Give short telemetry tasks time to finish, then cancel leftovers."""
-    current = asyncio.current_task()
-    loop = asyncio.get_running_loop()
-    owned = [
-        task
-        for task in set(tasks)
-        if task is not current and not task.done() and task.get_loop() is loop
-    ]
-    if not owned:
-        return
-    _done, pending = await asyncio.wait(owned, timeout=max(0.0, float(grace_seconds)))
-    if pending:
-        await cancel_and_wait(pending)

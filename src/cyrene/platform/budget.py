@@ -8,7 +8,9 @@ currency matches.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -67,20 +69,24 @@ def _to_usd(value: float, currency: str) -> float:
 # DB helpers (async, reuse token_usage table)
 # ---------------------------------------------------------------------------
 
+def _query_sum_sync(db_path: str, since_iso: str) -> float:
+    from cyrene.platform.persistence.sqlite_pool import pooled_connection
+
+    with pooled_connection(db_path, timeout=30.0) as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(estimated_cost), 0) FROM token_usage WHERE created_at >= ?",
+            (since_iso,),
+        ).fetchone()
+        return float(row[0]) if row else 0.0
+
+
 async def _query_sum(db_path: str, since: datetime) -> float:
     """Sum canonical CNY ``estimated_cost`` values since *since*."""
-    import aiosqlite
-
+    since_iso = since.isoformat()
     last_error: Exception | None = None
     for attempt in range(2):
         try:
-            async with aiosqlite.connect(db_path) as db:
-                async with db.execute(
-                    "SELECT COALESCE(SUM(estimated_cost), 0) FROM token_usage WHERE created_at >= ?",
-                    [since.isoformat()],
-                ) as cur:
-                    row = await cur.fetchone()
-                    return float(row[0]) if row else 0.0
+            return await asyncio.to_thread(_query_sum_sync, db_path, since_iso)
         except Exception as exc:
             last_error = exc
             if attempt:
@@ -88,37 +94,90 @@ async def _query_sum(db_path: str, since: datetime) -> float:
     raise BudgetUsageQueryError("failed to read budget usage totals") from last_error
 
 
+def _query_window_sums_sync(
+    db_path: str,
+    monthly_iso: str,
+    weekly_iso: str | None,
+    five_hour_iso: str | None,
+    earliest_iso: str,
+) -> tuple[float, float, float]:
+    from cyrene.platform.persistence.sqlite_pool import pooled_connection
+
+    with pooled_connection(db_path, timeout=30.0) as conn:
+        row = conn.execute(
+            "SELECT "
+            "COALESCE(SUM(CASE WHEN created_at >= ? THEN estimated_cost ELSE 0 END), 0), "
+            "COALESCE(SUM(CASE WHEN ? IS NOT NULL AND created_at >= ? THEN estimated_cost ELSE 0 END), 0), "
+            "COALESCE(SUM(CASE WHEN ? IS NOT NULL AND created_at >= ? THEN estimated_cost ELSE 0 END), 0) "
+            "FROM token_usage WHERE created_at >= ?",
+            (monthly_iso, weekly_iso, weekly_iso, five_hour_iso, five_hour_iso, earliest_iso),
+        ).fetchone()
+        if not row:
+            return (0.0, 0.0, 0.0)
+        return (float(row[0] or 0.0), float(row[1] or 0.0), float(row[2] or 0.0))
+
+
+async def _query_window_sums(
+    db_path: str,
+    monthly_start: datetime,
+    weekly_ws: datetime | None,
+    five_hour_ws: datetime | None,
+) -> tuple[float, float, float]:
+    """Sum monthly, weekly, and 5-hour canonical CNY costs in one SQLite pass."""
+    earliest = min(ts for ts in (monthly_start, weekly_ws, five_hour_ws) if ts is not None)
+    monthly_iso = monthly_start.isoformat()
+    weekly_iso = weekly_ws.isoformat() if weekly_ws is not None else None
+    five_hour_iso = five_hour_ws.isoformat() if five_hour_ws is not None else None
+    earliest_iso = earliest.isoformat()
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            return await asyncio.to_thread(
+                _query_window_sums_sync,
+                db_path,
+                monthly_iso,
+                weekly_iso,
+                five_hour_iso,
+                earliest_iso,
+            )
+        except Exception as exc:
+            last_error = exc
+            if attempt:
+                break
+    raise BudgetUsageQueryError("failed to read budget usage totals") from last_error
+
+
+def _query_records_sync(db_path: str, since: str) -> list[UsageRecord]:
+    from cyrene.platform.persistence.sqlite_pool import pooled_connection
+
+    with pooled_connection(db_path, timeout=30.0) as conn:
+        rows = conn.execute(
+            "SELECT created_at, estimated_cost FROM token_usage "
+            "WHERE created_at >= ? ORDER BY created_at",
+            (since,),
+        ).fetchall()
+    records: list[UsageRecord] = []
+    for raw, cost in rows:
+        try:
+            ts = datetime.fromisoformat(raw)
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            records.append(UsageRecord(timestamp=ts, cost=float(cost)))
+        except (ValueError, TypeError):
+            continue
+    return records
+
+
 async def _query_records(
     db_path: str,
     hours: int = 31 * 24,
 ) -> list[UsageRecord]:
     """Fetch usage records for the last *hours* (default 28 days)."""
-    import aiosqlite
-
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     last_error: Exception | None = None
     for attempt in range(2):
         try:
-            async with aiosqlite.connect(db_path) as db:
-                db.row_factory = aiosqlite.Row
-                async with db.execute(
-                    "SELECT created_at, estimated_cost FROM token_usage "
-                    "WHERE created_at >= ? ORDER BY created_at",
-                    [since],
-                ) as cur:
-                    records: list[UsageRecord] = []
-                    async for row in cur:
-                        try:
-                            raw = row["created_at"]
-                            ts = datetime.fromisoformat(raw)
-                            if ts.tzinfo is None:
-                                ts = ts.replace(tzinfo=timezone.utc)
-                            records.append(
-                                UsageRecord(timestamp=ts, cost=float(row["estimated_cost"]))
-                            )
-                        except (ValueError, TypeError):
-                            continue
-                    return records
+            return await asyncio.to_thread(_query_records_sync, db_path, since)
         except Exception as exc:
             last_error = exc
             if attempt:
@@ -279,7 +338,6 @@ async def get_budget_state(
     start_day = int(settings.get("budget_start_day") or 1)
     conv = _db_cost_to_user_currency
 
-    import math
     if not enabled or monthly <= 0 or not math.isfinite(monthly):
         return _disabled_response()
 
@@ -321,9 +379,9 @@ async def get_budget_state(
 
     if not needs_recalc and prev is not None:
         # Cached state — refresh spent values from DB using window_start.
-        monthly_spent = await _query_sum(db_path, monthly_start)
-        weekly_spent = await _query_sum(db_path, weekly_ws) if weekly_ws else 0.0
-        five_hour_spent = await _query_sum(db_path, five_hour_ws) if five_hour_ws else 0.0
+        monthly_spent, weekly_spent, five_hour_spent = await _query_window_sums(
+            db_path, monthly_start, weekly_ws, five_hour_ws,
+        )
 
         prev.monthly_spent = conv(monthly_spent, currency)
         prev.weekly_spent = conv(weekly_spent, currency)
@@ -361,7 +419,7 @@ async def get_budget_state(
         prev.five_hour_next_refresh_at = _window_refresh_at(five_hour_ws, 5)
         prev.weekly_next_refresh_at = _window_refresh_at(weekly_ws, 168)
         if changed:
-            _save_state(prev)
+            await asyncio.to_thread(_save_state, prev)
         return _build_response(prev)
 
     # Full recalculation — fetch records (CNY from DB), cap to billing period,
@@ -420,15 +478,12 @@ async def get_budget_state(
         # the user just lowered the monthly budget, returning the old state's
         # larger limit could admit spending that should now be blocked.
         if compatible_prev is not None and compatible_prev.monthly_budget == monthly:
-            prev.monthly_spent = conv(
-                await _query_sum(db_path, monthly_start), currency,
+            m_spent, w_spent, f_spent = await _query_window_sums(
+                db_path, monthly_start, weekly_ws, five_hour_ws,
             )
-            prev.weekly_spent = conv(
-                await _query_sum(db_path, weekly_ws) if weekly_ws else 0.0, currency,
-            )
-            prev.five_hour_spent = conv(
-                await _query_sum(db_path, five_hour_ws) if five_hour_ws else 0.0, currency,
-            )
+            prev.monthly_spent = conv(m_spent, currency)
+            prev.weekly_spent = conv(w_spent, currency)
+            prev.five_hour_spent = conv(f_spent, currency)
             prev.currency = currency
             prev.five_hour_next_refresh_at = _window_refresh_at(five_hour_ws, 5)
             prev.weekly_next_refresh_at = _window_refresh_at(weekly_ws, 168)
@@ -449,7 +504,7 @@ async def get_budget_state(
     state.five_hour_next_refresh_at = _window_refresh_at(five_hour_ws, 5)
     state.weekly_next_refresh_at = _window_refresh_at(weekly_ws, 168)
 
-    _save_state(state)
+    await asyncio.to_thread(_save_state, state)
     return _build_response(state)
 
 

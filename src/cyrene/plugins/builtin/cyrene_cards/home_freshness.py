@@ -4,8 +4,14 @@ import json
 from datetime import datetime, timedelta, timezone
 
 WEATHER_TTL = 60 * 60
-RETRY_SECONDS = 120
+RETRY_BACKOFF_SECONDS = (120, 600, 1800, 3600)
+RETRY_SECONDS = RETRY_BACKOFF_SECONDS[0]
 DISPLAY_HOURS = (8, 12, 18, 22)
+
+
+def retry_delay_seconds(failure_count):
+    index = min(max(0, int(failure_count) - 1), len(RETRY_BACKOFF_SECONDS) - 1)
+    return RETRY_BACKOFF_SECONDS[index]
 
 
 def digest(value):
@@ -42,7 +48,7 @@ def weather_expired(cards, now):
     blocks = [block for card in cards if card["spec"].get("home_kind") == "overview"
               for block in card["spec"].get("blocks", []) if block.get("type") in {"weather", "weather_observation"}]
     if not blocks:
-        return True
+        return False
     for block in blocks:
         try:
             stamp = datetime.fromisoformat(str(block.get("updated_at", "")).replace("Z", "+00:00"))

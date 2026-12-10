@@ -125,6 +125,7 @@ _TOOL_ACTION_MAP: dict[str, tuple[str, str, str, int]] = {
     "Bash": ("system_operation", "run_command", "shell_command", 0),
     "WebSearch": ("external_information_query", "query_realtime_info", "search_web", 0),
     "WebFetch": ("external_information_query", "retrieve_external_knowledge", "fetch_web_page", 0),
+    "analyze_attachment": ("content_transformation", "parse_content", "analyze_attachment", 1),
     "AnalyzeAttachment": ("content_transformation", "parse_content", "analyze_attachment", 1),
     "spawn_subagent": ("internal_reasoning", "manage_state", "spawn_subagent", 1),
     "send_agent_message": ("communication", "send_communication", "send_agent_message", 0),

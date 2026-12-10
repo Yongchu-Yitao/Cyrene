@@ -19,7 +19,11 @@ _TOKEN_RUNS = re.compile(r"([A-Za-z0-9_]+)|([^\sA-Za-z0-9_]+)")
 
 def approx_token_count(text: Any) -> int:
     """Small CJK-aware token estimate used for debugging summaries."""
-    source = str(text or "")
+    if not text:
+        return 0
+    source = text if type(text) is str else str(text)
+    if not source:
+        return 0
     # Bound both entry count and retained text (at most ~4 MiB of Unicode
     # payload). Large tool results are scanned without retaining another cache.
     if len(source) <= 16384:
@@ -31,8 +35,8 @@ def _count_token_runs(source: str) -> int:
     # The old CJK alternative was a subset of non-whitespace. Every non-ASCII
     # non-whitespace character still contributes exactly one token.
     return sum(
-        (len(match[1]) + 3) // 4 if match[1] is not None else len(match[2])
-        for match in _TOKEN_RUNS.finditer(source)
+        (len(ascii_run) + 3) // 4 if ascii_run else len(other_run)
+        for ascii_run, other_run in _TOKEN_RUNS.findall(source)
     )
 
 
@@ -88,13 +92,47 @@ def attach_context(message: dict[str, Any], blocks: list[dict[str, Any]] | dict[
 
 
 def strip_context_metadata(obj: Any) -> Any:
-    """Recursively remove internal context metadata from an object."""
+    """Recursively remove internal context metadata with copy-on-write."""
     if isinstance(obj, dict):
-        return {key: strip_context_metadata(value) for key, value in obj.items() if key != CTX_KEY}
+        changed = CTX_KEY in obj
+        rebuilt: dict[Any, Any] | None = None
+        if changed:
+            rebuilt = {}
+        for key, value in obj.items():
+            if key == CTX_KEY:
+                continue
+            stripped = strip_context_metadata(value)
+            if rebuilt is not None:
+                rebuilt[key] = stripped
+            elif stripped is not value:
+                rebuilt = {}
+                for prev_key, prev_val in obj.items():
+                    if prev_key == key:
+                        break
+                    if prev_key != CTX_KEY:
+                        rebuilt[prev_key] = prev_val
+                rebuilt[key] = stripped
+        return rebuilt if rebuilt is not None else obj
     if isinstance(obj, list):
-        return [strip_context_metadata(item) for item in obj]
+        rebuilt_list: list[Any] | None = None
+        for index, item in enumerate(obj):
+            stripped = strip_context_metadata(item)
+            if rebuilt_list is not None:
+                rebuilt_list.append(stripped)
+            elif stripped is not item:
+                rebuilt_list = obj[:index]
+                rebuilt_list.append(stripped)
+        return rebuilt_list if rebuilt_list is not None else obj
     if isinstance(obj, tuple):
-        return tuple(strip_context_metadata(item) for item in obj)
+        rebuilt_items: list[Any] | None = None
+        for index, item in enumerate(obj):
+            stripped = strip_context_metadata(item)
+            if rebuilt_items is not None:
+                rebuilt_items.append(stripped)
+            elif stripped is not item:
+                rebuilt_items = list(obj[:index])
+                rebuilt_items.append(stripped)
+        return tuple(rebuilt_items) if rebuilt_items is not None else obj
     return obj
 
 
@@ -122,11 +160,14 @@ def summarize_context_trace(messages: list[dict[str, Any]]) -> dict[str, Any]:
         if not isinstance(message, dict):
             continue
         role = str(message.get("role") or "")
-        message_tokens = approx_token_count(_message_content_text(message))
+        content_text = _message_content_text(message)
+        message_tokens = approx_token_count(content_text)
         ctx = message.get(CTX_KEY)
         blocks = ctx.get("blocks") if isinstance(ctx, dict) else None
         if not isinstance(blocks, list) or not blocks:
-            inferred = _infer_block_for_message(index, message, message_tokens)
+            inferred = _infer_block_for_message(
+                index, message, message_tokens, content_text=content_text
+            )
             blocks = [inferred]
 
         block_ids: list[str] = []
@@ -161,7 +202,13 @@ def summarize_context_trace(messages: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _infer_block_for_message(index: int, message: dict[str, Any], message_tokens: int) -> dict[str, Any]:
+def _infer_block_for_message(
+    index: int,
+    message: dict[str, Any],
+    message_tokens: int,
+    *,
+    content_text: str | None = None,
+) -> dict[str, Any]:
     role = str(message.get("role") or "unknown")
     block_type = "history"
     block_id = f"message.{index}.{role}"
@@ -184,6 +231,7 @@ def _infer_block_for_message(index: int, message: dict[str, Any], message_tokens
     elif role == "assistant":
         block_type = "assistant"
         block_id = f"assistant.message.{message.get('message_id') or index}"
+    text = _message_content_text(message) if content_text is None else content_text
     return {
         "id": block_id,
         "type": block_type,
@@ -191,6 +239,6 @@ def _infer_block_for_message(index: int, message: dict[str, Any], message_tokens
         "reason": reason,
         "transforms": [],
         "tokens_est": message_tokens,
-        "chars": len(_message_content_text(message)),
-        "content_sha256_16": content_fingerprint(_message_content_text(message)),
+        "chars": len(text),
+        "content_sha256_16": content_fingerprint(text),
     }

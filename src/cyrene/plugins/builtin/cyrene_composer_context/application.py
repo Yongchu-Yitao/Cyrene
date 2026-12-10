@@ -116,22 +116,27 @@ class ComposerContextService:
             None,
         )
 
-    def _pack_switch_state(self, pack_id: str) -> tuple[bool, bool, bool]:
-        pack = self._pack(pack_id)
+    def _pack_switch_state_for_pack(
+        self, pack: Any, *, host: Any | None = None
+    ) -> tuple[bool, bool, bool]:
         if pack is None:
             return False, False, False
+        pack_id = pack.id
         try:
             configured = self._registry.pack_configured_enabled(pack_id)
             effective = self._registry.pack_enabled(pack_id)
         except (KeyError, RuntimeError):
             return False, False, False
-        host = application_plugin_scope()
+        active_host = application_plugin_scope() if host is None else host
         operational = (
-            host.pack_operational(pack_id)
-            if host is not None and pack.application_setup is not None
+            active_host.pack_operational(pack_id)
+            if active_host is not None and pack.application_setup is not None
             else effective
         )
         return configured, effective, operational
+
+    def _pack_switch_state(self, pack_id: str) -> tuple[bool, bool, bool]:
+        return self._pack_switch_state_for_pack(self._pack(pack_id))
 
     @staticmethod
     def _state_record(
@@ -240,6 +245,7 @@ class ComposerContextService:
 
     def _plugin_pack_catalog(self) -> list[dict[str, Any]]:
         result = []
+        host = application_plugin_scope()
         for pack in self._registry.list_packs():
             if self._registry.pack_source(pack.id).startswith("mcp:"):
                 continue
@@ -250,7 +256,9 @@ class ComposerContextService:
             ]
             if not tools:
                 continue
-            configured, effective, operational = self._pack_switch_state(pack.id)
+            configured, effective, operational = self._pack_switch_state_for_pack(
+                pack, host=host
+            )
             available_tools = [
                 plugin for plugin in tools if self._registry.plugin_enabled(plugin.name)
             ]
@@ -302,20 +310,29 @@ class ComposerContextService:
             })
         return result
 
-    def _option_catalog(
-        self, services: Mapping[str, Any] | None = None
+    def _build_option_catalog(
+        self,
+        services: Mapping[str, Any] | None = None,
+        *,
+        workspace: str | None = None,
     ) -> dict[str, dict[str, Any]]:
+        host = application_plugin_scope()
+        packs = {pack.id: pack for pack in self._registry.list_packs()}
         soul_configured, soul_effective, soul_pack_operational = (
-            self._pack_switch_state("cyrene_soul")
+            self._pack_switch_state_for_pack(packs.get("cyrene_soul"), host=host)
         )
         soul_operational = soul_pack_operational and self._service("soul", services) is not None
         remote_configured, remote_effective, remote_pack_operational = (
-            self._pack_switch_state("cyrene_remote")
+            self._pack_switch_state_for_pack(packs.get("cyrene_remote"), host=host)
         )
         remote_operational = (
             remote_pack_operational and self._service("remote", services) is not None
         )
-        workspace = self._projects.active_workspace() if self._projects is not None else ""
+        resolved_workspace = (
+            workspace
+            if workspace is not None
+            else (self._projects.active_workspace() if self._projects is not None else "")
+        )
         return {
             "soul": self._state_record(
                 "soul",
@@ -334,10 +351,10 @@ class ComposerContextService:
                     pack_id=_COMPOSER_PACK_ID,
                     configured=True,
                     effective=True,
-                    operational=bool(workspace),
+                    operational=bool(resolved_workspace),
                     reason=_l("No workspace is available", "没有可用的工作区"),
                 ),
-                "workspaceDir": workspace,
+                "workspaceDir": resolved_workspace,
             },
             "remoteDevices": self._state_record(
                 "remoteDevices",
@@ -351,6 +368,11 @@ class ComposerContextService:
                 ),
             ),
         }
+
+    def _option_catalog(
+        self, services: Mapping[str, Any] | None = None
+    ) -> dict[str, dict[str, Any]]:
+        return self._build_option_catalog(services)
 
     def catalog(self) -> dict[str, Any]:
         """Return every composer-selectable capability and toggle state."""
@@ -371,6 +393,56 @@ class ComposerContextService:
             if bool(item.get("available", item.get("enabled")))
         }
 
+    def _catalog_for_activation_key(
+        self,
+        key: str,
+        services: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        if key == "mcpServers":
+            return self._mcp_catalog(services)
+        if key == "skills":
+            return self._skill_catalog(services)
+        if key == "pluginPacks":
+            return self._plugin_pack_catalog()
+        return []
+
+    def _resolve_activations(
+        self,
+        normalized: Mapping[str, list[str]],
+        *,
+        services: Mapping[str, Any] | None = None,
+        strict: bool = False,
+    ) -> dict[str, list[str]]:
+        """Resolve (and optionally validate) only activation kinds that were requested."""
+        resolved: dict[str, list[str]] = {}
+        for key in ACTIVATION_KEYS:
+            requested_ids = normalized[key]
+            if not requested_ids:
+                resolved[key] = []
+                continue
+            allowed = self._available_ids(
+                self._catalog_for_activation_key(key, services)
+            )
+            if strict:
+                unknown = [
+                    identity for identity in requested_ids if identity not in allowed
+                ]
+                if unknown:
+                    raise ValueError(
+                        _l(
+                            "Unavailable composer context selection(s) for {key}: {items}",
+                            "{key} 中包含不可用的编写器上下文选项：{items}",
+                            key=key,
+                            items=", ".join(unknown),
+                        )
+                    )
+                resolved[key] = list(requested_ids)
+            else:
+                resolved[key] = [
+                    identity for identity in requested_ids if identity in allowed
+                ]
+        return resolved
+
     def validate(
         self,
         value: Any,
@@ -380,24 +452,7 @@ class ComposerContextService:
         """Reject selections whose owning runtime is not operational."""
 
         normalized = self.normalize(value)
-        catalog = {
-            "mcpServers": self._mcp_catalog(services),
-            "skills": self._skill_catalog(services),
-            "pluginPacks": self._plugin_pack_catalog(),
-        }
-        for key in ACTIVATION_KEYS:
-            allowed = self._available_ids(catalog[key])
-            unknown = [identity for identity in normalized[key] if identity not in allowed]
-            if unknown:
-                raise ValueError(
-                    _l(
-                        "Unavailable composer context selection(s) for {key}: {items}",
-                        "{key} 中包含不可用的编写器上下文选项：{items}",
-                        key=key,
-                        items=", ".join(unknown),
-                    )
-                )
-        return normalized
+        return self._resolve_activations(normalized, services=services, strict=True)
 
     def resolve(
         self,
@@ -408,19 +463,7 @@ class ComposerContextService:
         """Prune stale selections and never resolve a non-operational source."""
 
         normalized = self.normalize(value)
-        catalog = {
-            "mcpServers": self._mcp_catalog(services),
-            "skills": self._skill_catalog(services),
-            "pluginPacks": self._plugin_pack_catalog(),
-        }
-        return {
-            key: [
-                identity
-                for identity in normalized[key]
-                if identity in self._available_ids(catalog[key])
-            ]
-            for key in ACTIVATION_KEYS
-        }
+        return self._resolve_activations(normalized, services=services, strict=False)
 
     def _workspace_path(self, workspace_dir: Any, workspace_override: Any) -> str:
         override = str(workspace_override or "").strip()
@@ -456,11 +499,15 @@ class ComposerContextService:
         workspace = self._workspace_path(workspace_dir, workspace_override)
         remote_ids = _identities(remote_device_ids)
         requested = self.normalize(context_activations)
-        resolved = self.resolve(requested, services=services)
-        if strict:
-            self.validate(requested, services=services)
+        resolved = self._resolve_activations(requested, services=services, strict=strict)
 
-        options = self._option_catalog(services)
+        if (
+            "_option_catalog" not in self.__dict__
+            and type(self)._option_catalog is ComposerContextService._option_catalog
+        ):
+            options = self._build_option_catalog(services, workspace=workspace)
+        else:
+            options = self._option_catalog(services)
         if soul_enabled and not options["soul"]["available"]:
             if strict:
                 raise RuntimeError(
@@ -479,28 +526,31 @@ class ComposerContextService:
                     )
                 )
             workspace_enabled = False
-        remote_by_id = {
-            str(item.get("id") or ""): item
-            for item in self._remote_device_catalog(services)
-        }
-        unavailable_remote = [
-            device_id
-            for device_id in remote_ids
-            if not bool(remote_by_id.get(device_id, {}).get("available"))
-        ]
-        if strict and unavailable_remote:
-            raise RuntimeError(
-                _l(
-                    "Unavailable remote device context selection(s): {items}",
-                    "包含不可用的远程设备上下文选项：{items}",
-                    items=", ".join(unavailable_remote),
+        if remote_ids:
+            remote_by_id = {
+                str(item.get("id") or ""): item
+                for item in self._remote_device_catalog(services)
+            }
+            unavailable_remote = [
+                device_id
+                for device_id in remote_ids
+                if not bool(remote_by_id.get(device_id, {}).get("available"))
+            ]
+            if strict and unavailable_remote:
+                raise RuntimeError(
+                    _l(
+                        "Unavailable remote device context selection(s): {items}",
+                        "包含不可用的远程设备上下文选项：{items}",
+                        items=", ".join(unavailable_remote),
+                    )
                 )
-            )
-        resolved_remote = [
-            device_id
-            for device_id in remote_ids
-            if bool(remote_by_id.get(device_id, {}).get("available"))
-        ]
+            resolved_remote = [
+                device_id
+                for device_id in remote_ids
+                if bool(remote_by_id.get(device_id, {}).get("available"))
+            ]
+        else:
+            resolved_remote = []
         return {
             "soulActive": soul_enabled,
             "workspaceActive": workspace_enabled,

@@ -16,7 +16,7 @@ from cyrene.workbench.persistence.document_merge import (
     plain as _plain,
     three_way_merge as _three_way_merge,
 )
-from cyrene.workbench.persistence.schema import connect as _connect
+from cyrene.workbench.persistence.schema import connect as _connect, sqlite_write_lock
 from cyrene.workbench.chat.chat_usage import (
     USAGE_KEYS as _CHAT_USAGE_KEYS,
     latest_request_usage,
@@ -329,7 +329,7 @@ class ChatRepository:
         Advancing updated_at keeps existing bundle three-way merges coherent.
         """
         target = str(chat_id or '').strip()
-        with self.ports.document_write_lock:
+        with self.ports.document_write_lock, sqlite_write_lock(db_path):
             conn = _connect(db_path)
             try:
                 conn.execute('BEGIN IMMEDIATE')
@@ -384,7 +384,7 @@ class ChatRepository:
         target = str(chat_id or '').strip()
         if not target:
             return None
-        with self.ports.document_write_lock:
+        with self.ports.document_write_lock, sqlite_write_lock(db_path):
             conn = _connect(db_path)
             try:
                 conn.execute('BEGIN IMMEDIATE')
@@ -409,14 +409,6 @@ class ChatRepository:
                     # Clearing a transcript also retires its recoverable inbox;
                     # otherwise startup reconstructs deleted peer/user guidance.
                     conn.execute("DELETE FROM workbench_agent_inbox WHERE session_id=?", (target,))
-                stored = self.ports.load_row(conn, 'chats') or {}
-                ids = [
-                    str(item[0])
-                    for item in conn.execute(
-                        'SELECT chat_id FROM workbench_chats ORDER BY ordinal, chat_id'
-                    ).fetchall()
-                ]
-                self.ports.write_row(conn, 'chats', self._chat_shell(ids, stored))
                 save_commit_event(conn, target, commit_event)
                 conn.commit()
             except Exception:
@@ -474,7 +466,7 @@ class ChatRepository:
         inherited_base = getattr(value, '_workbench_base', None)
         inherited_versions = getattr(value, '_workbench_versions', None)
         base = base_value if base_value is not None else inherited_base
-        with self.ports.document_write_lock:
+        with self.ports.document_write_lock, sqlite_write_lock(db_path):
             conn = _connect(db_path)
             try:
                 conn.execute('BEGIN IMMEDIATE')
@@ -531,6 +523,117 @@ class ChatRepository:
             finally:
                 conn.close()
         return self._tracked_bundle(merged, 'chats', versions=committed_versions)
+
+    def insert_chat(self, db_path: str | Path, chat: dict[str, Any], *, prepend: bool = True) -> dict[str, Any]:
+        """Insert one chat in O(1) without hydrating or rewriting sibling chats."""
+        chat_id = self._chat_id(chat)
+        if not chat_id:
+            raise ValueError('Workbench chat is missing id')
+        plain_chat = _plain(chat)
+        with self.ports.document_write_lock, sqlite_write_lock(db_path):
+            conn = _connect(db_path)
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+                existing = self._load_chat_row(conn, chat_id)
+                if existing is not None:
+                    conn.rollback()
+                    return existing
+                if prepend:
+                    bound = conn.execute('SELECT MIN(ordinal) FROM workbench_chats').fetchone()[0]
+                    ordinal = 0 if bound is None else int(bound) - 1
+                else:
+                    bound = conn.execute('SELECT MAX(ordinal) FROM workbench_chats').fetchone()[0]
+                    ordinal = 0 if bound is None else int(bound) + 1
+                self._write_chat_row(conn, plain_chat, ordinal, write_messages=True)
+                stored = self.ports.load_row(conn, 'chats')
+                existing_ids = [
+                    str(item[0])
+                    for item in conn.execute(
+                        'SELECT chat_id FROM workbench_chats ORDER BY ordinal, chat_id'
+                    ).fetchall()
+                ]
+                self.ports.write_row(
+                    conn,
+                    'chats',
+                    self._chat_shell(existing_ids, stored if isinstance(stored, dict) else None),
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+        return plain_chat
+
+    def delete_chats(
+        self,
+        db_path: str | Path,
+        chat_ids: list[str] | set[str] | tuple[str, ...],
+        *,
+        clear_fork_parent_id: str = '',
+    ) -> int:
+        """Delete one or more chats in O(k) without hydrating sibling transcripts."""
+        targets = sorted({str(item or '').strip() for item in chat_ids if str(item or '').strip()})
+        if not targets:
+            return 0
+        fork_parent = str(clear_fork_parent_id or '').strip()
+        with self.ports.document_write_lock, sqlite_write_lock(db_path):
+            conn = _connect(db_path)
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+                placeholders = ','.join('?' for _ in targets)
+                deleted = conn.execute(
+                    f'DELETE FROM workbench_chats WHERE chat_id IN ({placeholders})',
+                    targets,
+                ).rowcount
+                conn.execute(
+                    f'DELETE FROM workbench_chat_messages WHERE chat_id IN ({placeholders})',
+                    targets,
+                )
+                if fork_parent:
+                    now = datetime.now(timezone.utc).isoformat()
+                    fork_rows = conn.execute(
+                        "SELECT chat_id, payload_json FROM workbench_chats "
+                        "WHERE json_extract(payload_json, '$.forkedFromChatId') = ?",
+                        (fork_parent,),
+                    ).fetchall()
+                    updates: list[tuple[str, str, str]] = []
+                    for child_id, raw_payload in fork_rows:
+                        payload = json.loads(str(raw_payload))
+                        if not isinstance(payload, dict):
+                            continue
+                        changed = False
+                        for key in ('forkedFromChatId', 'forkedAtMessageId', 'forkMessage'):
+                            if key in payload:
+                                payload.pop(key, None)
+                                changed = True
+                        if changed:
+                            updates.append((json.dumps(payload, ensure_ascii=False), now, str(child_id)))
+                    if updates:
+                        conn.executemany(
+                            'UPDATE workbench_chats SET payload_json = ?, updated_at = ? WHERE chat_id = ?',
+                            updates,
+                        )
+                if deleted:
+                    stored = self.ports.load_row(conn, 'chats')
+                    remaining_ids = [
+                        str(item[0])
+                        for item in conn.execute(
+                            'SELECT chat_id FROM workbench_chats ORDER BY ordinal, chat_id'
+                        ).fetchall()
+                    ]
+                    self.ports.write_row(
+                        conn,
+                        'chats',
+                        self._chat_shell(remaining_ids, stored if isinstance(stored, dict) else None),
+                    )
+                conn.commit()
+                return int(deleted)
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
 
 
 def save_commit_event(conn, target, commit_event):

@@ -28,6 +28,7 @@ from cyrene.workbench.chat.chat_usage import (
     normalized_usage,
     runtime_usage_message_fields,
 )
+from cyrene.workbench.persistence.document_merge import plain as _clone_json
 from .workspace_change_service import WorkspaceChangeService, WorkspaceChangesBaseline
 
 
@@ -131,7 +132,7 @@ def agent_fields(chat: Mapping[str, Any]) -> dict[str, Any]:
     for key in ("agent", "modelAccess", "capabilities"):
         raw = chat.get(key)
         if isinstance(raw, Mapping):
-            fields[key] = copy.deepcopy(dict(raw))
+            fields[key] = _clone_json(dict(raw))
     revision = chat.get("capabilitiesRevision")
     if isinstance(revision, int) and not isinstance(revision, bool) and revision >= 0:
         fields["capabilitiesRevision"] = revision
@@ -662,40 +663,51 @@ def merge_chat_messages_chronologically(
     additions: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     messages = chat.setdefault("messages", [])
-    messages[:] = deduplicate_projected_messages(messages)
+    if not additions:
+        messages[:] = deduplicate_projected_messages(messages)
+        return messages
+    by_id: dict[str, int] = {}
+    times: list[datetime | None] = []
+    for index, existing in enumerate(messages):
+        if isinstance(existing, Mapping):
+            identity = str(existing.get("id") or "")
+            if identity and identity not in by_id:
+                by_id[identity] = index
+            times.append(message_event_time(existing))
+        else:
+            times.append(None)
     causal_floor = 0
     for item in additions:
         if not isinstance(item, dict):
             continue
         identity = str(item.get("id") or "")
-        existing_index = next(
-            (
-                index
-                for index, existing in enumerate(messages)
-                if isinstance(existing, Mapping)
-                and identity
-                and str(existing.get("id") or "") == identity
-            ),
-            -1,
-        )
+        existing_index = by_id.get(identity, -1) if identity else -1
         if existing_index >= 0:
             merged = {**messages[existing_index], **item}
             restore_bash_trace_details(merged, messages[existing_index])
             messages[existing_index] = merged
+            times[existing_index] = message_event_time(merged)
             causal_floor = max(causal_floor, existing_index + 1)
             continue
         item_time = message_event_time(item)
         insert_at = len(messages)
         if item_time is not None:
-            for index, current in enumerate(messages):
-                if not isinstance(current, Mapping):
-                    continue
-                current_time = message_event_time(current)
+            for index in range(causal_floor, len(messages)):
+                current_time = times[index]
                 if current_time is not None and current_time > item_time:
                     insert_at = index
                     break
         insert_at = max(causal_floor, insert_at)
         messages.insert(insert_at, item)
+        times.insert(insert_at, item_time)
+        if insert_at < len(messages) - 1:
+            by_id = {
+                str(m.get("id") or ""): idx
+                for idx, m in enumerate(messages)
+                if isinstance(m, Mapping) and str(m.get("id") or "")
+            }
+        elif identity:
+            by_id[identity] = insert_at
         causal_floor = insert_at + 1
     messages[:] = deduplicate_projected_messages(messages)
     return messages
@@ -926,13 +938,13 @@ def public_chat_light(
             payload[key] = chat.get(key)
     plan = chat.get("activePlan")
     if isinstance(plan, Mapping) and str(plan.get("status") or "") in _VISIBLE_PLAN_STATUSES:
-        payload["activePlan"] = copy.deepcopy(dict(plan))
+        payload["activePlan"] = _clone_json(dict(plan))
     goal = chat.get("activeGoal")
     if isinstance(goal, Mapping):
-        payload["activeGoal"] = copy.deepcopy(dict(goal))
+        payload["activeGoal"] = _clone_json(dict(goal))
     workspace_surface = chat.get("workspaceSurface")
     if isinstance(workspace_surface, Mapping):
-        payload["workspaceSurface"] = copy.deepcopy(dict(workspace_surface))
+        payload["workspaceSurface"] = _clone_json(dict(workspace_surface))
     fields = agent_fields(chat)
     payload.update(fields)
     payload["agentConfigOptions"] = chat.get("agentConfigOptions") or []

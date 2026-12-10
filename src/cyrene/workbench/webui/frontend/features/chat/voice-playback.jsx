@@ -15,7 +15,7 @@ function wbcSetVoiceQueueClearer(clearer) {
     auto_stop_on_silence: true,
     tts_provider: "local",
   };
-  var statusPromise = null; var listeners = new Set();
+  var statusPromise = null; var statusLoaded = false; var statusLoadedAt = 0; var listeners = new Set();
   var activeAudio = null; var activeUrl = ""; var activeKey = "";
   var activeRequest = null; var activePlaybackCancel = null; var activeSequenceId = 0;
   var autoStreamState = null; var autoStreamFinalText = new Map(); var autoStreamStatusKey = ""; var autoStreamStatusPromise = null;
@@ -37,9 +37,16 @@ function wbcSetVoiceQueueClearer(clearer) {
 
   function refresh(force) {
     if (statusPromise && !force) return statusPromise;
+    if (!force && statusLoaded && (Date.now() - statusLoadedAt) < 10000) {
+      return Promise.resolve(currentStatus);
+    }
     statusPromise = fetch("/api/voice/status")
       .then(function (response) { return response.ok ? response.json() : Promise.reject(new Error("voice unavailable")); })
-      .then(setStatus)
+      .then(function (next) {
+        statusLoaded = true;
+        statusLoadedAt = Date.now();
+        return setStatus(next);
+      })
       .catch(function () { return currentStatus; })
       .finally(function () { statusPromise = null; });
     return statusPromise;

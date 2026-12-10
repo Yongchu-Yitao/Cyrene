@@ -6,8 +6,8 @@ must replay original reasoning even for assistant turns without tool calls.
 """
 
 from collections.abc import Mapping
-from copy import deepcopy
 import json
+from typing import Any
 
 
 def _reasoning(message):
@@ -64,12 +64,27 @@ def restore_reasoning(messages, context, model):
     path = context.tree.get_path(context.tree_id, context.node_id)
     from cyrene.core.context.tasks import STATE_KEY
 
+    needed_shapes: set[tuple[str, int]] = set()
+    missing_signatures: dict[int, Any] = {}
+    for i in missing:
+        message = messages[i]
+        sig = _signature(message)
+        if sig is not None:
+            missing_signatures[i] = sig
+            needed_shapes.add((sig[0], len(sig[1])))
+    if not needed_shapes:
+        return messages
+
     task_state = path[0].value.get(STATE_KEY) if path and isinstance(path[0].value, Mapping) else None
     active_task = task_state.get("active") if task_state else None
-    candidates = {}
+    candidates: dict[Any, set[str | None]] = {}
     for node in path:
         value = node.value
         if not isinstance(value, Mapping) or value.get("role") != "assistant":
+            continue
+        content = value.get("content") or ""
+        calls = value.get("tool_calls") or ()
+        if not isinstance(content, str) or (content, len(calls)) not in needed_shapes:
             continue
         signature = _signature(value)
         if signature is None:
@@ -79,29 +94,45 @@ def restore_reasoning(messages, context, model):
         )
         reasoning = _reasoning(value) if eligible else None
         candidates.setdefault(signature, set()).add(reasoning)
-    result = list(messages)
-    for i in missing:
-        message = messages[i]
-        matches = candidates.get(_signature(message), set())
-        if len(matches) == 1 and None not in matches:
-            result[i] = {**message, "reasoning_content": next(iter(matches))}
-    return result
+    result = None
+    for i, sig in missing_signatures.items():
+        matches = candidates.get(sig)
+        if matches and len(matches) == 1 and None not in matches:
+            if result is None:
+                result = list(messages)
+            result[i] = {**messages[i], "reasoning_content": next(iter(matches))}
+    return result if result is not None else messages
 
 
 def adapt_payload(payload):
-    result = deepcopy(payload)
+    result = dict(payload)
     missing = False
-    for message in result.get("messages") or []:
-        if message.get("role") != "assistant":
-            continue
-        reasoning = _reasoning(message)
-        if reasoning is None:
-            missing = True
-        else:
-            message["reasoning_content"] = reasoning
-        # These are Cyrene/OpenRouter representations, not DeepSeek fields.
-        message.pop("reasoning", None)
-        message.pop("reasoning_details", None)
+    raw_messages = payload.get("messages")
+    if raw_messages:
+        new_messages = None
+        for index, message in enumerate(raw_messages):
+            if message.get("role") != "assistant":
+                continue
+            reasoning = _reasoning(message)
+            if reasoning is None:
+                missing = True
+            needs_update = (
+                (reasoning is not None and message.get("reasoning_content") != reasoning)
+                or "reasoning" in message
+                or "reasoning_details" in message
+            )
+            if needs_update:
+                updated = dict(message)
+                if reasoning is not None:
+                    updated["reasoning_content"] = reasoning
+                # These are Cyrene/OpenRouter representations, not DeepSeek fields.
+                updated.pop("reasoning", None)
+                updated.pop("reasoning_details", None)
+                if new_messages is None:
+                    new_messages = list(raw_messages)
+                new_messages[index] = updated
+        if new_messages is not None:
+            result["messages"] = new_messages
     choice = result.get("tool_choice")
     forced = choice == "required" or isinstance(choice, Mapping)
     if forced or (result.get("tools") and missing):

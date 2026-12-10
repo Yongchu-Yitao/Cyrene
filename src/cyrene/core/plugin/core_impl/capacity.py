@@ -17,8 +17,11 @@ def setup_capacity(context):
         return
 
     async def mount(event):
-        trigger = context.tree.get_node(context.tree_id, event.payload["node_id"])
         runtime = event.runtime if isinstance(event.runtime, dict) else {}
+        node_id = event.payload["node_id"]
+        trigger = runtime.get("trigger_node")
+        if trigger is None or getattr(trigger, "id", None) != node_id:
+            trigger = context.tree.get_node(context.tree_id, node_id)
         prepared = runtime.get("prepared_model_input") or session._prepare_model_input(trigger)
         prepared = await prepare_capacity(session, trigger, prepared)
         runtime["prepared_model_input"] = prepared
@@ -26,7 +29,7 @@ def setup_capacity(context):
         if not limit or prepared.compaction_tokens < int(limit * WARNING_RATIO):
             return {}
         async with session.task_contexts.serial():
-            state = session.task_contexts._stored()
+            state = session.task_contexts._stored_readonly()
             path = working_path(session.store, session.tree.id, trigger.id)
             kind = f"task_capacity.{state.get('active')}"
             # The mount itself survives task compaction. Inspect the current path,
@@ -51,14 +54,17 @@ def setup_capacity(context):
             }
 
     async def remind_catalog(event):
-        trigger = context.tree.get_node(context.tree_id, event.payload["node_id"])
         runtime = event.runtime if isinstance(event.runtime, dict) else {}
+        node_id = event.payload["node_id"]
+        trigger = runtime.get("trigger_node")
+        if trigger is None or getattr(trigger, "id", None) != node_id:
+            trigger = context.tree.get_node(context.tree_id, node_id)
         prepared = runtime.get("prepared_model_input") or session._prepare_model_input(trigger)
         limit = session._configured_compaction_limit()
         if not limit or prepared.compaction_tokens * 100 < limit * 30:
             return {}
         async with session.task_contexts.serial():
-            state = session.task_contexts._stored()
+            state = session.task_contexts._stored_readonly()
             active = state.get("active")
             if not active:
                 return {}

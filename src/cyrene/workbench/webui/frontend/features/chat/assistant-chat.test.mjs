@@ -90,6 +90,21 @@ test('unmount during loading cannot schedule polling or reattach a stream',async
   assert.equal(subscribers.size,0);
 });
 
+test('home display waits through a pending question and the resumed reply', async () => {
+  const {h, service, subscribers} = mount({AssistantHomeTranscript:'home'}, {personalAssistant:true});
+  await settle(); h.flush();
+  const deferred = () => find(h.flush(), 'home').props.deferDisplay;
+  assert.equal(deferred(), true);
+  service.Model.getChat = async () => ({id:'a', messages:[]});
+  for (const notify of subscribers) notify({a:{text:'streaming'}});
+  await find(h.value,'question').props.onAnswer('q','approve','auto');
+  assert.equal(deferred(), true);
+  for (const notify of subscribers) notify({});
+  await settle();
+  assert.equal(deferred(), false);
+  h.unmount();
+});
+
 test('assistant polling reconnects only an active run, not a stale conversation status', async () => {
   for (const runStatus of ['idle', 'completed', 'failed', 'cancelled', 'running']) {
     const {h, service} = mount();

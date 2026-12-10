@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import logging
 import time
 from collections.abc import Mapping
@@ -15,6 +14,7 @@ from cyrene.localization import app_language, localized
 from cyrene.workbench.chat.chat_events import publish_chat_changed
 from cyrene.workbench.chat.chat_runs import ChatRun
 from cyrene.workbench.chat.chat_usage import runtime_model_message_fields, generation_message_fields
+from cyrene.workbench.persistence.document_merge import plain as _clone_json
 from cyrene.workbench.http import schemas as api_models
 from cyrene.workbench.http.errors import localized_error_response
 from cyrene.workbench.http.workbench.chat_routes.context import ChatRouteContext
@@ -53,9 +53,15 @@ def _answer_message(
 class ChatAnswerController:
     def __init__(self, context: ChatRouteContext):
         self.context = context
+        self._workspace_tasks: set[asyncio.Task[Any]] = set()
+
+    def _schedule_workspace_finalize(self, **kwargs: Any) -> None:
+        task = asyncio.create_task(self.context.service.finalize_workspace_changes(**kwargs))
+        self._workspace_tasks.add(task)
+        task.add_done_callback(self._workspace_tasks.discard)
 
     async def answer(self, chat_id: str, body: dict[str, Any]):
-        return await _AnswerOperation(self.context, chat_id, body).execute()
+        return await _AnswerOperation(self.context, chat_id, body, controller=self).execute()
 
 
 class _AnswerOperation:
@@ -64,8 +70,11 @@ class _AnswerOperation:
         context: ChatRouteContext,
         chat_id: str,
         body: dict[str, Any],
+        *,
+        controller: ChatAnswerController | None = None,
     ):
         self.context = context
+        self.controller = controller
         self.service = context.service
         self.chat_id = chat_id
         self.body = body
@@ -75,6 +84,23 @@ class _AnswerOperation:
         self.wants_stream = bool(body.get("stream"))
         self.processing_started_at = time.monotonic()
         self.language = app_language()
+        self._answer_persisted = False
+        self._answer_persisted_event = asyncio.Event()
+
+    @property
+    def answer_persisted(self) -> bool:
+        return bool(getattr(self, "_answer_persisted", False))
+
+    @answer_persisted.setter
+    def answer_persisted(self, value: bool) -> None:
+        flag = bool(value)
+        self._answer_persisted = flag
+        event = getattr(self, "_answer_persisted_event", None)
+        if event is not None:
+            if flag:
+                event.set()
+            else:
+                event.clear()
 
     async def execute(self):
         from cyrene.core.permission import PERMISSION_MODES
@@ -106,10 +132,31 @@ class _AnswerOperation:
         if self.body.get("agentOriginated") and self.body.get("background"):
             # Do not acknowledge a purely in-memory runner to the durable caller.
             async with asyncio.timeout(20):
-                while not getattr(self, "answer_persisted", False):
+                if not self.answer_persisted:
                     if run.done.is_set():
                         return self._response(run)
-                    await asyncio.sleep(0.01)
+                    persisted_wait = asyncio.create_task(self._answer_persisted_event.wait())
+                    done_wait = asyncio.create_task(run.done.wait())
+                    try:
+                        _done, pending = await asyncio.wait(
+                            (persisted_wait, done_wait),
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for waiter in pending:
+                            waiter.cancel()
+                        if pending:
+                            await asyncio.gather(*pending, return_exceptions=True)
+                    except BaseException:
+                        persisted_wait.cancel()
+                        done_wait.cancel()
+                        await asyncio.gather(
+                            persisted_wait,
+                            done_wait,
+                            return_exceptions=True,
+                        )
+                        raise
+                    if not self.answer_persisted:
+                        return self._response(run)
             return {"session_id": self.chat_id, "question_id": self.question_id, "status": "answer_submitted"}
         if self.wants_stream:
             return StreamingResponse(
@@ -154,7 +201,7 @@ class _AnswerOperation:
                 "chat_not_found",
                 language=self.language,
             )
-        self.base_chat = copy.deepcopy(self.chat)
+        self.base_chat = _clone_json(self.chat)
         self.mode, self.is_side_agent = _select_answer_permission_mode(
             self.chat,
             self.requested_mode,
@@ -290,14 +337,26 @@ class _AnswerOperation:
             result = await self._resume_agent(run)
             run.status = "finishing"
             status = str(result.status or "completed")
-            await self.service.finalize_workspace_changes(
-                chat_id=self.chat_id,
-                run_id=result.run_id,
-                workspace_dir=self.workspace_dir,
-                before=self.changes_before,
-                status=status,
-                run=run,
-            )
+            if status == "awaiting_user" or self.controller is None:
+                await self.service.finalize_workspace_changes(
+                    chat_id=self.chat_id,
+                    run_id=result.run_id,
+                    workspace_dir=self.workspace_dir,
+                    before=self.changes_before,
+                    status=status,
+                    run=run,
+                )
+            else:
+                self.controller._schedule_workspace_finalize(
+                    chat_id=self.chat_id,
+                    run_id=result.run_id,
+                    workspace_dir=self.workspace_dir,
+                    before=self.changes_before,
+                    status=status,
+                )
+            flush_live = getattr(run, "flush_live_checkpoints", None)
+            if callable(flush_live):
+                await flush_live()
             if status == "awaiting_user":
                 payload = await self._handle_awaiting_user(result)
                 run.outcome = {
@@ -319,10 +378,16 @@ class _AnswerOperation:
             payload = await self._handle_reply(result)
             run.outcome = {"kind": "reply", "payload": payload}
             if self.wants_stream:
-                event_types = {str(event.get("type") or "") for event in run.events}
-                if "reply_start" not in event_types:
+                if hasattr(run, "saw_reply_start"):
+                    saw_start = bool(run.saw_reply_start)
+                    saw_done = bool(run.saw_reply_done)
+                else:
+                    event_types = {str(event.get("type") or "") for event in run.events}
+                    saw_start = "reply_start" in event_types
+                    saw_done = "reply_done" in event_types
+                if not saw_start:
                     await run.publish({"type": "reply_start"})
-                if "reply_done" not in event_types:
+                if not saw_done:
                     text = str((payload.get("assistantMessage") or {}).get("content") or "")
                     if text:
                         await run.publish({"type": "reply_delta", "delta": text})
@@ -372,8 +437,12 @@ class _AnswerOperation:
     async def _resume_agent(self, run: ChatRun):
         from cyrene.workbench.core_adapter.conversation_runtime import ConversationConfig
 
-        memory_snapshot = self.service.ensure_chat_memory_snapshot(self.chat)
-        input_context = self.service.resolve_composer_input_context(
+        memory_snapshot = await asyncio.to_thread(
+            self.service.ensure_chat_memory_snapshot,
+            self.chat,
+        )
+        input_context = await asyncio.to_thread(
+            self.service.resolve_composer_input_context,
             self.chat,
             self.workspace_dir,
             strict=True,
@@ -421,6 +490,8 @@ class _AnswerOperation:
             ui_instance_id=self.ui_instance_id,
             conversation_source=self.conversation_source,
             guidance_channel=run.guidance_channel,
+            chat_metadata=self.chat,
+            keep_warm_for_commit=True,
         )
         result = await self.service.run_manager.conversation_runtime.answer(
             config,
@@ -433,16 +504,27 @@ class _AnswerOperation:
 
     def _project_plan(self, run: ChatRun, result: Any) -> None:
         plan = result.active_plan
-        for event in run.events:
-            if str(event.get("type") or "") not in {"plan", "plan_progress"}:
-                continue
-            payload = event.get("payload") if isinstance(event.get("payload"), dict) else event
-            candidate = payload.get("plan") if isinstance(payload, dict) else None
-            if isinstance(candidate, dict):
-                plan = candidate
-        self.active_plan = copy.deepcopy(plan) if isinstance(plan, dict) else None
+        if hasattr(run, "latest_plan"):
+            if isinstance(run.latest_plan, dict):
+                plan = run.latest_plan
+        else:
+            for event in run.events:
+                if str(event.get("type") or "") not in {"plan", "plan_progress"}:
+                    continue
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else event
+                candidate = payload.get("plan") if isinstance(payload, dict) else None
+                if isinstance(candidate, dict):
+                    plan = candidate
+        self.active_plan = _clone_json(plan) if isinstance(plan, dict) else None
 
     async def _handle_cancelled(self, run: ChatRun) -> None:
+        release_idle = getattr(
+            self.service.run_manager.conversation_runtime,
+            "release_idle_bridge",
+            None,
+        )
+        if callable(release_idle):
+            await release_idle(self.chat_id)
         await self.service.finalize_workspace_changes(
             chat_id=self.chat_id,
             run_id=run.run_id,
@@ -455,16 +537,22 @@ class _AnswerOperation:
             await asyncio.to_thread(self._clear_answered_pending)
 
     def _clear_answered_pending(self) -> None:
-        chat = self.service.repository.get(self.chat_id)
-        if not chat:
-            return
-        base_chat = copy.deepcopy(chat)
-        chat.pop("pendingQuestion", None)
-        chat["status"] = "idle"
-        chat["updatedAt"] = self.service.utc_now_iso()
-        self.service.repository.write_one(chat, base_chat=base_chat)
+        def clear(chat: dict[str, Any]) -> None:
+            chat.pop("pendingQuestion", None)
+            chat["status"] = "idle"
+            chat["updatedAt"] = self.service.utc_now_iso()
+
+        mutate = getattr(self.service.repository, "mutate_metadata", self.service.repository.mutate_one)
+        mutate(self.chat_id, clear)
 
     async def _handle_error(self, run: ChatRun, exc: Exception) -> None:
+        release_idle = getattr(
+            self.service.run_manager.conversation_runtime,
+            "release_idle_bridge",
+            None,
+        )
+        if callable(release_idle):
+            await release_idle(self.chat_id)
         await self.service.finalize_workspace_changes(
             chat_id=self.chat_id,
             run_id=run.run_id,
@@ -495,7 +583,8 @@ class _AnswerOperation:
             )
 
     def _load_chat_summary(self) -> dict[str, Any]:
-        chat = self.service.repository.get(self.chat_id)
+        getter = getattr(self.service.repository, "get_metadata", self.service.repository.get)
+        chat = getter(self.chat_id)
         return self.service.public_chat_light(chat) if chat else {}
 
     def _runtime_timeline(self, result: Any, model: str) -> list[dict[str, Any]]:
@@ -506,7 +595,7 @@ class _AnswerOperation:
         if not records:
             records = result.activity_messages or ()
         messages = [
-            copy.deepcopy(dict(item))
+            _clone_json(dict(item))
             for item in records
             if isinstance(item, dict)
         ]
@@ -548,13 +637,13 @@ class _AnswerOperation:
         fresh_chat = await asyncio.to_thread(self.service.repository.get, self.chat_id)
         if not fresh_chat:
             raise RuntimeError("chat disappeared while saving pending question")
-        base_chat = copy.deepcopy(fresh_chat)
+        base_chat = _clone_json(fresh_chat)
         self.service.merge_chat_messages_chronologically(fresh_chat, additions)
         fresh_chat["pendingQuestion"] = pending
         fresh_chat["status"] = "idle"
         fresh_chat["lastModel"] = model
         if isinstance(self.active_plan, dict):
-            fresh_chat["activePlan"] = copy.deepcopy(self.active_plan)
+            fresh_chat["activePlan"] = _clone_json(self.active_plan)
         fresh_chat["updatedAt"] = self.service.utc_now_iso()
         commit_event = self._conversation_commit_event(
             result,
@@ -685,7 +774,7 @@ class _AnswerOperation:
         assistant: dict[str, Any],
         result: Any,
     ) -> int:
-        base_chat = copy.deepcopy(chat)
+        base_chat = _clone_json(chat)
         self.service.merge_chat_messages_chronologically(chat, saved_messages)
         completed = self.service.next_completed_turn_count(
             chat,
@@ -697,7 +786,7 @@ class _AnswerOperation:
         chat["status"] = "idle"
         chat.pop("pendingQuestion", None)
         if isinstance(self.active_plan, dict):
-            chat["activePlan"] = copy.deepcopy(self.active_plan)
+            chat["activePlan"] = _clone_json(self.active_plan)
         chat["updatedAt"] = assistant["createdAt"]
         commit_event = self._conversation_commit_event(
             result,
@@ -767,6 +856,9 @@ class _AnswerOperation:
             "interrupted": "cancelled",
         }.get(kind, "cancelled" if run.status == "cancelled" else run.status)
         payload = outcome.get("payload")
+        summary = payload.get("chatSummary") if isinstance(payload, dict) else None
+        if not isinstance(summary, dict) or not summary:
+            summary = await asyncio.to_thread(self._load_chat_summary)
         details: dict[str, Any] = {
             "run_id": (
                 str(payload.get("runId") or run.run_id)
@@ -774,7 +866,7 @@ class _AnswerOperation:
                 else run.run_id
             ),
             "run_status": run_status,
-            "chatSummary": await asyncio.to_thread(self._load_chat_summary),
+            "chatSummary": summary,
         }
         if isinstance(payload, dict):
             details["assistantMessages"] = payload.get("assistantMessages") or []

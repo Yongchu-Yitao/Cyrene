@@ -7,7 +7,7 @@ import concurrent.futures
 import copy
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from cyrene.core.hook import (
     TURN_START,
     ContextUsed,
     HookEvent,
+    with_hook_prefilter,
 )
 from cyrene.core.context.projection import (
     project_model_messages,
@@ -265,17 +266,24 @@ class MemoryService:
         node_id: str,
         *,
         include_anchor: bool = True,
+        path: tuple[Any, ...] | None = None,
     ) -> list[dict[str, Any]]:
-        path = self._path(node_id)
-        if not include_anchor and path and path[-1].id == node_id:
-            path = path[:-1]
-        return project_model_messages(path)
+        resolved_path = self._path(node_id) if path is None else path
+        if not include_anchor and resolved_path and resolved_path[-1].id == node_id:
+            resolved_path = resolved_path[:-1]
+        return project_model_messages(resolved_path)
 
-    def verified_evidence(self, node_id: str, *, max_chars: int = 6000) -> str:
+    def verified_evidence(
+        self,
+        node_id: str,
+        *,
+        max_chars: int = 6000,
+        path: tuple[Any, ...] | None = None,
+    ) -> str:
         names: dict[str, str] = {}
         blocks: list[str] = []
         used = 0
-        for node in self._path(node_id):
+        for node in (self._path(node_id) if path is None else path):
             value = node.value if isinstance(node.value, Mapping) else {}
             if value.get("role") == "assistant":
                 for call in value.get("tool_calls") or ():
@@ -314,17 +322,6 @@ class MemoryService:
                 logger.debug("Memory background task failed", exc_info=True)
 
         future.add_done_callback(done)
-
-    def _submit_background(self, awaitable: Awaitable[Any]) -> bool:
-        submitter = self.data.get("background_submitter")
-        if not callable(submitter):
-            return False
-        try:
-            self._track(submitter(awaitable))
-            return True
-        except Exception:
-            logger.exception("Failed to submit memory background task")
-            return False
 
     def _call_owner(self, callback: Callable[[], Any]) -> Any:
         caller = self.data.get("owner_call")
@@ -473,11 +470,13 @@ class MemoryService:
         details: Mapping[str, Any],
         public_user: str,
         assistant_node_id: str,
-    ) -> tuple[list[dict[str, Any]], str, str, dict[str, Any], str, str] | None:
+        *,
+        path: tuple[Any, ...] | None = None,
+    ) -> tuple[list[dict[str, Any]], str, str, dict[str, Any], str, str, tuple[Any, ...]] | None:
         metadata = details.get("metadata")
         metadata = metadata if isinstance(metadata, Mapping) else {}
         turn_id = str(details.get("turn_id") or metadata.get("turn_id") or "")
-        path = self._path(assistant_node_id)
+        resolved_path = self._path(assistant_node_id) if path is None else path
         # Peer statements must not become user facts, including mixed guidance
         # turns whose original input was genuinely human-authored.
         if any(
@@ -486,10 +485,14 @@ class MemoryService:
             and (node.value["metadata"].get("agent_originated")
                  or node.value["metadata"].get("contains_agent_messages"))
             and str(node.value.get("run_id") or "") == str(details.get("run_id") or "")
-            for node in path
+            for node in resolved_path
         ):
             return None
-        anchor = path[-1] if path and path[-1].id == assistant_node_id else None
+        anchor = (
+            resolved_path[-1]
+            if resolved_path and resolved_path[-1].id == assistant_node_id
+            else None
+        )
         anchor_value = (
             dict(anchor.value)
             if anchor is not None and isinstance(anchor.value, Mapping)
@@ -499,7 +502,7 @@ class MemoryService:
         tree_user = next(
             (
                 node
-                for node in reversed(path[:-1])
+                for node in reversed(resolved_path[:-1])
                 if isinstance(node.value, Mapping)
                 and node.value.get("role") == "user"
                 and str(node.value.get("run_id") or "") == run_id
@@ -518,7 +521,7 @@ class MemoryService:
             or not turn_id
         ):
             return None
-        messages = self.messages(assistant_node_id)
+        messages = self.messages(assistant_node_id, path=resolved_path)
         return (
             messages,
             turn_id,
@@ -526,6 +529,7 @@ class MemoryService:
             anchor_value,
             tree_user_text,
             str(anchor_value.get("content") or "").strip(),
+            resolved_path,
         )
 
     def _supersede_committed_learning(self, turn_id: str, run_id: str) -> tuple[int, int]:
@@ -556,12 +560,16 @@ class MemoryService:
             logger.debug("Could not persist memory diagnostic state", exc_info=True)
 
     async def on_conversation_turn_committed(self, event: HookEvent) -> None:
-        self._record_diagnostic("info", "memory_processing", "committed_turn")
+        await asyncio.to_thread(
+            self._record_diagnostic, "info", "memory_processing", "committed_turn"
+        )
         try:
             await self._process_committed_turn(event)
         except Exception as exc:
             from cyrene.platform.doctor.evidence import error_code
-            self._record_diagnostic("failed", error_code(exc), "committed_turn")
+            await asyncio.to_thread(
+                self._record_diagnostic, "failed", error_code(exc), "committed_turn"
+            )
             raise
 
     async def _process_committed_turn(self, event: HookEvent) -> None:
@@ -583,7 +591,8 @@ class MemoryService:
         ).strip()
         assistant_text = str(details.get("assistant_text") or "").strip()
         run_data = self.run_data
-        self._archive_completed_exchange(
+        await asyncio.to_thread(
+            self._archive_completed_exchange,
             details,
             public_user,
             assistant_text,
@@ -596,7 +605,12 @@ class MemoryService:
             assistant_node_id,
         )
         if learning is None:
-            self._record_diagnostic("skipped", "memory_no_committed_context", "context")
+            await asyncio.to_thread(
+                self._record_diagnostic,
+                "skipped",
+                "memory_no_committed_context",
+                "context",
+            )
             return
         (
             messages,
@@ -605,23 +619,30 @@ class MemoryService:
             anchor_value,
             tree_user_text,
             tree_assistant_text,
+            resolved_path,
         ) = learning
-        structured_superseded, learning_superseded = (
-            self._supersede_committed_learning(turn_id, run_id)
+        structured_superseded, learning_superseded = await asyncio.to_thread(
+            self._supersede_committed_learning, turn_id, run_id
         )
         learning_enabled = _bool(
             self.data,
-            self.run_data,
+            run_data,
             "memory_write_enabled",
             self.is_main,
         )
         command = str(
-            metadata.get("command") or self.run_data.get("command") or ""
+            metadata.get("command") or run_data.get("command") or ""
         ).strip()
         if not learning_enabled or command or not tree_user_text or not messages:
-            self._record_diagnostic("skipped", "memory_write_disabled" if not learning_enabled else "memory_ineligible_content", "eligibility")
+            await asyncio.to_thread(
+                self._record_diagnostic,
+                "skipped",
+                "memory_write_disabled" if not learning_enabled else "memory_ineligible_content",
+                "eligibility",
+            )
             return
-        snapshot = self._persist_learning_snapshot(
+        snapshot = await asyncio.to_thread(
+            self._persist_learning_snapshot,
             messages,
             assistant_node_id,
             run_id,
@@ -635,10 +656,12 @@ class MemoryService:
             pending_structured_memory_threshold,
         )
 
-        structured_threshold = pending_structured_memory_threshold(
+        structured_threshold = await asyncio.to_thread(
+            pending_structured_memory_threshold,
             self.session_id,
             messages,
             observed_percent=(self._context_threshold or None),
+            snapshot=snapshot,
         )
         if structured_threshold is None and (
             structured_superseded or learning_superseded
@@ -647,10 +670,15 @@ class MemoryService:
                 snapshot.get("structuredMemoryThresholdPercent") or 0
             ) or None
         if structured_threshold is None:
-            self._record_diagnostic("skipped", "memory_threshold_not_reached", "threshold")
+            await asyncio.to_thread(
+                self._record_diagnostic,
+                "skipped",
+                "memory_threshold_not_reached",
+                "threshold",
+            )
             return
         snapshot["structuredMemoryThresholdPercent"] = structured_threshold
-        evidence = self.verified_evidence(assistant_node_id)
+        evidence = self.verified_evidence(assistant_node_id, path=resolved_path)
         await self._capture_and_learn(
             tree_user_text,
             tree_assistant_text,
@@ -658,13 +686,19 @@ class MemoryService:
             snapshot,
             evidence=evidence,
         )
-        complete_structured_memory_threshold(
+        await asyncio.to_thread(
+            complete_structured_memory_threshold,
             self.session_id,
             turn_id=turn_id,
             round_id=run_id,
             threshold=structured_threshold,
         )
-        self._record_diagnostic("passed", "memory_capture_completed", "capture_and_learn")
+        await asyncio.to_thread(
+            self._record_diagnostic,
+            "passed",
+            "memory_capture_completed",
+            "capture_and_learn",
+        )
 
     async def _capture_and_learn(
         self,
@@ -829,11 +863,12 @@ def _bind_hook(
     root_only: bool = False,
     config: Mapping[str, Any] | None = None,
     failure_policy: str = "open",
+    existing: set[str] | None = None,
 ) -> None:
     hook_id = f"cyrene-memory-{suffix}"
     plugin_id = f"cyrene_memory.{suffix}"
-    existing = {hook.id for hook in context.hooks.list()}
-    if hook_id in existing:
+    hook_ids = existing if existing is not None else {hook.id for hook in context.hooks.list()}
+    if hook_id in hook_ids:
         context.hooks.bind_plugin(plugin_id, handler, replace=True)
         if config is not None:
             context.hooks.update_config(hook_id, config)
@@ -867,16 +902,20 @@ def setup_memory(context: PluginSetupContext) -> None:
     configure_archive(service.db_path)
     service.configure_stores()
     context.provide(MEMORY_SERVICE_ID, service, replace=True)
-    _bind_hook(context, SESSION_START, "session_start", service.on_session_start, root_only=True)
-    _bind_hook(context, TURN_START, "turn_start", service.on_turn_start, root_only=True)
+    existing = {hook.id for hook in context.hooks.list()}
+    on_turn_start = with_hook_prefilter(service.on_turn_start, lambda _event: False)
+    on_session_end = with_hook_prefilter(service.on_session_end, lambda _event: False)
+    _bind_hook(context, SESSION_START, "session_start", service.on_session_start, root_only=True, existing=existing)
+    _bind_hook(context, TURN_START, "turn_start", on_turn_start, root_only=True, existing=existing)
     _bind_hook(
         context,
         CONTEXT_USED,
         "context_used",
         service.on_context_used,
         config={"include_node_tokens": False},
+        existing=existing,
     )
-    _bind_hook(context, SESSION_END, "session_end", service.on_session_end, root_only=True)
+    _bind_hook(context, SESSION_END, "session_end", on_session_end, root_only=True, existing=existing)
     _bind_hook(
         context,
         CONVERSATION_TURN_COMMITTED,
@@ -884,8 +923,9 @@ def setup_memory(context: PluginSetupContext) -> None:
         service.on_conversation_turn_committed,
         root_only=True,
         failure_policy="closed",
+        existing=existing,
     )
-    _bind_hook(context, STOP, "stop", service.on_stop)
+    _bind_hook(context, STOP, "stop", service.on_stop, existing=existing)
 
 
 __all__ = ["MEMORY_SERVICE_ID", "MemoryService", "setup_memory"]

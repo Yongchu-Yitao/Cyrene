@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+import functools
+import inspect
 from typing import Any, Literal, TypeAlias
 
 CONTEXT_CHANGE = "ContextChange"
@@ -70,6 +72,7 @@ SessionStartCacheFingerprint: TypeAlias = Callable[
     [HookEvent], Any | Awaitable[Any]
 ]
 HookMatcher: TypeAlias = Callable[[HookEvent], bool]
+HookPrefilter: TypeAlias = Callable[[HookEvent], bool]
 FailurePolicy: TypeAlias = Literal["open", "block", "closed"]
 
 
@@ -83,6 +86,40 @@ def with_session_start_cache_fingerprint(
         raise TypeError("plugin and fingerprint provider must be callable")
     setattr(plugin, "session_start_cache_fingerprint", provider)
     return plugin
+
+
+def with_hook_prefilter(
+    plugin: HookPlugin,
+    predicate: HookPrefilter,
+) -> HookPlugin:
+    """Attach a fast read-only predicate so inactive Hooks skip queueing/checkpoints."""
+
+    if not callable(plugin) or not callable(predicate):
+        raise TypeError("plugin and prefilter predicate must be callable")
+    if not inspect.ismethod(plugin):
+        try:
+            setattr(plugin, "_cyrene_hook_prefilter", predicate)
+            return plugin
+        except (AttributeError, TypeError):
+            pass
+
+    if inspect.iscoroutinefunction(plugin):
+        @functools.wraps(plugin)
+        async def _wrapped(*args: Any, **kwargs: Any) -> Any:
+            return await plugin(*args, **kwargs)
+    else:
+        @functools.wraps(plugin)
+        def _wrapped(*args: Any, **kwargs: Any) -> Any:
+            return plugin(*args, **kwargs)
+
+    if hasattr(plugin, "session_start_cache_fingerprint"):
+        setattr(
+            _wrapped,
+            "session_start_cache_fingerprint",
+            getattr(plugin, "session_start_cache_fingerprint"),
+        )
+    setattr(_wrapped, "_cyrene_hook_prefilter", predicate)
+    return _wrapped
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -24,7 +25,11 @@ def _amap_key() -> str:
 def setup_application(context: PluginApplicationContext) -> None:
     service = MapService(map_database(context.data_directory))
     context.provide("maps", service)
-    context.on_startup(service.initialize)
+
+    async def _startup_map() -> None:
+        await asyncio.to_thread(service.initialize)
+
+    context.on_startup(_startup_map)
     context.on_shutdown(service.shutdown)
     context.expose_frontend("map")
     from cyrene.platform.settings_service import (
@@ -42,7 +47,7 @@ def setup_application(context: PluginApplicationContext) -> None:
 
     @context.router.get("/api/map/pins")
     async def get_map_pins(session_id: str = ""):
-        return service.snapshot(session_id)
+        return await asyncio.to_thread(service.snapshot, session_id)
 
     @context.router.get("/api/amap/verify")
     async def verify_amap_key():

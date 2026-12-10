@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, FastAPI
@@ -146,7 +147,8 @@ def setup_application(context: PluginApplicationContext) -> None:
 
     async def start() -> None:
         if proxy.runtime is None:
-            store, runtime, service = build_remote_application(
+            store, runtime, service = await asyncio.to_thread(
+                build_remote_application,
                 context.db_path,
                 bot=context.bot,
                 chat=_HostServiceProxy(context.app, "workbench_chat"),

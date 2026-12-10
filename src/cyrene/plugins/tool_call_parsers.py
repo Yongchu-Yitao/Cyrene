@@ -17,6 +17,7 @@ from cyrene.core.plugin.plugin import (
 from cyrene.core.plugin.registry import PluginNotFoundError, PluginUnavailableError
 from cyrene.core.plugin.validation import normalize_plugin_arguments
 from cyrene.model.messages import parse_tool_arguments
+from cyrene.model.protocol_adapters import schema_accepts_null
 
 
 GENERIC_TOOL_CALL_PARSER = "GenericToolCallParser"
@@ -31,6 +32,8 @@ _PARSER_INPUT_SCHEMA = {
     "required": ["tool_calls"],
     "additionalProperties": False,
 }
+
+_schema_accepts_null = schema_accepts_null
 
 
 def _iter_calls(value: Any) -> Sequence[Any]:
@@ -63,7 +66,12 @@ def _provider_tool_call_error(
     ))
 
 
-def _tool_schemas(value: Any) -> dict[str, Mapping[str, Any]]:
+def _tool_schemas(
+    value: Any,
+    needed_names: set[str] | None = None,
+) -> dict[str, Mapping[str, Any]]:
+    if needed_names is not None and not needed_names:
+        return {}
     schemas: dict[str, Mapping[str, Any]] = {}
     for raw in _iter_calls(value):
         if not isinstance(raw, Mapping):
@@ -71,9 +79,13 @@ def _tool_schemas(value: Any) -> dict[str, Mapping[str, Any]]:
         function = raw.get("function")
         source = function if isinstance(function, Mapping) else raw
         name = str(source.get("name") or "").strip()
+        if not name or (needed_names is not None and name not in needed_names):
+            continue
         schema = source.get("parameters") or source.get("input_schema")
-        if name and isinstance(schema, Mapping):
+        if isinstance(schema, Mapping):
             schemas[name] = schema
+            if needed_names is not None and len(schemas) == len(needed_names):
+                break
     return schemas
 
 
@@ -102,7 +114,7 @@ def _drop_optional_nulls(value: Any, schema: Mapping[str, Any]) -> Any:
                 item is None
                 and name not in required
                 and isinstance(child_schema, Mapping)
-                and not _schema_accepts_null(child_schema)
+                and not schema_accepts_null(child_schema)
             ):
                 continue
             result[name] = (
@@ -115,25 +127,6 @@ def _drop_optional_nulls(value: Any, schema: Mapping[str, Any]) -> Any:
     if isinstance(value, list) and isinstance(items, Mapping):
         return [_drop_optional_nulls(item, items) for item in value]
     return value
-
-
-def _schema_accepts_null(schema: Mapping[str, Any]) -> bool:
-    expected = schema.get("type")
-    if expected == "null":
-        return True
-    if isinstance(expected, list) and "null" in expected:
-        return True
-    enum = schema.get("enum")
-    if isinstance(enum, list) and None in enum:
-        return True
-    for keyword in ("anyOf", "oneOf"):
-        branches = schema.get(keyword)
-        if isinstance(branches, list) and any(
-            isinstance(branch, Mapping) and _schema_accepts_null(branch)
-            for branch in branches
-        ):
-            return True
-    return False
 
 
 def _canonical_arguments(
@@ -149,6 +142,12 @@ def _canonical_arguments(
     try:
         plugin = execution.runtime.registry.resolve(name, agent_id=agent_id)
     except PluginUnavailableError as exc:
+        # When a session tool scope attaches explicit guidance for an excluded
+        # tool (e.g. instructing the assistant to delegate instead of calling
+        # Bash), let the call flow to PluginRuntime so the model receives that
+        # guidance as a tool error instead of a generic provider parse retry.
+        if exc.guidance:
+            return dict(arguments)
         # An explicit schema grants visibility, never activation or scope access.
         raise _provider_tool_call_error(
             f"Model Provider Plugin requested unavailable tool: {name}",
@@ -181,69 +180,47 @@ def _canonical_arguments(
     ).arguments
 
 
-def _generic_handler(
+def _parse_calls(
     arguments: dict[str, Any],
     context: PluginContext,
+    *,
+    label: str,
+    codex_format: bool,
 ) -> dict[str, list[dict[str, Any]]]:
+    raw_calls = _iter_calls(arguments.get("tool_calls"))
+    if not raw_calls:
+        return {"tool_calls": []}
+
+    needed_names: set[str] = set()
+    for raw in raw_calls:
+        if isinstance(raw, Mapping):
+            source = raw if codex_format else (
+                raw.get("function") if isinstance(raw.get("function"), Mapping) else raw
+            )
+            name = str(source.get("name") or "").strip()
+            if name:
+                needed_names.add(name)
+
+    schemas = _tool_schemas(arguments.get("tools"), needed_names)
     calls: list[dict[str, Any]] = []
-    schemas = _tool_schemas(arguments.get("tools"))
     try:
-        for raw in _iter_calls(arguments.get("tool_calls")):
+        for raw in raw_calls:
             if not isinstance(raw, Mapping):
-                raise _provider_tool_call_error(
-                    "Model Provider Plugin returned an invalid tool call"
-                )
-            function = raw.get("function")
-            source = function if isinstance(function, Mapping) else raw
+                raise _provider_tool_call_error(f"{label} returned an invalid tool call")
+            source = raw if codex_format else (
+                raw.get("function") if isinstance(raw.get("function"), Mapping) else raw
+            )
             name = str(source.get("name") or "").strip()
             if not name:
-                raise _provider_tool_call_error(
-                    "Model Provider Plugin tool call is missing a name"
-                )
-            calls.append(
-                {
-                    "id": str(raw.get("id") or f"call_{uuid4().hex}"),
-                    "name": name,
-                    "arguments": _canonical_arguments(
-                        name,
-                        parse_tool_arguments(source.get("arguments")),
-                        schemas,
-                        context,
-                    ),
-                    "arguments_normalized": True,
-                }
-            )
-    except PluginExecutionError:
-        raise
-    except (TypeError, ValueError) as exc:
-        raise _provider_tool_call_error(
-            "Model Provider Plugin returned invalid tool-call arguments"
-        ) from exc
-    return {"tool_calls": calls}
-
-
-def _codex_oauth_handler(
-    arguments: dict[str, Any],
-    context: PluginContext,
-) -> dict[str, list[dict[str, Any]]]:
-    calls: list[dict[str, Any]] = []
-    schemas = _tool_schemas(arguments.get("tools"))
-    try:
-        for raw in _iter_calls(arguments.get("tool_calls")):
-            if not isinstance(raw, Mapping):
-                raise _provider_tool_call_error(
-                    "Codex OAuth Provider Plugin returned an invalid tool call"
-                )
-            name = str(raw.get("name") or "").strip()
-            parsed_arguments = raw.get("arguments")
-            if not name:
-                raise _provider_tool_call_error(
-                    "Codex OAuth Provider Plugin tool call is missing a name"
-                )
-            if not isinstance(parsed_arguments, Mapping):
-                raise _provider_tool_call_error(
-                    f"Codex OAuth Provider Plugin arguments for {name} must be an object"
-                )
+                raise _provider_tool_call_error(f"{label} tool call is missing a name")
+            if codex_format:
+                parsed_arguments = raw.get("arguments")
+                if not isinstance(parsed_arguments, Mapping):
+                    raise _provider_tool_call_error(
+                        f"{label} arguments for {name} must be an object"
+                    )
+            else:
+                parsed_arguments = parse_tool_arguments(source.get("arguments"))
             calls.append(
                 {
                     "id": str(raw.get("id") or f"call_{uuid4().hex}"),
@@ -261,9 +238,33 @@ def _codex_oauth_handler(
         raise
     except (TypeError, ValueError) as exc:
         raise _provider_tool_call_error(
-            "Codex OAuth Provider Plugin returned invalid tool-call arguments"
+            f"{label} returned invalid tool-call arguments"
         ) from exc
     return {"tool_calls": calls}
+
+
+async def _generic_handler(
+    arguments: dict[str, Any],
+    context: PluginContext,
+) -> dict[str, list[dict[str, Any]]]:
+    return _parse_calls(
+        arguments,
+        context,
+        label="Model Provider Plugin",
+        codex_format=False,
+    )
+
+
+async def _codex_oauth_handler(
+    arguments: dict[str, Any],
+    context: PluginContext,
+) -> dict[str, list[dict[str, Any]]]:
+    return _parse_calls(
+        arguments,
+        context,
+        label="Codex OAuth Provider Plugin",
+        codex_format=True,
+    )
 
 
 def _parser_plugin(name: str, description: str, handler) -> Plugin:

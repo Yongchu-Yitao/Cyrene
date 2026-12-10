@@ -1,5 +1,6 @@
 {
   "private_cross_package_imports": [
+    "src/cyrene/platform/attachments.py::cyrene.plugins.model_router::_routed_candidates",
     "src/cyrene/platform/host.py::webview.platforms.edgechromium::_version",
     "src/cyrene/plugins/builtin/cyrene_extensions/agent_model_gateway_routes.py::cyrene.agents.model_gateway::_openai_response"
   ]

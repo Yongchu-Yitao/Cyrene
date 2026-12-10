@@ -4,7 +4,7 @@ The tree remains the immutable audit trail; body is the editable, model-visible
 sequence. Source IDs reconcile committed records without duplicating them on
 restart. Text additions occupy a fixed position in that same sequence.
 """
-from copy import deepcopy
+from .serialization import clone_json_value
 import hashlib
 import json
 
@@ -24,7 +24,7 @@ def normalize_document(doc, *, shared=False):
     body = doc.get('body', [])
     if isinstance(body, str):
         body = [text_entry(body, shared=shared)] if body else []
-    body.extend({'message': deepcopy(m)} for m in doc.pop('messages', []))
+    body.extend({'message': clone_json_value(m)} for m in doc.pop('messages', []))
     doc['body'] = body
     return body
 
@@ -103,11 +103,11 @@ def sync_bodies(state, path, *, appended_dialogue=None):
                     if ('parent_id' not in previous or previous['parent_id'] != node.parent_id
                             or previous['value'] != node.value):
                         changed = True
-                    previous['parent_id'] = node.parent_id
-                    previous['value'] = deepcopy(node.value)
+                        previous['parent_id'] = node.parent_id
+                        previous['value'] = clone_json_value(node.value)
                 continue
             changed = True
-            record = {'id': node.id, 'parent_id': node.parent_id, 'value': deepcopy(node.value)}
+            record = {'id': node.id, 'parent_id': node.parent_id, 'value': clone_json_value(node.value)}
             index = positions[node.id]
             if index >= last_position:
                 body.append(record)
@@ -140,7 +140,7 @@ def replace_body(doc, content, *, shared=False, control_id=None):
 
 
 def body_prefix(doc):
-    return [deepcopy(e['message']) for e in normalize_document(doc)
+    return [clone_json_value(e['message']) for e in normalize_document(doc)
             if 'message' in e and 'after_node_id' not in e]
 
 
@@ -158,7 +158,7 @@ def insert_additions(selected, path, documents):
         anchor = entry['after_node_id']
         anchor = results.get(anchor, anchor)
         if anchor in ids:
-            additions.setdefault(anchor, []).append(deepcopy(entry['message']))
+            additions.setdefault(anchor, []).append(clone_json_value(entry['message']))
     if not additions:
         return selected
     by_id = {}
@@ -202,4 +202,4 @@ def edit_body(doc, content, *, shared=False):
     for entry in entries:
         if 'value' in entry:
             entry['edited'] = True
-    doc['body'] = deepcopy(entries)
+    doc['body'] = clone_json_value(entries)

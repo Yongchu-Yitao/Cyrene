@@ -1931,14 +1931,6 @@ html[data-performance-mode="on"] .wbc-composer .wb-chip:first-child {
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.wbc-workspace-review-source > span {
-  position: absolute;
-  right: 0;
-  display: inline-flex;
-  pointer-events: none;
-  transform: rotate(90deg);
-}
-.wbc-workspace-review-source svg { width: 14px; height: 14px; }
 .wbc-workspace-review-kind { color: var(--wb-text); font-size: 12px; font-weight: 580; }
 .wbc-workspace-review-totals,
 .wbc-workspace-review-file-stats {

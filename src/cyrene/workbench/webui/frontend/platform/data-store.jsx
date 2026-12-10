@@ -126,6 +126,9 @@ async function bootstrapData() {
       const settingsResponse = await fetch("/api/settings/config");
       if (settingsResponse.ok) {
         const settings = await settingsResponse.json();
+        if (window.CyreneUI && window.CyreneUI.performanceMode && typeof window.CyreneUI.performanceMode.apply === "function") {
+          window.CyreneUI.performanceMode.apply(settings.performance_mode === true);
+        }
         const savedTimezone = String(settings.timezone || "");
         if (supportedTimezones.includes(savedTimezone)) {
           tz = savedTimezone;

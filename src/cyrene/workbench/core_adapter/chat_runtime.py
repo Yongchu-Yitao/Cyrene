@@ -6,7 +6,6 @@ import asyncio
 import concurrent.futures
 import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from copy import deepcopy
 from pathlib import Path
 from typing import Any, TypeAlias
 
@@ -14,6 +13,7 @@ from cyrene.core.permission import runtime_permission_mode
 from cyrene.core.plugin import application_plugin_scope, default_plugin_impl_directory
 from cyrene.plugins.model_router import MODEL_ROUTER_PLUGIN
 from cyrene.plugins import resolve_plugin_registry
+from cyrene.workbench.persistence.document_merge import plain as _clone_json
 from .bridge import WorkbenchChatResult, WorkbenchSessionBridge
 from cyrene.localization import app_language
 
@@ -63,6 +63,49 @@ def workbench_agent_data_directory(
     from cyrene.platform.paths import USER_DATA_DIR
 
     return Path(USER_DATA_DIR).expanduser().resolve() / "agent-state"
+
+
+def make_background_submitter(
+    owner_loop: asyncio.AbstractEventLoop,
+) -> Callable[[Awaitable[Any]], Any]:
+    """Return a thread-safe helper that schedules awaitables on owner_loop."""
+
+    def submit_background(awaitable: Awaitable[Any]):
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is owner_loop:
+            return owner_loop.create_task(awaitable)
+        return asyncio.run_coroutine_threadsafe(awaitable, owner_loop)
+
+    return submit_background
+
+
+def make_owner_caller(
+    owner_loop: asyncio.AbstractEventLoop,
+) -> Callable[[Callable[[], Any]], Any]:
+    """Return a thread-safe helper that invokes callbacks synchronously on owner_loop."""
+
+    def call_on_owner(callback: Callable[[], Any]) -> Any:
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is owner_loop:
+            return callback()
+        result: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+        def invoke() -> None:
+            try:
+                result.set_result(callback())
+            except BaseException as exc:  # propagate to the invoking Plugin
+                result.set_exception(exc)
+
+        owner_loop.call_soon_threadsafe(invoke)
+        return result.result(timeout=30)
+
+    return call_on_owner
 
 
 async def _publish_without_final_reply(
@@ -155,32 +198,8 @@ async def run_workbench_chat(
         "runtime_event_writer": worker_publisher,
     }
 
-    def submit_background(awaitable: Awaitable[Any]):
-        try:
-            current = asyncio.get_running_loop()
-        except RuntimeError:
-            current = None
-        if current is owner_loop:
-            return owner_loop.create_task(awaitable)
-        return asyncio.run_coroutine_threadsafe(awaitable, owner_loop)
-
-    def call_on_owner(callback: Callable[[], Any]) -> Any:
-        try:
-            current = asyncio.get_running_loop()
-        except RuntimeError:
-            current = None
-        if current is owner_loop:
-            return callback()
-        result: concurrent.futures.Future[Any] = concurrent.futures.Future()
-
-        def invoke() -> None:
-            try:
-                result.set_result(callback())
-            except BaseException as exc:  # propagate to the invoking Plugin
-                result.set_exception(exc)
-
-        owner_loop.call_soon_threadsafe(invoke)
-        return result.result(timeout=30)
+    submit_background = make_background_submitter(owner_loop)
+    call_on_owner = make_owner_caller(owner_loop)
 
     def open_bridge() -> WorkbenchSessionBridge:
         registry, load_plugins = resolve_plugin_registry(plugin_root)
@@ -208,7 +227,7 @@ async def run_workbench_chat(
                 "session_id": normalized_session_id,
                 "project_id": str(project_id or ""),
                 "project_memory_snapshot": (
-                    deepcopy(dict(project_memory_snapshot))
+                    _clone_json(dict(project_memory_snapshot))
                     if isinstance(project_memory_snapshot, Mapping)
                     else None
                 ),

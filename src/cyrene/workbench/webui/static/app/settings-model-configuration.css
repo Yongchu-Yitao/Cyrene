@@ -951,16 +951,10 @@ html[data-theme] .settings-overlay .wb-mcfg-services .wb-btn.wb-mcfg-action-main
   min-width: 0;
 }
 
-.wb-mcfg-model-combobox-control .wb-input {
-  padding-right: 42px;
-}
-
 .wb-mcfg-model-combobox-toggle {
   position: absolute;
-  top: 1px;
-  right: 1px;
-  width: 34px;
-  height: 34px;
+  inset: 1px 1px 1px auto;
+  width: 38px;
   display: grid;
   place-items: center;
   padding: 0;
@@ -971,10 +965,9 @@ html[data-theme] .settings-overlay .wb-mcfg-services .wb-btn.wb-mcfg-action-main
   cursor: pointer;
 }
 
-.wb-mcfg-model-combobox-toggle:hover,
 .wb-mcfg-model-combobox-toggle:focus-visible {
-  color: var(--wb-text);
-  background: var(--wb-control-hover-bg);
+  outline: 2px solid var(--wb-accent);
+  outline-offset: -2px;
 }
 
 .wb-mcfg-model-combobox-list {

@@ -300,8 +300,8 @@
     "decisions": 32
   },
   "src/cyrene/workbench/webui/build-jsx.mjs::build": {
-    "lines": 189,
-    "decisions": 24,
+    "lines": 194,
+    "decisions": 25,
     "nesting": 6
   },
   "src/cyrene/workbench/webui/frontend/code/editor.jsx::<anonymous>": {
@@ -422,7 +422,7 @@
     "decisions": 23
   },
   "src/cyrene/workbench/webui/frontend/features/chat/context-panel.jsx": {
-    "module_lines": 1588
+    "module_lines": 1593
   },
   "src/cyrene/workbench/webui/frontend/features/chat/context-panel.jsx::useWbcLiveChatMetrics": {
     "lines": 130
@@ -1016,7 +1016,7 @@
     "parse_errors": 1
   },
   "src/cyrene/workbench/webui/frontend/features/chat/viewer.jsx::WbcMapTab": {
-    "lines": 154
+    "lines": 172
   },
   "src/cyrene/workbench/webui/frontend/features/chat/viewer.jsx::WbcOfficeViewer": {
     "lines": 220
@@ -1131,13 +1131,13 @@
     "decisions": 29
   },
   "src/cyrene/workbench/webui/frontend/features/settings/budget.jsx::UsageTrendChart": {
-    "lines": 180
+    "lines": 196
   },
   "src/cyrene/workbench/webui/frontend/features/settings/budget.jsx::UsageTrendChart.<anonymous>.renderChart": {
     "lines": 103
   },
   "src/cyrene/workbench/webui/frontend/features/settings/budget.jsx::UsageTrendChart.<anonymous>#2": {
-    "lines": 139
+    "lines": 155
   },
   "src/cyrene/workbench/webui/frontend/features/settings/capabilities.jsx::CapabilitiesPanel": {
     "lines": 246,
@@ -1335,22 +1335,22 @@
     "decisions": 53
   },
   "src/cyrene/workbench/webui/frontend/platform/api.jsx::<anonymous>": {
-    "lines": 220
+    "lines": 267
   },
   "src/cyrene/workbench/webui/frontend/platform/api.jsx::<anonymous>.errorText": {
     "decisions": 25
   },
   "src/cyrene/workbench/webui/frontend/platform/data-store.jsx::bootstrapData": {
-    "decisions": 21
+    "decisions": 24
   },
   "src/cyrene/workbench/webui/frontend/platform/events.jsx::<anonymous>": {
     "lines": 145
   },
   "src/cyrene/workbench/webui/frontend/platform/plugins.jsx::<anonymous>": {
-    "lines": 107
+    "lines": 134
   },
   "src/cyrene/workbench/webui/frontend/platform/plugins.jsx::normalizePluginSnapshot": {
-    "decisions": 46
+    "decisions": 53
   },
   "src/cyrene/workbench/webui/frontend/platform/plugins.jsx::PluginView": {
     "lines": 169,
@@ -1360,10 +1360,10 @@
     "decisions": 41
   },
   "src/cyrene/workbench/webui/frontend/platform/ui-surface.jsx": {
-    "module_lines": 1712
+    "module_lines": 1766
   },
   "src/cyrene/workbench/webui/frontend/platform/ui-surface.jsx::<anonymous>": {
-    "lines": 1683,
+    "lines": 1737,
     "decisions": 29
   },
   "src/cyrene/workbench/webui/frontend/platform/ui-surface.jsx::<anonymous>.act": {
@@ -1476,7 +1476,7 @@
     "hooks": 16
   },
   "src/cyrene/workbench/webui/frontend/shared/chart/mount.jsx::<anonymous>": {
-    "lines": 363
+    "lines": 421
   },
   "src/cyrene/workbench/webui/frontend/shared/chart/mount.jsx::<anonymous>.buildOption": {
     "decisions": 32
@@ -1488,8 +1488,8 @@
     "lines": 107
   },
   "src/cyrene/workbench/webui/frontend/shared/chart/mount.jsx::<anonymous>.mountOne": {
-    "lines": 102,
-    "decisions": 21
+    "lines": 114,
+    "decisions": 23
   },
   "src/cyrene/workbench/webui/frontend/shared/chart/spec.jsx::<anonymous>": {
     "lines": 345
@@ -1518,10 +1518,10 @@
     "decisions": 33
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/catalog-en.jsx": {
-    "module_lines": 4464
+    "module_lines": 4466
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/catalog-zh.jsx": {
-    "module_lines": 4464
+    "module_lines": 4466
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/extension-translations.jsx": {
     "module_lines": 1301
@@ -1624,10 +1624,10 @@
     "decisions": 24
   },
   "src/cyrene/workbench/webui/frontend/workbench-library.jsx": {
-    "module_lines": 1725
+    "module_lines": 1765
   },
   "src/cyrene/workbench/webui/frontend/workbench-library.jsx::<anonymous>": {
-    "lines": 1710
+    "lines": 1750
   },
   "src/cyrene/workbench/webui/frontend/workbench-library.jsx::<anonymous>.attachmentPreviewType": {
     "decisions": 24
@@ -1659,10 +1659,10 @@
     "decisions": 23
   },
   "src/cyrene/workbench/webui/frontend/workbench-library.jsx::<anonymous>.WorkbenchLibraryPage": {
-    "lines": 476,
+    "lines": 494,
     "decisions": 182,
     "nesting": 6,
-    "hooks": 46
+    "hooks": 49
   },
   "src/cyrene/workbench/webui/frontend/workbench-library.jsx::<anonymous>.WorkbenchLibraryPage.listParams": {
     "nesting": 6
@@ -1799,7 +1799,7 @@
     "decisions": 24
   },
   "src/cyrene/workbench/webui/frontend/features/shell/assistant-chat.jsx::AssistantChat": {
-    "lines": 128,
+    "lines": 129,
     "decisions": 59,
     "hooks": 16
   },
@@ -1856,5 +1856,17 @@
   },
   "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.<anonymous>#71": {
     "decisions": 32
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/assistant-card-visuals.jsx::CardMap": {
+    "lines": 116
+  },
+  "src/cyrene/workbench/webui/frontend/features/settings/budget.jsx::UsageTrendChart.<anonymous>.mountChart": {
+    "lines": 138
+  },
+  "src/cyrene/workbench/webui/frontend/features/settings/budget.jsx::UsageTrendChart.<anonymous>.mountChart.renderChart": {
+    "lines": 103
+  },
+  "src/cyrene/workbench/webui/frontend/workbench-library.jsx::<anonymous>.LibraryPdfPreview": {
+    "lines": 120
   }
 }

@@ -23,17 +23,25 @@ def settle_interrupted_tool_calls(path: Sequence[Any]) -> list[Any]:
     """
     from dataclasses import replace
 
-    terminated = {
-        str(node.value.get("run_id") or "") for node in path
-        if isinstance(node.value, Mapping)
-        and (node.value.get("cancelled") is True or node.value.get("error") is True)
-    } - {""}
+    terminated: set[str] | None = None
+    for node in path:
+        value = node.value
+        if type(value) is not dict and not isinstance(value, Mapping):
+            continue
+        if value.get("cancelled") is True or value.get("error") is True:
+            run_id = str(value.get("run_id") or "")
+            if run_id:
+                if terminated is None:
+                    terminated = {run_id}
+                else:
+                    terminated.add(run_id)
     if not terminated:
         return list(path)
-    results = {
-        node.parent_id: node for node in path
-        if isinstance(node.value, Mapping) and node.value.get("role") == "tool_results"
-    }
+    results = {}
+    for node in path:
+        value = node.value
+        if (type(value) is dict or isinstance(value, Mapping)) and value.get("role") == "tool_results":
+            results[node.parent_id] = node
     missing_by_call = {}
     for node in path:
         value = node.value

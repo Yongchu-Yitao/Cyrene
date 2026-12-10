@@ -22,6 +22,31 @@ def test_aliases_are_stable_distinct_bounded_and_non_mutating():
     assert [call['arguments']['name'] for call in result['tool_calls']] == encoded
 
 
+def test_dotted_and_long_mcp_aliases_stay_human_readable_and_distinct():
+    codec = ToolNames()
+    card_tools = ['card.create', 'card.update', 'card.archive', 'card.list', 'card.get']
+    encoded_cards = {name: codec.encode(name) for name in card_tools}
+    for name, alias in encoded_cards.items():
+        expected_slug = name.replace('.', '_')
+        assert expected_slug in alias
+        assert re.fullmatch(r'[A-Za-z0-9_-]{1,64}', alias)
+    assert len(set(encoded_cards.values())) == len(card_tools)
+
+    # Long MCP names with shared prefixes keep their distinguishing trailing action visible.
+    mcp_a = 'mcp__io.github.drfccv_mcp-server-12306__query-tickets'
+    mcp_b = 'mcp__io.github.drfccv_mcp-server-12306__query-ticket-price'
+    alias_a, alias_b = codec.encode(mcp_a), codec.encode(mcp_b)
+    assert alias_a != alias_b
+    assert 'query-tickets' in alias_a
+    assert 'query-ticket-price' in alias_b
+    assert len(alias_a) <= 64 and len(alias_b) <= 64
+    restored = codec.response({'tool_calls': [
+        {'function': {'name': alias_a, 'arguments': '{}'}},
+        {'function': {'name': alias_b, 'arguments': '{}'}},
+    ]})
+    assert [c['function']['name'] for c in restored['tool_calls']] == [mcp_a, mcp_b]
+
+
 def test_history_forced_choice_and_returned_wire_calls_roundtrip():
     codec = ToolNames()
     args = {'tools': [{'type': 'function', 'function': {'name': 'schedule.create'}}],

@@ -169,19 +169,25 @@ def test_seeded_canonical_plugins_complete_toolbox_chain(tmp_path):
         assert set(listing.value["packs"]) == MODEL_VISIBLE_PACK_IDS | {
             "cyrene_plugin_development"
         }
-        assert set(listing.value["standalone_tools"]) == USER_STANDALONE_PLUGIN_NAMES - {"ask_user"}
+        assert set(listing.value["standalone_tools"]) == USER_STANDALONE_PLUGIN_NAMES - {
+            "ask_user",
+            "Edit",
+            "Glob",
+            "Grep",
+        }
+        direct_names = {
+            definition["function"]["name"]
+            for definition in registry.direct_tool_definitions()
+        }
+        assert {"Edit", "Glob", "Grep", "ask_user"} <= direct_names
 
         globbed = await runtime.call(
-            "toolbox",
-            {
-                "operation": "invoke",
-                "name": "Glob",
-                "arguments": {"pattern": "*.txt"},
-            },
+            "Glob",
+            {"pattern": "*.txt"},
             context,
         )
         assert globbed.success is True
-        assert globbed.value["result"] == "seeded.txt"
+        assert globbed.value == "seeded.txt"
 
     _run(scenario())
 

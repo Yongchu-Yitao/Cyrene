@@ -18,8 +18,10 @@ from .hook import (
     HookEvent,
     HookMatcher,
     HookPlugin,
+    HookPrefilter,
     HookRegistration,
     SessionStartCacheFingerprint,
+    with_hook_prefilter,
     with_session_start_cache_fingerprint,
 )
 from .plugin import PluginRegistry
@@ -50,6 +52,7 @@ __all__ = [
     "HookEvent",
     "HookMatcher",
     "HookPlugin",
+    "HookPrefilter",
     "HookRegistration",
     "SessionStartCacheFingerprint",
     "HookSet",
@@ -57,5 +60,6 @@ __all__ = [
     "configure_hook_override_provider",
     "refresh_active_hook_overrides",
     "PluginRegistry",
+    "with_hook_prefilter",
     "with_session_start_cache_fingerprint",
 ]

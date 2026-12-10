@@ -345,3 +345,121 @@ def test_turn_capture_default_off_and_bounded_history_after_opt_in(tmp_path, mon
         settings["background_skill_learning"] = True
         asyncio.run(hooks.on_turn_start(event))
         assert [m["content"] for m in begin.call_args.kwargs["history"]] == ["4", "5", "6", "7", "error", ""]
+
+
+def test_skill_learning_compacts_chains_short_circuits_empty_catalog_and_splits_callers():
+    import asyncio
+    from types import SimpleNamespace
+    from cyrene.plugins.builtin.cyrene_skills import candidate as cand_mod
+    from cyrene.plugins.model_router import _provider_arguments
+
+    # 1. _purpose_chain_for_prompt drops duration_ms, omits empty fields, truncates huge args,
+    # and folds long chains (> 24 steps).
+    huge_chain = [
+        {
+            "index": i,
+            "source": "agent",
+            "tool": "Write" if i % 2 == 0 else "Bash",
+            "args": {"path": f"file_{i}.py", "content": "X" * 5000},
+            "url": "",
+            "title": "",
+            "output_summary": "Y" * 3000,
+            "duration_ms": 1234.5 + i,
+            "success": True,
+        }
+        for i in range(40)
+    ]
+    compact = cand_mod._purpose_chain_for_prompt(huge_chain)
+    assert len(compact) == 25  # 16 head + 1 omitted marker + 8 tail
+    assert compact[16] == {"omitted_steps": 16}
+    first = compact[0]
+    assert "duration_ms" not in first
+    assert "url" not in first
+    assert "title" not in first
+    assert len(first["args"]["content"]) < 300
+    assert "[5000 chars]" in first["args"]["content"]
+    assert len(first["output_summary"]) < 300
+
+    # 2. _representative_variants deduplicates repeated chains and caps at 3.
+    many_examples = [
+        {"source": "agent", "chain": [{"tool": "Read"}, {"tool": "Edit"}]}
+        for _ in range(15)
+    ] + [
+        {"source": "agent", "chain": [{"tool": "Glob"}, {"tool": "Read"}, {"tool": "Edit"}]},
+        {"source": "agent", "chain": [{"tool": "Grep"}, {"tool": "Edit"}]},
+        {"source": "agent", "chain": [{"tool": "Bash"}, {"tool": "Write"}]},
+    ]
+    reps = cand_mod._representative_variants(many_examples)
+    assert len(reps) == 3
+
+    # 3. _assign_candidate short-circuits without calling LLM when catalog is empty,
+    # and uses system_prompt + lightweight caller when catalog is non-empty.
+    llm_calls = []
+
+    async def fake_llm(prompt, *, caller="", system_prompt=""):
+        llm_calls.append({"prompt": prompt, "caller": caller, "system_prompt": system_prompt})
+        if caller == "skill_candidate_matcher":
+            return {"decision": "existing", "candidate_id": "c1", "reason": "same workflow"}
+        return {"purpose": "整理周报"}
+
+    class FakePorts(SimpleNamespace):
+        pass
+
+    ports = FakePorts(
+        call_llm_json=fake_llm,
+        retrieval_limit=5,
+        max_purpose_chars=20,
+        truncate_text=lambda text, limit: text[:limit],
+        connect=None,
+        now_iso=lambda: "2026-12-10T00:00:00Z",
+    )
+    service = cand_mod.CandidateService(ports)
+
+    async def empty_ids(*_a, **_k):
+        return []
+
+    async def empty_catalog(*_a, **_k):
+        return []
+
+    service._retrieve_candidate_ids = empty_ids
+    service._candidate_catalog = empty_catalog
+
+    empty_decision = asyncio.run(service._assign_candidate({
+        "project_id": "p1",
+        "purpose": "同步周报",
+        "source": "agent",
+        "chain": huge_chain,
+    }))
+    assert empty_decision["decision"] == "new"
+    assert empty_decision["canonical_purpose"] == "同步周报"
+    assert llm_calls == []
+
+    async def non_empty_ids(*_a, **_k):
+        return ["c1"]
+
+    async def non_empty_catalog(*_a, **_k):
+        return [{"candidate_id": "c1", "purpose": "同步周报", "status": "candidate", "occurrence_count": 2, "tool_chain_variants": []}]
+
+    service._retrieve_candidate_ids = non_empty_ids
+    service._candidate_catalog = non_empty_catalog
+    matched = asyncio.run(service._assign_candidate({
+        "project_id": "p1",
+        "purpose": "同步周报",
+        "source": "agent",
+        "chain": huge_chain[:2],
+    }))
+    assert matched["decision"] == "existing"
+    assert matched["candidate_id"] == "c1"
+    assert len(llm_calls) == 1
+    assert llm_calls[0]["caller"] == "skill_candidate_matcher"
+    assert "Assign one new completed workflow" in llm_calls[0]["system_prompt"]
+
+    # 4. Lightweight skill callers downgrade to lowest selectable effort; synthesis stays full.
+    codex = {
+        "model": "gpt-5.3-codex",
+        "reasoning_effort": "high",
+        "supported_reasoning_efforts": ["low", "medium", "high"],
+    }
+    assert _provider_arguments({}, codex, [], model_call_kind="auxiliary", caller="skill_purpose_namer")["reasoning_effort"] == "low"
+    assert _provider_arguments({}, codex, [], model_call_kind="auxiliary", caller="skill_candidate_matcher")["reasoning_effort"] == "low"
+    assert _provider_arguments({}, codex, [], model_call_kind="auxiliary", caller="skill_learning_agent")["reasoning_effort"] == "high"

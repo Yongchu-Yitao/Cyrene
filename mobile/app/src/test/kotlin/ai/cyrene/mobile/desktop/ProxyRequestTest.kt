@@ -37,12 +37,18 @@ class ProxyRequestTest {
             when(path) {
                 "workbench/version.txt" -> "build-hash".byteInputStream()
                 "workbench/app/compiled/app.js" -> "original bytes".byteInputStream()
+                "workbench/app/compiled/chunks/chunk-ABC12345.js" -> "chunk bytes".byteInputStream()
                 else -> error("missing")
             }
         }
         fun get(path: String) = assets.response(ProxyRequest("GET $path HTTP/1.1", emptyList()))
-        assertTrue(get("/static/app/compiled/app.js?v=build-hash")!!.toString(Charsets.UTF_8).endsWith("original bytes"))
+        val appResponse = get("/static/app/compiled/app.js?v=build-hash")!!.toString(Charsets.UTF_8)
+        assertTrue(appResponse.contains("Cache-Control: public, max-age=31536000, immutable"))
+        assertTrue(appResponse.endsWith("original bytes"))
+        val chunkResponse = get("/static/app/compiled/chunks/chunk-ABC12345.js")!!.toString(Charsets.UTF_8)
+        assertTrue(chunkResponse.contains("Cache-Control: public, max-age=31536000, immutable"))
+        assertTrue(chunkResponse.endsWith("chunk bytes"))
         for (path in listOf("/api/health?v=build-hash", "/static/app/compiled/app.js?v=other",
-            "/static/app/compiled/app.js", "/static/app/../secret?v=build-hash")) assertNull(get(path))
+            "/static/app/compiled/app.js", "/static/app/compiled/chunks/../secret.js", "/static/app/../secret?v=build-hash")) assertNull(get(path))
     }
 }

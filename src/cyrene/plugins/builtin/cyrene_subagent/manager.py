@@ -119,11 +119,11 @@ class SubagentManager:
             for record in records
         ):
             return True
-        from cyrene.platform.inbox import get_unread_count
+        from cyrene.platform.inbox import has_unread_messages
 
         participants = (self.owner.agent_id, *(record.agent_id for record in records))
         return any(
-            get_unread_count(agent_id, session_id=self.session_id) > 0
+            has_unread_messages(agent_id, session_id=self.session_id)
             for agent_id in participants
         )
 
@@ -667,6 +667,7 @@ class SubagentManager:
         self._persist()
 
     def observe_context(self, agent_id: str, tokens: int, token_limit: int) -> None:
+        changed = False
         with self._lock:
             record = self._records.get(str(agent_id))
             if record is None or record.mode != "execution":
@@ -674,9 +675,12 @@ class SubagentManager:
             configured = ExecutionLimits.current().max_context_tokens
             effective = configured or max(0, int(token_limit or 0))
             if effective and int(tokens or 0) >= effective:
-                record.finalization_reason = "execution_context_budget_exhausted"
-                record.touch()
-        self._persist()
+                if record.finalization_reason != "execution_context_budget_exhausted":
+                    record.finalization_reason = "execution_context_budget_exhausted"
+                    record.touch()
+                    changed = True
+        if changed:
+            self._persist()
 
     def request_finish(
         self,

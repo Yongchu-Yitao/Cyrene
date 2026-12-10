@@ -35,22 +35,31 @@ class PluginBatchRunner:
         before_execute: Callable[[PluginCall], PluginCallResult | None] | None = None,
     ) -> tuple[PluginCallResult, ...]:
         batch = tuple(calls)
-        context_fields = {
-            "tree_id": context.tree_id if context is not None else None,
-            "node_id": context.node_id if context is not None else None,
-            "context_data": dict(context.data) if context is not None else {},
-        }
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        op_fields = (
+            {
+                "calls": [
+                    {"call_id": call.id, "plugin": call.name, "arguments": dict(call.arguments)}
+                    for call in batch
+                ],
+                "restored_call_ids": tuple((completed or {}).keys()),
+                "max_parallel_tools": self.max_parallel_tools,
+                "tree_id": context.tree_id if context is not None else None,
+                "node_id": context.node_id if context is not None else None,
+                "context_data": dict(context.data) if context is not None else {},
+            }
+            if debug_enabled
+            else {
+                "tree_id": context.tree_id if context is not None else None,
+                "node_id": context.node_id if context is not None else None,
+                "call_count": len(batch),
+            }
+        )
         with operation(
             logger,
             "plugin.batch",
             "run",
-            calls=[
-                {"call_id": call.id, "plugin": call.name, "arguments": dict(call.arguments)}
-                for call in batch
-            ],
-            restored_call_ids=tuple((completed or {}).keys()),
-            max_parallel_tools=self.max_parallel_tools,
-            **context_fields,
+            **op_fields,
         ) as op:
             catcher = PluginBatchCatcher(batch, on_result=on_result)
             completed = dict(completed or {})
@@ -124,21 +133,34 @@ class PluginBatchRunner:
 
             async def flush_parallel() -> None:
                 nonlocal parallel
-                for offset in range(0, len(parallel), self.max_parallel_tools):
-                    chunk = parallel[offset:offset + self.max_parallel_tools]
-                    if guidance_pending():
-                        for item in chunk:
-                            skip(item)
-                        for item in parallel[offset + self.max_parallel_tools:]:
-                            skip(item)
-                        break
-                    await asyncio.gather(
-                        *(execute(item) for item in chunk)
-                    )
+                if not parallel:
+                    return
+                items = parallel
                 parallel = []
+                if len(items) == 1:
+                    if guidance_pending():
+                        skip(items[0])
+                    else:
+                        await execute(items[0])
+                    return
+                semaphore = asyncio.Semaphore(self.max_parallel_tools)
+
+                async def run_limited(item) -> None:
+                    async with semaphore:
+                        if guidance_pending():
+                            skip(item)
+                            return
+                        await execute(item)
+
+                await asyncio.gather(*(run_limited(item) for item in items))
 
             for item in allowed:
-                if item.plugin.allow_parallel:
+                is_parallel = (
+                    item.plugin.allow_parallel
+                    if getattr(item, "allow_parallel", None) is None
+                    else bool(item.allow_parallel)
+                )
+                if is_parallel:
                     parallel.append(item)
                     continue
                 await flush_parallel()
@@ -148,21 +170,22 @@ class PluginBatchRunner:
                     await execute(item)
             await flush_parallel()
             results = catcher.results()
-            op.finish(
-                result_count=len(results),
-                succeeded=sum(item.success for item in results),
-                failed=sum(not item.success for item in results),
-                results=[
-                    {
-                        "call_id": item.call_id,
-                        "plugin": item.name,
-                        "success": item.success,
-                        "value": item.value,
-                        "error": item.error,
-                    }
-                    for item in results
-                ],
-            )
+            if debug_enabled or logger.isEnabledFor(logging.DEBUG):
+                op.finish(
+                    result_count=len(results),
+                    succeeded=sum(item.success for item in results),
+                    failed=sum(not item.success for item in results),
+                    results=[
+                        {
+                            "call_id": item.call_id,
+                            "plugin": item.name,
+                            "success": item.success,
+                            "value": item.value,
+                            "error": item.error,
+                        }
+                        for item in results
+                    ],
+                )
             return results
 
 

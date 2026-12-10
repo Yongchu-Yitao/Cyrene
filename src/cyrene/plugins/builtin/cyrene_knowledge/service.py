@@ -979,11 +979,16 @@ class KnowledgeService:
     async def startup(self) -> None:
         await asyncio.to_thread(self.store.initialize)
         legacy_root = self._legacy_store_directory
-        if (
-            legacy_root is not None
-            and legacy_root.is_dir()
-            and any(legacy_root.glob("kb_*.db"))
-        ):
+        has_legacy = (
+            await asyncio.to_thread(
+                lambda: legacy_root is not None
+                and legacy_root.is_dir()
+                and any(legacy_root.glob("kb_*.db"))
+            )
+            if legacy_root is not None
+            else False
+        )
+        if has_legacy:
             provider = self._project_state_provider
             if provider is None:
                 from cyrene.workbench.sessions.context import read_project_state

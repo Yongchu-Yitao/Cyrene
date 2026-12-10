@@ -1335,9 +1335,6 @@
   width: 100%;
   min-width: 0;
 }
-.settings-overlay .model-editor .wb-mcfg-model-combobox input {
-  font-family: ui-monospace, monospace !important;
-}
 .settings-overlay .model-cap-options {
   display: flex;
   flex-wrap: wrap;
@@ -1767,7 +1764,7 @@
   color: var(--text-2);
   white-space: nowrap;
 }
-.settings-overlay .route-value {
+.settings-overlay :is(.route-value, .wb-search-engine-trigger) {
   position: relative;
   min-width: 0;
   display: inline-flex;
@@ -1784,8 +1781,8 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.settings-overlay .route-value .settings-action-icon,
-.settings-overlay .route-value .settings-action-icon svg {
+.settings-overlay :is(.route-value, .wb-search-engine-trigger) .settings-action-icon,
+.settings-overlay :is(.route-value, .wb-search-engine-trigger) .settings-action-icon svg {
   width: 13px;
   height: 13px;
   color: var(--text-3);
@@ -1799,10 +1796,10 @@
   min-width: 0;
   cursor: inherit;
 }
-.settings-overlay .route-value:hover {
+.settings-overlay :is(.route-value, .wb-search-engine-trigger):hover {
   background: var(--bg-2);
 }
-.settings-overlay .route-value:focus-within {
+.settings-overlay :is(.route-value, .wb-search-engine-trigger):focus-within {
   outline: 2px solid var(--wb-link);
   outline-offset: 1px;
 }
@@ -1924,6 +1921,7 @@
 }
 @media (pointer: coarse) {
   .settings-overlay .route-value,
+  .settings-overlay .wb-search-engine-trigger,
   .settings-overlay .add-provider {
     min-height: 44px;
   }
@@ -2078,7 +2076,8 @@
   max-width: 100%;
   gap: 4px;
 }
-.settings-overlay .compact-model-heading .route-value {
+.settings-overlay .compact-model-heading .route-value,
+.settings-overlay .wb-search-engine-trigger {
   padding: 3px 2px;
   gap: 4px;
   max-width: 100%;

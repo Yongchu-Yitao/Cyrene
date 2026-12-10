@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import ssl
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -17,6 +18,22 @@ MODEL_HTTP_LIMITS = httpx.Limits(
     max_connections=16, max_keepalive_connections=4,
     keepalive_expiry=MODEL_KEEPALIVE_SECONDS,
 )
+
+_SSL_CONTEXT_LOCK = threading.Lock()
+_DEFAULT_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
+def default_ssl_context() -> ssl.SSLContext:
+    """Return a process-shared SSL context so new loops do not re-parse certifi CAs."""
+    global _DEFAULT_SSL_CONTEXT
+    ctx = _DEFAULT_SSL_CONTEXT
+    if ctx is None:
+        with _SSL_CONTEXT_LOCK:
+            ctx = _DEFAULT_SSL_CONTEXT
+            if ctx is None:
+                ctx = httpx.create_ssl_context(verify=True)
+                _DEFAULT_SSL_CONTEXT = ctx
+    return ctx
 
 
 @dataclass(eq=False)

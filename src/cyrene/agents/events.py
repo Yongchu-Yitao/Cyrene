@@ -44,6 +44,18 @@ _SECRET_KEY_PATTERNS = (
     "oauth",
 )
 
+_SECRET_KEY_EXACT = frozenset(_SECRET_KEY_PATTERNS)
+_TELEMETRY_TOKEN_KEYS = frozenset({
+    "tokencount", "totaltokens", "inputtokens", "outputtokens",
+    "prompttokens", "completiontokens",
+})
+_SECRET_KEY_COMPACT = frozenset({
+    "accesstoken", "refreshtoken", "authtoken", "bearertoken",
+    "apikey", "xapikey", "authorization", "clientsecret", "password",
+    "credential", "credentials", "cookie", "oauth",
+})
+
+
 def _sanitize_event_value(value: Any) -> Any:
     """Recursively remove credential-shaped keys from driver-owned data."""
     if isinstance(value, dict):
@@ -65,16 +77,9 @@ def _is_secret_event_key(key: Any) -> bool:
     # Token accounting fields such as totalTokens/inputTokens are telemetry,
     # not credentials. Redact credential-shaped names, not every occurrence of
     # the substring "token".
-    if compact.endswith("tokens") or compact in {
-        "tokencount", "totaltokens", "inputtokens", "outputtokens",
-        "prompttokens", "completiontokens",
-    }:
+    if compact.endswith("tokens") or compact in _TELEMETRY_TOKEN_KEYS:
         return False
-    return normalized in _SECRET_KEY_PATTERNS or compact in {
-        "accesstoken", "refreshtoken", "authtoken", "bearertoken",
-        "apikey", "xapikey", "authorization", "clientsecret", "password",
-        "credential", "credentials", "cookie", "oauth",
-    }
+    return normalized in _SECRET_KEY_EXACT or compact in _SECRET_KEY_COMPACT
 
 def sanitize_event_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
     """Recursively redact credential-shaped fields from event data.
@@ -101,8 +106,15 @@ def event_envelope(
     actor_id: str = "primary",
     parent_run_id: str | None = None,
     extensions: dict[str, Any] | None = None,
+    already_sanitized: bool = False,
 ) -> dict[str, Any]:
     """Build one normalized event envelope (handoff §12.1)."""
+    if already_sanitized:
+        safe_payload = payload if isinstance(payload, dict) else {}
+        safe_extensions = extensions if isinstance(extensions, dict) else {}
+    else:
+        safe_payload = sanitize_event_payload(payload)
+        safe_extensions = sanitize_event_payload(extensions)
     return {
         "schemaVersion": 1,
         "eventId": event_id or f"evt_{uuid.uuid4().hex[:12]}",
@@ -115,6 +127,6 @@ def event_envelope(
         "actorId": actor_id,
         "parentRunId": parent_run_id,
         "type": type,
-        "payload": sanitize_event_payload(payload),
-        "extensions": sanitize_event_payload(extensions),
+        "payload": safe_payload,
+        "extensions": safe_extensions,
     }

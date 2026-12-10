@@ -2,6 +2,7 @@
 
 import logging
 import re
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -16,6 +17,12 @@ logger = logging.getLogger(__name__)
 
 CONVERSATIONS_DIR = cyrene_dir(WORKSPACE_DIR) / "conversations"
 _STATS_DB_PATH = ""
+# Stat-validated cache for O(1) append in archive_session_exchange:
+# path_str -> (mtime_ns, size, header, seen_turn_markers, seen_round_markers)
+_SESSION_ARCHIVE_LOCK = threading.Lock()
+_SESSION_ARCHIVE_INDEX: dict[str, tuple[int, int, str, set[str], set[str]]] = {}
+_TURN_MARKER_RE = re.compile(r"<!-- turn_id: [^>]+ -->")
+_ROUND_MARKER_RE = re.compile(r"<!-- round_id: [^>]+ -->")
 
 
 def configure_archive(db_path: str) -> None:
@@ -62,14 +69,18 @@ def session_conversation_file(
     return session_conversations_dir(workspace_dir) / f"{_safe_session_filename(session_id)}.md"
 
 
-def _upsert_session_file_header(content: str, session_id: str, session_title: str) -> str:
-    """Build/refresh the per-session file header, preserving existing entries."""
+def _session_file_header(session_id: str, session_title: str) -> str:
     title_line = f"<!-- session_title: {session_title} -->\n" if session_title else ""
-    header = (
+    return (
         f"# Conversation {session_id}\n\n"
         f"<!-- session_id: {session_id} -->\n"
         f"{title_line}\n"
     )
+
+
+def _upsert_session_file_header(content: str, session_id: str, session_title: str) -> str:
+    """Build/refresh the per-session file header, preserving existing entries."""
+    header = _session_file_header(session_id, session_title)
     if content.startswith("# Conversation "):
         match = re.search(r"(?m)^##\s", content)
         body = content[match.start():] if match else ""
@@ -134,25 +145,95 @@ def archive_session_exchange(
     )
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        content = filepath.read_text(encoding="utf-8") if filepath.exists() else ""
-        if not turn_marker and round_marker and round_marker in content:
-            return filepath
-        content = _upsert_session_file_header(content, sid, session_title)
-        if turn_marker and turn_marker in content:
-            marker_index = content.index(turn_marker)
-            entry_start = content.rfind("\n## ", 0, marker_index)
-            entry_start = entry_start + 1 if entry_start >= 0 else marker_index
-            entry_end = content.find("\n---\n", marker_index)
-            if entry_end >= 0:
-                entry_end += len("\n---\n")
-                if content[entry_end:entry_end + 1] == "\n":
-                    entry_end += 1
-                content = content[:entry_start] + entry + content[entry_end:]
+        path_key = str(filepath)
+        expected_header = _session_file_header(sid, session_title)
+        with _SESSION_ARCHIVE_LOCK:
+            try:
+                st = filepath.stat()
+            except FileNotFoundError:
+                st = None
+
+            if st is None:
+                filepath.write_text(expected_header + entry, encoding="utf-8")
+                new_st = filepath.stat()
+                if len(_SESSION_ARCHIVE_INDEX) >= 256:
+                    _SESSION_ARCHIVE_INDEX.clear()
+                _SESSION_ARCHIVE_INDEX[path_key] = (
+                    new_st.st_mtime_ns,
+                    new_st.st_size,
+                    expected_header,
+                    {turn_marker} if turn_marker else set(),
+                    {round_marker} if round_marker else set(),
+                )
             else:
-                content += entry
-        else:
-            content += entry
-        filepath.write_text(content, encoding="utf-8")
+                cached = _SESSION_ARCHIVE_INDEX.get(path_key)
+                if (
+                    cached is not None
+                    and cached[0] == st.st_mtime_ns
+                    and cached[1] == st.st_size
+                ):
+                    _, _, cached_header, seen_turns, seen_rounds = cached
+                    if not turn_marker and round_marker and round_marker in seen_rounds:
+                        return filepath
+                    if cached_header == expected_header and (
+                        not turn_marker or turn_marker not in seen_turns
+                    ):
+                        with filepath.open("a", encoding="utf-8") as handle:
+                            handle.write(entry)
+                        new_st = filepath.stat()
+                        if turn_marker:
+                            seen_turns.add(turn_marker)
+                        if round_marker:
+                            seen_rounds.add(round_marker)
+                        _SESSION_ARCHIVE_INDEX[path_key] = (
+                            new_st.st_mtime_ns,
+                            new_st.st_size,
+                            cached_header,
+                            seen_turns,
+                            seen_rounds,
+                        )
+                    else:
+                        cached = None
+
+                if cached is None:
+                    content = filepath.read_text(encoding="utf-8")
+                    if not turn_marker and round_marker and round_marker in content:
+                        if len(_SESSION_ARCHIVE_INDEX) >= 256:
+                            _SESSION_ARCHIVE_INDEX.clear()
+                        _SESSION_ARCHIVE_INDEX[path_key] = (
+                            st.st_mtime_ns,
+                            st.st_size,
+                            expected_header if content.startswith(expected_header) else "",
+                            set(_TURN_MARKER_RE.findall(content)),
+                            set(_ROUND_MARKER_RE.findall(content)),
+                        )
+                        return filepath
+                    content = _upsert_session_file_header(content, sid, session_title)
+                    if turn_marker and turn_marker in content:
+                        marker_index = content.index(turn_marker)
+                        entry_start = content.rfind("\n## ", 0, marker_index)
+                        entry_start = entry_start + 1 if entry_start >= 0 else marker_index
+                        entry_end = content.find("\n---\n", marker_index)
+                        if entry_end >= 0:
+                            entry_end += len("\n---\n")
+                            if content[entry_end:entry_end + 1] == "\n":
+                                entry_end += 1
+                            content = content[:entry_start] + entry + content[entry_end:]
+                        else:
+                            content += entry
+                    else:
+                        content += entry
+                    filepath.write_text(content, encoding="utf-8")
+                    new_st = filepath.stat()
+                    if len(_SESSION_ARCHIVE_INDEX) >= 256:
+                        _SESSION_ARCHIVE_INDEX.clear()
+                    _SESSION_ARCHIVE_INDEX[path_key] = (
+                        new_st.st_mtime_ns,
+                        new_st.st_size,
+                        expected_header,
+                        set(_TURN_MARKER_RE.findall(content)),
+                        set(_ROUND_MARKER_RE.findall(content)),
+                    )
 
         # Keep the profile activity heatmap in sync with Workbench conversations.
         try:

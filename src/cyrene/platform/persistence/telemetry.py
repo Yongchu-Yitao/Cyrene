@@ -2,13 +2,61 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+import os
+import sqlite3
+import threading
 from typing import Any, Mapping, Sequence
 import uuid
 
-import aiosqlite
+from cyrene.platform.persistence.schema import LLM_LATENCY_DDL, RUNTIME_TRACE_DDL
+
+_DDL_LOCK = threading.Lock()
+_ENSURED_LATENCY_DBS: set[tuple[str, int, int]] = set()
+_ENSURED_TRACE_DBS: set[tuple[str, int, int]] = set()
+
+_LATENCY_COLUMN_MIGRATIONS: dict[str, str] = {
+    "pre_attempt_wait_ms": "REAL NOT NULL DEFAULT 0",
+    "response_headers_ms": "REAL",
+    "first_token_after_headers_ms": "REAL",
+    "client_pool_reused": "INTEGER NOT NULL DEFAULT 0",
+    "prompt_cache_hit_tokens": "INTEGER NOT NULL DEFAULT 0",
+    "prompt_cache_miss_tokens": "INTEGER NOT NULL DEFAULT 0",
+    "cache_hit_ratio": "REAL NOT NULL DEFAULT 0",
+    "model_lease_id": "TEXT NOT NULL DEFAULT ''",
+    "request_messages_fingerprint": "TEXT NOT NULL DEFAULT ''",
+    "request_tools_fingerprint": "TEXT NOT NULL DEFAULT ''",
+    "request_payload_fingerprint": "TEXT NOT NULL DEFAULT ''",
+    "previous_payload_fingerprint": "TEXT NOT NULL DEFAULT ''",
+    "cache_prefix_status": "TEXT NOT NULL DEFAULT ''",
+    "cache_invalidation_reason": "TEXT NOT NULL DEFAULT ''",
+    "cache_prefix_message_count": "INTEGER NOT NULL DEFAULT 0",
+    "error_body": "TEXT NOT NULL DEFAULT ''",
+    "error_body_truncated": "INTEGER NOT NULL DEFAULT 0",
+}
+
+
+def _db_identity(db_path: str) -> tuple[str, int, int] | None:
+    if not db_path or db_path == ":memory:":
+        return None
+    try:
+        resolved = os.path.abspath(db_path)
+        info = os.stat(resolved)
+        return (resolved, info.st_dev, info.st_ino)
+    except OSError:
+        return None
+
+
+def _connect_telemetry(db_path: str) -> sqlite3.Connection:
+    db = sqlite3.connect(db_path, timeout=30)
+    db.execute("PRAGMA busy_timeout = 5000")
+    db.execute("PRAGMA synchronous = NORMAL")
+    db.execute("PRAGMA temp_store = MEMORY")
+    return db
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,91 +185,35 @@ class TelemetryRepository:
         self.db_path = db_path
 
     @staticmethod
-    async def _ensure_latency_table(db: aiosqlite.Connection) -> None:
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS llm_latency_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT NOT NULL,
-                created_at TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '',
-                round_id TEXT NOT NULL DEFAULT '', caller TEXT NOT NULL DEFAULT '',
-                phase TEXT NOT NULL DEFAULT '', model_type TEXT NOT NULL DEFAULT 'primary',
-                candidate_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
-                endpoint TEXT NOT NULL DEFAULT '', candidate_rank INTEGER NOT NULL DEFAULT 0,
-                endpoint_rank INTEGER NOT NULL DEFAULT 0, attempt INTEGER NOT NULL DEFAULT 1,
-                outcome TEXT NOT NULL, status_code INTEGER NOT NULL DEFAULT 0,
-                error_type TEXT NOT NULL DEFAULT '', error_body TEXT NOT NULL DEFAULT '',
-                error_body_truncated INTEGER NOT NULL DEFAULT 0,
-                queue_wait_ms REAL NOT NULL DEFAULT 0,
-                pre_attempt_wait_ms REAL NOT NULL DEFAULT 0,
-                request_ms REAL NOT NULL DEFAULT 0, response_headers_ms REAL,
-                ttft_ms REAL, first_token_after_headers_ms REAL, generation_ms REAL,
-                retry_backoff_ms REAL NOT NULL DEFAULT 0, total_call_ms REAL NOT NULL DEFAULT 0,
-                prompt_tokens INTEGER NOT NULL DEFAULT 0,
-                completion_tokens INTEGER NOT NULL DEFAULT 0,
-                prompt_cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
-                prompt_cache_miss_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_hit_ratio REAL NOT NULL DEFAULT 0,
-                output_tokens_per_second REAL, fallback_used INTEGER NOT NULL DEFAULT 0,
-                client_pool_reused INTEGER NOT NULL DEFAULT 0,
-                connection_pool_key TEXT NOT NULL DEFAULT '',
-                model_lease_id TEXT NOT NULL DEFAULT '',
-                request_messages_fingerprint TEXT NOT NULL DEFAULT '',
-                request_tools_fingerprint TEXT NOT NULL DEFAULT '',
-                request_payload_fingerprint TEXT NOT NULL DEFAULT '',
-                previous_payload_fingerprint TEXT NOT NULL DEFAULT '',
-                cache_prefix_status TEXT NOT NULL DEFAULT '',
-                cache_invalidation_reason TEXT NOT NULL DEFAULT '',
-                cache_prefix_message_count INTEGER NOT NULL DEFAULT 0
-            )
-            """
-        )
-        cursor = await db.execute("PRAGMA table_info(llm_latency_events)")
-        columns = {str(row[1]) for row in await cursor.fetchall()}
-        migrations = {
-            "pre_attempt_wait_ms": "REAL NOT NULL DEFAULT 0",
-            "response_headers_ms": "REAL",
-            "first_token_after_headers_ms": "REAL",
-            "client_pool_reused": "INTEGER NOT NULL DEFAULT 0",
-            "prompt_cache_hit_tokens": "INTEGER NOT NULL DEFAULT 0",
-            "prompt_cache_miss_tokens": "INTEGER NOT NULL DEFAULT 0",
-            "cache_hit_ratio": "REAL NOT NULL DEFAULT 0",
-            "model_lease_id": "TEXT NOT NULL DEFAULT ''",
-            "request_messages_fingerprint": "TEXT NOT NULL DEFAULT ''",
-            "request_tools_fingerprint": "TEXT NOT NULL DEFAULT ''",
-            "request_payload_fingerprint": "TEXT NOT NULL DEFAULT ''",
-            "previous_payload_fingerprint": "TEXT NOT NULL DEFAULT ''",
-            "cache_prefix_status": "TEXT NOT NULL DEFAULT ''",
-            "cache_invalidation_reason": "TEXT NOT NULL DEFAULT ''",
-            "cache_prefix_message_count": "INTEGER NOT NULL DEFAULT 0",
-            "error_body": "TEXT NOT NULL DEFAULT ''",
-            "error_body_truncated": "INTEGER NOT NULL DEFAULT 0",
+    def _ensure_latency_table_sync(db: sqlite3.Connection, db_path: str) -> None:
+        identity = _db_identity(db_path)
+        if identity is not None and identity in _ENSURED_LATENCY_DBS:
+            return
+        db.executescript(LLM_LATENCY_DDL)
+        columns = {
+            str(row[1])
+            for row in db.execute("PRAGMA table_info(llm_latency_events)").fetchall()
         }
-        for name, definition in migrations.items():
+        for name, definition in _LATENCY_COLUMN_MIGRATIONS.items():
             if name not in columns:
-                await db.execute(
+                db.execute(
                     f"ALTER TABLE llm_latency_events ADD COLUMN {name} {definition}"
                 )
+        identity = _db_identity(db_path)
+        if identity is not None:
+            with _DDL_LOCK:
+                _ENSURED_LATENCY_DBS.add(identity)
 
     @staticmethod
-    async def _ensure_trace_table(db: aiosqlite.Connection) -> None:
-        await db.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS runtime_trace_spans (
-                span_id TEXT NOT NULL, trace_id TEXT NOT NULL,
-                parent_span_id TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '',
-                session_id TEXT NOT NULL DEFAULT '', round_id TEXT NOT NULL DEFAULT '',
-                kind TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ok',
-                started_at TEXT NOT NULL, ended_at TEXT NOT NULL,
-                duration_ms REAL NOT NULL DEFAULT 0,
-                attributes_json TEXT NOT NULL DEFAULT '{}',
-                PRIMARY KEY(trace_id, span_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_runtime_trace_spans_trace
-                ON runtime_trace_spans(trace_id, started_at);
-            CREATE INDEX IF NOT EXISTS idx_runtime_trace_spans_run
-                ON runtime_trace_spans(run_id, started_at);
-            """
-        )
+    def _ensure_trace_table_sync(db: sqlite3.Connection, db_path: str) -> None:
+        identity = _db_identity(db_path)
+        if identity is not None and identity in _ENSURED_TRACE_DBS:
+            return
+        db.executescript(RUNTIME_TRACE_DDL)
+        identity = _db_identity(db_path)
+        if identity is not None:
+            with _DDL_LOCK:
+                _ENSURED_TRACE_DBS.add(identity)
 
     @staticmethod
     def _latency_row(event: Mapping[str, Any], now: str) -> tuple[Any, ...]:
@@ -341,39 +333,45 @@ class TelemetryRepository:
         if not events:
             return
         now = datetime.now(timezone.utc).isoformat()
-        async with aiosqlite.connect(self.db_path) as db:
-            await self._ensure_trace_table(db)
-            await db.executemany(
-                """
-                INSERT OR REPLACE INTO runtime_trace_spans
-                (span_id, trace_id, parent_span_id, run_id, session_id, round_id,
-                 kind, name, status, started_at, ended_at, duration_ms, attributes_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [RuntimeTraceSpan.from_mapping(event, now).as_row() for event in events],
-            )
-            await db.commit()
+        rows = [RuntimeTraceSpan.from_mapping(event, now).as_row() for event in events]
+
+        def _write() -> None:
+            with closing(_connect_telemetry(self.db_path)) as db, db:
+                self._ensure_trace_table_sync(db, self.db_path)
+                db.executemany(
+                    """
+                    INSERT OR REPLACE INTO runtime_trace_spans
+                    (span_id, trace_id, parent_span_id, run_id, session_id, round_id,
+                     kind, name, status, started_at, ended_at, duration_ms, attributes_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+
+        await asyncio.to_thread(_write)
 
     async def get_trace(self, trace_id: str) -> list[dict[str, Any]]:
-        async with aiosqlite.connect(self.db_path) as db:
-            await self._ensure_trace_table(db)
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                "SELECT * FROM runtime_trace_spans "
-                "WHERE trace_id = ? ORDER BY started_at, span_id",
-                (str(trace_id),),
-            )
-            rows = await cursor.fetchall()
-        result: list[dict[str, Any]] = []
-        for row in rows:
-            item = dict(row)
-            try:
-                item["attributes"] = json.loads(item.pop("attributes_json") or "{}")
-            except (TypeError, ValueError, json.JSONDecodeError):
-                item["attributes"] = {}
-                item.pop("attributes_json", None)
-            result.append(item)
-        return result
+        def _read() -> list[dict[str, Any]]:
+            with closing(_connect_telemetry(self.db_path)) as db:
+                self._ensure_trace_table_sync(db, self.db_path)
+                db.row_factory = sqlite3.Row
+                rows = db.execute(
+                    "SELECT * FROM runtime_trace_spans "
+                    "WHERE trace_id = ? ORDER BY started_at, span_id",
+                    (str(trace_id),),
+                ).fetchall()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                try:
+                    item["attributes"] = json.loads(item.pop("attributes_json") or "{}")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    item["attributes"] = {}
+                    item.pop("attributes_json", None)
+                result.append(item)
+            return result
+
+        return await asyncio.to_thread(_read)
 
     async def record_batch(
         self,
@@ -384,56 +382,67 @@ class TelemetryRepository:
         if not token_events and not latency_events:
             return
         now = datetime.now(timezone.utc).isoformat()
-        async with aiosqlite.connect(self.db_path) as db:
-            if latency_events:
-                await self._ensure_latency_table(db)
-            traced_latency_events = [
-                event for event in latency_events if str(event.get("trace_id") or "")
-            ]
-            if traced_latency_events:
-                await self._ensure_trace_table(db)
-            if token_events:
-                await db.executemany(
-                    """INSERT INTO token_usage
-                       (created_at, model, round_id, session_id, caller,
-                        prompt_tokens, completion_tokens, total_tokens,
-                        cache_hit_tokens, cache_miss_tokens, duration_ms, estimated_cost)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    [TokenUsageEvent.from_mapping(event, now).as_row() for event in token_events],
-                )
-            if latency_events:
-                await db.executemany(
-                    """
-                    INSERT INTO llm_latency_events
-                    (call_id, created_at, session_id, round_id, caller, phase, model_type,
-                     candidate_id, model, endpoint, candidate_rank, endpoint_rank, attempt,
-                     outcome, status_code, error_type, error_body,
-                     error_body_truncated, queue_wait_ms, pre_attempt_wait_ms,
-                     request_ms, response_headers_ms, ttft_ms, first_token_after_headers_ms,
-                     generation_ms, retry_backoff_ms, total_call_ms, prompt_tokens,
-                     completion_tokens, prompt_cache_hit_tokens,
-                     prompt_cache_miss_tokens, cache_hit_ratio,
-                     output_tokens_per_second, fallback_used,
-                     client_pool_reused, connection_pool_key, model_lease_id,
-                     request_messages_fingerprint, request_tools_fingerprint,
-                     request_payload_fingerprint, previous_payload_fingerprint,
-                     cache_prefix_status, cache_invalidation_reason,
-                     cache_prefix_message_count)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    [self._latency_row(event, now) for event in latency_events],
-                )
-            if traced_latency_events:
-                await db.executemany(
-                    """
-                    INSERT OR REPLACE INTO runtime_trace_spans
-                    (span_id, trace_id, parent_span_id, run_id, session_id, round_id,
-                     kind, name, status, started_at, ended_at, duration_ms, attributes_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    [self._trace_from_latency(event, now).as_row() for event in traced_latency_events],
-                )
-            await db.commit()
+        traced_latency_events = [
+            event for event in latency_events if str(event.get("trace_id") or "")
+        ]
+        token_rows = [
+            TokenUsageEvent.from_mapping(event, now).as_row() for event in token_events
+        ]
+        latency_rows = [self._latency_row(event, now) for event in latency_events]
+        trace_rows = [
+            self._trace_from_latency(event, now).as_row()
+            for event in traced_latency_events
+        ]
+
+        def _write() -> None:
+            with closing(_connect_telemetry(self.db_path)) as db, db:
+                if latency_rows:
+                    self._ensure_latency_table_sync(db, self.db_path)
+                if trace_rows:
+                    self._ensure_trace_table_sync(db, self.db_path)
+                if token_rows:
+                    db.executemany(
+                        """INSERT INTO token_usage
+                           (created_at, model, round_id, session_id, caller,
+                            prompt_tokens, completion_tokens, total_tokens,
+                            cache_hit_tokens, cache_miss_tokens, duration_ms, estimated_cost)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        token_rows,
+                    )
+                if latency_rows:
+                    db.executemany(
+                        """
+                        INSERT INTO llm_latency_events
+                        (call_id, created_at, session_id, round_id, caller, phase, model_type,
+                         candidate_id, model, endpoint, candidate_rank, endpoint_rank, attempt,
+                         outcome, status_code, error_type, error_body,
+                         error_body_truncated, queue_wait_ms, pre_attempt_wait_ms,
+                         request_ms, response_headers_ms, ttft_ms, first_token_after_headers_ms,
+                         generation_ms, retry_backoff_ms, total_call_ms, prompt_tokens,
+                         completion_tokens, prompt_cache_hit_tokens,
+                         prompt_cache_miss_tokens, cache_hit_ratio,
+                         output_tokens_per_second, fallback_used,
+                         client_pool_reused, connection_pool_key, model_lease_id,
+                         request_messages_fingerprint, request_tools_fingerprint,
+                         request_payload_fingerprint, previous_payload_fingerprint,
+                         cache_prefix_status, cache_invalidation_reason,
+                         cache_prefix_message_count)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        latency_rows,
+                    )
+                if trace_rows:
+                    db.executemany(
+                        """
+                        INSERT OR REPLACE INTO runtime_trace_spans
+                        (span_id, trace_id, parent_span_id, run_id, session_id, round_id,
+                         kind, name, status, started_at, ended_at, duration_ms, attributes_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        trace_rows,
+                    )
+
+        await asyncio.to_thread(_write)
 
     async def cache_stats_by_phase(
         self,
@@ -444,31 +453,36 @@ class TelemetryRepository:
         since_value = since or (datetime.now(timezone.utc) - timedelta(days=7))
         if since_value.tzinfo is None:
             since_value = since_value.replace(tzinfo=timezone.utc)
-        async with aiosqlite.connect(self.db_path) as db:
-            await self._ensure_latency_table(db)
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                """
-                SELECT phase, COUNT(*) AS requests,
-                       COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-                       COALESCE(SUM(prompt_cache_hit_tokens), 0) AS cache_hit_tokens,
-                       COALESCE(SUM(prompt_cache_miss_tokens), 0) AS cache_miss_tokens
-                FROM llm_latency_events
-                WHERE created_at >= ? AND caller = ? AND outcome = 'success'
-                GROUP BY phase ORDER BY requests DESC, phase
-                """,
-                (since_value.isoformat(), str(caller)),
-            )
-            rows = await cursor.fetchall()
-        result: list[dict[str, Any]] = []
-        for row in rows:
-            item = dict(row)
-            denominator = int(item["cache_hit_tokens"]) + int(item["cache_miss_tokens"])
-            item["cache_hit_ratio"] = (
-                int(item["cache_hit_tokens"]) / denominator if denominator > 0 else 0.0
-            )
-            result.append(item)
-        return result
+        since_iso = since_value.isoformat()
+        caller_text = str(caller)
+
+        def _read() -> list[dict[str, Any]]:
+            with closing(_connect_telemetry(self.db_path)) as db:
+                self._ensure_latency_table_sync(db, self.db_path)
+                db.row_factory = sqlite3.Row
+                rows = db.execute(
+                    """
+                    SELECT phase, COUNT(*) AS requests,
+                           COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                           COALESCE(SUM(prompt_cache_hit_tokens), 0) AS cache_hit_tokens,
+                           COALESCE(SUM(prompt_cache_miss_tokens), 0) AS cache_miss_tokens
+                    FROM llm_latency_events
+                    WHERE created_at >= ? AND caller = ? AND outcome = 'success'
+                    GROUP BY phase ORDER BY requests DESC, phase
+                    """,
+                    (since_iso, caller_text),
+                ).fetchall()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                item = dict(row)
+                denominator = int(item["cache_hit_tokens"]) + int(item["cache_miss_tokens"])
+                item["cache_hit_ratio"] = (
+                    int(item["cache_hit_tokens"]) / denominator if denominator > 0 else 0.0
+                )
+                result.append(item)
+            return result
+
+        return await asyncio.to_thread(_read)
 
     async def token_usage_stats(
         self,
@@ -483,56 +497,63 @@ class TelemetryRepository:
         since_iso = since_value.isoformat()
         model_filter = " AND model = ?" if model else ""
         model_params = (since_iso, model) if model else (since_iso,)
-        async with aiosqlite.connect(self.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            cursor = await db.execute(
-                """SELECT COUNT(*) AS requests,
-                          COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-                          COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
-                          COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                          COALESCE(MAX(total_tokens), 0) AS max_total_tokens,
-                          COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
-                          COALESCE(SUM(estimated_cost), 0) AS total_cost,
-                          COALESCE(MAX(estimated_cost), 0) AS max_cost
-                   FROM token_usage WHERE created_at >= ?""",
-                (since_iso,),
-            )
-            total_row = await cursor.fetchone()
-            cursor = await db.execute(
-                f"""SELECT model, COUNT(*) AS requests,
-                           COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-                           COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
-                           COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                           COALESCE(AVG(duration_ms), 0) AS avg_duration_ms,
-                           COALESCE(SUM(estimated_cost), 0) AS cost
-                    FROM token_usage WHERE created_at >= ?{model_filter}
-                    GROUP BY model ORDER BY cost DESC""",
-                model_params,
-            )
-            by_model = [dict(row) for row in await cursor.fetchall()]
-            cursor = await db.execute(
-                f"""SELECT DATE(created_at) AS day, COUNT(*) AS requests,
-                           COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-                           COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
-                           COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                           COALESCE(SUM(estimated_cost), 0) AS cost
-                    FROM token_usage WHERE created_at >= ?{model_filter}
-                    GROUP BY day ORDER BY day ASC""",
-                model_params,
-            )
-            by_day = [dict(row) for row in await cursor.fetchall()]
-        total = dict(total_row) if total_row else {}
-        return {
-            "total": {
-                "requests": total.get("requests", 0),
-                "prompt_tokens": total.get("prompt_tokens", 0),
-                "completion_tokens": total.get("completion_tokens", 0),
-                "total_tokens": total.get("total_tokens", 0),
-                "max_total_tokens": total.get("max_total_tokens", 0),
-                "cache_hit_tokens": total.get("cache_hit_tokens", 0),
-                "total_cost": round(float(total.get("total_cost", 0)), 6),
-                "max_cost": round(float(total.get("max_cost", 0)), 6),
-            },
-            "by_model": by_model,
-            "by_day": by_day,
-        }
+
+        def _read() -> dict[str, Any]:
+            with closing(_connect_telemetry(self.db_path)) as db:
+                db.row_factory = sqlite3.Row
+                total_row = db.execute(
+                    """SELECT COUNT(*) AS requests,
+                              COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                              COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                              COALESCE(MAX(total_tokens), 0) AS max_total_tokens,
+                              COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,
+                              COALESCE(SUM(estimated_cost), 0) AS total_cost,
+                              COALESCE(MAX(estimated_cost), 0) AS max_cost
+                       FROM token_usage WHERE created_at >= ?""",
+                    (since_iso,),
+                ).fetchone()
+                by_model = [
+                    dict(row)
+                    for row in db.execute(
+                        f"""SELECT model, COUNT(*) AS requests,
+                                   COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                                   COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                                   COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                                   COALESCE(AVG(duration_ms), 0) AS avg_duration_ms,
+                                   COALESCE(SUM(estimated_cost), 0) AS cost
+                            FROM token_usage WHERE created_at >= ?{model_filter}
+                            GROUP BY model ORDER BY cost DESC""",
+                        model_params,
+                    ).fetchall()
+                ]
+                by_day = [
+                    dict(row)
+                    for row in db.execute(
+                        f"""SELECT DATE(created_at) AS day, COUNT(*) AS requests,
+                                   COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                                   COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                                   COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                                   COALESCE(SUM(estimated_cost), 0) AS cost
+                            FROM token_usage WHERE created_at >= ?{model_filter}
+                            GROUP BY day ORDER BY day ASC""",
+                        model_params,
+                    ).fetchall()
+                ]
+            total = dict(total_row) if total_row else {}
+            return {
+                "total": {
+                    "requests": total.get("requests", 0),
+                    "prompt_tokens": total.get("prompt_tokens", 0),
+                    "completion_tokens": total.get("completion_tokens", 0),
+                    "total_tokens": total.get("total_tokens", 0),
+                    "max_total_tokens": total.get("max_total_tokens", 0),
+                    "cache_hit_tokens": total.get("cache_hit_tokens", 0),
+                    "total_cost": round(float(total.get("total_cost", 0)), 6),
+                    "max_cost": round(float(total.get("max_cost", 0)), 6),
+                },
+                "by_model": by_model,
+                "by_day": by_day,
+            }
+
+        return await asyncio.to_thread(_read)

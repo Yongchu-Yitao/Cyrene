@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from cyrene.workbench.chat.chat_events import publish_chat_changed
+from cyrene.workbench.chat.chat_repository import ChatRepository
 from cyrene.workbench.http import schemas as api_models
 from cyrene.workbench.http.errors import localized_error_response
 from cyrene.workbench.http.workbench.chat_routes.context import ChatRouteContext
@@ -280,6 +281,8 @@ def _register_create_route(router: APIRouter, context: ChatRouteContext):
         chat["contextActivations"] = dict(resolved_input["contextActivations"])
 
         def create_and_persist() -> dict[str, Any]:
+            if isinstance(service.repository, ChatRepository):
+                return service.repository.insert(chat, prepend=True)
             payload = service.repository.read()
             payload.setdefault("chats", []).insert(0, chat)
             service.repository.write(payload)

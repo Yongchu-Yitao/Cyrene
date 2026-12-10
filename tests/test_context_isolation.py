@@ -144,6 +144,55 @@ def test_turn_suffix_follows_its_visible_source_across_reference_and_replacement
     assert contents() == ['continue A\n\ncurrent hint\n\nbranch setting', 'work device']
 
 
+@pytest.mark.parametrize('kind', ['assistant_cards', 'assistant_work_device', 'current_time'])
+def test_append_only_reference_snapshots_preserve_message_prefix(kind):
+    from datetime import datetime, timezone
+    from cyrene.core.context.projection import project_model_messages
+    from cyrene.core.context.tree import ContextNode
+
+    stamp = datetime.now(timezone.utc)
+
+    def node(key, role, content, **fields):
+        return ContextNode(key, 'tree', None, dict(role=role, content=content, **fields), stamp, stamp)
+
+    root = node('root', 'system', 'base')
+    u1 = node('u1', 'user', 'first turn', run_id='r1')
+    ref1 = node('ref1', 'context', f'{kind} v1', context_kind=kind, context_lifecycle='reference', run_id='r1')
+    a1 = node('a1', 'assistant', 'first reply', run_id='r1')
+    u2 = node('u2', 'user', 'second turn', run_id='r2')
+    before = project_model_messages([root, u1, ref1, a1, u2])
+
+    ref2 = node('ref2', 'context', f'{kind} v2', context_kind=kind, context_lifecycle='reference', run_id='r2')
+    after = project_model_messages([root, u1, ref1, a1, u2, ref2])
+
+    # Appending a newer status reference must keep the entire earlier prefix intact.
+    assert after[:len(before)] == before
+    assert after[-1] == {'role': 'user', 'content': f'{kind} v2'}
+
+
+def test_replaceable_reference_still_supersedes_prior_snapshot():
+    from datetime import datetime, timezone
+    from cyrene.core.context.projection import project_model_messages
+    from cyrene.core.context.tree import ContextNode
+
+    stamp = datetime.now(timezone.utc)
+
+    def node(key, role, content, **fields):
+        return ContextNode(key, 'tree', None, dict(role=role, content=content, **fields), stamp, stamp)
+
+    path = [
+        node('root', 'system', 'base'),
+        node('u1', 'user', 'turn 1', run_id='r1'),
+        node('imp1', 'context', 'IMPORT_OLD', context_kind='session_management_import', context_lifecycle='reference', run_id='r1'),
+        node('u2', 'user', 'turn 2', run_id='r2'),
+        node('imp2', 'context', 'IMPORT_NEW', context_kind='session_management_import', context_lifecycle='reference', run_id='r2'),
+    ]
+    projected = project_model_messages(path)
+    contents = [m['content'] for m in projected]
+    assert 'IMPORT_OLD' not in contents
+    assert 'IMPORT_NEW' in contents
+
+
 @pytest.mark.parametrize('call_format', ['flat', 'function_object', 'function_json'])
 def test_saved_calls_are_bounded_and_do_not_retain_results_or_reasoning(call_format):
     arguments = {'content': '文' * 1000}
@@ -263,7 +312,7 @@ def test_interrupted_tool_handshake_projects_unknown_results_without_mutating_hi
             'role': 'assistant', 'content': 'starting tools', 'run_id': 'old',
             'task_context_id': active,
             'tool_calls': [{'id': 'first', 'name': 'Write', 'arguments': {}},
-                           {'id': 'second', 'name': 'DeepReflect', 'arguments': {}}],
+                           {'id': 'second', 'name': 'deep_reflect', 'arguments': {}}],
         })
         parent = call
         if partial:

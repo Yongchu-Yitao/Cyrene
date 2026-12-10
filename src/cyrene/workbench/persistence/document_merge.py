@@ -29,8 +29,15 @@ class TrackedList(list):
     _workbench_key: str
 
 def _plain(value: Any) -> Any:
+    t = type(value)
+    if t is str or t is int or t is float or t is bool or value is None:
+        return value
+    if t is dict:
+        return {key if type(key) is str else str(key): _plain(item) for key, item in value.items()}
+    if t is list:
+        return [_plain(item) for item in value]
     if isinstance(value, dict):
-        return {str(key): _plain(item) for key, item in value.items()}
+        return {key if type(key) is str else str(key): _plain(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_plain(item) for item in value]
     return copy.deepcopy(value)
@@ -44,6 +51,19 @@ def _tracked(value: T, key: str) -> T:
     else:
         return value
     out._workbench_base = baseline
+    out._workbench_key = key
+    return out  # type: ignore[return-value]
+
+
+def _tracked_fresh(value: T, key: str) -> T:
+    """Wrap a freshly decoded JSON object in one pass (half the allocation of _tracked)."""
+    if isinstance(value, dict):
+        out = TrackedDict(value)
+    elif isinstance(value, list):
+        out = TrackedList(value)
+    else:
+        return value
+    out._workbench_base = _plain(value)
     out._workbench_key = key
     return out  # type: ignore[return-value]
 
@@ -190,6 +210,7 @@ def _three_way_merge(base: Any, local: Any, remote: Any, path: tuple[str, ...] =
 
 plain = _plain
 tracked = _tracked
+tracked_fresh = _tracked_fresh
 entity_id = _entity_id
 three_way_merge = _three_way_merge
 

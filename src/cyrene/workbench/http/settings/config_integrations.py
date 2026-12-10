@@ -134,12 +134,3 @@ def register_namespace_routes(
                 zh="无法更新设置。",
                 code="settings_update_failed",
             )
-
-
-
-def register_config_integration_routes(
-    router: APIRouter,
-    service: ConfigIntegrationApplicationService,
-) -> None:
-    register_config_read_routes(router, service)
-    register_namespace_routes(router, service)

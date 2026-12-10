@@ -1054,11 +1054,8 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
         setLoading(false);
         return;
       }
-      if (!pdf.lib || !pdf.viewer || !pdf.setupViewer || !pdf.loadPdf) {
-        setError(L("library.pdfViewerUnavailable", "PDF.js is not loaded."));
-        setLoading(false);
-        return;
-      }
+      setLoading(true);
+      setError("");
 
       var cancelled = false;
       var abortLoader = new AbortController();
@@ -1069,42 +1066,73 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
         setError(L("library.pdfLoadTimedOut", "PDF loading timed out."));
         setLoading(false);
       }, 60000);
-      var result = pdf.setupViewer(container);
-      var viewer = result.viewer;
-      var eventBus = result.eventBus;
+      var result = null;
+      var eventBus = null;
       var loadedDocument = null;
-      viewerRef.current = viewer;
+      var selectionSanitizer = null;
+
       function onPageChanging(event) {
         if (!cancelled) setPage(function (old) { return { current: event.pageNumber, total: old.total }; });
       }
-      eventBus.on("pagechanging", onPageChanging);
-      var selectionSanitizer = pdf.installSelectionSanitizer
-        ? pdf.installSelectionSanitizer(container, viewer, eventBus)
-        : null;
-      pdf.loadPdf(props.url, viewer, abortLoader.signal).then(function (document) {
-        loadedDocument = document;
-        if (cancelled) {
-          try { document.destroy(); } catch (error) {}
+
+      function startPreview() {
+        if (cancelled || !containerRef.current) return;
+        if (!pdf.lib || !pdf.viewer || !pdf.setupViewer || !pdf.loadPdf) {
+          clearTimeout(timer);
+          setError(L("library.pdfViewerUnavailable", "PDF.js is not loaded."));
+          setLoading(false);
           return;
         }
-        clearTimeout(timer);
-        setPage({ current: 1, total: document.numPages });
-        setLoading(false);
-        if (props.onViewed) props.onViewed();
-      }).catch(function (error) {
-        if (!cancelled) {
+        result = pdf.setupViewer(container);
+        var viewer = result.viewer;
+        eventBus = result.eventBus;
+        viewerRef.current = viewer;
+        eventBus.on("pagechanging", onPageChanging);
+        selectionSanitizer = pdf.installSelectionSanitizer
+          ? pdf.installSelectionSanitizer(container, viewer, eventBus)
+          : null;
+        pdf.loadPdf(props.url, viewer, abortLoader.signal).then(function (document) {
+          loadedDocument = document;
+          if (cancelled) {
+            try { document.destroy(); } catch (error) {}
+            return;
+          }
           clearTimeout(timer);
-          setError(loadTimedOut ? L("library.pdfLoadTimedOut", "PDF loading timed out.") : String(error && error.message || L("library.pdfLoadFailed", "PDF loading failed.")));
+          setPage({ current: 1, total: document.numPages });
           setLoading(false);
-        }
-      });
+          if (props.onViewed) props.onViewed();
+        }).catch(function (error) {
+          if (!cancelled) {
+            clearTimeout(timer);
+            setError(loadTimedOut ? L("library.pdfLoadTimedOut", "PDF loading timed out.") : String(error && error.message || L("library.pdfLoadFailed", "PDF loading failed.")));
+            setLoading(false);
+          }
+        });
+      }
+
+      if (pdf.lib && pdf.viewer) {
+        startPreview();
+      } else if (typeof pdf.ensureReady === "function") {
+        pdf.ensureReady().then(startPreview).catch(function (error) {
+          if (!cancelled) {
+            clearTimeout(timer);
+            setError(String(error && error.message || L("library.pdfViewerUnavailable", "PDF.js is not loaded.")));
+            setLoading(false);
+          }
+        });
+      } else {
+        clearTimeout(timer);
+        setError(L("library.pdfViewerUnavailable", "PDF.js is not loaded."));
+        setLoading(false);
+      }
+
       return function () {
         cancelled = true;
         clearTimeout(timer);
         abortLoader.abort();
         if (selectionSanitizer) selectionSanitizer.abort();
-        result.disconnect();
-        eventBus.off("pagechanging", onPageChanging);
+        if (result) result.disconnect();
+        if (eventBus) eventBus.off("pagechanging", onPageChanging);
         if (viewerRef.current) {
           try { viewerRef.current.setDocument(null); } catch (error) {}
         }
@@ -1252,7 +1280,7 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
         return "table";
       }
     }); var view = viewState[0]; var setView = viewState[1];
-    var dataState = useState({ items: [], total: 0, stats: {}, collections: [], tags: [] }); var data = dataState[0]; var setData = dataState[1];
+    var dataState = useState({ items: [], nextOffset: 0, total: 0, stats: {}, collections: [], tags: [] }); var data = dataState[0]; var setData = dataState[1];
     var loadingState = useState(false); var loading = loadingState[0]; var setLoading = loadingState[1];
     var loadingMoreState = useState(false); var loadingMore = loadingMoreState[0]; var setLoadingMore = loadingMoreState[1];
     var errorState = useState(""); var error = errorState[0]; var setError = errorState[1];
@@ -1275,6 +1303,8 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
     var fileRef = useRef(null);
     var requestSeq = useRef(0);
     var loadMoreSeq = useRef(0);
+    var pagePending = useRef(false);
+    var resultsScrollRef = useRef(null);
     var detailSeq = useRef(0);
     var readMarksRef = useRef({});
     var pendingKnowledge = usePendingKnowledgeSelection({
@@ -1350,6 +1380,7 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
       if (!client || !workspace) return Promise.resolve();
       var seq = ++requestSeq.current;
       loadMoreSeq.current += 1;
+      pagePending.current = false;
       setLoadingMore(false);
       setLoading(true); setError("");
       var calls = [client.list(listParams())];
@@ -1359,7 +1390,7 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
         var list = values[0] || {};
         var nextItems = Array.isArray(list.items) ? list.items : [];
         setData(function (prev) { return {
-          items: nextItems, total: list.total != null ? list.total : nextItems.length,
+          items: nextItems, nextOffset: nextItems.length, total: list.total != null ? list.total : nextItems.length,
           stats: values.length > 1 ? (values[1] || {}) : prev.stats,
           collections: values.length > 1 ? ((values[2] && values[2].collections) || []) : prev.collections,
           tags: values.length > 1 ? ((values[3] && values[3].tags) || []) : prev.tags,
@@ -1374,8 +1405,9 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
     }
 
     function loadMore() {
-      if (!client || loadingMore || data.items.length >= data.total) return;
-      var params = listParams(); params.offset = data.items.length;
+      if (!client || pagePending.current || data.nextOffset >= data.total) return;
+      pagePending.current = true;
+      var params = listParams(); params.offset = data.nextOffset;
       var seq = ++loadMoreSeq.current;
       setLoadingMore(true);
       client.list(params).then(function (payload) {
@@ -1392,12 +1424,15 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
           });
           return Object.assign({}, prev, {
             items: prev.items.concat(uniqueItems),
+            nextOffset: items.length ? params.offset + items.length : (payload.total ?? prev.total),
             total: payload.total != null ? payload.total : prev.total,
           });
         });
+        pagePending.current = false;
         setLoadingMore(false);
       }).catch(function (err) {
         if (seq !== loadMoreSeq.current) return;
+        pagePending.current = false;
         setLoadingMore(false);
         Toast(String(err.message || err), "error");
       });
@@ -1405,9 +1440,20 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
 
     useEffect(function () {
       pendingKnowledge.clear();
-      setScope({ type: "all" }); setSelectedId(""); setDetail(null); setChecked([]); setData({ items: [], total: 0, stats: {}, collections: [], tags: [] });
+      setScope({ type: "all" }); setSelectedId(""); setDetail(null); setChecked([]); setData({ items: [], nextOffset: 0, total: 0, stats: {}, collections: [], tags: [] });
     }, [workspace]);
     useEffect(function () { if (props.active !== false) reload(); }, [client, workspace, debouncedQuery, scope.type, scope.value, sort, order, filters.file_type, filters.item_type, filters.status, filters.year, props.active]);
+
+    useEffect(function () {
+      var root = resultsScrollRef.current;
+      if (!root || !root.lastElementChild || loading || error || props.active === false || data.nextOffset >= data.total) return;
+      var generation = requestSeq.current;
+      var observer = new IntersectionObserver(function (entries) {
+        if (generation === requestSeq.current && entries.some(function (entry) { return entry.isIntersecting; })) loadMore();
+      }, { root: root, rootMargin: "0px 0px 80px 0px" });
+      observer.observe(root.lastElementChild);
+      return function () { observer.disconnect(); };
+    }, [view, loading, error, props.active, data.nextOffset, data.total]);
 
     useEffect(function () {
       if (!client || !workspace || props.active === false || autoSyncChecked[workspace]) return;
@@ -1700,9 +1746,9 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
         error && h("div", { className: "wb-lib-error" }, h("span", null, error), h("button", { type: "button", onClick: function () { reload(); } }, icon("restore", 14), " ", L("library.retry", "Retry"))),
         h("section", { className: "wb-lib-results" },
           loading && !data.items.length ? h(StatePanel, { loading: true, title: L("library.loading", "Loading knowledge base…") }) : !data.items.length ? h(StatePanel, { title: query || activeFilters || scope.type !== "all" ? L("library.noMatch", "No matching knowledge") : L("library.noItems", "This project has no knowledge items yet"), body: query || activeFilters || scope.type !== "all" ? L("library.emptyHint", "Try adjusting your search, categories or filters.") : L("library.importHint", "Upload documents, images, audio or video, or import RIS, BibTeX and Zotero references."), action: query || activeFilters || scope.type !== "all" ? function () { setQuery(""); setFilters({ file_type: "", item_type: "", status: "", year: "" }); setScope({ type: "all" }); } : function () { fileRef.current && fileRef.current.click(); }, actionLabel: query || activeFilters || scope.type !== "all" ? L("library.clearConditions", "Clear conditions") : L("library.importFirstItem", "Import the first item"), actionIcon: query || activeFilters || scope.type !== "all" ? "restore" : "upload" }) :
-            view === "table" ? h("div", { className: "wb-lib-table", role: "table" }, h(LibraryTableHead, { t: L, allSelected: data.items.length > 0 && checked.length === data.items.length, onToggleAll: toggleAll, visibleColumns: visibleColumns, onColumnContextMenu: columns.open }), h("div", { className: "wb-lib-table-body" }, data.items.map(function (item) { return h(LibraryRow, { key: item.id, item: item, active: String(item.id) === String(selectedId), checked: checked.indexOf(String(item.id)) >= 0, trash: scope.type === "trash", visibleColumns: visibleColumns, onSelect: select, onContextMenu: openItemContextMenu, onToggle: toggleChecked, onStar: toggleStar, onRestore: restore, onDragStart: scope.type === "trash" ? null : startLibraryItemDrag, onDragEnd: endLibraryItemDrag }); }))) :
-              h("div", { className: "wb-lib-card-grid" }, data.items.map(function (item) { return h(LibraryCard, { key: item.id, item: item, active: String(item.id) === String(selectedId), checked: checked.indexOf(String(item.id)) >= 0, onSelect: select, onContextMenu: openItemContextMenu, onToggle: toggleChecked, onStar: toggleStar, onDragStart: scope.type === "trash" ? null : startLibraryItemDrag, onDragEnd: endLibraryItemDrag }); })),
-          data.items.length < data.total && h("button", { type: "button", className: "wb-lib-load-more", disabled: loadingMore, onClick: loadMore }, loadingMore ? h(Spinner) : null, loadingMore ? L("library.loadingMore", "Loading…") : L("library.loadMore", "Load more ({shown} / {total})", { shown: data.items.length, total: data.total })),
+            view === "table" ? h("div", { className: "wb-lib-table", role: "table" }, h(LibraryTableHead, { t: L, allSelected: data.items.length > 0 && checked.length === data.items.length, onToggleAll: toggleAll, visibleColumns: visibleColumns, onColumnContextMenu: columns.open }), h("div", { ref: resultsScrollRef, className: "wb-lib-table-body" }, data.items.map(function (item) { return h(LibraryRow, { key: item.id, item: item, active: String(item.id) === String(selectedId), checked: checked.indexOf(String(item.id)) >= 0, trash: scope.type === "trash", visibleColumns: visibleColumns, onSelect: select, onContextMenu: openItemContextMenu, onToggle: toggleChecked, onStar: toggleStar, onRestore: restore, onDragStart: scope.type === "trash" ? null : startLibraryItemDrag, onDragEnd: endLibraryItemDrag }); }))) :
+              h("div", { ref: resultsScrollRef, className: "wb-lib-card-grid" }, data.items.map(function (item) { return h(LibraryCard, { key: item.id, item: item, active: String(item.id) === String(selectedId), checked: checked.indexOf(String(item.id)) >= 0, onSelect: select, onContextMenu: openItemContextMenu, onToggle: toggleChecked, onStar: toggleStar, onDragStart: scope.type === "trash" ? null : startLibraryItemDrag, onDragEnd: endLibraryItemDrag }); })),
+          loadingMore && h("div", { className: "wb-lib-loading-bar", role: "status" }, h(Spinner), " ", L("library.loadingMore", "Loading…")),
           loading && data.items.length > 0 && h("div", { className: "wb-lib-loading-bar" }, h(Spinner), " ", L("library.updating", "Updating…")))),
       h(RightPanel, { item: selectedItem, open: rightOpen, onClose: function () { setRightOpen(false); }, tab: rightTab, onTab: setRightTab, onContentViewed: function () { markSelectedRead(selectedId); }, rawUrl: selectedId ? client.rawUrl(selectedId) : "", collections: data.collections, onCollectionsUpdate: updateSelectedCollections, citation: citation.text, bibtex: citation.bibtex, citationLoading: citation.loading, citationProps: citationProps, onCopyCitation: copyCitation, onAddNote: addNote, onUpdate: updateSelected, onDelete: scope.type !== "trash" ? removeSelected : null }),
       contextMenuPortal,

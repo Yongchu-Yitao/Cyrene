@@ -29,6 +29,9 @@ class BrowserApplicationService(BrowserLiveApplicationService):
     async def close_session(self, session_id: str) -> dict[str, object]:
         return await runtime.close_electron_browser_session(session_id)
 
+    def has_active_round(self, session_id: str, round_id: str) -> bool:
+        return runtime.has_active_native_round(session_id, round_id)
+
     async def finish_round(self, session_id: str, round_id: str) -> dict[str, object]:
         return await runtime.finish_electron_browser_round(session_id, round_id)
 

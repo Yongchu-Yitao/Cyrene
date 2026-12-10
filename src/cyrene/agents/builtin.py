@@ -52,6 +52,21 @@ BUILTIN_AGENT_CAPABILITIES: dict[str, Any] = {
 }
 
 
+_BUILTIN_CAPABILITIES_NORMALIZED: dict[str, Any] = normalize_capabilities(
+    BUILTIN_AGENT_CAPABILITIES
+)
+
+
+def _clone_builtin_capabilities() -> dict[str, Any]:
+    return {
+        group: {
+            key: list(value) if isinstance(value, list) else value
+            for key, value in items.items()
+        }
+        for group, items in _BUILTIN_CAPABILITIES_NORMALIZED.items()
+    }
+
+
 def builtin_binding() -> AgentBinding:
     return AgentBinding(
         installation_id=BUILTIN_INSTALLATION_ID,
@@ -61,6 +76,9 @@ def builtin_binding() -> AgentBinding:
         driver=BUILTIN_DRIVER,
         protocol_version=BUILTIN_PROTOCOL_VERSION,
     )
+
+
+_BUILTIN_BINDING_PUBLIC_DICT: dict[str, Any] = builtin_binding().to_public_dict()
 
 
 def builtin_descriptor() -> AgentDescriptor:
@@ -74,7 +92,7 @@ def builtin_descriptor() -> AgentDescriptor:
         state="ready",
         auth_state="connected",
         default_model_access="cyrene_managed",
-        capabilities=normalize_capabilities(BUILTIN_AGENT_CAPABILITIES),
+        capabilities=_clone_builtin_capabilities(),
     )
 
 
@@ -153,12 +171,38 @@ def normalize_agent_fields(
     are normalized together so a chat always has a coherent snapshot.  External
     agents may start with ``capabilities: {}`` until a probe fills them.
     """
-    binding = normalize_agent_binding(agent_raw)
-    model_access = normalize_model_access(model_access_raw, default_model=default_model)
-    if binding.is_builtin:
-        capabilities = normalize_capabilities(BUILTIN_AGENT_CAPABILITIES)
+    installation_id = (
+        str(_first(agent_raw, "installationId", "installation_id") or "").strip()
+        if isinstance(agent_raw, dict)
+        else ""
+    )
+    if not installation_id or installation_id == BUILTIN_INSTALLATION_ID:
+        agent_dict = dict(_BUILTIN_BINDING_PUBLIC_DICT)
+        capabilities = _clone_builtin_capabilities()
     else:
+        agent_dict = normalize_agent_binding(agent_raw).to_public_dict()
         capabilities = normalize_capabilities(capabilities_raw)
+    if not isinstance(model_access_raw, dict):
+        model_access_dict = {
+            "mode": "cyrene_managed",
+            "profileId": "",
+            "protocol": "",
+            "model": str(default_model or "").strip(),
+        }
+    else:
+        raw_mode = model_access_raw.get("mode")
+        mode = (
+            raw_mode.strip().lower()
+            if isinstance(raw_mode, str)
+            and raw_mode.strip().lower() in {"cyrene_managed", "agent_managed"}
+            else "cyrene_managed"
+        )
+        model_access_dict = {
+            "mode": mode,
+            "profileId": str(_first(model_access_raw, "profileId", "profile_id") or "").strip(),
+            "protocol": str(_first(model_access_raw, "protocol") or "").strip(),
+            "model": str(_first(model_access_raw, "model") or default_model or "").strip(),
+        }
     if (
         not isinstance(capabilities_revision, int)
         or isinstance(capabilities_revision, bool)
@@ -166,8 +210,8 @@ def normalize_agent_fields(
     ):
         capabilities_revision = 1
     return {
-        "agent": binding.to_public_dict(),
-        "modelAccess": model_access.to_public_dict(),
+        "agent": agent_dict,
+        "modelAccess": model_access_dict,
         "capabilities": capabilities,
         "capabilitiesRevision": capabilities_revision,
     }

@@ -19,7 +19,9 @@ def connect(database: str | Path) -> sqlite3.Connection:
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA busy_timeout = 5000")
-    connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("PRAGMA synchronous = NORMAL")
+    connection.execute("PRAGMA temp_store = MEMORY")
+    connection.execute("PRAGMA cache_size = -8000")
     return connection
 
 
@@ -43,7 +45,32 @@ def transaction(connection: sqlite3.Connection) -> Iterator[None]:
             raise
 
 
+_TREE_SCHEMA_VERSION = 2
+
+
 def ensure_tree_schema(connection: sqlite3.Connection) -> None:
+    from .checkpoint_reads import _legacy_run_id
+
+    connection.create_function(
+        "cyrene_legacy_run_id", 1, _legacy_run_id, deterministic=True
+    )
+    user_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    if user_version == _TREE_SCHEMA_VERSION:
+        sentinels = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_schema "
+                "WHERE name IN ('task_body_position', 'turn_event_insert', 'context_graph_revision')"
+            ).fetchall()
+        }
+        if (
+            "task_body_position" in sentinels
+            and "turn_event_insert" in sentinels
+            and "context_graph_revision" not in sentinels
+        ):
+            return
+
+    connection.execute("PRAGMA journal_mode = WAL")
     connection.executescript(
         """
         CREATE TABLE IF NOT EXISTS context_tree_metadata (
@@ -148,6 +175,8 @@ def ensure_tree_schema(connection: sqlite3.Connection) -> None:
     ensure_turn_indexes(connection)
     from .task_path import ensure_task_path_indexes
     ensure_task_path_indexes(connection)
+    if user_version != _TREE_SCHEMA_VERSION:
+        connection.execute(f"PRAGMA user_version = {_TREE_SCHEMA_VERSION}")
 
 
 def _ensure_tree_metadata_columns(connection: sqlite3.Connection) -> None:
@@ -257,6 +286,9 @@ def _ensure_closed_hook_failure_policy(connection: sqlite3.Connection) -> None:
 
 
 def ensure_index_schema(connection: sqlite3.Connection) -> None:
+    mode = connection.execute("PRAGMA journal_mode").fetchone()
+    if not mode or str(mode[0]).lower() != "wal":
+        connection.execute("PRAGMA journal_mode = WAL")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS context_tree_index (

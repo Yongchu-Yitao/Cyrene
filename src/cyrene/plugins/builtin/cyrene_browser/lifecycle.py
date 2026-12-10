@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from cyrene.core.hook import SESSION_END, STOP, HookEvent
+from cyrene.core.hook import SESSION_END, STOP, HookEvent, with_hook_prefilter
 from cyrene.core.plugin import PluginSetupContext
 
 _SESSION_END_HOOK_ID = "cyrene-browser-session-end"
@@ -60,6 +60,15 @@ def setup_browser_lifecycle(context: PluginSetupContext) -> None:
         if not run_id or service is None:
             return
         await service.finish_round(session_id, run_id)
+
+    def should_finish(event: HookEvent) -> bool:
+        run_id = _run_id(event)
+        if not run_id or service is None:
+            return False
+        checker = getattr(service, "has_active_round", None)
+        return bool(checker(session_id, run_id)) if callable(checker) else True
+
+    finish = with_hook_prefilter(finish, should_finish)
 
     _bind(
         context,

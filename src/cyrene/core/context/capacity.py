@@ -3,12 +3,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import threading
+import time
 from pathlib import Path
 
 from .compaction import COMPACT_TRIGGER_RATIO, message_token_estimate, messages_token_estimate
 
 WARNING_RATIO = 0.85
 PUBLIC_BUDGET_RATIO = 0.5
+_SNAPSHOT_VALID_LOCK = threading.Lock()
+_SNAPSHOT_VALID_CACHE: dict[str, tuple[tuple[int, int, int, int], bool]] = {}
+_SNAPSHOT_VALID_CACHE_LIMIT = 256
+_RACY_STAT_WINDOW_NS = 50_000_000
 
 
 class ContextCapacityError(ValueError):
@@ -52,11 +59,32 @@ def snapshot(session, value, suffix):
 def snapshot_valid(location):
     if not location:
         return False
-    path = Path(location)
+    key = str(location)
+    path = Path(key)
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest() == path.name.split(".", 1)[0]
+        st = os.stat(path)
     except OSError:
+        with _SNAPSHOT_VALID_LOCK:
+            _SNAPSHOT_VALID_CACHE.pop(key, None)
         return False
+    stat_key = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    cacheable = (time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns)) > _RACY_STAT_WINDOW_NS
+    if cacheable:
+        with _SNAPSHOT_VALID_LOCK:
+            cached = _SNAPSHOT_VALID_CACHE.get(key)
+            if cached is not None and cached[0] == stat_key:
+                return cached[1]
+    try:
+        valid = hashlib.sha256(path.read_bytes()).hexdigest() == path.name.split(".", 1)[0]
+    except OSError:
+        with _SNAPSHOT_VALID_LOCK:
+            _SNAPSHOT_VALID_CACHE.pop(key, None)
+        return False
+    with _SNAPSHOT_VALID_LOCK:
+        if len(_SNAPSHOT_VALID_CACHE) >= _SNAPSHOT_VALID_CACHE_LIMIT and key not in _SNAPSHOT_VALID_CACHE:
+            _SNAPSHOT_VALID_CACHE.pop(next(iter(_SNAPSHOT_VALID_CACHE)))
+        _SNAPSHOT_VALID_CACHE[key] = (stat_key, valid)
+    return valid
 
 
 def body_digest(body):
@@ -108,7 +136,7 @@ async def prepare_capacity(session, trigger, prepared):
     limit = threshold(session)
     service = session.task_contexts
     async with service.serial():
-        state = service._stored()
+        state = service._stored_readonly()
         reference = state.get('shared_offload', {})
         body = state['shared']['body']
         digest = reference.get('body_digest')

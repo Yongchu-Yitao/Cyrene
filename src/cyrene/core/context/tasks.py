@@ -10,10 +10,12 @@ import hashlib
 import json
 import threading
 from contextlib import asynccontextmanager
-from copy import copy, deepcopy
+from copy import copy
+from .serialization import clone_json_value
 from datetime import datetime, timezone
 from dataclasses import is_dataclass, replace as dataclass_replace
 from pathlib import Path
+from uuid import uuid4
 
 from .clarifications import carried_clarifications, clarification_fallback, transition_clarifications
 from .task_storage import referenced, working_node, working_path, working_root
@@ -139,7 +141,7 @@ def replace(node, **changes):
 
 
 def state_from(path):
-    return deepcopy(path[0].value.get(STATE_KEY)) if path and isinstance(path[0].value, dict) else None
+    return clone_json_value(path[0].value.get(STATE_KEY)) if path and isinstance(path[0].value, dict) else None
 
 
 def context_catalog(state, *, include_archived=True):
@@ -256,7 +258,7 @@ def historical_assistant(value):
 def saved_messages(messages):
     from .images import image_references
     messages = [image_references(message) for message in messages]
-    return [historical_assistant(m) if m.get('role') == 'assistant' else deepcopy(m)
+    return [historical_assistant(m) if m.get('role') == 'assistant' else clone_json_value(m)
             for m in messages if m.get('role') != 'tool']
 
 
@@ -271,13 +273,27 @@ def task_nodes(path, state, context_id):
         or (n.value.get('task_context_id') == context_id and n.value.get('role') in {'assistant', 'tool_results'}))]
 
 
-def append_tool_results(selected, node, value, included_calls, include_clarification=True):
+def append_tool_results(
+    selected,
+    node,
+    value,
+    included_calls,
+    include_clarification=True,
+    *,
+    clone_value=True,
+):
     """Keep paired tool results and preserve otherwise hidden user answers."""
     calls = included_calls.get(getattr(node, 'parent_id', None), set())
     fallback = clarification_fallback(value, calls) if include_clarification else None
-    results = [r for r in value.get('results', []) if r.get('call_id') in calls]
+    raw_results = value.get('results', [])
+    results = [r for r in raw_results if r.get('call_id') in calls]
     if results:
-        selected.append(replace(node, value=deepcopy({**value, 'results': results})))
+        if clone_value:
+            selected.append(replace(node, value=clone_json_value({**value, 'results': results})))
+        elif value is node.value and len(results) == len(raw_results):
+            selected.append(node)
+        else:
+            selected.append(replace(node, value={**value, 'results': results}))
     if fallback:
         selected.append(replace(node, value=fallback))
 
@@ -286,7 +302,7 @@ def _projection_document(state, path, context_id):
     """Only the selected document's editable records participate in projection."""
     if context_id not in state['documents']:
         return {}
-    local = {'documents': {context_id: deepcopy(state['documents'][context_id])}}
+    local = {'documents': {context_id: clone_json_value(state['documents'][context_id])}}
     sync_bodies(local, path)
     return local['documents'][context_id]
 
@@ -320,7 +336,7 @@ def _record_value(node, records, owner, owners, covered):
 
 
 def task_messages(path, state, context_id, *, live=False, observation_services=()):
-    from .projection import project_model_messages
+    from .projection import _project_prepared_messages
     from .interrupted_tools import settle_interrupted_tool_calls
     # Retain interruption evidence before task filtering removes terminal nodes.
     path = settle_interrupted_tool_calls(path)
@@ -332,8 +348,10 @@ def task_messages(path, state, context_id, *, live=False, observation_services=(
     archived = archived_calls(path, doc)
     selected = []
     included_calls = {}
+    clone_tool_values = bool(observation_services)
     for node in nodes:
-        value = deepcopy(edits.get(node.id, node.value))
+        raw_value = edits.get(node.id, node.value)
+        value = raw_value
         role = value.get('role')
         if role == 'assistant':
             if node.id in archived:
@@ -341,13 +359,22 @@ def task_messages(path, state, context_id, *, live=False, observation_services=(
             else:
                 included_calls[node.id] = {c.get('id') for c in value.get('tool_calls', [])}
         elif role == 'tool_results':
-            append_tool_results(selected, node, value, included_calls)
+            append_tool_results(
+                selected,
+                node,
+                value,
+                included_calls,
+                clone_value=clone_tool_values,
+            )
             continue
-        selected.append(replace(node, value=value))
+        if value is node.value:
+            selected.append(node)
+        else:
+            selected.append(replace(node, value=value))
     selected = insert_additions(selected, path, [doc])
     messages = body_prefix(doc)
     root = replace(path[0], value={'role': 'system', 'content': ''})
-    projected = project_model_messages([root, *selected], observation_services=observation_services)
+    projected = _project_prepared_messages([root, *selected], observation_services=observation_services)
     messages.extend(m for m in projected if m.get('role') != 'system' or m.get('content'))
     return messages
 
@@ -372,13 +399,31 @@ def _restore_reflected_image_references(original):
         original["metadata"].pop("input_images", None)
 
 
-def project_tasks(path, state, *, observation_services=()):
+def _catalog_mount_content(state):
+    catalog = context_catalog(state, include_archived=False)
+    content = "<task_context_catalog>\n" + json.dumps(catalog, ensure_ascii=False) + "\n</task_context_catalog>"
+    archived_count = len(state["documents"]) + 1 - len(catalog)
+    if archived_count:
+        content += f"\n{archived_count} archived task contexts. Find them with edit_context_catalog(action=search)."
+    return content
+
+
+def _frozen_catalog_mount(state):
+    snapshot = state.get("catalog_prefix")
+    if (isinstance(snapshot, dict)
+            and snapshot.get("active") == state.get("active")
+            and isinstance(snapshot.get("content"), str)):
+        return snapshot["content"]
+    return _catalog_mount_content(state)
+
+
+def project_tasks(path, state, *, observation_services=(), _prepared=False):
     """Keep the original chronological projection during an activation.
 
     Only task ownership, explicit rewrites and a reload remove material. In
     particular, a new model call never evicts a prior observation on its own.
     """
-    from .projection import project_model_messages, scope_turn_suffixes
+    from .projection import _project_prepared_messages, project_model_messages, scope_turn_suffixes
     active = state.get("active")
     doc = _model_document(state, active)
     records = {entry['id']: entry for entry in doc['body'] if 'value' in entry}
@@ -392,6 +437,7 @@ def project_tasks(path, state, *, observation_services=()):
     request_start = current_request_start(path)
     selected = []
     included_calls = {}
+    clone_tool_values = bool(observation_services)
     for index, node in enumerate(path):
         # Discard inactive payloads before copying the model-visible values.
         value = _record_value(node, records, active, owners, covered)
@@ -400,7 +446,7 @@ def project_tasks(path, state, *, observation_services=()):
             continue
         if role == "context_reflection" and not value.get("task_context_id"):
             for record in value.get("public_nodes", []):
-                original = deepcopy(record.get("value", {}))
+                original = clone_json_value(record.get("value", {}))
                 if active not in owners.get(record.get("id"), set()) and original.get("task_context_id") != active:
                     continue
                 if original.get("role") in {"user", "assistant"}:
@@ -431,41 +477,51 @@ def project_tasks(path, state, *, observation_services=()):
             if not value.get('content') and not value.get('tool_calls'):
                 continue
         elif role == "tool_results":
-            append_tool_results(selected, node, value, included_calls,
-                                node.id in carried or (active and value.get('task_context_id') == active
-                                                       and node.id not in covered))
+            append_tool_results(
+                selected,
+                node,
+                value,
+                included_calls,
+                node.id in carried
+                or (active and value.get('task_context_id') == active and node.id not in covered),
+                clone_value=clone_tool_values,
+            )
             continue
         elif role not in {"system", "user", "context"}:
             continue
-        # Context mounts only contribute text. The projector reads them without
-        # exposing their metadata to model or observation-service callers.
-        if role == "context" and value is node.value and STATE_KEY not in value:
+        if value is node.value and STATE_KEY not in value:
             selected.append(node)
+        elif STATE_KEY in value:
+            selected.append(replace(node, value={k: v for k, v in value.items() if k != STATE_KEY}))
         else:
-            selected.append(replace(node, value=deepcopy({k: v for k, v in value.items() if k != STATE_KEY})))
+            selected.append(replace(node, value=value))
     from .capacity import shared_reference
-    shared_doc = deepcopy(state.get(SHARED_ID, {}))
+    raw_shared = state.get(SHARED_ID, {})
+    shared_doc = dict(raw_shared) if isinstance(raw_shared, dict) else {}
+    raw_shared_body = shared_doc.get("body", [])
+    if isinstance(raw_shared_body, list):
+        shared_doc["body"] = list(raw_shared_body)
     normalize_document(shared_doc, shared=True)
     shared_path = shared_reference({**state, SHARED_ID: shared_doc})
     selected = insert_additions(selected, path, [doc, *([] if shared_path else [shared_doc])])
     selected = scope_turn_suffixes(path, selected)
-    messages = project_model_messages(selected, observation_services=observation_services)
+    messages = (
+        _project_prepared_messages(selected, observation_services=observation_services)
+        if _prepared
+        else project_model_messages(selected, observation_services=observation_services)
+    )
     system = next((m for m in messages if m.get("role") == "system"), None)
     if system is None:
         messages.insert(0, {"role": "system", "content": PROMPT})
     else:
         system["content"] = str(system.get("content") or "") + "\n\n" + PROMPT
-    catalog = context_catalog(state, include_archived=False)
     mounts = []
     if shared_path:
         mounts.append({"role": "user", "content":
                        "[Shared task data offloaded; sources and scope apply. Read relevant sections before relying on or editing shared.] " + shared_path})
     else:
         mounts.extend(body_prefix(shared_doc))
-    mounts.append({"role": "user", "content": "<task_context_catalog>\n" + json.dumps(catalog, ensure_ascii=False) + "\n</task_context_catalog>"})
-    archived_count = len(state["documents"]) + 1 - len(catalog)
-    if archived_count:
-        mounts[-1]["content"] += f"\n{archived_count} archived task contexts. Find them with edit_context_catalog(action=search)."
+    mounts.append({"role": "user", "content": _frozen_catalog_mount(state)})
     mounts.extend(body_prefix(doc))
     # A byte-stable prefix followed by the original append-only chronological
     # dialogue. Append entries stay at their original chronological position.
@@ -488,15 +544,15 @@ def _extension_path(store, leaf, saved_leaf):
     added = None
     current = leaf
     while current:
-        node = (working_root(store) if current == store.tree.root_id else
-                store._node_from_row(store._require_node_row(current)))
+        node = (working_root(store, readonly=True) if current == store.tree.root_id else
+                store._get_node_readonly_locked(current))
         if current == saved_leaf:
             added = len(recent)
         recent.append(node)
         if added is not None and (not node.parent_id or node.value.get("role") == "user"
                                   and not node.value.get("runtime_guidance")):
             return list(reversed(recent)), len(recent) - added
-        if added is None and len(recent) > 32:
+        if added is None and len(recent) > 256:
             break
         current = node.parent_id
     return None
@@ -533,7 +589,7 @@ def sync_task_body(store, leaf):
         dirty = sync_bodies(stored, path)
     changed = None
     if dirty:
-        changed = store.update_node(root.id, root.value, _working=True, _in_transaction=True)
+        changed = store.update_node(root.id, root.value, _working=True, _in_transaction=True, _decode_result=False, _owned_value=True)
     db.execute("INSERT OR REPLACE INTO task_body_position VALUES(1,?)", (leaf,))
     return changed
 
@@ -563,9 +619,13 @@ class TaskContexts:
         s = self.session
         return working_node(s.store, s.tree.id, s.tree.root_id).value[STATE_KEY]
 
+    def _stored_readonly(self):
+        s = self.session
+        return working_node(s.store, s.tree.id, s.tree.root_id, readonly=True).value[STATE_KEY]
+
     def read(self):
         path = self._path()
-        state = deepcopy(path[0].value[STATE_KEY])
+        state = clone_json_value(path[0].value[STATE_KEY])
         sync_bodies(state, path)
         return state
 
@@ -580,7 +640,7 @@ class TaskContexts:
         if key == "documents":
             s = self.session
             return s.store.get_node(s.tree.id, s.tree.root_id).value[STATE_KEY][key]
-        return deepcopy(self._stored().get(key))
+        return clone_json_value(self._stored_readonly().get(key))
 
     def write(self, state):
         s = self.session
@@ -595,7 +655,7 @@ class TaskContexts:
 
     def initialize(self):
         s = self.session
-        root = working_node(s.store, s.tree.id, s.tree.root_id)
+        root = working_node(s.store, s.tree.id, s.tree.root_id, readonly=True)
         if STATE_KEY in root.value:
             current = root.value[STATE_KEY]
             if not all((isinstance(doc.get("body"), list) or referenced(doc.get("body"))) and "messages" not in doc
@@ -644,7 +704,7 @@ class TaskContexts:
     def ensure(self, key, *, create_after_unload=True):
         from .turn_reads import request_path
         s = self.session
-        stored = self._stored()
+        stored = self._stored_readonly()
         active = stored['active']
         if not active and stored['documents'] and not create_after_unload:
             return None
@@ -693,7 +753,18 @@ class TaskContexts:
             metadata = {}
             if name == "edit_context_catalog":
                 from .catalog import edit_catalog
+                snapshot = state.get("catalog_prefix")
+                previous_catalog = (
+                    None
+                    if isinstance(snapshot, dict) and snapshot.get("active") == state.get("active")
+                    else _catalog_mount_content(state)
+                )
                 metadata = {target: edit_catalog(state, args)}
+                if previous_catalog is not None:
+                    state["catalog_prefix"] = {
+                        "active": state.get("active"),
+                        "content": previous_catalog,
+                    }
             elif name == "switch_context":
                 target, metadata = self._switch(state, target, args, receipt)
             elif name == "unload_context":
@@ -709,6 +780,7 @@ class TaskContexts:
             else:
                 metadata = self._edit_or_load(state, target, name, args, receipt=receipt)
             if name in {"switch_context", "load_context", "unload_context"} and previous_active != state["active"]:
+                state.pop("catalog_prefix", None)
                 from .images import retire_task_images
                 retire_task_images(state, self.session.store.get_path(self.session.tree.id, self.session._leaf_id))
             result = {"context_id": target, "active_context_id": state["active"], "saved": True}
@@ -791,23 +863,24 @@ class TaskContexts:
             metadata[target]['archived'] = state['documents'][target]['archived']
         return target, metadata
 
-    def reference(self, result, call):
+    def reference(self, result, call, *, _encoded: str | None = None):
         """Store exact observations under the tree-owned artifact directory."""
         if result.get("name") in TOOLS:
             return
         value = result.get("value")
-        encoded = json.dumps(value, ensure_ascii=False, default=str)
+        encoded = _encoded if _encoded is not None else json.dumps(value, ensure_ascii=False, default=str)
         name = str(result.get("name", ""))
         if len(encoded) <= 2000 and name != "Read":
             return
         s = self.session
         directory = s.store.artifact_directory(s.tree.id)
         directory.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        encoded_bytes = encoded.encode("utf-8")
+        digest = hashlib.sha256(encoded_bytes).hexdigest()
         path = directory / (digest + ".json")
         if not path.exists():
-            temp = path.with_suffix(".tmp")
-            temp.write_bytes(encoded.encode("utf-8"))
+            temp = path.with_name(f".{digest}.{uuid4().hex[:8]}.tmp")
+            temp.write_bytes(encoded_bytes)
             temp.replace(path)
         ref = {"snapshot_path": str(path), "sha256": digest, "preview": encoded[:300]}
         args = (call or {}).get("arguments", {})

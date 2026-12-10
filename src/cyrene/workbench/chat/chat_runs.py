@@ -33,11 +33,13 @@ from bisect import bisect_right
 from contextlib import closing
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
 import zlib
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, AsyncGenerator, Awaitable, Callable
 from uuid import uuid4
 
@@ -46,12 +48,25 @@ from cyrene.model.status import model_status_message, register_model_status_pers
 from cyrene.observability.trace import trace_span
 from cyrene.platform.run_coordinator import RunCoordinator, RunLease, run_coordinator_for
 from cyrene.platform.task_lifecycle import cancel_and_wait, wait_for_tasks
+from cyrene.workbench.application.usage_events import (
+    accepts_usage_event as _accepts_usage_event,
+    publish_usage_event as _publish_usage_event,
+)
 from cyrene.workbench.chat.chat_application import (
     merge_chat_messages_chronologically,
     utc_now_iso,
 )
 from cyrene.workbench.chat.chat_repository import ChatRepository
-from cyrene.workbench.chat.run_timeline import RunTimeline
+from cyrene.workbench.chat.run_timeline import (
+    RunTimeline,
+    SerializedEventDict as _SerializedEventDict,
+    serialize_event_json as _serialize_event_json,
+)
+from cyrene.workbench.persistence.schema import (
+    REAL_SQLITE_CONNECT as _SCHEMA_REAL_SQLITE_CONNECT,
+    connect as _schema_connect,
+    sqlite_write_lock,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,31 +96,55 @@ _DURABLE_RETENTION_DAYS = 7
 _DURABLE_EVENT_BATCH_INTERVAL_SECONDS = 1.0
 _DURABLE_EVENT_BATCH_MAX = 512
 _DURABLE_EVENT_BUSY_TIMEOUT_SECONDS = 1.0
+_LIVE_CHECKPOINT_BATCH_INTERVAL_SECONDS = 0.025
 DURABLE_EVENT_PREFIX = b"CYE1"
 _COMPRESS_EVENT_MIN_BYTES = 512
 _BATCHABLE_DURABLE_EVENT_TYPES = frozenset({
+    "reasoning_start",
     "reasoning_delta",
-    "reply_delta",
-    "message.delta",
+    "reasoning_done",
+    "reasoning.started",
     "reasoning.delta",
+    "reasoning.completed",
+    "reply_start",
+    "reply_delta",
+    "message.started",
+    "message.delta",
+    "tool.started",
     "tool.updated",
+    "tool.completed",
+    "tool_call_started",
+    "tool_call_progress",
+    "tool_call_finished",
+    "tool_call_result",
+    "permission.reviewed",
     "usage.updated",
+    "artifact.created",
     "artifact.updated",
+    "chat_timing",
+    "llm_call",
+    "session.updated",
+    "run.started",
+    "guidance_applied",
+    "answer.accepted",
+})
+
+_LIVE_CHECKPOINT_FLUSH_EVENTS = frozenset({
+    "reply_done",
+    "message.completed",
+    "intermediate_message",
+    "run_finalizing",
+    "saved",
+    "error",
+    "run.failed",
+    "interrupted",
+    "run.cancelled",
+    "awaiting_user",
 })
 
 # Event types that suppress the synthesized reply (the agent already streamed a
 # real reply). Mirrors the legacy generator's ``startswith("reply_")`` check.
 _REPLY_EVENT_PREFIX = "reply_"
-
-# Control-plane tools do not create user-visible activity rows.  They therefore
-# cannot be used as a causal boundary between streamed prose and the next
-# visible activity.  Keep this list aligned with the Web UI's tool filter.
-_NON_VISIBLE_TOOL_NAMES = frozenset({
-    "use_tools",
-    "quit",
-    "send_message",
-    "update_plan_progress",
-})
 
 # A runner is the per-send coroutine supplied by the route layer. It runs the
 # agent, finalizes, and publishes terminal events via ``run.publish``.
@@ -114,22 +153,20 @@ Settler = Callable[["ChatRun"], Awaitable[None]]
 
 
 def _ndjson_line(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False) + "\n"
+    return _serialize_event_json(payload) + "\n"
 
 
 def _encode_durable_event(event: dict[str, Any]) -> str | memoryview:
     """Encode one event without changing its cursor or replay payload."""
-    raw = json.dumps(
-        event,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        default=str,
-    ).encode("utf-8")
+    text = _serialize_event_json(event)
+    if len(text) < _COMPRESS_EVENT_MIN_BYTES and text.isascii():
+        return text
+    raw = text.encode("utf-8")
     if len(raw) < _COMPRESS_EVENT_MIN_BYTES:
-        return raw.decode("utf-8")
-    compressed = zlib.compress(raw, level=3)
+        return text
+    compressed = zlib.compress(raw, level=1)
     if len(compressed) + len(DURABLE_EVENT_PREFIX) >= len(raw):
-        return raw.decode("utf-8")
+        return text
     return sqlite3.Binary(DURABLE_EVENT_PREFIX + compressed)
 
 
@@ -192,32 +229,57 @@ def _trim_durable_events(
     )
 
 
+_EVENT_STORE_SCHEMA_LOCK = threading.Lock()
+_EVENT_STORE_SCHEMA_READY: dict[str, tuple[int, int]] = {}
+
+
+def _stat_file_identity(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 class ChatRunEventStore:
     """SQLite-backed run metadata and cursor-addressable event history."""
 
     def __init__(self, db_path: str) -> None:
         self.db_path = str(db_path or "")
-        self._lock = threading.RLock()
+        self._resolved_path = (
+            str(Path(self.db_path).expanduser().resolve()) if self.db_path else ""
+        )
+        self._lock = sqlite_write_lock(self.db_path) if self.db_path else threading.RLock()
+        self._replay_base_seq: dict[str, int] = {}
         if self.db_path:
             self._initialize()
 
-    def _connect(self) -> sqlite3.Connection:
+    def close(self) -> None:
+        with self._lock:
+            self._replay_base_seq.clear()
+
+    def _connect(self) -> Any:
         # Run events are a replay projection, not part of the Agent result.
         # Keep lock waits bounded so an unrelated runtime writer cannot stall
         # an otherwise completed conversation. Failed batches remain queued in
         # memory and are retried at the next flush/finalize boundary.
-        conn = sqlite3.connect(
+        conn = _schema_connect(
             self.db_path,
-            timeout=_DURABLE_EVENT_BUSY_TIMEOUT_SECONDS,
+            busy_timeout_ms=int(_DURABLE_EVENT_BUSY_TIMEOUT_SECONDS * 1000),
         )
         conn.row_factory = sqlite3.Row
-        conn.execute(
-            f"PRAGMA busy_timeout = {int(_DURABLE_EVENT_BUSY_TIMEOUT_SECONDS * 1000)}"
-        )
         return conn
 
     def _initialize(self) -> None:
+        identity = _stat_file_identity(self._resolved_path) if self._resolved_path else None
+        if (
+            identity is not None
+            and sqlite3.connect is _SCHEMA_REAL_SQLITE_CONNECT
+            and _EVENT_STORE_SCHEMA_READY.get(self._resolved_path) == identity
+        ):
+            return
         with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS workbench_chat_runs (
@@ -283,6 +345,12 @@ class ChatRunEventStore:
                     str(row["run_id"]),
                     int(row["last_seq"]),
                 )
+        fresh_identity = _stat_file_identity(self._resolved_path) if self._resolved_path else None
+        if fresh_identity is not None:
+            with _EVENT_STORE_SCHEMA_LOCK:
+                if len(_EVENT_STORE_SCHEMA_READY) >= 256:
+                    _EVENT_STORE_SCHEMA_READY.clear()
+                _EVENT_STORE_SCHEMA_READY[self._resolved_path] = fresh_identity
 
     def create(self, run: "ChatRun") -> None:
         with self._lock, closing(self._connect()) as conn, conn:
@@ -302,6 +370,9 @@ class ChatRunEventStore:
             )
             for event in run.events:
                 self._append_locked(conn, run.run_id, event)
+            if len(self._replay_base_seq) >= 256:
+                self._replay_base_seq.clear()
+            self._replay_base_seq[str(run.run_id)] = 1
 
     def append(self, run_id: str, event: dict[str, Any]) -> None:
         self.append_many(run_id, [event])
@@ -314,22 +385,24 @@ class ChatRunEventStore:
         """Persist a cursor-preserving event batch in one transaction."""
         if not events:
             return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        rid = str(run_id)
+        prepared = [
+            (rid, int(event.get("_seq") or 0), _encode_durable_event(event), now_iso)
+            for event in events
+        ]
         with self._lock, closing(self._connect()) as conn, conn:
-            base = conn.execute("SELECT replay_base_seq FROM workbench_chat_runs WHERE run_id = ?", (str(run_id),)).fetchone()
-            # Cancelled thread flushes may have committed before being retried.
-            # Never resurrect operations already folded into the baseline.
-            events = [event for event in events if int(event.get("_seq") or 0) > (int(base[0]) if base else 1)]
-            if not events:
+            base_seq = self._replay_base_seq.get(rid)
+            if base_seq is None:
+                base = conn.execute(
+                    "SELECT replay_base_seq FROM workbench_chat_runs WHERE run_id = ?",
+                    (rid,),
+                ).fetchone()
+                base_seq = int(base[0]) if base else 1
+                self._replay_base_seq[rid] = base_seq
+            rows = [row for row in prepared if row[1] > base_seq]
+            if not rows:
                 return
-            rows = [
-                (
-                    str(run_id),
-                    int(event.get("_seq") or 0),
-                    _encode_durable_event(event),
-                    datetime.now(timezone.utc).isoformat(),
-                )
-                for event in events
-            ]
             conn.executemany(
                 """
                 INSERT OR REPLACE INTO workbench_chat_run_events(
@@ -345,9 +418,11 @@ class ChatRunEventStore:
                 SET last_seq = CASE WHEN last_seq < ? THEN ? ELSE last_seq END
                 WHERE run_id = ?
                 """,
-                (last_seq, last_seq, str(run_id)),
+                (last_seq, last_seq, rid),
             )
-            _trim_durable_events(conn, str(run_id), last_seq)
+            if last_seq >= _MAX_BUFFER_EVENTS:
+                _trim_durable_events(conn, rid, last_seq)
+                self._replay_base_seq.pop(rid, None)
 
     @staticmethod
     def _append_locked(
@@ -549,6 +624,11 @@ class ChatRun:
         self._event_store_flush_task: asyncio.Task[None] | None = None
         self._publish_lock = asyncio.Lock()
         self._persist_live_message = persist_live_message
+        self._live_checkpoint_pending: dict[str, dict[str, Any]] = {}
+        self._live_checkpoint_lock = asyncio.Lock()
+        self._live_checkpoint_wake = asyncio.Event()
+        self._live_checkpoint_task: asyncio.Task[None] | None = None
+        self._persisted_timeline_removals: set[str] = set()
         self.inbox = WorkbenchAgentInbox(
             self.chat_id, db_path=db_path, run_id=self.run_id
         )
@@ -557,18 +637,24 @@ class ChatRun:
         self.seq = 1
         # Event 1 is always the ack so a fresh attach (cursor 0) replays the
         # whole exchange from the top.
-        self.events: list[dict[str, Any]] = [
-            {"_seq": 1, "runId": self.run_id, **ack}
-        ]
+        self.timeline = RunTimeline(self.run_id)
+        ack_record = _SerializedEventDict(
+            {"_seq": 1, "runId": self.run_id, **ack, "timeline": self.timeline.snapshot()}
+        )
+        self.events: list[dict[str, Any]] = [ack_record]
         self.subscribers: set[asyncio.Event] = set()
         self.done = asyncio.Event()
         self.ready = asyncio.Event()
         self.task: asyncio.Task[Any] | None = None
         self.saw_reply_events = False
-        self.timeline = RunTimeline(self.run_id)
-        self.events[0]["timeline"] = self.timeline.snapshot()
-        self._event_sizes = [len(_ndjson_line(self.events[0]).encode("utf-8"))]
-        self._buffer_bytes = sum(self._event_sizes)
+        self.saw_reply_start = False
+        self.saw_reply_done = False
+        self.latest_plan: dict[str, Any] | None = None
+        raw_ack = _serialize_event_json(ack_record)
+        self._event_sizes = [
+            (len(raw_ack) + 1) if raw_ack.isascii() else (len(raw_ack.encode("utf-8")) + 1)
+        ]
+        self._buffer_bytes = self._event_sizes[0]
         self.status = "running"
         self.termination_reason = ""
         # Result for non-streaming callers, set by the runner:
@@ -604,6 +690,11 @@ class ChatRun:
         run._event_store_flush_task = None
         run._publish_lock = asyncio.Lock()
         run._persist_live_message = None
+        run._live_checkpoint_pending = {}
+        run._live_checkpoint_lock = asyncio.Lock()
+        run._live_checkpoint_wake = asyncio.Event()
+        run._live_checkpoint_task = None
+        run._persisted_timeline_removals = set()
         run.inbox = None
         run.guidance_channel = None
         run.max_buffer = max(_MAX_BUFFER_EVENTS, len(events))
@@ -622,6 +713,15 @@ class ChatRun:
             str(event.get("type") or "").startswith(_REPLY_EVENT_PREFIX)
             for event in events
         )
+        run.saw_reply_start = any(str(event.get("type") or "") == "reply_start" for event in events)
+        run.saw_reply_done = any(str(event.get("type") or "") == "reply_done" for event in events)
+        run.latest_plan = None
+        for event in events:
+            if str(event.get("type") or "") in {"plan", "plan_progress"}:
+                p = event.get("payload") if isinstance(event.get("payload"), dict) else event
+                cand = p.get("plan") if isinstance(p, dict) else None
+                if isinstance(cand, dict):
+                    run.latest_plan = cand
         run.timeline = RunTimeline(run.run_id)
         for event in events:
             patch = event.get("timeline")
@@ -765,58 +865,102 @@ class ChatRun:
 
         return self.timeline.messages()
 
-    async def _publish_one(self, event: dict[str, Any]) -> None:
+    def _schedule_live_checkpoint_drain(self) -> None:
+        task = self._live_checkpoint_task
+        if task is not None and not task.done():
+            return
+        self._live_checkpoint_wake.clear()
+        task = asyncio.create_task(self._drain_live_checkpoints_after_delay())
+        self._live_checkpoint_task = task
+
+        def _settled(done: asyncio.Task[None]) -> None:
+            if self._live_checkpoint_task is done:
+                self._live_checkpoint_task = None
+            try:
+                done.result()
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("Live timeline checkpoint drain failed for %s", self.chat_id)
+
+        task.add_done_callback(_settled)
+
+    async def _drain_live_checkpoints_after_delay(self) -> None:
+        try:
+            await asyncio.wait_for(
+                self._live_checkpoint_wake.wait(),
+                _LIVE_CHECKPOINT_BATCH_INTERVAL_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            pass
+        await self._drain_live_checkpoints()
+
+    async def _drain_live_checkpoints(self) -> None:
+        persister = self._persist_live_message
+        if persister is None:
+            self._live_checkpoint_pending.clear()
+            return
+        async with self._live_checkpoint_lock:
+            while self._live_checkpoint_pending:
+                batch = list(self._live_checkpoint_pending.values())
+                self._live_checkpoint_pending.clear()
+
+                def _persist_batch(records: list[dict[str, Any]] = batch) -> None:
+                    for record in records:
+                        try:
+                            persister(self.chat_id, record)
+                        except Exception:
+                            if record.get("timelineRemoved") is True:
+                                logger.exception("Failed to remove replaced reply for %s", self.chat_id)
+                            else:
+                                logger.exception("Failed to checkpoint timeline record for %s", self.chat_id)
+
+                await asyncio.to_thread(_persist_batch)
+
+    async def flush_live_checkpoints(self) -> None:
+        """Wait for any coalesced background live checkpoints to finish."""
+        self._live_checkpoint_wake.set()
+        task = self._live_checkpoint_task
+        current = asyncio.current_task()
+        if task is not None and task is not current and not task.done():
+            await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+        if self._live_checkpoint_pending:
+            await self._drain_live_checkpoints()
+
+    async def _publish_one(self, event: dict[str, Any]) -> bool:
         """Append one already-ordered event and fan it out to attached clients.
 
         Used both as the agent's ``_reply_stream_writer`` (so the agent's own
         ``reply_*`` / ``intermediate_message`` events are captured) and directly
         by the runner for terminal events. Event fanout is authoritative for
-        the live exchange; durable replay flushes in the background so SQLite
-        contention cannot delay or fail the Agent result.
+        the live exchange; durable replay and live checkpoints flush outside
+        ``_publish_lock`` so SQLite contention cannot delay live delivery.
         """
-        try:
-            from cyrene.workbench.application.usage_events import publish_usage_event
-
-            await publish_usage_event(event, session_id=self.chat_id)
-        except Exception:
-            logger.debug(
-                "Failed to publish Workbench usage event for %s",
-                self.chat_id,
-                exc_info=True,
-            )
-        if self._persist_live_message is not None:
-            patch = event.get("timeline") or {}
-            persisted_removals = getattr(self, "_persisted_timeline_removals", set())
-            self._persisted_timeline_removals = persisted_removals
-            for identity in patch.get("removedMessageIds", []):
-                if identity in persisted_removals:
-                    continue
-                try:
-                    await asyncio.to_thread(self._persist_live_message, self.chat_id,
-                                            {"id": identity, "timelineRemoved": True})
-                    persisted_removals.add(identity)
-                except Exception:
-                    logger.exception("Failed to remove replaced reply for %s", self.chat_id)
-            changed_messages = [*patch.get("messages", []),
-                                *(self.timeline.records[update["id"]] for update in patch.get("updates", []))]
-            for message in changed_messages:
-                if message.get("status") == "running":
-                    continue
-                try:
-                    await asyncio.to_thread(self._persist_live_message, self.chat_id, message)
-                except Exception:
-                    logger.exception("Failed to checkpoint timeline record for %s", self.chat_id)
+        event_type = str(event.get("type") or "")
+        if _accepts_usage_event(event_type):
+            try:
+                await _publish_usage_event(event, session_id=self.chat_id)
+            except Exception:
+                logger.debug(
+                    "Failed to publish Workbench usage event for %s",
+                    self.chat_id,
+                    exc_info=True,
+                )
         self.seq += 1
-        stored = {"_seq": self.seq, "runId": self.run_id, **dict(event)}
+        stored = _SerializedEventDict({"_seq": self.seq, "runId": self.run_id, **event})
         self.events.append(stored)
-        size = len(_ndjson_line(stored).encode("utf-8"))
+        raw_json = _serialize_event_json(stored)
+        size = (len(raw_json) + 1) if raw_json.isascii() else (len(raw_json.encode("utf-8")) + 1)
         self._event_sizes.append(size)
         self._buffer_bytes += size
         if self._event_store is not None:
             self._event_store_pending.append(stored)
-            event_type = str(event.get("type") or "")
+            batchable = (
+                event_type in _BATCHABLE_DURABLE_EVENT_TYPES
+                or (event_type == "reply_done" and event.get("intermediate") is True)
+            )
             flush_immediately = (
-                event_type not in _BATCHABLE_DURABLE_EVENT_TYPES
+                not batchable
                 or len(self._event_store_pending) >= _DURABLE_EVENT_BATCH_MAX
             )
             self._schedule_event_store_flush(immediate=flush_immediately)
@@ -829,10 +973,66 @@ class ChatRun:
             del self.events[1:1 + overflow]
             del self._event_sizes[1:1 + overflow]
             self._buffer_bytes -= removed_bytes
-        if str(event.get("type") or "").startswith(_REPLY_EVENT_PREFIX):
+        if event_type.startswith(_REPLY_EVENT_PREFIX):
             self.saw_reply_events = True
+            if event_type == "reply_start":
+                self.saw_reply_start = True
+            elif event_type == "reply_done":
+                self.saw_reply_done = True
+        elif event_type in {"plan", "plan_progress"}:
+            payload = event.get("payload") if isinstance(event.get("payload"), dict) else event
+            candidate = payload.get("plan") if isinstance(payload, dict) else None
+            if isinstance(candidate, dict):
+                self.latest_plan = candidate
         for signal in self.subscribers:
             signal.set()
+
+        needs_checkpoint_flush = False
+        if self._persist_live_message is not None:
+            patch = event.get("timeline")
+            if isinstance(patch, dict):
+                persisted_removals = self._persisted_timeline_removals
+                queued_any = False
+                for identity in patch.get("removedMessageIds") or ():
+                    if identity in persisted_removals:
+                        continue
+                    persisted_removals.add(identity)
+                    self._live_checkpoint_pending[f"__rm__:{identity}"] = {
+                        "id": identity,
+                        "timelineRemoved": True,
+                    }
+                    queued_any = True
+                patch_messages = patch.get("messages")
+                if patch_messages:
+                    for message in patch_messages:
+                        if message.get("status") == "running":
+                            continue
+                        mid = str(message.get("id") or "")
+                        if mid:
+                            self._live_checkpoint_pending[mid] = message
+                            queued_any = True
+                patch_updates = patch.get("updates")
+                if patch_updates:
+                    for update in patch_updates:
+                        message = self.timeline.records.get(update["id"])
+                        if message is None or message.get("status") == "running":
+                            continue
+                        mid = str(message.get("id") or "")
+                        if mid:
+                            self._live_checkpoint_pending[mid] = message
+                            queued_any = True
+                if queued_any or self._live_checkpoint_pending:
+                    if (
+                        event_type in _LIVE_CHECKPOINT_FLUSH_EVENTS
+                        and not (
+                            event_type == "reply_done"
+                            and event.get("intermediate") is True
+                        )
+                    ):
+                        needs_checkpoint_flush = True
+                    else:
+                        self._schedule_live_checkpoint_drain()
+        return needs_checkpoint_flush
 
     async def publish(self, event: dict[str, Any]) -> None:
         """Project once, then deliver the same records to storage and clients."""
@@ -842,6 +1042,7 @@ class ChatRun:
         if execution_run_id:
             value["executionRunId"] = execution_run_id
         value["runId"] = self.run_id
+        needs_checkpoint_flush = False
         async with self._publish_lock:
             if value.get("type") == "chat_timing" and "serverElapsedMs" not in value:
                 value = self._timing_event(str(value.get("stage") or "unknown"),
@@ -853,7 +1054,9 @@ class ChatRun:
                 self._first_delta_timed = True
                 await self._publish_one(self._timing_event("first_delta"))
             value["timeline"] = self.timeline.apply(value)
-            await self._publish_one(value)
+            needs_checkpoint_flush = await self._publish_one(value)
+        if needs_checkpoint_flush:
+            await self.flush_live_checkpoints()
 
 
 class ChatRunManager:
@@ -900,6 +1103,9 @@ class ChatRunManager:
             if self._db_path
             else RunCoordinator(f"chat-manager:{id(self)}")
         )
+        if self._event_store is not None:
+            self._event_store.close()
+            self._event_store = None
         try:
             self._event_store = (
                 ChatRunEventStore(self._db_path) if self._db_path else None
@@ -1230,6 +1436,10 @@ class ChatRunManager:
                 # non-streaming callers.
                 logger.exception("Failed to close chat inbox for %s", run.chat_id)
             run.status = "done" if run.status in {"running", "finishing"} else run.status
+            try:
+                await run.flush_live_checkpoints()
+            except Exception:
+                logger.exception("Failed to flush live checkpoints for %s", run.chat_id)
             persistence_span = trace_span(
                 "persistence",
                 "run_finalize",
@@ -1348,7 +1558,7 @@ class ChatRunManager:
                 start = bisect_right(run.events, last, key=lambda event: int(event.get("_seq") or 0))
                 backlog = run.events[start:]
                 first_retained = int(run.events[1]["_seq"]) if len(run.events) > 1 else run.seq + 1
-                if run.seq > 1 and last < first_retained - 1:
+                if run.seq > 1 and first_retained > 2 and max(last, 1) < first_retained - 1:
                     terminal = [event for event in backlog if event.get("type") in {"saved", "error", "interrupted", "awaiting_user"}]
                     snapshot = {"type": "timeline_snapshot", "_seq": run.seq, "runId": run.run_id,
                                 "timeline": run.timeline.snapshot()}
@@ -1404,21 +1614,34 @@ class ChatRunManager:
         chat_id: str,
         message: dict[str, Any],
     ) -> None:
-        """Checkpoint one already-visible intermediate message exactly once."""
+        """Checkpoint one already-visible intermediate message in O(1)."""
 
-        if not isinstance(message, dict) or not str(message.get("id") or "").strip():
+        target = str(chat_id or "").strip()
+        if not target or not isinstance(message, dict) or not str(message.get("id") or "").strip():
             return
         entry = dict(message)
+        if entry.get("timelineRemoved") is True:
+            if self._repository.remove_live_message(target, str(entry["id"])):
+                return
+
+            def remove(chat: dict[str, Any]) -> None:
+                chat["messages"] = [
+                    item for item in chat.get("messages", [])
+                    if item.get("id") != entry["id"]
+                ]
+
+            self._repository.mutate_one(target, remove)
+            return
+
         if not entry.get("timelineVersion"):
             entry["intermediate"] = True
             entry.pop("trace", None)
             entry.pop("opensActivity", None)
 
+        if self._repository.upsert_live_message(target, entry):
+            return
+
         def persist(chat: dict[str, Any]) -> None:
-            if entry.get("timelineRemoved") is True:
-                chat["messages"] = [message for message in chat.get("messages", [])
-                                    if message.get("id") != entry["id"]]
-                return
             merge_chat_messages_chronologically(chat, [entry])
             model_status = (
                 entry.get("modelStatus")
@@ -1433,7 +1656,7 @@ class ChatRunManager:
                 entry.get("createdAt") or chat.get("updatedAt") or utc_now_iso()
             )
 
-        self._repository.mutate_one(str(chat_id or ""), persist)
+        self._repository.mutate_one(target, persist)
 
     def _settle_chat_running_status(self, chat_id: str) -> None:
         def settle(chat: dict[str, Any]) -> bool:
@@ -1444,7 +1667,7 @@ class ChatRunManager:
             chat["updatedAt"] = utc_now_iso()
             return True
 
-        self._repository.mutate_one(str(chat_id or ""), settle)
+        self._repository.mutate_metadata(str(chat_id or ""), settle)
 
     def _record_chat_run_outcome(
         self,
@@ -1479,7 +1702,7 @@ class ChatRunManager:
             chat["updatedAt"] = completed_at
             return True
 
-        self._repository.mutate_one(str(chat_id or ""), record)
+        self._repository.mutate_metadata(str(chat_id or ""), record)
 
     def _reconcile_inbox_guidance_messages(self) -> int:
         """Repair the inbox/transcript crash window from durable inbox rows."""
@@ -1492,50 +1715,56 @@ class ChatRunManager:
         records = read_workbench_guidance_records(self._db_path)
         if not records:
             return 0
-        payload = self._repository.read()
-        chats = {
-            str(chat.get("id") or ""): chat
-            for chat in payload.get("chats", [])
-            if isinstance(chat, dict)
-        }
-        repaired = 0
+        by_session: dict[str, list[dict[str, Any]]] = {}
         for record in records:
-            chat = chats.get(str(record.get("sessionId") or ""))
-            if chat is None:
-                continue
-            messages = chat.setdefault("messages", [])
-            event_id = str(record.get("eventId") or "")
-            message_id = str(record.get("messageId") or "")
-            existing = next((item for item in messages if isinstance(item, dict)
-                             and (str(item.get("id") or "") == message_id
-                                  or (event_id and item.get("guidanceEventId") == event_id))), None)
-            provenance = guidance_message_provenance(record)
-            if existing is not None:
-                if any(existing.get(key) != value for key, value in provenance.items()):
-                    existing.update(provenance)
-                    repaired += 1
-                continue
-            entry = {
-                "id": message_id,
-                "role": "user",
-                "content": str(record.get("content") or ""),
-                "createdAt": str(record.get("createdAt") or utc_now_iso()),
-                "guidance": True,
-                "guidanceEventId": event_id,
-                **provenance,
-                "runId": str(record.get("runId") or ""),
-            }
-            client_request_id = str(record.get("clientRequestId") or "")
-            if client_request_id:
-                entry["clientRequestId"] = client_request_id
-            merge_chat_messages_chronologically(chat, [entry])
-            chat["updatedAt"] = max(
-                str(chat.get("updatedAt") or ""),
-                str(entry["createdAt"]),
-            )
-            repaired += 1
-        if repaired:
-            self._repository.write(payload)
+            session_id = str(record.get("sessionId") or "")
+            if session_id:
+                by_session.setdefault(session_id, []).append(record)
+        repaired = 0
+        for session_id, session_records in by_session.items():
+            session_repaired = 0
+
+            def repair(chat: dict[str, Any]) -> bool:
+                nonlocal session_repaired
+                messages = chat.setdefault("messages", [])
+                changed = False
+                for record in session_records:
+                    event_id = str(record.get("eventId") or "")
+                    message_id = str(record.get("messageId") or "")
+                    existing = next((item for item in messages if isinstance(item, dict)
+                                     and (str(item.get("id") or "") == message_id
+                                          or (event_id and item.get("guidanceEventId") == event_id))), None)
+                    provenance = guidance_message_provenance(record)
+                    if existing is not None:
+                        if any(existing.get(key) != value for key, value in provenance.items()):
+                            existing.update(provenance)
+                            session_repaired += 1
+                            changed = True
+                        continue
+                    entry = {
+                        "id": message_id,
+                        "role": "user",
+                        "content": str(record.get("content") or ""),
+                        "createdAt": str(record.get("createdAt") or utc_now_iso()),
+                        "guidance": True,
+                        "guidanceEventId": event_id,
+                        **provenance,
+                        "runId": str(record.get("runId") or ""),
+                    }
+                    client_request_id = str(record.get("clientRequestId") or "")
+                    if client_request_id:
+                        entry["clientRequestId"] = client_request_id
+                    merge_chat_messages_chronologically(chat, [entry])
+                    chat["updatedAt"] = max(
+                        str(chat.get("updatedAt") or ""),
+                        str(entry["createdAt"]),
+                    )
+                    session_repaired += 1
+                    changed = True
+                return changed
+
+            self._repository.mutate_one(session_id, repair)
+            repaired += session_repaired
         return repaired
 
     def startup(self) -> None:
@@ -1544,64 +1773,83 @@ class ChatRunManager:
         try:
             if not self._db_path:
                 return
-            payload = self._repository.read()
-            changed = False
-            for chat in payload.get("chats", []) or []:
+            summaries = self._repository.read_summaries().get("chats", []) or []
+            chat_ids = [
+                str(chat.get("id") or "")
+                for chat in summaries
+                if isinstance(chat, dict) and str(chat.get("id") or "")
+            ]
+            checkpoints = (
+                self.conversation_runtime.context_checkpoints(chat_ids)
+                if chat_ids
+                else {}
+            )
+            for chat in summaries:
+                if not isinstance(chat, dict):
+                    continue
                 chat_id = str(chat.get("id") or "")
-                stopped = self.conversation_runtime.stop_interrupted(
-                    chat_id, reason="process_restarted",
-                ) if chat_id else False
-                if stopped or str(chat.get("status") or "") == "running":
-                    checkpoint = (
-                        self.conversation_runtime.context_checkpoint(
-                            str(chat.get("id") or "")
-                        )
-                        if self._db_path
-                        else None
+                if not chat_id:
+                    continue
+                checkpoint = checkpoints.get(chat_id)
+                stopped = False
+                if checkpoint and checkpoint.get("status") == "running":
+                    stopped = self.conversation_runtime.stop_interrupted(
+                        chat_id, reason="process_restarted",
                     )
-                    chat["status"] = "idle"
-                    if checkpoint and checkpoint.get("status") == "awaiting_user":
-                        pending = checkpoint.get("pending_question")
-                        chat["pendingQuestion"] = (
-                            pending.as_dict()
-                            if hasattr(pending, "as_dict")
-                            else None
-                        )
-                        plan = checkpoint.get("active_plan")
-                        if plan is not None:
-                            chat["activePlan"] = plan
-                        chat["lastRun"] = {
-                            "id": str(checkpoint.get("run_id") or ""),
-                            "status": "awaiting_user",
-                            "terminationReason": "awaiting_user",
-                            "outcome": "awaiting",
-                            "createdAt": str(chat.get("updatedAt") or ""),
-                            "completedAt": datetime.now(timezone.utc).isoformat(),
-                        }
-                    elif stopped:
-                        chat.pop("pendingQuestion", None)
-                        chat["lastRun"] = {
-                            "id": str(checkpoint.get("run_id") or ""),
-                            "status": "cancelled",
-                            "terminationReason": "process_restarted",
-                            "outcome": "cancelled",
-                            "createdAt": str(chat.get("updatedAt") or ""),
-                            "completedAt": datetime.now(timezone.utc).isoformat(),
-                        }
-                    else:
-                        chat.pop("pendingQuestion", None)
-                        chat["lastRun"] = {
-                            "id": "",
-                            "status": "error",
-                            "terminationReason": "process_restarted",
-                            "outcome": "error",
-                            "createdAt": str(chat.get("updatedAt") or ""),
-                            "completedAt": datetime.now(timezone.utc).isoformat(),
-                        }
-                    completed_at = str(chat["lastRun"].get("completedAt") or "")
-                    if completed_at:
-                        chat["updatedAt"] = completed_at
-                    changed = True
+                    if stopped:
+                        checkpoint = self.conversation_runtime.context_checkpoint(chat_id)
+                if stopped or str(chat.get("status") or "") == "running":
+                    def settle_startup(
+                        record: dict[str, Any],
+                        *,
+                        cp: dict[str, Any] | None = checkpoint,
+                        was_stopped: bool = stopped,
+                    ) -> bool:
+                        record["status"] = "idle"
+                        if cp and cp.get("status") == "awaiting_user":
+                            pending = cp.get("pending_question")
+                            record["pendingQuestion"] = (
+                                pending.as_dict()
+                                if hasattr(pending, "as_dict")
+                                else None
+                            )
+                            plan = cp.get("active_plan")
+                            if plan is not None:
+                                record["activePlan"] = plan
+                            record["lastRun"] = {
+                                "id": str(cp.get("run_id") or ""),
+                                "status": "awaiting_user",
+                                "terminationReason": "awaiting_user",
+                                "outcome": "awaiting",
+                                "createdAt": str(record.get("updatedAt") or ""),
+                                "completedAt": datetime.now(timezone.utc).isoformat(),
+                            }
+                        elif was_stopped:
+                            record.pop("pendingQuestion", None)
+                            record["lastRun"] = {
+                                "id": str((cp or {}).get("run_id") or ""),
+                                "status": "cancelled",
+                                "terminationReason": "process_restarted",
+                                "outcome": "cancelled",
+                                "createdAt": str(record.get("updatedAt") or ""),
+                                "completedAt": datetime.now(timezone.utc).isoformat(),
+                            }
+                        else:
+                            record.pop("pendingQuestion", None)
+                            record["lastRun"] = {
+                                "id": "",
+                                "status": "error",
+                                "terminationReason": "process_restarted",
+                                "outcome": "error",
+                                "createdAt": str(record.get("updatedAt") or ""),
+                                "completedAt": datetime.now(timezone.utc).isoformat(),
+                            }
+                        completed_at = str(record["lastRun"].get("completedAt") or "")
+                        if completed_at:
+                            record["updatedAt"] = completed_at
+                        return True
+
+                    self._repository.mutate_metadata(chat_id, settle_startup)
                 else:
                     # Older Workbench versions cached only labels for an idle
                     # chat's pending authorization. Restore the issued choices.
@@ -1612,15 +1860,18 @@ class ChatRunManager:
                         or not any(isinstance(item, str) for item in cached.get("options") or ())
                     ):
                         continue
-                    checkpoint = self.conversation_runtime.context_checkpoint(chat_id) or {}
-                    pending = checkpoint.get("pending_question")
+                    pending = (checkpoint or {}).get("pending_question")
                     if pending and pending.id == cached["id"]:
                         options = pending.as_dict()["options"]
                         if options != cached.get("options"):
-                            cached["options"] = options
-                            changed = True
-            if changed:
-                self._repository.write(payload)
+                            def update_options(record: dict[str, Any], *, opts: Any = options) -> bool:
+                                target_cached = record.get("pendingQuestion")
+                                if not isinstance(target_cached, dict) or target_cached.get("options") == opts:
+                                    return False
+                                target_cached["options"] = opts
+                                return True
+
+                            self._repository.mutate_metadata(chat_id, update_options)
         except Exception:
             logger.exception("Chat run startup recovery failed")
         try:
@@ -1675,6 +1926,8 @@ class ChatRunManager:
                 self._leases.pop(run_id, None)
         await cancel_and_wait(self._cleanup_tasks)
         self._cleanup_tasks.clear()
+        if self._event_store is not None:
+            self._event_store.close()
 
 
 # Detached post-reply bookkeeping (workspace-changes finalize, structured

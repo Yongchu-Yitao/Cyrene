@@ -4,8 +4,10 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
+import threading
 import uuid
 
+from cyrene.platform.database_notifications import database_revision
 from .definitions import DEFINITIONS, ID, REVISION, obj
 from .schemas import MAX_BYTES, CardError, encoded, fingerprint, normalize, validate, validate_values
 from .store import Store
@@ -27,14 +29,19 @@ def summary(card):
 
 class CardService:
     def __init__(self, directory):
-        self.store = Store(directory)
+        self.store = Store(directory, on_initialize=self._migrate_welcome_slots)
+        self._snapshot_lock = threading.Lock()
+        self._snapshot_cache_rev = -1
+        self._snapshot_cache = {}
+
+    @classmethod
+    def _migrate_welcome_slots(cls, db) -> None:
         # Welcome slots now live exclusively in the home surface, including older user pins.
-        with self.store.connect(write=True) as db:
-            rows = db.execute("SELECT document FROM cards WHERE pinned=1 AND json_extract(document,'$.spec.home_kind') IS NOT NULL").fetchall()
-            for row in rows:
-                card = json.loads(row["document"])
-                card.update(placement="conversation", placement_revision=card["placement_revision"] + 1)
-                self._save(db, card)
+        rows = db.execute("SELECT document FROM cards WHERE pinned=1 AND json_extract(document,'$.spec.home_kind') IS NOT NULL").fetchall()
+        for row in rows:
+            card = json.loads(row["document"])
+            card.update(placement="conversation", placement_revision=card["placement_revision"] + 1)
+            cls._save(db, card)
 
     def unpin_all(self, owner):
         with self.store.connect(write=True) as db:
@@ -333,7 +340,26 @@ class CardService:
         return {**json.loads(row["detail"]), "status": row["state"]} if row else None
 
     async def context_snapshot(self, owner, context_id):
-        return await asyncio.to_thread(self._context_snapshot, owner, context_id)
+        rev = database_revision(self.store.path)
+        key = (owner, context_id)
+        with self._snapshot_lock:
+            if self._snapshot_cache_rev == rev:
+                cached = self._snapshot_cache.get(key)
+                if cached is not None:
+                    return {"cards": [], "has_more": False} if not cached["cards"] else deepcopy(cached)
+            else:
+                self._snapshot_cache.clear()
+                self._snapshot_cache_rev = rev
+        snapshot = await asyncio.to_thread(self._context_snapshot, owner, context_id)
+        with self._snapshot_lock:
+            if database_revision(self.store.path) == rev:
+                if self._snapshot_cache_rev != rev:
+                    self._snapshot_cache.clear()
+                    self._snapshot_cache_rev = rev
+                if len(self._snapshot_cache) >= 256:
+                    self._snapshot_cache.clear()
+                self._snapshot_cache[key] = deepcopy(snapshot)
+        return snapshot
 
     def _context_snapshot(self, owner, context_id):
         with self.store.connect() as db:

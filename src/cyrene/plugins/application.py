@@ -6,14 +6,18 @@ from contextlib import ExitStack
 
 from cyrene.core.plugin.plugin import PluginPack
 from cyrene.core.plugin.source import python_source_signature
+import asyncio
 import inspect
 import logging
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, WebSocketException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocketException
+from fastapi.datastructures import DefaultPlaceholder
+from fastapi.routing import APIRoute
 from starlette.requests import HTTPConnection
 
 from cyrene.core.plugin.activation import (
@@ -65,6 +69,74 @@ from cyrene.core.plugin.scopes import (
 )
 
 logger = logging.getLogger(__name__)
+_ROUTER_SUPPORTS_STRICT_CONTENT_TYPE = (
+    "strict_content_type" in inspect.signature(APIRouter.__init__).parameters
+)
+_DEFAULT_ROUTER_LIFESPAN_TYPE = type(APIRouter().lifespan_context)
+
+
+def _wrap_guarded_asgi(app: Any, check_scope: Callable[[dict[str, Any]], None]) -> Any:
+    async def guarded_asgi(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        check_scope(scope)
+        await app(scope, receive, send)
+
+    return guarded_asgi
+
+
+def _make_pack_router_class(
+    check_http: Callable[[], None],
+    ws_guard: Callable[..., Any],
+) -> tuple[type[APIRouter], type[APIRoute]]:
+    class _PackGuardedRoute(APIRoute):
+        _cyrene_pack_guard = staticmethod(check_http)
+
+        def get_route_handler(self):
+            original = super().get_route_handler()
+
+            async def guarded(request: Request):
+                check_http()
+                return await original(request)
+
+            return guarded
+
+    class _PackGuardedRouter(APIRouter):
+        def add_api_websocket_route(
+            self,
+            path: str,
+            endpoint: Callable[..., Any],
+            name: str | None = None,
+            *,
+            dependencies: Any = None,
+        ) -> None:
+            deps = [Depends(ws_guard), *(dependencies or ())]
+            super().add_api_websocket_route(
+                path,
+                endpoint,
+                name=name,
+                dependencies=deps,
+            )
+
+    return _PackGuardedRouter, _PackGuardedRoute
+
+
+def _merge_child_router(parent_router: APIRouter, child_router: APIRouter) -> None:
+    if (
+        not parent_router.prefix
+        and not parent_router.tags
+        and not parent_router.dependencies
+        and not parent_router.responses
+        and not parent_router.callbacks
+        and parent_router.deprecated is None
+        and parent_router.include_in_schema
+        and isinstance(parent_router.default_response_class, DefaultPlaceholder)
+        and isinstance(parent_router.generate_unique_id_function, DefaultPlaceholder)
+        and not child_router.on_startup
+        and not child_router.on_shutdown
+        and isinstance(child_router.lifespan_context, _DEFAULT_ROUTER_LIFESPAN_TYPE)
+    ):
+        parent_router.routes.extend(child_router.routes)
+    else:
+        parent_router.include_router(child_router)
 
 
 def _lifecycle_handler_name(handler: PluginLifecycleHandler) -> str:
@@ -77,6 +149,48 @@ def _lifecycle_handler_name(handler: PluginLifecycleHandler) -> str:
         or type(handler).__qualname__
     ).strip()
     return f"{module}.{name}" if module else name
+
+
+class _TrackedServicesDict(dict[str, Any]):
+    """Services mapping that advances the host's state revision on mutation."""
+
+    def __init__(self, on_change: Callable[[], None], *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_change = on_change
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        super().__setitem__(key, value)
+        self._on_change()
+
+    def __delitem__(self, key: str) -> None:
+        super().__delitem__(key)
+        self._on_change()
+
+    def pop(self, *args: Any) -> Any:
+        result = super().pop(*args)
+        self._on_change()
+        return result
+
+    def popitem(self) -> tuple[str, Any]:
+        result = super().popitem()
+        self._on_change()
+        return result
+
+    def clear(self) -> None:
+        if self:
+            super().clear()
+            self._on_change()
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        super().update(*args, **kwargs)
+        self._on_change()
+
+    def setdefault(self, key: str, default: Any = None) -> Any:
+        missing = key not in self
+        result = super().setdefault(key, default)
+        if missing:
+            self._on_change()
+        return result
 
 
 class PluginApplicationHost:
@@ -92,6 +206,7 @@ class PluginApplicationHost:
         data_directory: str | Path,
         plugin_directory: str | Path,
         load_failures: tuple[PluginLoadFailure, ...] = (),
+        _router_ensured: bool = False,
     ) -> None:
         self.app = app
         self.registry = registry
@@ -100,15 +215,20 @@ class PluginApplicationHost:
         self.data_directory = Path(data_directory).expanduser().resolve()
         self.plugin_directory = Path(plugin_directory).expanduser().resolve()
         self.load_failures = tuple(load_failures)
-        ensure_model_router(self.registry)
+        self._state_revision: int = 0
+        if not _router_ensured:
+            ensure_model_router(self.registry)
         self.runtime = PluginRuntime(self.registry)
         self.model_gateway = PluginModelGateway(self.registry, self.runtime)
-        self.services: dict[str, Any] = {
-            "model": self.model_gateway,
-            "model_context_limit": configured_context_limit,
-            "plugin_seed": seed_builtin_plugin_directory,
-            "plugin_application_extensions": self.application_extensions,
-        }
+        self.services: dict[str, Any] = _TrackedServicesDict(
+            self._bump_state_revision,
+            {
+                "model": self.model_gateway,
+                "model_context_limit": configured_context_limit,
+                "plugin_seed": seed_builtin_plugin_directory,
+                "plugin_application_extensions": self.application_extensions,
+            },
+        )
         self._service_owners: dict[str, str] = {}
         self._search_providers: dict[str, PluginSearchHandler] = {}
         self._search_provider_owners: dict[str, str] = {}
@@ -126,6 +246,7 @@ class PluginApplicationHost:
         self._updates_to_verify: tuple[str, ...] = ()
         self._attached = False
         self._started = False
+        self._bump_state_revision()
 
     @classmethod
     def load_user_plugins(
@@ -158,6 +279,9 @@ class PluginApplicationHost:
         configured = time.perf_counter()
         logger.info("Plugin initialization stage=configuration elapsed_ms=%.1f", (configured - seeded) * 1000)
         failures = registry.load_directory(root)
+        from cyrene.plugins.native_tools import sync_seed_stat_cache
+
+        sync_seed_stat_cache(root)
         loaded = time.perf_counter()
         logger.info("Plugin initialization stage=load elapsed_ms=%.1f", (loaded - configured) * 1000)
         registry.configure_activation(
@@ -177,6 +301,7 @@ class PluginApplicationHost:
             data_directory=data_directory,
             plugin_directory=root,
             load_failures=failures,
+            _router_ensured=True,
         )
         host._update_boot = update_boot
         host._updates_to_verify = updates_to_verify
@@ -203,6 +328,9 @@ class PluginApplicationHost:
             failures = self.registry.refresh_directory(self.plugin_directory)
             self.load_failures = tuple(failures)
             self._reconcile_attachment_generations()
+            bump = getattr(self, "_bump_state_revision", None)
+            if callable(bump):
+                bump()
         finally:
             await self.reconcile_activation()
         if seed_error is not None:
@@ -231,6 +359,13 @@ class PluginApplicationHost:
     @property
     def restart_required_packs(self) -> tuple[str, ...]:
         return tuple(sorted(self._restart_required_packs))
+
+    @property
+    def state_revision(self) -> int:
+        return self._state_revision
+
+    def _bump_state_revision(self) -> None:
+        self._state_revision += 1
 
     @property
     def started(self) -> bool:
@@ -301,10 +436,7 @@ class PluginApplicationHost:
             return False
         if normalized in self._attached_packs:
             return normalized in self._running_packs
-        pack = next(
-            (item for item in self.registry.list_packs() if item.id == normalized),
-            None,
-        )
+        pack = self.registry.get_pack(normalized)
         return pack is not None and not pack.has_application_contributions
 
     def application_extensions(
@@ -480,6 +612,42 @@ class PluginApplicationHost:
             )
         }
 
+    def _pack_http_check(self, pack_id: str) -> Callable[[], None]:
+        def check_http() -> None:
+            if not self._pack_enabled(pack_id):
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Plugin pack is unavailable: {pack_id}",
+                )
+            if self._started and pack_id not in self._running_packs:
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        self._startup_failures.get(pack_id)
+                        or f"Plugin pack did not start: {pack_id}"
+                    ),
+                )
+
+        return check_http
+
+    def _pack_scope_check(self, pack_id: str) -> Callable[[dict[str, Any]], None]:
+        def check_scope(scope: dict[str, Any]) -> None:
+            if not self._pack_enabled(pack_id):
+                detail = f"Plugin pack is unavailable: {pack_id}"
+                if scope.get("type") == "websocket":
+                    raise WebSocketException(code=4404, reason=detail)
+                raise HTTPException(status_code=404, detail=detail)
+            if self._started and pack_id not in self._running_packs:
+                detail = (
+                    self._startup_failures.get(pack_id)
+                    or f"Plugin pack did not start: {pack_id}"
+                )
+                if scope.get("type") == "websocket":
+                    raise WebSocketException(code=4404, reason=detail)
+                raise HTTPException(status_code=503, detail=detail)
+
+        return check_scope
+
     def _pack_guard(self, pack_id: str):
         async def unavailable(connection: HTTPConnection, status_code: int, detail: str) -> None:
             if connection.scope.get("type") == "websocket":
@@ -524,7 +692,19 @@ class PluginApplicationHost:
                 # boundary; the next composition attaches its application surface.
                 if not self._pack_enabled(pack.id):
                     continue
-                child_router = APIRouter()
+                check_http = self._pack_http_check(pack.id)
+                ws_guard = self._pack_guard(pack.id)
+                router_cls, route_cls = _make_pack_router_class(check_http, ws_guard)
+                child_router_kwargs: dict[str, Any] = {
+                    "route_class": route_cls,
+                }
+                if _ROUTER_SUPPORTS_STRICT_CONTENT_TYPE and hasattr(
+                    parent_router, "strict_content_type"
+                ):
+                    child_router_kwargs["strict_content_type"] = (
+                        parent_router.strict_content_type
+                    )
+                child_router = router_cls(**child_router_kwargs)
                 inherited_services = dict(self.services)
                 services: dict[str, Any] = dict(inherited_services)
                 frontend_modules: list[str] = []
@@ -563,10 +743,19 @@ class PluginApplicationHost:
                         f"Required Plugin application pack failed to attach: {pack.id}"
                     ) from exc
                 continue
-            parent_router.include_router(
-                child_router,
-                dependencies=[Depends(self._pack_guard(pack.id))],
-            )
+            scope_check = self._pack_scope_check(pack.id)
+            for route in child_router.routes:
+                if getattr(route, "_cyrene_pack_guard", None) is check_http:
+                    continue
+                if any(
+                    getattr(dep, "dependency", None) is ws_guard
+                    for dep in getattr(route, "dependencies", ())
+                ):
+                    continue
+                route_app = getattr(route, "app", None)
+                if route_app is not None:
+                    route.app = _wrap_guarded_asgi(route_app, scope_check)
+            _merge_child_router(parent_router, child_router)
             provided_services = {
                 name: value
                 for name, value in services.items()
@@ -589,6 +778,7 @@ class PluginApplicationHost:
             self._frontend_methods[pack.id] = dict(frontend_methods)
             source = self.registry.pack_source(pack.id)
             self._attached_packs[pack.id] = (pack, source, self._source_generation(source))
+        self._bump_state_revision()
 
     @staticmethod
     async def _call_lifecycle(handler: PluginLifecycleHandler) -> None:
@@ -633,6 +823,7 @@ class PluginApplicationHost:
                 )
         except PLUGIN_BOUNDARY_ERRORS as exc:
             self._startup_failures[pack_id] = str(exc)
+            self._bump_state_revision()
             logger.exception(
                 "Plugin startup pack failed pack=%s stage=%s "
                 "stage_elapsed_ms=%.1f total_elapsed_ms=%.1f",
@@ -651,6 +842,7 @@ class PluginApplicationHost:
                     )
             return
         self._running_packs.add(pack_id)
+        self._bump_state_revision()
         logger.info(
             "Plugin startup pack complete pack=%s handlers=%d elapsed_ms=%.1f",
             pack_id,
@@ -658,19 +850,37 @@ class PluginApplicationHost:
             (time.perf_counter() - pack_started) * 1000,
         )
 
-    async def _stop_pack(self, pack_id: str) -> None:
+    _SHUTDOWN_HANDLER_TIMEOUT_SECONDS = 10.0
+
+    async def _stop_pack(self, pack_id: str, *, timeout_seconds: float | None = None) -> None:
         if pack_id not in self._running_packs:
             return
         # Make the pack non-operational before touching its services so clocks
         # cannot start or continue work while shutdown handlers are running.
         self._running_packs.discard(pack_id)
+        self._bump_state_revision()
         from cyrene.plugins.background import reconcile_background_plugin_hosts
 
         await reconcile_background_plugin_hosts(self)
+        handler_timeout = (
+            self._SHUTDOWN_HANDLER_TIMEOUT_SECONDS
+            if timeout_seconds is None
+            else float(timeout_seconds)
+        )
         try:
             for handler in reversed(self._shutdown_handlers.get(pack_id, ())):
                 try:
-                    await self._call_lifecycle(handler)
+                    if handler_timeout > 0:
+                        async with asyncio.timeout(handler_timeout):
+                            await self._call_lifecycle(handler)
+                    else:
+                        await self._call_lifecycle(handler)
+                except TimeoutError:
+                    logger.error(
+                        "Plugin application shutdown timed out for pack %s after %.1fs; continuing",
+                        pack_id,
+                        handler_timeout,
+                    )
                 except PLUGIN_BOUNDARY_ERRORS:
                     logger.exception(
                         "Plugin application shutdown failed for pack %s",
@@ -682,6 +892,7 @@ class PluginApplicationHost:
     async def reconcile_activation(self) -> None:
         """Apply pack switches to process lifecycle contributions immediately."""
 
+        before_restart = len(self._restart_required_packs)
         for pack in self.registry.list_packs():
             if (
                 pack.has_application_contributions
@@ -689,20 +900,26 @@ class PluginApplicationHost:
                 and self._pack_enabled(pack.id)
             ):
                 self._restart_required_packs.add(pack.id)
+        if len(self._restart_required_packs) != before_restart:
+            self._bump_state_revision()
 
         if self._started:
             for pack_id in reversed(self._attached_packs):
                 if not self._pack_enabled(pack_id):
                     await self._stop_pack(pack_id)
-            for pack_id in self._attached_packs:
+            to_start = [
+                pack_id
+                for pack_id in self._attached_packs
                 if (
                     self._pack_enabled(pack_id)
-                    and (
-                        not self.pack_restart_required(pack_id)
-                        or pack_id in self._running_packs
-                    )
-                ):
-                    await self._start_pack(pack_id)
+                    and pack_id not in self._running_packs
+                    and not self.pack_restart_required(pack_id)
+                )
+            ]
+            if len(to_start) == 1:
+                await self._start_pack(to_start[0])
+            elif to_start:
+                await asyncio.gather(*(self._start_pack(pack_id) for pack_id in to_start))
         from cyrene.plugins.background import reconcile_background_plugin_hosts
 
         await reconcile_background_plugin_hosts(self)
@@ -717,6 +934,7 @@ class PluginApplicationHost:
             sum(1 for pack_id in self._attached_packs if self._pack_enabled(pack_id)),
         )
         self._started = True
+        self._bump_state_revision()
         try:
             await self.reconcile_activation()
             await verify_restarted_updates(self, self._updates_to_verify)
@@ -740,12 +958,13 @@ class PluginApplicationHost:
             (time.perf_counter() - started) * 1000,
         )
 
-    async def shutdown(self) -> None:
+    async def shutdown(self, *, timeout_seconds: float | None = None) -> None:
         if not self._started:
             return
         for pack_id in reversed(self._attached_packs):
-            await self._stop_pack(pack_id)
+            await self._stop_pack(pack_id, timeout_seconds=timeout_seconds)
         self._started = False
+        self._bump_state_revision()
         from cyrene.plugins.background import reconcile_background_plugin_hosts
 
         await reconcile_background_plugin_hosts(self)
@@ -759,15 +978,12 @@ class PluginApplicationHost:
 
 
 _ACTIVE_LOCK = threading.RLock()
-_ACTIVE_HOST: PluginApplicationHost | None = None
 
 
 def set_application_plugin_scope(
     host: PluginApplicationHost | None,
 ) -> None:
-    global _ACTIVE_HOST
     with _ACTIVE_LOCK:
-        _ACTIVE_HOST = host
         _set_core_application_plugin_scope(host)
         set_active_plugin_activation_state(host.registry.activation if host is not None else None)
         set_active_plugin_customization_state(

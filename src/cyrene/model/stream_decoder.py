@@ -20,6 +20,7 @@ class StreamDecoder:
         self.text_parts = []
         self.reasoning_parts = []
         self.tool_calls = {}
+        self._tool_calls_by_id = {}
         self.usage = {}
         self.finish = ""
         self.started = False
@@ -29,6 +30,13 @@ class StreamDecoder:
             "openai_responses": self.responses,
             "gemini": self.gemini,
         }.get(adapter, self.openai if adapter in openai_adapters else self.ignore)
+
+    def _set_tool_call(self, key: str, call: dict) -> dict:
+        self.tool_calls[key] = call
+        call_id = call.get("id")
+        if call_id:
+            self._tool_calls_by_id[call_id] = call
+        return call
 
     async def ignore(self, data):
         pass
@@ -68,7 +76,7 @@ class StreamDecoder:
             if delta.get("type") == "input_json_delta":
                 key = str(data.get("index") or 0)
                 if key not in self.tool_calls:
-                    self.tool_calls[key] = {"id": f"toolu_{uuid.uuid4().hex}", "name": "", "arguments": ""}
+                    self._set_tool_call(key, {"id": f"toolu_{uuid.uuid4().hex}", "name": "", "arguments": ""})
                 append_argument(self.tool_calls[key], str(delta.get("partial_json") or ""))
                 return
             if delta.get("type") == "thinking_delta":
@@ -98,7 +106,7 @@ class StreamDecoder:
             # Existing calls do not need a discarded UUID and default record
             # for every argument fragment.
             if key not in self.tool_calls:
-                self.tool_calls[key] = {"id": str(data.get("item_id") or f"call_{uuid.uuid4().hex}"), "name": str(data.get("name") or ""), "arguments": ""}
+                self._set_tool_call(key, {"id": str(data.get("item_id") or f"call_{uuid.uuid4().hex}"), "name": str(data.get("name") or ""), "arguments": ""})
             append_argument(self.tool_calls[key], str(data.get("delta") or ""))
             return
         if event_type == "response.function_call_arguments.done":
@@ -133,17 +141,69 @@ class StreamDecoder:
         self.finish = str(parsed.get("finish_reason") or self.finish)
 
     async def openai(self, data):
-        event_finish, self.reasoning_started = await self.openai_event(
-            self.adapter, data, self.emit_text, self.callback, self.reasoning_parts,
-            self.tool_calls, self.usage, self.reasoning_started,
-        )
-        self.finish = event_finish or self.finish
+        if self.openai_event is not None:
+            event_finish, self.reasoning_started = await self.openai_event(
+                self.adapter, data, self.emit_text, self.callback, self.reasoning_parts,
+                self.tool_calls, self.usage, self.reasoning_started,
+            )
+            self.finish = event_finish or self.finish
+            return
+        choices = data.get("choices") if isinstance(data.get("choices"), list) else []
+        choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+        if not delta and isinstance(choice.get("message"), dict):
+            delta = choice["message"]
+        content = delta.get("content")
+        if content:
+            await self.emit_text(str(content))
+        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+        if reasoning:
+            await self.emit_reasoning(str(reasoning))
+        else:
+            details = delta.get("reasoning_details")
+            if isinstance(details, list) and details:
+                detail_text = "".join(
+                    str(detail.get("text") or "")
+                    for detail in details
+                    if isinstance(detail, dict)
+                )
+                if detail_text:
+                    await self.emit_reasoning(detail_text)
+        raw_calls = delta.get("tool_calls")
+        if isinstance(raw_calls, list):
+            for raw_call in raw_calls:
+                if isinstance(raw_call, dict):
+                    self._append_openai_tool_call(raw_call)
+        if isinstance(data.get("usage"), dict):
+            self.usage.update(self.usage_for(self.adapter, data))
+        event_finish = choice.get("finish_reason")
+        if event_finish:
+            self.finish = str(event_finish)
+
+    def _append_openai_tool_call(self, raw_call):
+        key = str(raw_call.get("index") or 0)
+        function = raw_call.get("function") if isinstance(raw_call.get("function"), dict) else {}
+        call = self.tool_calls.get(key)
+        if call is None:
+            call = self._set_tool_call(key, {
+                "id": str(raw_call.get("id") or f"call_{uuid.uuid4().hex}"),
+                "name": "",
+                "arguments": "",
+            })
+        elif raw_call.get("id"):
+            call_id = str(raw_call["id"])
+            call["id"] = call_id
+            self._tool_calls_by_id[call_id] = call
+        if function.get("name"):
+            call["name"] += str(function["name"])
+        if function.get("arguments"):
+            append_argument(call, str(function["arguments"]))
 
     async def anthropic_block_start(self, data):
         block = data.get("content_block") if isinstance(data.get("content_block"), dict) else {}
         if block.get("type") == "tool_use":
             call_id = str(block.get("id") or f"toolu_{uuid.uuid4().hex}")
-            self.tool_calls[str(data.get("index") or 0)] = {"id": call_id, "name": str(block.get("name") or ""), "arguments": ""}
+            self._set_tool_call(str(data.get("index") or 0), {"id": call_id, "name": str(block.get("name") or ""), "arguments": ""})
         elif block.get("type") == "text":
             await self.emit_text(str(block.get("text") or ""))
 
@@ -178,26 +238,28 @@ class StreamDecoder:
         item = data.get("item") if isinstance(data.get("item"), dict) else {}
         if item.get("type") == "function_call":
             key = str(data.get("output_index") or len(self.tool_calls))
-            self.tool_calls[key] = {"id": str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}"), "name": str(item.get("name") or ""), "arguments": str(item.get("arguments") or "")}
+            self._set_tool_call(key, {"id": str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}"), "name": str(item.get("name") or ""), "arguments": str(item.get("arguments") or "")})
 
     def responses_arguments_done(self, data):
         key = str(data.get("output_index") or 0)
-        call = self.tool_calls.setdefault(key, {
-            "id": str(data.get("item_id") or f"call_{uuid.uuid4().hex}"),
-            "name": str(data.get("name") or ""),
-            "arguments": "",
-        })
+        call = self.tool_calls.get(key)
+        if call is None:
+            call = self._set_tool_call(key, {
+                "id": str(data.get("item_id") or f"call_{uuid.uuid4().hex}"),
+                "name": str(data.get("name") or ""),
+                "arguments": "",
+            })
         call["arguments"] = str(data.get("arguments") or "{}")
 
     def responses_item_done(self, data):
         item = data.get("item") if isinstance(data.get("item"), dict) else {}
         if item.get("type") == "function_call":
             key = str(data.get("output_index") or 0)
-            self.tool_calls[key] = {
+            self._set_tool_call(key, {
                 "id": str(item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex}"),
                 "name": str(item.get("name") or ""),
                 "arguments": str(item.get("arguments") or "{}"),
-            }
+            })
 
     def responses_failed(self, error):
         # Retain only known codes, never upstream messages or request data.
@@ -248,22 +310,25 @@ class StreamDecoder:
 
     def merge_completed_call(self, call):
         call_id = str(call.get("id") or "")
-        existing = next(
-            (
-                value
-                for value in self.tool_calls.values()
-                if value.get("id") == call_id
-            ),
-            None,
-        )
+        existing = self._tool_calls_by_id.get(call_id)
+        if existing is None or existing.get("id") != call_id:
+            existing = next(
+                (
+                    value
+                    for value in self.tool_calls.values()
+                    if value.get("id") == call_id
+                ),
+                None,
+            )
+            if existing is not None and call_id:
+                self._tool_calls_by_id[call_id] = existing
+        function = call.get("function") or {}
         if existing is not None:
-            existing.update({
-                "name": str((call.get("function") or {}).get("name") or existing.get("name") or ""),
-                "arguments": str((call.get("function") or {}).get("arguments") or "{}"),
-            })
+            existing["name"] = str(function.get("name") or existing.get("name") or "")
+            existing["arguments"] = str(function.get("arguments") or "{}")
         else:
-            self.tool_calls[str(len(self.tool_calls))] = {
+            self._set_tool_call(str(len(self.tool_calls)), {
                 "id": call_id,
-                "name": str((call.get("function") or {}).get("name") or ""),
-                "arguments": str((call.get("function") or {}).get("arguments") or "{}"),
-            }
+                "name": str(function.get("name") or ""),
+                "arguments": str(function.get("arguments") or "{}"),
+            })

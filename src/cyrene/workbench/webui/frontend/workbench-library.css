@@ -465,7 +465,7 @@
   flex-direction: column;
   overflow-x: hidden;
   overflow-y: hidden;
-  padding: 0 16px 0 16px;
+  padding: 0 16px var(--wb-floating-card-bottom-gap);
 }
 .wb-lib-state { min-height: 220px; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: var(--wb-faint); text-align: center; }
 .wb-lib-state h3 { margin: 2px 0 0; color: var(--wb-text); font-size: calc(14px * var(--wb-ui-font-scale, 1)); }
@@ -494,9 +494,6 @@
 .wb-lib-spinner { width: 15px; height: 15px; display: inline-block; flex: 0 0 auto; border: 2px solid color-mix(in srgb, currentColor 24%, transparent); border-top-color: currentColor; border-radius: 50%; animation: wb-lib-spin .65s linear infinite; }
 @keyframes wb-lib-spin { to { transform: rotate(360deg); } }
 .wb-lib-loading-bar { position: absolute; top: 5px; right: 24px; z-index: 2; display: flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--wb-line); border-radius: 8px; background: var(--wb-panel); color: var(--wb-muted); font-size: 11px; box-shadow: 0 5px 18px rgba(0,0,0,.14); }
-.wb-lib-load-more { align-self: center; min-height: 32px; display: inline-flex; align-items: center; gap: 7px; margin: 12px 0 2px; padding: 0 13px; border: 1px solid var(--wb-line); border-radius: 8px; background: var(--wb-control-bg); color: var(--wb-muted); font-size: 11px; cursor: pointer; }
-.wb-lib-load-more:hover { color: var(--wb-text); background: var(--wb-control-hover-bg); }
-.wb-lib-load-more:disabled { opacity: .55; cursor: wait; }
 
 .wb-lib-table {
   --wb-lib-table-head-overlay-height: 40px;
@@ -508,7 +505,7 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--wb-line);
-  border-radius: 6px;
+  border-radius: var(--wb-floating-rail-radius, 18px);
   overflow: hidden;
   background: color-mix(in srgb, var(--wb-card-bg) 45%, transparent);
 }
@@ -965,7 +962,7 @@
   .wb-lib-view-toggle { margin-left: auto; }
   .wb-lib-heading h2 { font-size: 18px; }
   .wb-lib-head-actions .wb-lib-head-button { display: none; }
-  .wb-lib-results { padding: 0 10px 10px; }
+  .wb-lib-results { padding-inline: 10px; }
   .wb-lib-work-body { padding: 12px 10px; }
   .wb-lib-work-body.info { overflow-y: auto; padding: 12px 10px; }
   .wb-lib-info-workspace { height: auto; display: block; }

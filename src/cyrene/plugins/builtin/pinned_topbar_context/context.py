@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from typing import Any
 
@@ -41,6 +42,19 @@ def _latest_injected_context(
     return str(value.get("content") or "").strip() if value is not None else None
 
 
+def _read_pinned_context(db_path: str, session_id: str) -> str:
+    # Import lazily so the pack remains loadable in core-only runtimes. The
+    # canonical Workbench service owns resource normalization, selected-text
+    # materialization, bounded conversation summaries, and browser access
+    # labels. Reconfigure on every turn before reading: the mount must reflect
+    # pins added after this conversation was opened.
+    from cyrene.workbench.chat import pinned_resources
+
+    with pinned_resources._LOCK:
+        pinned_resources.configure(db_path)
+        return pinned_resources.global_agent_context(session_id).strip()
+
+
 def setup_context(context: PluginSetupContext) -> None:
     """Bind a dynamic mount to this conversation's persistent ContextTree."""
 
@@ -59,15 +73,7 @@ def setup_context(context: PluginSetupContext) -> None:
         if not db_path:
             return {}
 
-        # Import lazily so the pack remains loadable in core-only runtimes. The
-        # canonical Workbench service owns resource normalization, selected-text
-        # materialization, bounded conversation summaries, and browser access
-        # labels. Reconfigure on every turn before reading: the mount must reflect
-        # pins added after this conversation was opened.
-        from cyrene.workbench.chat import pinned_resources
-
-        pinned_resources.configure(db_path)
-        content = pinned_resources.global_agent_context(session_id).strip()
+        content = await asyncio.to_thread(_read_pinned_context, db_path, session_id)
         event_payload = event.payload if isinstance(event.payload, Mapping) else {}
         has_current_path = bool(str(event_payload.get("user_node_id") or "").strip())
         if has_current_path or not previous_context_loaded:

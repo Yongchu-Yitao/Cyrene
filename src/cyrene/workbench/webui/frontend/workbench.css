@@ -4349,20 +4349,7 @@ body.wb-col-resizing {
   font-weight: 700;
 }
 
-.workbench-project-memory-head-version select {
-  width: 100%;
-  min-height: 38px;
-  padding: 0 32px 0 10px;
-  border: 1px solid var(--wb-line-2);
-  border-radius: 8px;
-  outline: none;
-  background: var(--wb-card-bg);
-  color: var(--wb-text);
-  font: inherit;
-  font-size: calc(11px * var(--wb-ui-font-scale, 1));
-}
-
-.workbench-project-memory-head-version select:focus { border-color: var(--wb-accent); }
+.workbench-project-memory-head-version select { width: 100%; }
 
 .workbench-project-memory-inline-error {
   position: absolute;

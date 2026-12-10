@@ -10,6 +10,8 @@ _SENSITIVE_KEYS = {
     "api_key", "access_token", "refresh_token",
 }
 
+_SENSITIVE_TOKENS = ("token", "key", "secret", "password", "authorization", "cookie")
+
 _BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+\b", re.IGNORECASE)
 _SK_RE = re.compile(r"\bsk-[A-Za-z0-9._-]{8,}\b")
 _PASSWORD_ASSIGNMENT_RE = re.compile(
@@ -24,8 +26,8 @@ def redact_secrets_enabled() -> bool:
     return bool(get_setting("redact_secrets", True))
 
 
-def redact_text(text: Any) -> Any:
-    if not isinstance(text, str) or not redact_secrets_enabled():
+def _redact_text_enabled(text: Any) -> Any:
+    if not isinstance(text, str):
         return text
     redacted = _BEARER_RE.sub("Bearer [REDACTED]", text)
     redacted = _SK_RE.sub("[REDACTED_API_KEY]", redacted)
@@ -38,9 +40,13 @@ def redact_text(text: Any) -> Any:
     return redacted
 
 
-def redact_value(value: Any) -> Any:
-    if not redact_secrets_enabled():
-        return value
+def redact_text(text: Any) -> Any:
+    if not isinstance(text, str) or not redact_secrets_enabled():
+        return text
+    return _redact_text_enabled(text)
+
+
+def _redact_value_enabled(value: Any) -> Any:
     if isinstance(value, dict):
         sensitive_text = bool(value.get("sensitive"))
         result: dict[str, Any] = {}
@@ -49,13 +55,19 @@ def redact_value(value: Any) -> Any:
             lower = key_text.lower()
             if sensitive_text and lower in {"text", "command"}:
                 result[key_text] = "[REDACTED_SENSITIVE_INPUT]"
-            elif lower in _SENSITIVE_KEYS or any(token in lower for token in _SENSITIVE_KEYS):
+            elif any(token in lower for token in _SENSITIVE_TOKENS):
                 result[key_text] = "[REDACTED]"
             else:
-                result[key_text] = redact_value(item)
+                result[key_text] = _redact_value_enabled(item)
         return result
     if isinstance(value, list):
-        return [redact_value(item) for item in value]
+        return [_redact_value_enabled(item) for item in value]
     if isinstance(value, tuple):
-        return [redact_value(item) for item in value]
-    return redact_text(value)
+        return [_redact_value_enabled(item) for item in value]
+    return _redact_text_enabled(value)
+
+
+def redact_value(value: Any) -> Any:
+    if not redact_secrets_enabled():
+        return value
+    return _redact_value_enabled(value)

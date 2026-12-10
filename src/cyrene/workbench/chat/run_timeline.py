@@ -8,7 +8,85 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timezone
+import json
 from typing import Any
+
+
+class SerializedEventDict(dict):
+    """Dict that caches its JSON wire encoding until mutated."""
+
+    __slots__ = ("_raw_json",)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._raw_json: str | None = None
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._raw_json = None
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key: Any) -> None:
+        self._raw_json = None
+        super().__delitem__(key)
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        self._raw_json = None
+        super().update(*args, **kwargs)
+
+    def pop(self, *args: Any) -> Any:
+        self._raw_json = None
+        return super().pop(*args)
+
+    def clear(self) -> None:
+        self._raw_json = None
+        super().clear()
+
+
+def serialize_event_json(payload: dict[str, Any]) -> str:
+    if isinstance(payload, SerializedEventDict):
+        cached = payload._raw_json
+        if cached is not None:
+            return cached
+        raw = json.dumps(payload, ensure_ascii=False, default=str)
+        payload._raw_json = raw
+        return raw
+    return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def _clone_value(value: Any) -> Any:
+    """Fast deep copy for JSON-shaped records with exact deepcopy fallback."""
+    t = type(value)
+    if t is str or t is int or t is float or t is bool or value is None:
+        return value
+    if t is dict:
+        return {k: _clone_value(v) for k, v in value.items()}
+    if t is list:
+        return [_clone_value(v) for v in value]
+    return copy.deepcopy(value)
+
+
+def _snapshot_record(record: dict[str, Any]) -> dict[str, Any]:
+    copied = dict(record)
+    if "trace" in copied and isinstance(copied["trace"], list):
+        copied["trace"] = list(copied["trace"])
+    if "attachments" in copied and isinstance(copied["attachments"], list):
+        copied["attachments"] = list(copied["attachments"])
+    return copied
+
+
+def _snapshot_records(records: dict[str, dict[str, Any]], local_ids: list[str] | None) -> dict[str, dict[str, Any]]:
+    if local_ids is None:
+        return {key: _snapshot_record(rec) for key, rec in records.items()}
+    return {key: _snapshot_record(records[key]) for key in local_ids}
+
+
+def _settle_running_trace(record: dict[str, Any], status: str, at: str) -> None:
+    trace = record.get("trace")
+    if not trace:
+        return
+    for i, entry in enumerate(trace):
+        if entry.get("status") == "running":
+            trace[i] = {**entry, "status": status, "endedAt": at}
 
 
 def _apply_bash_tool_details(record, entry, kind, payload):
@@ -26,6 +104,7 @@ class RunTimeline:
         self.records: dict[str, dict[str, Any]] = {}
         self.sources: dict[str, str] = {}
         self.tools: dict[str, str] = {}
+        self._tool_entries: dict[str, tuple[str, int]] = {}
         self.reasonings: dict[str, str] = {}
         self.reasoning_id = ""
         self.reply_id = ""
@@ -119,10 +198,20 @@ class RunTimeline:
                 self.records[identity] = record
                 self.sources[f"message:{identity}"] = identity
                 self.reply_id = identity
-        record.update({k: copy.deepcopy(v) for k, v in message.items() if k not in {"id", "createdAt", "runId", "roundId"}})
+        record.update({k: _clone_value(v) for k, v in message.items() if k not in {"id", "createdAt", "runId", "roundId"}})
         record.update(status="completed", endedAt=at, intermediate=True)
         self.activity_id = ""
         self.reply_id = ""
+
+    def _lookup_tool_index(self, record: dict[str, Any], call: str) -> int:
+        trace = record["trace"]
+        pos = self._tool_entries.get(call)
+        if pos is not None and pos[0] == record["id"] and pos[1] < len(trace) and trace[pos[1]].get("toolCallId") == call:
+            return pos[1]
+        for idx, item in enumerate(trace):
+            if item["toolCallId"] == call:
+                return idx
+        return -1
 
     def _apply_tool(self, kind: str, payload: dict[str, Any], at: str, source: str, event_id: str) -> list[dict[str, Any]]:
         if kind == "permission.reviewed":
@@ -134,17 +223,21 @@ class RunTimeline:
             owner = self.tools.get(call)
             previous_counter = self.counter
             record = self.records[owner] if owner else self._activity(at, source)
-            # Tool events only mutate this entry and the activity's status.
-            # Nested input/output values are replaced, never edited in place,
-            # so shallow before-images preserve exact change detection without
-            # copying unrelated tools or the accumulated conversation.
+            # Tool events replace only this entry (copy-on-write) and the
+            # activity's status, keeping other trace entries immutable so
+            # patches and change detection avoid deep-cloning the whole trace.
             before_record = {key: value for key, value in record.items() if key != "trace"}
             self.tools[call] = record["id"]
-            entry = next((t for t in record["trace"] if t["toolCallId"] == call), None)
-            before_entry = dict(entry) if entry is not None else None
-            if entry is None:
+            idx = self._lookup_tool_index(record, call)
+            before_entry = record["trace"][idx] if idx >= 0 else None
+            if before_entry is None:
                 entry = {"kind": "permission" if kind == "permission.reviewed" else "tool", "toolCallId": call, "startedAt": at}
                 record["trace"].append(entry)
+                idx = len(record["trace"]) - 1
+            else:
+                entry = dict(before_entry)
+                record["trace"][idx] = entry
+            self._tool_entries[call] = (record["id"], idx)
             status = str(payload.get("status") or ("completed" if kind in {"tool.completed", "tool_call_finished"} else "running"))
             if entry.get("status") != "running" and entry.get("endedAt") and status == "running":
                 status = str(entry["status"])
@@ -157,7 +250,7 @@ class RunTimeline:
             for key, candidates in {"input": ("input", "args"), "output": ("output", "result"), "presentation": ("presentation",)}.items():
                 for candidate in candidates:
                     if candidate in payload:
-                        entry[key] = copy.deepcopy(payload[candidate])
+                        entry[key] = _clone_value(payload[candidate])
                         break
             if status != "running":
                 entry["endedAt"] = at
@@ -179,7 +272,7 @@ class RunTimeline:
             files = record.setdefault("attachments", [])
             key = attachment.get("id") or attachment.get("url")
             files[:] = [file for file in files if (file.get("id") or file.get("url")) != key]
-            files.append(copy.deepcopy(attachment))
+            files.append(_clone_value(attachment))
             record.update(status="completed", endedAt=at)
 
     def _apply_guidance(self, payload: dict[str, Any], at: str) -> None:
@@ -187,7 +280,7 @@ class RunTimeline:
         if isinstance(user, dict) and user.get("id"):
             record = self._new("user", at)
             allocated = record["id"]
-            record.update(copy.deepcopy(user))
+            record.update(_clone_value(user))
             record.update(status="completed", endedAt=at)
             del self.records[allocated]
             self.records[record["id"]] = record
@@ -205,14 +298,15 @@ class RunTimeline:
         if event_id:
             self.seen.add(event_id)
         kind = str(event.get("type") or "")
-        payload = {**event, **(event.get("payload") if isinstance(event.get("payload"), dict) else {})}
-        at = str(event.get("timestamp") or event.get("createdAt") or datetime.now(timezone.utc).isoformat())
+        raw_payload = event.get("payload")
+        payload = {**event, **raw_payload} if isinstance(raw_payload, dict) and raw_payload else event
         source = str(payload.get("messageId") or payload.get("sourceId") or "")
         reply_identity = self.sources.get(f"message:{source}") if source else self.reply_id
         if (kind in {"reply_start", "message.started", "reply_delta", "message.delta", "reply_done", "message.completed"}
             and reply_identity in self.removed_message_ids):
             return self.patch([])
         if kind in {"reply_start", "message.started"} and payload.get("reset") is True:
+            at = str(event.get("timestamp") or event.get("createdAt") or datetime.now(timezone.utc).isoformat())
             if reply_identity in self.records:
                 self.pending_replacements.add(reply_identity)
             # Only retract reasoning owned by the interrupted model call.
@@ -252,6 +346,7 @@ class RunTimeline:
             identity = None
         if delta_kind and identity in self.records:
             return self._append_text(identity, kind, payload)
+        at = str(event.get("timestamp") or event.get("createdAt") or datetime.now(timezone.utc).isoformat())
         if kind in {"tool.started", "tool.updated", "tool.completed", "tool_call_started", "tool_call_progress", "tool_call_finished", "permission.reviewed"}:
             return self._changed_patch(self._apply_tool(kind, payload, at, source, event_id))
         # Known in-place transitions cannot create/close other memberships.
@@ -271,8 +366,7 @@ class RunTimeline:
         elif kind == "message.cancelled" and source:
             targets = {self.reasonings.get(source), self.sources.get(f"message:{source}")}
             local_ids = [key for key in self.records if key in targets]
-        before = copy.deepcopy(self.records if local_ids is None else
-                               {key: self.records[key] for key in local_ids})
+        before = _snapshot_records(self.records, local_ids)
         if kind in {"reply_start", "message.started"}:
             self._reply(at, source, new=True)
         elif kind in {"reply_delta", "message.delta", "reply_done", "message.completed"}:
@@ -299,7 +393,7 @@ class RunTimeline:
         elif kind in {"notification.created", "notification"}:
             identity = str(payload.get("id") or event_id)
             record = self._new("notification", at, identity, record_id=identity if payload.get("category") == "hook" else "")
-            record.update(notificationCard=True, notification=copy.deepcopy(payload), status="completed", intermediate=True, endedAt=at)
+            record.update(notificationCard=True, notification=_clone_value(payload), status="completed", intermediate=True, endedAt=at)
         elif kind in {"artifact.created", "artifact.updated"}:
             self._apply_artifact(payload, at, source)
         elif kind == "guidance_received":
@@ -330,9 +424,7 @@ class RunTimeline:
                 if record["status"] == "running":
                     record.update(status=self.status, endedAt=at)
                     record["reasoningActive"] = False
-                    for entry in record.get("trace", []):
-                        if entry.get("status") == "running":
-                            entry.update(status=self.status, endedAt=at)
+                    _settle_running_trace(record, self.status, at)
         compared = self.records.items() if local_ids is None else (
             (key, self.records[key]) for key in local_ids
         )
@@ -372,12 +464,17 @@ class RunTimeline:
         """Replay wire records/operations, including legacy full-record patches."""
         if patch.get("snapshot"):
             self.records.clear()
+            self._tool_entries.clear()
             self.counter = 0
         self.removed_message_ids.update(patch.get("removedMessageIds", []))
         for identity in self.removed_message_ids:
             self.records.pop(identity, None)
         for message in patch.get("messages", []):
-            self.records[message["id"]] = copy.deepcopy(message)
+            cloned = _clone_value(message)
+            self.records[message["id"]] = cloned
+            for idx, trace_entry in enumerate(cloned.get("trace") or ()):
+                if isinstance(trace_entry, dict) and trace_entry.get("toolCallId"):
+                    self._tool_entries[str(trace_entry["toolCallId"])] = (cloned["id"], idx)
             self.counter = max(self.counter, int(message.get("timelineOrder") or 0))
         for update in patch.get("updates", []):
             record = self.records.get(update["id"])
@@ -385,7 +482,7 @@ class RunTimeline:
                 raise ValueError("Timeline text update is missing its base revision")
             for field, text in update.get("append", {}).items():
                 record[field] = str(record.get(field) or "") + text
-            record.update(copy.deepcopy(update.get("set", {})))
+            record.update(_clone_value(update.get("set", {})))
             for field in update.get("unset", []):
                 record.pop(field, None)
         self.revision = int(patch.get("revision") or 0)
@@ -393,11 +490,19 @@ class RunTimeline:
 
     def patch(self, records: list[dict[str, Any]]) -> dict[str, Any]:
         return {"version": 2, "runId": self.run_id, "revision": self.revision,
-                "status": self.status, "messages": copy.deepcopy(records),
+                "status": self.status, "messages": [_snapshot_record(r) for r in records],
                 "removedMessageIds": sorted(self.removed_message_ids)}
 
     def snapshot(self) -> dict[str, Any]:
-        return {**self.patch(list(self.records.values())), "snapshot": True}
+        return {
+            "version": 2,
+            "runId": self.run_id,
+            "revision": self.revision,
+            "status": self.status,
+            "messages": _clone_value(list(self.records.values())),
+            "removedMessageIds": sorted(self.removed_message_ids),
+            "snapshot": True,
+        }
 
     def messages(self) -> list[dict[str, Any]]:
-        return copy.deepcopy(list(self.records.values()))
+        return _clone_value(list(self.records.values()))

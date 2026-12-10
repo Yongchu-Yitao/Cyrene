@@ -7,7 +7,7 @@ import json
 import logging
 import math
 import threading
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence, Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeAlias
@@ -99,6 +99,9 @@ class WorkbenchPendingQuestion:
         }
 
 
+_UNSET_ACTIVITY_MESSAGES: Any = object()
+
+
 @dataclass(frozen=True, slots=True)
 class WorkbenchChatResult:
     run_id: str
@@ -115,6 +118,17 @@ class WorkbenchChatResult:
     snapshot: Mapping[str, Any]
     pending_question: WorkbenchPendingQuestion | None = None
     active_plan: Any = None
+
+    def __getattribute__(self, name: str) -> Any:
+        value = object.__getattribute__(self, name)
+        if name == "activity_messages" and value is _UNSET_ACTIVITY_MESSAGES:
+            projected = project_tool_activity_messages(
+                object.__getattribute__(self, "snapshot"),
+                object.__getattribute__(self, "run_id"),
+            )
+            object.__setattr__(self, "activity_messages", projected)
+            return projected
+        return value
 
 
 _USAGE_KEYS = (
@@ -159,7 +173,7 @@ def _failed_run_payload(data: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _normalized_usage(raw: Any) -> dict[str, int]:
-    usage = dict(raw) if isinstance(raw, Mapping) else {}
+    usage = raw if isinstance(raw, Mapping) else {}
     prompt = _usage_integer(
         usage.get("prompt_tokens")
         or usage.get("input_tokens")
@@ -240,16 +254,12 @@ def _turn_metrics(
         if isinstance(raw_nodes, list)
         else []
     )
-    by_id = {
-        str(item.get("id") or ""): item
-        for item in nodes
-        if str(item.get("id") or "")
-    }
     totals = {key: 0 for key in _USAGE_KEYS}
     latest_request_usage = {key: 0 for key in _USAGE_KEYS}
     model = ""
     model_identity: dict[str, Any] = {}
     model_calls: list[tuple[str, float]] = []
+    observations: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
 
     def add_usage(raw: Any) -> None:
         normalized = _normalized_usage(raw)
@@ -270,7 +280,11 @@ def _turn_metrics(
         value = item.get("value")
         if not isinstance(value, Mapping):
             continue
-        if value.get("role") != "assistant" or str(value.get("run_id") or "") != run_id:
+        role = value.get("role")
+        if role == "model_observation":
+            observations.append((item, value))
+            continue
+        if role != "assistant" or str(value.get("run_id") or "") != run_id:
             continue
         if value.get("cancelled") is True or value.get("error") is True:
             continue
@@ -288,38 +302,45 @@ def _turn_metrics(
             if isinstance(identity, Mapping):
                 model_identity = dict(identity)
 
-    def ancestor_run_id(item: Mapping[str, Any]) -> str:
-        current: Mapping[str, Any] | None = item
-        visited: set[str] = set()
-        while current is not None:
-            value = current.get("value")
-            if isinstance(value, Mapping) and str(value.get("run_id") or ""):
-                return str(value.get("run_id") or "")
-            parent_id = str(current.get("parent_id") or "")
-            if not parent_id or parent_id in visited:
-                return ""
-            visited.add(parent_id)
-            current = by_id.get(parent_id)
-        return ""
-
     generation_duration_ms = 0.0
     observation_ids: set[str] = set()
-    for item in nodes:
-        value = item.get("value")
-        if not isinstance(value, Mapping) or value.get("role") != "model_observation":
-            continue
-        if ancestor_run_id(item) != run_id:
-            continue
-        call_kind = str(value.get("call_kind") or "model")
-        if call_kind not in {"agent", "permission"}:
-            continue
-        try:
-            latency_ms = float(value.get("latency_ms") or 0.0)
-        except (TypeError, ValueError, OverflowError):
-            latency_ms = 0.0
-        if math.isfinite(latency_ms) and latency_ms > 0:
-            generation_duration_ms += latency_ms
-            observation_ids.add(str(item.get("id") or ""))
+    if observations:
+        by_id: dict[str, Mapping[str, Any]] | None = None
+
+        def ancestor_run_id(item: Mapping[str, Any]) -> str:
+            nonlocal by_id
+            current: Mapping[str, Any] | None = item
+            visited: set[str] = set()
+            while current is not None:
+                value = current.get("value")
+                if isinstance(value, Mapping) and str(value.get("run_id") or ""):
+                    return str(value.get("run_id") or "")
+                parent_id = str(current.get("parent_id") or "")
+                if not parent_id or parent_id in visited:
+                    return ""
+                visited.add(parent_id)
+                if by_id is None:
+                    by_id = {
+                        str(node.get("id") or ""): node
+                        for node in nodes
+                        if str(node.get("id") or "")
+                    }
+                current = by_id.get(parent_id)
+            return ""
+
+        for item, value in observations:
+            if ancestor_run_id(item) != run_id:
+                continue
+            call_kind = str(value.get("call_kind") or "model")
+            if call_kind not in {"agent", "permission"}:
+                continue
+            try:
+                latency_ms = float(value.get("latency_ms") or 0.0)
+            except (TypeError, ValueError, OverflowError):
+                latency_ms = 0.0
+            if math.isfinite(latency_ms) and latency_ms > 0:
+                generation_duration_ms += latency_ms
+                observation_ids.add(str(item.get("id") or ""))
     generation_duration_ms += sum(
         latency_ms
         for observation_id, latency_ms in model_calls
@@ -358,20 +379,31 @@ def _turn_plan(snapshot: Mapping[str, Any], run_id: str) -> Any:
 
 
 
+_STREAM_EVENT_MAP: dict[str, tuple[str, str, str, str | None]] = {
+    "assistant.stream.started": ("reply_start", "stream", "started", None),
+    "assistant.stream.delta": ("reply_delta", "stream", "delta", "delta"),
+    "assistant.stream.done": ("reply_done", "stream", "done", "response"),
+    "assistant.reasoning.started": ("reasoning_start", "reasoning", "started", None),
+    "assistant.reasoning.delta": ("reasoning_delta", "reasoning", "delta", "delta"),
+    "assistant.reasoning.done": ("reasoning_done", "reasoning", "done", "response"),
+}
+
+
 def _envelope(
     event: AgentSessionEvent,
     event_type: str,
     event_id: str,
     payload: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    data = event.data
     return {
         "schemaVersion": 1,
         "eventId": event_id,
         "runId": event.run_id,
         "type": event_type,
         "timestamp": event.time.isoformat(),
-        "sourceId": str(event.data.get("sourceId") or event.data.get("stream_source_id") or event.node_id or ""),
-        "payload": dict(payload or {}),
+        "sourceId": str(data.get("sourceId") or data.get("stream_source_id") or event.node_id or ""),
+        "payload": dict(payload) if payload else {},
     }
 
 
@@ -379,25 +411,18 @@ def _stream_events(
     event: AgentSessionEvent,
     data: Mapping[str, Any],
 ) -> tuple[dict[str, Any], ...] | None:
-    mapping = {
-        "assistant.stream.started": ("reply_start", "stream", "started", None),
-        "assistant.stream.delta": ("reply_delta", "stream", "delta", "delta"),
-        "assistant.stream.done": ("reply_done", "stream", "done", "response"),
-        "assistant.reasoning.started": ("reasoning_start", "reasoning", "started", None),
-        "assistant.reasoning.delta": ("reasoning_delta", "reasoning", "delta", "delta"),
-        "assistant.reasoning.done": ("reasoning_done", "reasoning", "done", "response"),
-    }
-    projection = mapping.get(event.type)
+    projection = _STREAM_EVENT_MAP.get(event.type)
     if projection is None:
         return None
     event_type, channel, phase, content_key = projection
-    payload = {
-        **_envelope(
-            event,
-            event_type,
-            f"agent:{event.tree_id}:{event.run_id}:{channel}:{event.sequence}:{phase}",
-        ),
+    payload: dict[str, Any] = {
+        "schemaVersion": 1,
+        "eventId": f"agent:{event.tree_id}:{event.run_id}:{channel}:{event.sequence}:{phase}",
+        "runId": event.run_id,
         "type": event_type,
+        "timestamp": event.time.isoformat(),
+        "sourceId": str(data.get("sourceId") or data.get("stream_source_id") or event.node_id or ""),
+        "payload": {},
     }
     if content_key is not None:
         payload[content_key] = str(data.get(content_key) or "")
@@ -414,47 +439,39 @@ def _assistant_completed_events(
     event_id: str,
 ) -> tuple[dict[str, Any], ...]:
     content = str(data.get("content") or "")
-    completed = {
-        **_envelope(event, "reply_done", event_id + ":completed"),
-        "type": "reply_done",
-        "response": content,
-    }
+    completed = _envelope(event, "reply_done", event_id + ":completed")
+    completed["response"] = content
     if event.type in {"assistant.pre_tool_reply", "assistant.tool_calls"} or data.get("intermediate") is True:
         completed["intermediate"] = True
     if data.get("streamed") is True:
         return (completed,)
-    return (
-        {**_envelope(event, "reply_start", event_id + ":started"), "type": "reply_start"},
-        {
-            **_envelope(event, "reply_delta", event_id + ":delta"),
-            "type": "reply_delta",
-            "delta": content,
-        },
-        completed,
-    )
+    started = _envelope(event, "reply_start", event_id + ":started")
+    delta = _envelope(event, "reply_delta", event_id + ":delta")
+    delta["delta"] = content
+    return (started, delta, completed)
 
 
-def workbench_events(event: AgentSessionEvent) -> tuple[dict[str, Any], ...]:
+def workbench_events(
+    event: AgentSessionEvent,
+    *,
+    seen_event_ids: AbstractSet[str] | None = None,
+) -> tuple[dict[str, Any], ...]:
     """Project one Agent observation into the versioned Workbench Chat protocol."""
 
-    data = dict(event.data)
-    event_id = f"agent:{event.tree_id}:{event.node_id or event.sequence}:{event.type}"
+    data = event.data
     stream_projection = _stream_events(event, data)
     if stream_projection is not None:
         return stream_projection
+    event_id = f"agent:{event.tree_id}:{event.node_id or event.sequence}:{event.type}"
     if event.type == "assistant.stream.cancelled":
         return (_envelope(event, "message.cancelled", f"{event_id}:{event.sequence}",
                           {"reason": str(data.get("reason") or "cancelled")}),)
     if event.type == "input.accepted":
         return (_envelope(event, "run.started", event_id, {"status": "running"}),)
     if event.type == "model.requested":
-        return (
-            {
-                **_envelope(event, "chat_timing", event_id),
-                "type": "chat_timing",
-                "stage": "provider_request_sent",
-            },
-        )
+        timing = _envelope(event, "chat_timing", event_id)
+        timing["stage"] = "provider_request_sent"
+        return (timing,)
     if event.type == "hook.message":
         return (_envelope(event, "notification.created", event_id, {
             "id": event.node_id, "category": "hook", "severity": "info", "source": "hook",
@@ -532,10 +549,14 @@ def workbench_events(event: AgentSessionEvent) -> tuple[dict[str, Any], ...]:
                 event,
                 "permission.reviewed",
                 f"agent:{event.tree_id}:{event.run_id}:permission:{str(data.get('id') or event.sequence)}",
-                data,
+                dict(data),
             ),
         )
     if event.type == "tool.completed":
+        tool_call_id = str(data.get("call_id") or "")
+        completed_id = f"agent:{event.tree_id}:{event.run_id}:tool:{tool_call_id}:completed"
+        if seen_event_ids is not None and completed_id in seen_event_ids:
+            return ()
         success = bool(data.get("success"))
         decoded_value = data.get("value")
         if isinstance(decoded_value, str):
@@ -550,23 +571,19 @@ def workbench_events(event: AgentSessionEvent) -> tuple[dict[str, Any], ...]:
         )
         status = "awaiting_user" if awaiting else "completed" if success else "failed"
         payload = tool_completed_payload(data, decoded_value, status)
-        return (_envelope(
-            event, "tool.completed",
-            f"agent:{event.tree_id}:{event.run_id}:tool:{payload['toolCallId']}:completed",
-            payload,
-        ),)
+        return (_envelope(event, "tool.completed", completed_id, payload),)
     if event.type == "tools.completed":
         projected = []
         for result in data.get("results") or ():
             if not isinstance(result, Mapping):
                 continue
+            tool_call_id = str(result.get("call_id") or "")
+            completed_id = f"agent:{event.tree_id}:{event.run_id}:tool:{tool_call_id}:completed"
+            if seen_event_ids is not None and completed_id in seen_event_ids:
+                continue
             status = "completed" if result.get("success") else "failed"
             payload = tool_completed_payload(result, result.get("value"), status)
-            projected.append(_envelope(
-                event, "tool.completed",
-                f"agent:{event.tree_id}:{event.run_id}:tool:{payload['toolCallId']}:completed",
-                payload,
-            ))
+            projected.append(_envelope(event, "tool.completed", completed_id, payload))
         pending = data.get("pending_question")
         if isinstance(pending, Mapping):
             question = WorkbenchPendingQuestion.from_mapping(pending)
@@ -663,6 +680,7 @@ class _PublisherBinding:
         event_stream: _SessionEventStream,
     ) -> None:
         self._session = session
+        self._tree_id = session.tree.id
         self._run_id = str(run_id)
         self._lock = threading.RLock()
         self._accepts_event_type = getattr(publish, "accepts_event_type", None)
@@ -674,24 +692,21 @@ class _PublisherBinding:
                 self._receive(event)
 
     def _receive(self, event: AgentSessionEvent) -> None:
-        if event.tree_id != self._session.tree.id:
+        if event.tree_id != self._tree_id:
             return
-        driver = self._session.session_driver
-        pending_driver = bool(
-            driver is not None and driver.has_pending_work
-        )
-        if pending_driver and event.type == "assistant.completed":
-            return
-        if (
-            pending_driver
-            and event.type == "session.state"
+        event_type = event.type
+        if event_type == "assistant.completed" or (
+            event_type == "session.state"
             and str(event.data.get("status") or "") == "idle"
         ):
-            return
-        for payload in workbench_events(event):
+            driver = self._session.session_driver
+            if driver is not None and driver.has_pending_work:
+                return
+        for payload in workbench_events(event, seen_event_ids=self._event_ids):
             if self._accepts_event_type is not None and not self._accepts_event_type(payload["type"]):
                 continue
-            payload = {**payload, "runId": self._run_id, "executionRunId": event.run_id}
+            payload["runId"] = self._run_id
+            payload["executionRunId"] = event.run_id
             event_id = str(payload.get("eventId") or "")
             with self._lock:
                 if event_id and event_id in self._event_ids:
@@ -875,7 +890,6 @@ class WorkbenchSessionBridge:
             str(run_id),
             node_id,
         )
-        activity_messages = project_tool_activity_messages(snapshot, str(run_id))
         return WorkbenchChatResult(
             run_id=str(run_id),
             status="completed",
@@ -887,7 +901,7 @@ class WorkbenchSessionBridge:
             model_identity=identity,
             generation_duration_ms=generation_duration_ms,
             output_tokens_per_second=rate,
-            activity_messages=activity_messages,
+            activity_messages=_UNSET_ACTIVITY_MESSAGES,
             snapshot=snapshot,
             active_plan=_turn_plan(snapshot, str(run_id)),
         )
@@ -924,7 +938,7 @@ class WorkbenchSessionBridge:
             model_identity=identity,
             generation_duration_ms=generation_duration_ms,
             output_tokens_per_second=rate,
-            activity_messages=project_tool_activity_messages(snapshot, str(run_id)),
+            activity_messages=_UNSET_ACTIVITY_MESSAGES,
             snapshot=snapshot,
             pending_question=pending,
             active_plan=pending.plan,

@@ -43,11 +43,11 @@ def test_reflection_preserves_context_on_failure_and_continues(tmp_path, mode):
     async def model(arguments, context):
         requests.append(deepcopy(arguments))
         return {"content": "done", "tool_calls": [
-            {"id": "reflect", "name": "DeepReflect", "arguments": {}}
+            {"id": "reflect", "name": "deep_reflect", "arguments": {}}
         ] if len(requests) == 1 else []}
     session = make_session(tmp_path, model)
     session.registry.register_pack(PluginPack("reflection-test", "test", (
-        Plugin("DeepReflect", "test", {"type": "object"}, lambda *_: None,
+        Plugin("deep_reflect", "test", {"type": "object"}, lambda *_: None,
                metadata={"session_transition": "deep_reflection", "read_only": True}),
     )), source="test")
     async def reflect(*args):
@@ -79,7 +79,7 @@ def test_reflection_preserves_context_on_failure_and_continues(tmp_path, mode):
         assert any(k.startswith("reflect:") for k in state["receipts"]) == (mode == "success")
         assert session.snapshot()["status"] == "idle"
         if mode != "user_cancel":
-            assert ("NEW_CONTEXT" if mode == "success" else "DeepReflect failed") in str(requests[-1])
+            assert ("NEW_CONTEXT" if mode == "success" else "deep_reflect failed") in str(requests[-1])
     finally:
         session.close()
 

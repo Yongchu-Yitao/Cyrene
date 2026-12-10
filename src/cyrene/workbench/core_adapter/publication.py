@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import contextvars
 import inspect
 import json
@@ -23,6 +24,7 @@ async def _invoke_sync(publish, payload):
     result.set_running_or_notify_cancel()
     copied_context = contextvars.copy_context()
     wrapped = asyncio.wrap_future(result)
+
     def run():
         try:
             value = copied_context.run(publish, payload)
@@ -32,6 +34,7 @@ async def _invoke_sync(publish, payload):
             result.set_result(value)
         finally:
             _sync_slots.release()
+
     try:
         threading.Thread(target=run, name="live-publication", daemon=True).start()
     except BaseException:
@@ -53,20 +56,27 @@ class PublicationQueue:
 
     def __init__(self, publish, *, preserve_stream=False):
         self._publish = publish
+        self._is_async = (
+            inspect.iscoroutinefunction(publish)
+            or inspect.iscoroutinefunction(getattr(publish, "__call__", None))
+        )
         self._loop = asyncio.get_running_loop()
         self._lock = threading.RLock()
-        self._pending = set()
+        self._pending: deque[dict] = deque()
+        self._in_flight = False
+        self._wake_scheduled = False
         self._closed = False
         self._overflow_reported = False
         self._preserve_stream = preserve_stream
         self._overflow = None
         self._read_at = 0
         self._written = 0
+        self._consumer: asyncio.Task | None = None
+        self._wake = asyncio.Event()
 
     async def _send(self, payload):
         try:
-            if (inspect.iscoroutinefunction(self._publish)
-                or inspect.iscoroutinefunction(getattr(self._publish, "__call__", None))):
+            if self._is_async:
                 result = self._publish(payload)
             else:
                 result = await _invoke_sync(self._publish, payload)
@@ -74,6 +84,80 @@ class PublicationQueue:
                 await result
         except SystemExit as exc:
             raise RuntimeError("Publisher exited") from exc
+
+    def _discard_overflow(self):
+        if self._overflow is not None:
+            self._overflow.close()
+            self._overflow = None
+            self._read_at = self._written = 0
+
+    def _pop_next_locked(self):
+        if self._pending:
+            payload = self._pending.popleft()
+            if self._overflow is not None and len(self._pending) < self.MAX_PENDING:
+                self._overflow.seek(self._read_at)
+                line = self._overflow.readline()
+                self._read_at = self._overflow.tell()
+                if self._read_at >= self._written:
+                    self._discard_overflow()
+                if line:
+                    self._pending.append(json.loads(line))
+            self._in_flight = True
+            return payload
+        self._in_flight = False
+        return None
+
+    async def _drain(self) -> None:
+        while True:
+            self._wake.clear()
+            with self._lock:
+                self._wake_scheduled = False
+                payload = self._pop_next_locked()
+                closed = self._closed
+            if payload is None:
+                if closed:
+                    return
+                await self._wake.wait()
+                continue
+            try:
+                await self._send(payload)
+            except asyncio.CancelledError:
+                with self._lock:
+                    self._in_flight = False
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Live publication failed; durable result remains valid",
+                    exc_info=(type(exc), exc, exc.__traceback__),
+                )
+            finally:
+                with self._lock:
+                    self._in_flight = False
+
+    def _signal_consumer(self) -> None:
+        if self._consumer is None or self._consumer.done():
+            task = self._loop.create_task(self._drain())
+
+            def _swallow(done: asyncio.Task) -> None:
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(_swallow)
+            self._consumer = task
+        self._wake.set()
+
+    def _schedule_wake_locked(self) -> None:
+        if self._wake_scheduled:
+            return
+        self._wake_scheduled = True
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is self._loop:
+            self._signal_consumer()
+        else:
+            self._loop.call_soon_threadsafe(self._signal_consumer)
 
     def submit(self, payload) -> None:
         with self._lock:
@@ -88,61 +172,39 @@ class PublicationQueue:
                     self._overflow.seek(self._written)
                     self._overflow.write(json.dumps(payload, ensure_ascii=False, default=str).encode() + b"\n")
                     self._written = self._overflow.tell()
+                    self._schedule_wake_locked()
                     return
                 if not self._overflow_reported:
                     logger.warning("Live publication queue full; recover from durable state")
                     self._overflow_reported = True
                 return
-            self._schedule(payload)
-
-    def _schedule(self, payload):
-        future = asyncio.run_coroutine_threadsafe(self._send(dict(payload)), self._loop)
-        self._pending.add(future)
-        future.add_done_callback(self._settled)
-
-    def _discard_overflow(self):
-        if self._overflow is not None:
-            self._overflow.close()
-            self._overflow = None
-            self._read_at = self._written = 0
-
-    def _settled(self, future):
-        with self._lock:
-            self._pending.discard(future)
-            if self._overflow is not None:
-                self._overflow.seek(self._read_at)
-                payload = json.loads(self._overflow.readline())
-                self._read_at = self._overflow.tell()
-                if self._read_at == self._written:
-                    self._discard_overflow()
-                self._schedule(payload)
-        if not future.cancelled():
-            error = future.exception()
-            if error is not None:
-                logger.warning("Live publication failed; durable result remains valid",
-                               exc_info=(type(error), error, error.__traceback__))
+            self._pending.append(dict(payload))
+            self._schedule_wake_locked()
 
     async def close(self) -> None:
         with self._lock:
             self._closed = True
+            has_work = bool(self._pending or self._overflow is not None or self._in_flight)
+            if has_work or (self._consumer is not None and not self._consumer.done()):
+                self._signal_consumer()
+            consumer = self._consumer
+        if consumer is None or consumer.done():
+            with self._lock:
+                self._pending.clear()
+                self._discard_overflow()
+            return
         deadline = self._loop.time() + self.CLOSE_TIMEOUT
         try:
-            while True:
-                with self._lock:
-                    pending = tuple(self._pending)
-                if not pending:
-                    return
-                remaining = deadline - self._loop.time()
-                if remaining <= 0:
+            remaining = deadline - self._loop.time()
+            if remaining > 0:
+                _done, pending = await asyncio.wait({consumer}, timeout=remaining)
+                if pending:
                     logger.warning("Live publication deadline exceeded; recover from durable state")
-                    return
-                wrapped = [asyncio.wrap_future(future) for future in pending]
-                for future in wrapped:
-                    future.add_done_callback(lambda item: None if item.cancelled() else item.exception())
-                await asyncio.wait(wrapped, timeout=remaining)
+            else:
+                logger.warning("Live publication deadline exceeded; recover from durable state")
         finally:
             with self._lock:
+                self._pending.clear()
                 self._discard_overflow()
-                for future in tuple(self._pending):
-                    if not future.done():
-                        future.cancel()
+            if not consumer.done():
+                consumer.cancel()

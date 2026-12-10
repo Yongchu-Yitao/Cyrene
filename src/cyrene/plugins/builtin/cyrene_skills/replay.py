@@ -36,16 +36,6 @@ def tool_call_steps(steps: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return replay_steps
 
 
-def has_blocked_step(
-    steps: Iterable[Mapping[str, Any]],
-    blocked_tools: frozenset[str],
-) -> bool:
-    return any(
-        tool in blocked_tools or tool.startswith("browser.user.")
-        for tool in enabled_step_tool_names(steps)
-    )
-
-
 def has_skillworthy_steps(
     steps: Iterable[Mapping[str, Any]],
     *,

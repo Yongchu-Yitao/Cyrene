@@ -24,6 +24,20 @@ def plugin_service(name: str) -> Any | None:
     return current_plugin_context().services.get(str(name or "").strip())
 
 
+def context_agent_id(context: PluginContext) -> str:
+    """Resolve the calling Agent identity from the stable Plugin context."""
+
+    direct = str(context.data.get("agent_id") or "").strip()
+    if direct:
+        return direct
+    run_context = context.data.get("run_context")
+    if isinstance(run_context, Mapping):
+        nested = str(run_context.get("agent_id") or "").strip()
+        if nested:
+            return nested
+    return "main"
+
+
 def run_context_data(context: PluginContext) -> Mapping[str, Any]:
     value = context.data.get("run_context")
     return value if isinstance(value, Mapping) else {}
@@ -102,6 +116,7 @@ def json_result(payload: Any) -> str:
 
 
 __all__ = [
+    "context_agent_id",
     "current_plugin_context",
     "json_result",
     "plugin_language",

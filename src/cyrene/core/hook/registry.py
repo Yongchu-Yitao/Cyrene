@@ -214,6 +214,7 @@ class HookSet:
         self._thread: threading.Thread | None = None
         self._wake_enqueued = False
         self._closed = False
+        self._mutation_seq = 0
         self._before_dispatch: Callable[[], Any] | None = None
         with _active_hook_sets_lock:
             _active_hook_sets.add(self)
@@ -330,6 +331,7 @@ class HookSet:
                     self._plugins.unregister(normalized_plugin_id)
                 raise
             self._hooks[hook.id] = hook
+            self._mutation_seq += 1
             requeued = self._persistence.requeue_blocked(hook.plugin_id)
         if requeued:
             self.wake()
@@ -374,6 +376,8 @@ class HookSet:
             replace=replace,
         )
         self._plugins.register(plugin_id, plugin, replace=replace)
+        with self._lock:
+            self._mutation_seq += 1
         requeued = self._persistence.requeue_blocked(plugin_id)
         if requeued:
             self.wake()
@@ -404,9 +408,12 @@ class HookSet:
                 raise HookError(
                     f"Hook id does not exist in tree {self.tree_id}: {normalized_id}"
                 )
+            if hook.config == normalized_config:
+                return
             updated = replace(hook, config=normalized_config)
             self._persistence.update_hook(updated)
             self._hooks[normalized_id] = updated
+            self._mutation_seq += 1
 
     def update_failure_policy(self, hook_id: str, failure_policy: str) -> None:
         """Update a durable Hook policy without replacing queued deliveries."""
@@ -424,9 +431,12 @@ class HookSet:
                 )
             if normalized_policy == "block" and hook.event != PRE_TOOL_USE:
                 raise ValueError("only PreToolUse Hooks may block on failure")
+            if hook.failure_policy == normalized_policy:
+                return
             updated = replace(hook, failure_policy=normalized_policy)
             self._persistence.update_hook(updated)
             self._hooks[normalized_id] = updated
+            self._mutation_seq += 1
 
     def unregister(self, hook_id: str) -> bool:
         normalized_id = str(hook_id)
@@ -434,6 +444,7 @@ class HookSet:
             hook = self._hooks.get(normalized_id)
             removed = self._persistence.delete_hook(normalized_id)
             self._hooks.pop(normalized_id, None)
+            self._mutation_seq += 1
             release_plugin = bool(
                 hook is not None
                 and all(
@@ -477,20 +488,22 @@ class HookSet:
         if event is None:
             result = hooks
         else:
-            result = tuple(hook for hook in hooks if hook.event == str(event))
-        log_operation(
-            logger,
-            "hook.set",
-            "list",
-            phase="completed",
-            tree_id=self.tree_id,
-            event=event,
-            count=len(result),
-            hooks=[
-                {"hook_id": hook.id, "event": hook.event, "plugin_id": hook.plugin_id}
-                for hook in result
-            ],
-        )
+            event_name = str(event)
+            result = tuple(hook for hook in hooks if hook.event == event_name)
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "hook.set",
+                "list",
+                phase="completed",
+                tree_id=self.tree_id,
+                event=event,
+                count=len(result),
+                hooks=[
+                    {"hook_id": hook.id, "event": hook.event, "plugin_id": hook.plugin_id}
+                    for hook in result
+                ],
+            )
         return result
 
     def refresh_overrides(self, *, hook_id: str = "", plugin_id: str = "") -> int:
@@ -515,6 +528,7 @@ class HookSet:
                     if updated.id != key:
                         self._hooks.pop(key, None)
                     self._hooks[updated.id] = updated
+                    self._mutation_seq += 1
                     changed += 1
         return changed
 
@@ -628,20 +642,35 @@ class HookSet:
         event: HookEvent,
         checkpoint: Callable[[str, str], bool] | None = None,
     ) -> tuple[Any, ...]:
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        op_fields = (
+            {
+                "tree_id": self.tree_id,
+                "event": event.name,
+                "node_id": event.node_id,
+                "is_root": event.is_root,
+                "payload": event.payload,
+                "hooks": [hook.id for hook in hooks],
+            }
+            if debug_enabled
+            else {
+                "tree_id": self.tree_id,
+                "event": event.name,
+                "node_id": event.node_id,
+                "hook_count": len(hooks),
+            }
+        )
         with operation(
             logger,
             "hook.set",
             "dispatch",
-            tree_id=self.tree_id,
-            event=event.name,
-            node_id=event.node_id,
-            is_root=event.is_root,
-            payload=event.payload,
-            hooks=[hook.id for hook in hooks],
+            **op_fields,
         ) as op:
             results: list[Any] = []
             failed: list[str] = []
             for hook in hooks:
+                if not self._plugins.is_active(hook.plugin_id, event):
+                    continue
                 if checkpoint is not None and not checkpoint(hook.id, "started"):
                     continue
                 try:
@@ -685,8 +714,36 @@ class HookSet:
                 else:
                     if checkpoint is not None:
                         checkpoint(hook.id, "completed")
-            op.finish(result_count=len(results), failed_hooks=failed, results=results)
+            if debug_enabled or logger.isEnabledFor(logging.DEBUG):
+                op.finish(result_count=len(results), failed_hooks=failed, results=results)
             return tuple(results)
+
+    @staticmethod
+    def _apply_pre_tool_decision(
+        hook: Hook,
+        raw: Any,
+        current: dict[str, Any],
+        *,
+        contexts: list[str] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        output = raw if isinstance(raw, Mapping) else {}
+        decision = str(output.get("decision") or "allow").strip().lower()
+        if contexts is not None and isinstance(output.get("context"), str) and output["context"].strip():
+            contexts.append(output["context"].strip())
+        if decision == "ask":
+            raise HookAwaitingUser(output.get("question") or {})
+        if decision == "block":
+            raise HookBlocked(
+                str(output.get("reason") or hook.id or "tool call blocked")
+            )
+        if decision not in {"allow", "modify"}:
+            raise HookError("PreToolUse decision must be allow, modify, or block")
+        if "arguments" in output:
+            modified = output.get("arguments")
+            if not isinstance(modified, Mapping):
+                raise HookError("PreToolUse arguments must be an object")
+            current = dict(modified)
+        return decision, current
 
     async def _run_pre_tool(
         self,
@@ -697,16 +754,29 @@ class HookSet:
         permission: Mapping[str, Any] | None = None,
         contexts: list[str] | None = None,
         skip_plugin_ids: frozenset[str] = frozenset(),
+        _prepared: bool = False,
     ) -> dict[str, Any]:
-        await self._prepare_dispatch()
+        if not _prepared:
+            await self._prepare_dispatch()
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        op_fields = (
+            {
+                "tree_id": self.tree_id,
+                "tool": name,
+                "arguments": arguments,
+                "event_time": time,
+            }
+            if debug_enabled
+            else {
+                "tree_id": self.tree_id,
+                "tool": name,
+            }
+        )
         with operation(
             logger,
             "hook.set",
             "pre_tool_use",
-            tree_id=self.tree_id,
-            tool=name,
-            arguments=arguments,
-            event_time=time,
+            **op_fields,
         ) as op:
             current = dict(arguments)
             invocation_id = uuid4().hex
@@ -741,31 +811,18 @@ class HookSet:
                 )
                 try:
                     raw = await self._call(hook, event)
-                    output = raw if isinstance(raw, Mapping) else {}
-                    decision = str(output.get("decision") or "allow").strip().lower()
-                    if contexts is not None and isinstance(output.get("context"), str) and output["context"].strip():
-                        contexts.append(output["context"].strip())
-                    if decision == "ask":
-                        raise HookAwaitingUser(output.get("question") or {})
-                    if decision == "block":
-                        raise HookBlocked(
-                            str(output.get("reason") or hook.id or "tool call blocked")
-                        )
-                    if decision not in {"allow", "modify"}:
-                        raise HookError("PreToolUse decision must be allow, modify, or block")
-                    if "arguments" in output:
-                        modified = output.get("arguments")
-                        if not isinstance(modified, Mapping):
-                            raise HookError("PreToolUse arguments must be an object")
-                        current = dict(modified)
-                    decisions.append(
-                        {
-                            "hook_id": hook.id,
-                            "plugin_id": hook.plugin_id,
-                            "decision": decision,
-                            "arguments": dict(current),
-                        }
+                    decision, current = self._apply_pre_tool_decision(
+                        hook, raw, current, contexts=contexts
                     )
+                    if debug_enabled:
+                        decisions.append(
+                            {
+                                "hook_id": hook.id,
+                                "plugin_id": hook.plugin_id,
+                                "decision": decision,
+                                "arguments": dict(current),
+                            }
+                        )
                 except (HookAwaitingUser, HookBlocked) as exc:
                     log_operation(
                         logger,
@@ -799,14 +856,15 @@ class HookSet:
                             error=exc,
                         )
                         raise HookBlocked(f"{hook.id}: {exc}") from exc
-                    decisions.append(
-                        {
-                            "hook_id": hook.id,
-                            "plugin_id": hook.plugin_id,
-                            "decision": "failed_open",
-                            "error": str(exc),
-                        }
-                    )
+                    if debug_enabled:
+                        decisions.append(
+                            {
+                                "hook_id": hook.id,
+                                "plugin_id": hook.plugin_id,
+                                "decision": "failed_open",
+                                "error": str(exc),
+                            }
+                        )
                     log_operation(
                         logger,
                         "hook.set",
@@ -820,7 +878,8 @@ class HookSet:
                         tool=name,
                         error=exc,
                     )
-            op.finish(arguments=current, decisions=decisions, hook_count=len(hooks))
+            if debug_enabled or logger.isEnabledFor(logging.DEBUG):
+                op.finish(arguments=current, decisions=decisions, hook_count=len(hooks))
             return current
 
     async def _run_pre_tool_batch(
@@ -829,34 +888,61 @@ class HookSet:
             tuple[str, dict[str, Any], datetime, dict[str, Any] | None], ...
         ],
         contexts: Sequence[list[str]] | None = None,
+        *,
+        _prepared: bool = False,
     ) -> tuple[dict[str, Any] | BaseException, ...]:
         """Run ordinary Hooks per call, then review all calls in one model batch."""
 
+        if not _prepared:
+            await self._prepare_dispatch()
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        op_fields = (
+            {
+                "tree_id": self.tree_id,
+                "calls": [
+                    {"tool": name, "arguments": arguments, "permission": permission}
+                    for name, arguments, _time, permission in calls
+                ],
+            }
+            if debug_enabled
+            else {
+                "tree_id": self.tree_id,
+                "call_count": len(calls),
+            }
+        )
         with operation(
             logger,
             "hook.set",
             "pre_tool_use_batch",
-            tree_id=self.tree_id,
-            calls=[
-                {"tool": name, "arguments": arguments, "permission": permission}
-                for name, arguments, _time, permission in calls
-            ],
+            **op_fields,
         ) as op:
+            with self._lock:
+                has_non_permission = any(
+                    hook.enabled
+                    and hook.event == PRE_TOOL_USE
+                    and hook.plugin_id != "core.permission"
+                    for hook in self._hooks.values()
+                )
             results: list[dict[str, Any] | BaseException] = []
-            for index, (name, arguments, time, permission) in enumerate(calls):
-                try:
-                    results.append(await self._run_pre_tool(
-                        name,
-                        arguments,
-                        time,
-                        permission=permission,
-                        contexts=contexts[index] if contexts is not None else None,
-                        skip_plugin_ids=frozenset({"core.permission"}),
-                    ))
-                except asyncio.CancelledError:
-                    raise
-                except BaseException as exc:
-                    results.append(exc)
+            if not has_non_permission:
+                for _name, arguments, _time, _permission in calls:
+                    results.append(dict(arguments))
+            else:
+                for index, (name, arguments, time, permission) in enumerate(calls):
+                    try:
+                        results.append(await self._run_pre_tool(
+                            name,
+                            arguments,
+                            time,
+                            permission=permission,
+                            contexts=contexts[index] if contexts is not None else None,
+                            skip_plugin_ids=frozenset({"core.permission"}),
+                            _prepared=True,
+                        ))
+                    except asyncio.CancelledError:
+                        raise
+                    except BaseException as exc:
+                        results.append(exc)
 
             grouped: dict[str, tuple[Hook, list[int]]] = {}
             for index, ((name, _arguments, time, permission), current) in enumerate(
@@ -932,23 +1018,10 @@ class HookSet:
                     if isinstance(current, BaseException):
                         continue
                     try:
-                        output = raw if isinstance(raw, Mapping) else {}
-                        decision = str(output.get("decision") or "allow").strip().lower()
-                        if decision == "ask":
-                            raise HookAwaitingUser(output.get("question") or {})
-                        if decision == "block":
-                            raise HookBlocked(
-                                str(output.get("reason") or hook.id or "tool call blocked")
-                            )
-                        if decision not in {"allow", "modify"}:
-                            raise HookError(
-                                "PreToolUse decision must be allow, modify, or block"
-                            )
-                        if "arguments" in output:
-                            modified = output.get("arguments")
-                            if not isinstance(modified, Mapping):
-                                raise HookError("PreToolUse arguments must be an object")
-                            results[index] = dict(modified)
+                        _decision, updated = self._apply_pre_tool_decision(
+                            hook, raw, current
+                        )
+                        results[index] = updated
                     except (HookAwaitingUser, HookBlocked) as exc:
                         results[index] = exc
                         log_operation(
@@ -985,14 +1058,15 @@ class HookSet:
                         )
 
             normalized_results = tuple(results)
-            op.finish(
-                result_count=len(normalized_results),
-                rejected=sum(
-                    isinstance(result, BaseException)
-                    for result in normalized_results
-                ),
-                results=normalized_results,
-            )
+            if debug_enabled or logger.isEnabledFor(logging.DEBUG):
+                op.finish(
+                    result_count=len(normalized_results),
+                    rejected=sum(
+                        isinstance(result, BaseException)
+                        for result in normalized_results
+                    ),
+                    results=normalized_results,
+                )
             return normalized_results
 
     async def _drain_persisted(self) -> None:
@@ -1000,98 +1074,220 @@ class HookSet:
         processed = 0
         failed = 0
         blocked = 0
-        log_operation(
-            logger,
-            "hook.set",
-            "drain_persisted",
-            phase="started",
-            tree_id=self.tree_id,
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        if debug_enabled:
+            log_operation(
+                logger,
+                "hook.set",
+                "drain_persisted",
+                phase="started",
+                tree_id=self.tree_id,
+            )
+        claim_batch = getattr(self._persistence, "claim_batch", None)
+        complete_batch = getattr(self._persistence, "complete_batch", None)
+        complete_and_claim_batch = getattr(
+            self._persistence, "complete_batch_and_claim_batch", None
         )
-        while True:
+        release_batch = getattr(self._persistence, "release_batch", None)
+        if (
+            callable(claim_batch)
+            and callable(complete_batch)
+            and callable(complete_and_claim_batch)
+            and callable(release_batch)
+        ):
+            batch = claim_batch(64)
+            while batch:
+                batch_mutation_seq = self._mutation_seq
+                completed_seqs: list[int] = []
+                interrupted_for_reclaim = False
+                for idx, delivery in enumerate(batch):
+                    if idx > 0 and self._mutation_seq != batch_mutation_seq:
+                        if completed_seqs:
+                            complete_batch(completed_seqs)
+                            completed_seqs.clear()
+                        release_batch([item.sequence for item in batch[idx:]])
+                        interrupted_for_reclaim = True
+                        break
+                    if self._plugins.resolve(delivery.hook.plugin_id) is None:
+                        if completed_seqs:
+                            complete_batch(completed_seqs)
+                            completed_seqs.clear()
+                        blocked += 1
+                        self._persistence.block(
+                            delivery.sequence,
+                            f"Plugin is not registered: {delivery.hook.plugin_id}",
+                        )
+                        log_operation(
+                            logger,
+                            "hook.set",
+                            "deliver_persisted",
+                            phase="blocked",
+                            level=logging.WARNING,
+                            tree_id=self.tree_id,
+                            sequence=delivery.sequence,
+                            hook_id=delivery.hook.id,
+                            plugin_id=delivery.hook.plugin_id,
+                            event=delivery.event.name,
+                            reason="plugin_not_registered",
+                        )
+                        continue
+                    try:
+                        await self._call(delivery.hook, delivery.event)
+                    except asyncio.CancelledError:
+                        if completed_seqs:
+                            complete_batch(completed_seqs)
+                            completed_seqs.clear()
+                        if idx + 1 < len(batch):
+                            release_batch([item.sequence for item in batch[idx + 1 :]])
+                        self._persistence.release(delivery.sequence)
+                        log_operation(
+                            logger,
+                            "hook.set",
+                            "deliver_persisted",
+                            phase="cancelled",
+                            level=logging.WARNING,
+                            tree_id=self.tree_id,
+                            sequence=delivery.sequence,
+                            hook_id=delivery.hook.id,
+                            plugin_id=delivery.hook.plugin_id,
+                            event=delivery.event.name,
+                            released=True,
+                        )
+                        raise
+                    except PLUGIN_BOUNDARY_ERRORS as exc:
+                        if completed_seqs:
+                            complete_batch(completed_seqs)
+                            completed_seqs.clear()
+                        failed += 1
+                        self._persistence.fail(delivery.sequence, str(exc))
+                        log_operation(
+                            logger,
+                            "hook.set",
+                            "deliver_persisted",
+                            phase="failed",
+                            level=logging.ERROR,
+                            exc_info=True,
+                            tree_id=self.tree_id,
+                            sequence=delivery.sequence,
+                            hook_id=delivery.hook.id,
+                            plugin_id=delivery.hook.plugin_id,
+                            event=delivery.event.name,
+                            message="Hook Plugin failed",
+                            error=exc,
+                        )
+                    else:
+                        processed += 1
+                        completed_seqs.append(delivery.sequence)
+                        if debug_enabled:
+                            log_operation(
+                                logger,
+                                "hook.set",
+                                "deliver_persisted",
+                                phase="completed",
+                                tree_id=self.tree_id,
+                                sequence=delivery.sequence,
+                                hook_id=delivery.hook.id,
+                                plugin_id=delivery.hook.plugin_id,
+                                event=delivery.event.name,
+                                attempts=delivery.attempts,
+                            )
+                if interrupted_for_reclaim:
+                    batch = claim_batch(64)
+                else:
+                    batch = complete_and_claim_batch(completed_seqs, 64)
+        else:
+            complete_and_claim = getattr(self._persistence, "complete_and_claim_next", None)
             delivery = self._persistence.claim_next()
-            if delivery is None:
-                log_operation(
-                    logger,
-                    "hook.set",
-                    "drain_persisted",
-                    phase="completed",
-                    tree_id=self.tree_id,
-                    processed=processed,
-                    failed=failed,
-                    blocked=blocked,
-                )
-                return
-            if self._plugins.resolve(delivery.hook.plugin_id) is None:
-                blocked += 1
-                self._persistence.block(
-                    delivery.sequence,
-                    f"Plugin is not registered: {delivery.hook.plugin_id}",
-                )
-                log_operation(
-                    logger,
-                    "hook.set",
-                    "deliver_persisted",
-                    phase="blocked",
-                    level=logging.WARNING,
-                    tree_id=self.tree_id,
-                    sequence=delivery.sequence,
-                    hook_id=delivery.hook.id,
-                    plugin_id=delivery.hook.plugin_id,
-                    event=delivery.event.name,
-                    reason="plugin_not_registered",
-                )
-                continue
-            try:
-                await self._call(delivery.hook, delivery.event)
-            except asyncio.CancelledError:
-                self._persistence.release(delivery.sequence)
-                log_operation(
-                    logger,
-                    "hook.set",
-                    "deliver_persisted",
-                    phase="cancelled",
-                    level=logging.WARNING,
-                    tree_id=self.tree_id,
-                    sequence=delivery.sequence,
-                    hook_id=delivery.hook.id,
-                    plugin_id=delivery.hook.plugin_id,
-                    event=delivery.event.name,
-                    released=True,
-                )
-                raise
-            except PLUGIN_BOUNDARY_ERRORS as exc:
-                failed += 1
-                self._persistence.fail(delivery.sequence, str(exc))
-                log_operation(
-                    logger,
-                    "hook.set",
-                    "deliver_persisted",
-                    phase="failed",
-                    level=logging.ERROR,
-                    exc_info=True,
-                    tree_id=self.tree_id,
-                    sequence=delivery.sequence,
-                    hook_id=delivery.hook.id,
-                    plugin_id=delivery.hook.plugin_id,
-                    event=delivery.event.name,
-                    message="Hook Plugin failed",
-                    error=exc,
-                )
-            else:
-                processed += 1
-                self._persistence.complete(delivery.sequence)
-                log_operation(
-                    logger,
-                    "hook.set",
-                    "deliver_persisted",
-                    phase="completed",
-                    tree_id=self.tree_id,
-                    sequence=delivery.sequence,
-                    hook_id=delivery.hook.id,
-                    plugin_id=delivery.hook.plugin_id,
-                    event=delivery.event.name,
-                    attempts=delivery.attempts,
-                )
+            while delivery is not None:
+                if self._plugins.resolve(delivery.hook.plugin_id) is None:
+                    blocked += 1
+                    self._persistence.block(
+                        delivery.sequence,
+                        f"Plugin is not registered: {delivery.hook.plugin_id}",
+                    )
+                    log_operation(
+                        logger,
+                        "hook.set",
+                        "deliver_persisted",
+                        phase="blocked",
+                        level=logging.WARNING,
+                        tree_id=self.tree_id,
+                        sequence=delivery.sequence,
+                        hook_id=delivery.hook.id,
+                        plugin_id=delivery.hook.plugin_id,
+                        event=delivery.event.name,
+                        reason="plugin_not_registered",
+                    )
+                    delivery = self._persistence.claim_next()
+                    continue
+                try:
+                    await self._call(delivery.hook, delivery.event)
+                except asyncio.CancelledError:
+                    self._persistence.release(delivery.sequence)
+                    log_operation(
+                        logger,
+                        "hook.set",
+                        "deliver_persisted",
+                        phase="cancelled",
+                        level=logging.WARNING,
+                        tree_id=self.tree_id,
+                        sequence=delivery.sequence,
+                        hook_id=delivery.hook.id,
+                        plugin_id=delivery.hook.plugin_id,
+                        event=delivery.event.name,
+                        released=True,
+                    )
+                    raise
+                except PLUGIN_BOUNDARY_ERRORS as exc:
+                    failed += 1
+                    self._persistence.fail(delivery.sequence, str(exc))
+                    log_operation(
+                        logger,
+                        "hook.set",
+                        "deliver_persisted",
+                        phase="failed",
+                        level=logging.ERROR,
+                        exc_info=True,
+                        tree_id=self.tree_id,
+                        sequence=delivery.sequence,
+                        hook_id=delivery.hook.id,
+                        plugin_id=delivery.hook.plugin_id,
+                        event=delivery.event.name,
+                        message="Hook Plugin failed",
+                        error=exc,
+                    )
+                    delivery = self._persistence.claim_next()
+                else:
+                    processed += 1
+                    if debug_enabled:
+                        log_operation(
+                            logger,
+                            "hook.set",
+                            "deliver_persisted",
+                            phase="completed",
+                            tree_id=self.tree_id,
+                            sequence=delivery.sequence,
+                            hook_id=delivery.hook.id,
+                            plugin_id=delivery.hook.plugin_id,
+                            event=delivery.event.name,
+                            attempts=delivery.attempts,
+                        )
+                    if callable(complete_and_claim):
+                        delivery = complete_and_claim(delivery.sequence)
+                    else:
+                        self._persistence.complete(delivery.sequence)
+                        delivery = self._persistence.claim_next()
+        if debug_enabled:
+            log_operation(
+                logger,
+                "hook.set",
+                "drain_persisted",
+                phase="completed",
+                tree_id=self.tree_id,
+                processed=processed,
+                failed=failed,
+                blocked=blocked,
+            )
 
     def _worker_main(self) -> None:
         loop = asyncio.new_event_loop()
@@ -1241,21 +1437,31 @@ class HookSet:
             )
         if self._in_worker_thread():
             return await self._dispatch_current(event, checkpoint)
+        await self._prepare_dispatch()
         future: Future[tuple[Any, ...]] = Future()
         with self._lock:
             self._ensure_open()
+            if not any(
+                hook.enabled
+                and hook.event == event.name
+                and (not hook.root_only or event.is_root)
+                and self._plugins.is_active(hook.plugin_id, event)
+                for hook in self._hooks.values()
+            ):
+                return ()
             self._ensure_worker_locked()
             self._work.put(_DispatchRequest(event, future, checkpoint))
-        log_operation(
-            logger,
-            "hook.set",
-            "dispatch",
-            phase="queued",
-            tree_id=self.tree_id,
-            event=event.name,
-            node_id=event.node_id,
-            payload=event.payload,
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "hook.set",
+                "dispatch",
+                phase="queued",
+                tree_id=self.tree_id,
+                event=event.name,
+                node_id=event.node_id,
+                payload=event.payload,
+            )
         return await asyncio.wrap_future(future)
 
     async def _dispatch_current(self, event: HookEvent, checkpoint=None) -> tuple[Any, ...]:
@@ -1293,6 +1499,16 @@ class HookSet:
             payload=event.payload,
         )
         return future
+
+    def has_pending_work(self) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            if self._wake_enqueued or not self._work.empty():
+                return True
+            if self._thread is not None and self._thread.is_alive():
+                return True
+        return self._persistence.has_work()
 
     async def drain(self) -> None:
         future: Future[None] = Future()
@@ -1413,9 +1629,15 @@ class HookSet:
         )
         if self._in_worker_thread():
             return await self._run_pre_tool_batch(normalized, contexts)
+        await self._prepare_dispatch()
         future: Future[tuple[dict[str, Any] | BaseException, ...]] = Future()
         with self._lock:
             self._ensure_open()
+            if not any(
+                hook.enabled and hook.event == PRE_TOOL_USE
+                for hook in self._hooks.values()
+            ):
+                return tuple(dict(arguments) for _name, arguments, _time, _perm in normalized)
             self._ensure_worker_locked()
             self._work.put(_PreToolBatchRequest(normalized, future, contexts))
         return await asyncio.wrap_future(future)
@@ -1469,43 +1691,9 @@ class HookSet:
     ) -> tuple[dict[str, str], ...]:
         """Return ordered context contributions with their mount positions."""
 
-        event = HookEvent(
-            SESSION_START,
-            self.tree_id,
-            time or _utc_now(),
-            payload=dict(details or {}),
-            node_id=self.root_id,
-            is_root=True,
+        return await self._lifecycle_mounts(
+            SESSION_START, details, time=time, include_reference=False
         )
-        contexts: list[tuple[int, int, dict[str, str]]] = []
-        for index, result in enumerate(await self.dispatch(event)):
-            if isinstance(result, Mapping):
-                value = str(result.get("context") or "").strip()
-                position = str(result.get("context_position") or "").strip()
-                context_kind = str(result.get("context_kind") or "").strip()
-                context_source = str(result.get("context_source") or "").strip()
-            else:
-                value = str(result or "").strip()
-                position = ""
-                context_kind = ""
-                context_source = ""
-            if value:
-                priority = (
-                    -1
-                    if position == "system"
-                    else (0 if position == "top" else 1)
-                )
-                contexts.append((
-                    priority,
-                    index,
-                    {
-                        "context": value,
-                        "position": position,
-                        "context_kind": context_kind,
-                        "context_source": context_source,
-                    },
-                ))
-        return tuple(value for _priority, _index, value in sorted(contexts))
 
     async def session_start_fingerprints(
         self,
@@ -1568,7 +1756,9 @@ class HookSet:
         """Collect plugin context immediately before each model transition."""
         return await self._lifecycle_mounts(MODEL_START, details, time=time, runtime=runtime)
 
-    async def _lifecycle_mounts(self, name, details, *, time=None, runtime=None):
+    async def _lifecycle_mounts(
+        self, name, details, *, time=None, runtime=None, include_reference: bool = True
+    ):
         event = HookEvent(
             name,
             self.tree_id,
@@ -1600,7 +1790,13 @@ class HookSet:
                         "position": position,
                         "context_kind": context_kind,
                         "context_source": context_source,
-                        **({"context_lifecycle": "reference"} if isinstance(result, Mapping) and result.get("context_lifecycle") == "reference" else {}),
+                        **(
+                            {"context_lifecycle": "reference"}
+                            if include_reference
+                            and isinstance(result, Mapping)
+                            and result.get("context_lifecycle") == "reference"
+                            else {}
+                        ),
                     },
                 ))
         return tuple(value for _priority, _index, value in sorted(contexts))
@@ -1679,6 +1875,7 @@ class HookSet:
                 )
                 return
             self._closed = True
+            self._mutation_seq += 1
             thread = self._thread
             if thread is not None and cancel_pending:
                 while True:

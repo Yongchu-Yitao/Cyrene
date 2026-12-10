@@ -38,7 +38,7 @@ def test_read_format_failure_survives_runtime_without_disabling_read(
     failed, valid = asyncio.run(exercise())
     assert not failed.success
     assert failed.failure.error_code == "read_unsupported_format"
-    assert "AnalyzeAttachment" in failed.error
+    assert "analyze_attachment" in failed.error
     assert "toolbox" in failed.error
     assert ("重新上传" if language == "zh" else "re-uploading") in failed.error
     assert failed.failure.circuit_scope == "none"

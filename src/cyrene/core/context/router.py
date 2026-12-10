@@ -8,7 +8,7 @@ import logging
 import sqlite3
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -66,6 +66,30 @@ class _TreeHookPersistence:
     def claim_next(self) -> QueuedHookEvent | None:
         with self._router._lease(self._tree_id, allow_deleting=True) as store:
             return store.hooks.claim_next()
+
+    def claim_batch(self, limit: int = 64) -> list[QueuedHookEvent]:
+        with self._router._lease(self._tree_id, allow_deleting=True) as store:
+            return store.hooks.claim_batch(limit)
+
+    def complete_batch(self, sequences: Sequence[int]) -> None:
+        with self._router._lease(self._tree_id, allow_deleting=True) as store:
+            store.hooks.complete_batch(sequences)
+
+    def complete_batch_and_claim_batch(
+        self,
+        sequences: Sequence[int],
+        limit: int = 64,
+    ) -> list[QueuedHookEvent]:
+        with self._router._lease(self._tree_id, allow_deleting=True) as store:
+            return store.hooks.complete_batch_and_claim_batch(sequences, limit)
+
+    def release_batch(self, sequences: Sequence[int]) -> None:
+        with self._router._lease(self._tree_id, allow_deleting=True) as store:
+            store.hooks.release_batch(sequences)
+
+    def complete_and_claim_next(self, sequence: int) -> QueuedHookEvent | None:
+        with self._router._lease(self._tree_id, allow_deleting=True) as store:
+            return store.hooks.complete_and_claim_next(sequence)
 
     def complete(self, sequence: int) -> None:
         with self._router._lease(self._tree_id, allow_deleting=True) as store:
@@ -274,52 +298,65 @@ class ContextStoreRouter:
     def hooks_for(self, tree_id: str) -> HookSet:
         """Return the independent HookSet owned by one tree."""
 
+        normalized_id = str(tree_id)
         with self._condition:
             self._ensure_open()
-            row = self._index_row_locked(str(tree_id))
-            hooks = self._hooks_for_row_locked(row)
-        log_operation(
-            logger,
-            "context.router",
-            "hooks_for",
-            phase="completed",
-            level=logging.DEBUG,
-            tree_id=tree_id,
-            root_id=hooks.root_id,
-        )
+            hooks = self._hook_sets.get(normalized_id)
+            if hooks is None:
+                row = self._index_row_locked(normalized_id)
+                hooks = self._hooks_for_row_locked(row)
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "context.router",
+                "hooks_for",
+                phase="completed",
+                level=logging.DEBUG,
+                tree_id=tree_id,
+                root_id=hooks.root_id,
+            )
         return hooks
 
     get_hooks = hooks_for
 
-    def _publish_change(self, change: ContextChange, hooks: HookSet) -> None:
+    def _publish_change(
+        self,
+        change: ContextChange,
+        hooks: HookSet,
+        *,
+        wake_hooks: bool = True,
+    ) -> None:
         """Notify subscribers and Hooks after every database/router lock is free."""
 
         self._publisher.publish(change)
-        hooks.wake()
-        log_operation(
-            logger,
-            "context.router",
-            "publish_change",
-            phase="completed",
-            tree_id=change.tree_id,
-            node_id=change.node_id,
-            context_action=change.action,
-            change=change,
-        )
+        if wake_hooks:
+            hooks.wake()
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "context.router",
+                "publish_change",
+                phase="completed",
+                tree_id=change.tree_id,
+                node_id=change.node_id,
+                context_action=change.action,
+                change=change,
+            )
 
     def _open_store_locked(self, tree_id: str) -> _CachedTree:
         cached = self._cache.get(tree_id)
         if cached is not None:
             self._cache.move_to_end(tree_id)
-            log_operation(
-                logger,
-                "context.router",
-                "open_store",
-                phase="cache_hit",
-                level=logging.DEBUG,
-                tree_id=tree_id,
-                users=cached.users,
-            )
+            if logger.isEnabledFor(logging.DEBUG):
+                log_operation(
+                    logger,
+                    "context.router",
+                    "open_store",
+                    phase="cache_hit",
+                    level=logging.DEBUG,
+                    tree_id=tree_id,
+                    users=cached.users,
+                )
             return cached
         row = self._index_row_locked(tree_id)
         store = ContextTreeStore(
@@ -327,6 +364,7 @@ class ContextStoreRouter:
             clock=self._clock,
             token_counter=self._token_counter,
             token_limit=self._token_limit,
+            plugin_active=self._plugins.is_active,
         )
         if store.tree.id != tree_id:
             store.close()
@@ -382,7 +420,6 @@ class ContextStoreRouter:
                 raise TreeNotFoundError(f"context tree is being deleted: {tree_id}")
             cached = self._open_store_locked(tree_id)
             cached.users += 1
-            self._cache.move_to_end(tree_id)
             self._evict_locked()
         try:
             yield cached.store
@@ -396,7 +433,8 @@ class ContextStoreRouter:
                         cached.store.close()
                 else:
                     self._evict_locked()
-                self._condition.notify_all()
+                if self._deleting or self._closed:
+                    self._condition.notify_all()
 
     def create_tree(
         self,
@@ -444,6 +482,7 @@ class ContextStoreRouter:
                         clock=self._clock,
                         token_counter=self._token_counter,
                         token_limit=self._token_limit,
+                        plugin_active=self._plugins.is_active,
                     )
                     self._index.execute(
                         """
@@ -482,6 +521,7 @@ class ContextStoreRouter:
                         enabled=registration.enabled,
                     )
                 store.enqueue_initial_root()
+                enqueued = getattr(store._last_deliveries, "count", 1)
             except Exception:
                 self._hook_sets.pop(tree_id, None)
                 self._cache.pop(tree_id, None)
@@ -499,6 +539,7 @@ class ContextStoreRouter:
         self._publish_change(
             ContextChange(tree.id, tree.root_id, "mount", tree.created_at),
             hooks,
+            wake_hooks=enqueued > 0,
         )
         log_operation(
             logger,
@@ -630,6 +671,7 @@ class ContextStoreRouter:
         hooks = self.hooks_for(tree_id)
         with self._lease(tree_id) as store:
             node = store.mount(parent_id, value, node_id=node_id)
+            enqueued = getattr(store._last_deliveries, "count", 1)
         self._publish_change(
             ContextChange(
                 node.tree_id,
@@ -639,23 +681,54 @@ class ContextStoreRouter:
                 parent_id=node.parent_id,
             ),
             hooks,
+            wake_hooks=enqueued > 0,
         )
-        log_operation(
-            logger,
-            "context.router",
-            "mount",
-            phase="completed",
-            tree_id=tree_id,
-            parent_id=parent_id,
-            node_id=node.id,
-            value=value,
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "context.router",
+                "mount",
+                phase="completed",
+                tree_id=tree_id,
+                parent_id=parent_id,
+                node_id=node.id,
+                value=value,
+            )
         return node
+
+    def mount_many(
+        self,
+        tree_id: str,
+        parent_id: str,
+        items: Sequence[tuple[Any, str | None]],
+    ) -> list[ContextNode]:
+        """Atomically mount a linear chain of nodes in one transaction."""
+
+        if not items:
+            return []
+        hooks = self.hooks_for(tree_id)
+        with self._lease(tree_id) as store:
+            nodes = store.mount_many(parent_id, items)
+            enqueued = getattr(store._last_deliveries, "count", 1)
+        for index, node in enumerate(nodes):
+            self._publish_change(
+                ContextChange(
+                    node.tree_id,
+                    node.id,
+                    "mount",
+                    node.created_at,
+                    parent_id=node.parent_id,
+                ),
+                hooks,
+                wake_hooks=enqueued > 0 and index == len(nodes) - 1,
+            )
+        return nodes
 
     def update_node(self, tree_id: str, node_id: str, value: Any, *, expected_updated_at: str = "", _working: bool = False) -> ContextNode:
         hooks = self.hooks_for(tree_id)
         with self._lease(tree_id) as store:
             node = store.update_node(node_id, value, expected_updated_at=expected_updated_at, _working=_working)
+            enqueued = getattr(store._last_deliveries, "count", 1)
         self._publish_change(
             ContextChange(
                 node.tree_id,
@@ -665,25 +738,40 @@ class ContextStoreRouter:
                 parent_id=node.parent_id,
             ),
             hooks,
+            wake_hooks=enqueued > 0,
         )
-        log_operation(
-            logger,
-            "context.router",
-            "update_node",
-            phase="completed",
-            tree_id=tree_id,
-            node_id=node_id,
-            value=value,
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "context.router",
+                "update_node",
+                phase="completed",
+                tree_id=tree_id,
+                node_id=node_id,
+                value=value,
+            )
         return node
 
     def sync_task_body(self, tree_id: str, leaf: str) -> None:
         from .tasks import sync_task_body
         hooks = self.hooks_for(tree_id)
-        with self._lease(tree_id) as store, store._lock, transaction(store._connection):
-            changed = sync_task_body(store, leaf)
+        enqueued = 0
+        with self._lease(tree_id) as store, store._lock:
+            checkpoint = store._connection.execute(
+                "SELECT leaf FROM task_body_position WHERE singleton=1"
+            ).fetchone()
+            if checkpoint and checkpoint[0] == leaf:
+                return
+            store._last_deliveries.count = 0
+            with transaction(store._connection):
+                changed = sync_task_body(store, leaf)
+            enqueued = getattr(store._last_deliveries, "count", 1)
         if changed is not None:
-            self._publish_change(ContextChange(tree_id, changed.id, "update", changed.updated_at), hooks)
+            self._publish_change(
+                ContextChange(tree_id, changed.id, "update", changed.updated_at),
+                hooks,
+                wake_hooks=enqueued > 0,
+            )
 
     def claim_effect(self, tree_id: str, assistant_node_id: str, call_id: str, marker: Any) -> bool:
         with self._lease(tree_id) as store:
@@ -732,6 +820,7 @@ class ContextStoreRouter:
                 value,
                 expected_node_ids=expected_node_ids,
             )
+            enqueued = getattr(store._last_deliveries, "count", 1)
         if deleted_ids:
             self._publish_change(
                 ContextChange(
@@ -743,6 +832,7 @@ class ContextStoreRouter:
                     parent_id=node.id,
                 ),
                 hooks,
+                wake_hooks=False,
             )
         self._publish_change(
             ContextChange(
@@ -753,6 +843,7 @@ class ContextStoreRouter:
                 parent_id=node.parent_id,
             ),
             hooks,
+            wake_hooks=enqueued > 0,
         )
         return node, deleted_ids
 
@@ -788,17 +879,19 @@ class ContextStoreRouter:
         hooks = self.hooks_for(tree_id)
         with self._lease(tree_id) as store:
             change = store.delete_node(node_id, recursive=recursive)
-        self._publish_change(change, hooks)
-        log_operation(
-            logger,
-            "context.router",
-            "delete_node",
-            phase="completed",
-            tree_id=tree_id,
-            node_id=node_id,
-            recursive=recursive,
-            change=change,
-        )
+            enqueued = getattr(store._last_deliveries, "count", 1)
+        self._publish_change(change, hooks, wake_hooks=enqueued > 0)
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "context.router",
+                "delete_node",
+                phase="completed",
+                tree_id=tree_id,
+                node_id=node_id,
+                recursive=recursive,
+                change=change,
+            )
 
     def report_context_used(
         self,
@@ -826,8 +919,6 @@ class ContextStoreRouter:
             normalized_node_tokens[str(raw_id)] = raw_tokens
 
         hooks = self.hooks_for(tree_id)
-        with self._lease(tree_id) as store:
-            store.get_node(node_id)
         usage = ContextUsed(
             tree_id=str(tree_id),
             node_id=str(node_id),
@@ -838,20 +929,26 @@ class ContextStoreRouter:
             time=self._now(),
         )
         with self._lease(tree_id) as store:
+            with store._lock:
+                store._ensure_available()
+                store._require_node_row(str(node_id), include_value=False)
             store.enqueue_context_used(usage)
-        hooks.wake()
-        log_operation(
-            logger,
-            "context.router",
-            "report_context_used",
-            phase="completed",
-            tree_id=tree_id,
-            node_id=node_id,
-            tokens=tokens,
-            token_limit=token_limit,
-            node_tokens=normalized_node_tokens,
-            usage_ratio=usage.usage_ratio,
-        )
+            enqueued = getattr(store._last_deliveries, "count", 1)
+        if enqueued > 0:
+            hooks.wake()
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "context.router",
+                "report_context_used",
+                phase="completed",
+                tree_id=tree_id,
+                node_id=node_id,
+                tokens=tokens,
+                token_limit=token_limit,
+                node_tokens=normalized_node_tokens,
+                usage_ratio=usage.usage_ratio,
+            )
         return usage
 
     def close(self) -> None:

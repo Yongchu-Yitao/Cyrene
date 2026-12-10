@@ -12,14 +12,17 @@ an unrelated model's price.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 import re
+import threading
+
+from cyrene.model.cache_invalidation import register_model_cache_invalidator
 
 Pricing = dict[str, float | str]
 
 # Official API pricing pages verified on 2026-06-25. USD-only provider prices
 # are converted at this fixed rate so display and calculation stay in CNY.
-_PRICE_CATALOG_VERIFIED_ON = "2026-06-25"
 CNY_PER_USD = 7.25
 _CNY_PER_USD = CNY_PER_USD
 
@@ -38,8 +41,8 @@ _BUILTIN: list[tuple[tuple[str, ...], Pricing]] = [
     (("gemini-3.1-pro-preview",), {"input": 14.5, "output": 87.0, "cache_hit": 1.45, "currency": "CNY"}),
 
     # https://api-docs.deepseek.com/zh-cn/quick_start/pricing
-    (("deepseek-v4-flash",), {"input": 1.0, "output": 2.0, "cache_hit": 0.02, "currency": "CNY"}),
-    (("deepseek-v4-pro",), {"input": 3.0, "output": 6.0, "cache_hit": 0.025, "currency": "CNY"}),
+    (("deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek-flash"), {"input": 1.0, "output": 2.0, "cache_hit": 0.02, "currency": "CNY"}),
+    (("deepseek-v4.1-pro", "deepseek-v4-pro"), {"input": 3.0, "output": 6.0, "cache_hit": 0.025, "currency": "CNY"}),
 
     # https://bigmodel.cn/pricing
     (("glm-5.2",), {"input": 8.0, "output": 28.0, "cache_hit": 2.0, "currency": "CNY"}),
@@ -59,12 +62,23 @@ _BUILTIN: list[tuple[tuple[str, ...], Pricing]] = [
 ]
 
 _CURRENCY_SYMBOL = {"USD": "$", "CNY": "¥"}
+_NON_MODEL_CHAR_RE = re.compile(r"[^a-z0-9.-]+")
+_MULTI_DASH_RE = re.compile(r"-+")
 
 
 def _normalize_model_id(value: str) -> str:
     normalized = str(value or "").strip().lower().replace("_", "-")
-    normalized = re.sub(r"[^a-z0-9.-]+", "-", normalized)
-    return re.sub(r"-+", "-", normalized).strip("-")
+    normalized = _NON_MODEL_CHAR_RE.sub("-", normalized)
+    return _MULTI_DASH_RE.sub("-", normalized).strip("-")
+
+
+_BUILTIN_NORMALIZED: tuple[tuple[tuple[str, ...], Pricing], ...] = tuple(
+    (
+        tuple(_normalize_model_id(alias) for alias in aliases),
+        {**pricing, "currency": pricing.get("currency", "USD")},
+    )
+    for aliases, pricing in _BUILTIN
+)
 
 
 def _contains_alias(model: str, alias: str) -> bool:
@@ -72,17 +86,21 @@ def _contains_alias(model: str, alias: str) -> bool:
     return model == alias or model.startswith(alias + "-") or model.endswith("-" + alias) or f"-{alias}-" in model
 
 
+@lru_cache(maxsize=256)
+def _lookup_price_cached(model_key: str) -> Pricing | None:
+    for aliases, pricing in _BUILTIN_NORMALIZED:
+        if any(_contains_alias(model_key, alias) for alias in aliases):
+            return pricing
+    return None
+
+
 def lookup_price(model: str) -> Pricing | None:
     """Return a copy of the built-in price for ``model``, if known."""
     model_key = _normalize_model_id(model)
     if not model_key:
         return None
-    for aliases, pricing in _BUILTIN:
-        if any(_contains_alias(model_key, _normalize_model_id(alias)) for alias in aliases):
-            result = dict(pricing)
-            result.setdefault("currency", "USD")
-            return result
-    return None
+    pricing = _lookup_price_cached(model_key)
+    return dict(pricing) if pricing is not None else None
 
 
 def _format_number(value: float | str) -> str:
@@ -139,8 +157,41 @@ def parse_user_price(price_str: str, *, default_currency: str = "CNY") -> Pricin
     return {"input": numbers[0], "output": numbers[1], "currency": currency}
 
 
+_USER_PRICE_CACHE_LOCK = threading.Lock()
+_USER_PRICE_CACHE_KEY: tuple[object, ...] | None = None
+_USER_PRICE_CACHE_SERVICE: object = None
+_USER_PRICE_CACHE_RAW_REF: object = None
+_USER_PRICE_CACHE_MAP: dict[str, Pricing | None] = {}
+
+
+def _clear_user_price_cache() -> None:
+    global _USER_PRICE_CACHE_KEY, _USER_PRICE_CACHE_SERVICE, _USER_PRICE_CACHE_RAW_REF, _USER_PRICE_CACHE_MAP
+    with _USER_PRICE_CACHE_LOCK:
+        _USER_PRICE_CACHE_KEY = None
+        _USER_PRICE_CACHE_SERVICE = None
+        _USER_PRICE_CACHE_RAW_REF = None
+        _USER_PRICE_CACHE_MAP = {}
+
+
+register_model_cache_invalidator(_clear_user_price_cache)
+
+
+def _build_user_price_map(configured: list[object]) -> dict[str, Pricing | None]:
+    price_map: dict[str, Pricing | None] = {}
+    for item in configured:
+        if not isinstance(item, dict):
+            continue
+        parsed = parse_user_price(str(item.get("price") or ""))
+        for identifier in (item.get("model"), item.get("name"), item.get("id")):
+            key = _normalize_model_id(str(identifier or ""))
+            if key and key not in price_map:
+                price_map[key] = parsed
+    return price_map
+
+
 def configured_user_price(model: str) -> Pricing | None:
     """Return a valid saved user price for ``model``, if one exists."""
+    global _USER_PRICE_CACHE_KEY, _USER_PRICE_CACHE_SERVICE, _USER_PRICE_CACHE_RAW_REF, _USER_PRICE_CACHE_MAP
     model_key = _normalize_model_id(model)
     if not model_key:
         return None
@@ -148,20 +199,36 @@ def configured_user_price(model: str) -> Pricing | None:
         from cyrene.core.plugin import application_plugin_service
 
         service = application_plugin_service("model_configuration")
-        configured = (
-            service.get_model_configuration().get("profiles") or []
-            if service is not None
-            else []
-        )
+        if service is None:
+            return None
+        from cyrene.platform import config_store
+
+        enc_path = str(getattr(config_store, "_ENCRYPTED_PATH", ""))
+        revision = config_store.get_settings_revision()
+        raw_cfg = config_store.get_setting("model_configuration", None)
+        cache_key = (id(service), enc_path, revision, id(raw_cfg))
+        with _USER_PRICE_CACHE_LOCK:
+            if (
+                _USER_PRICE_CACHE_KEY == cache_key
+                and _USER_PRICE_CACHE_SERVICE is service
+                and _USER_PRICE_CACHE_RAW_REF is raw_cfg
+            ):
+                cached = _USER_PRICE_CACHE_MAP.get(model_key)
+                return dict(cached) if cached is not None else None
+        configured = service.get_model_configuration().get("profiles") or []
+        price_map = _build_user_price_map(configured)
+        # Re-read revision in case get_model_configuration seeded/migrated.
+        new_revision = config_store.get_settings_revision()
+        new_raw = config_store.get_setting("model_configuration", None)
+        with _USER_PRICE_CACHE_LOCK:
+            _USER_PRICE_CACHE_KEY = (id(service), enc_path, new_revision, id(new_raw))
+            _USER_PRICE_CACHE_SERVICE = service
+            _USER_PRICE_CACHE_RAW_REF = new_raw
+            _USER_PRICE_CACHE_MAP = price_map
+        matched = price_map.get(model_key)
+        return dict(matched) if matched is not None else None
     except Exception:
         return None
-    for item in configured:
-        if not isinstance(item, dict):
-            continue
-        identifiers = (item.get("model"), item.get("name"), item.get("id"))
-        if any(_normalize_model_id(str(identifier or "")) == model_key for identifier in identifiers):
-            return parse_user_price(str(item.get("price") or ""))
-    return None
 
 
 def effective_price(model: str, user_price_str: str = "") -> Pricing:

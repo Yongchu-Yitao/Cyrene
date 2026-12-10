@@ -23,6 +23,7 @@ import httpx
 
 from cyrene.core.observability import log_operation
 from cyrene.core.plugin import Plugin, PluginContext
+from cyrene.model.http_clients import default_ssl_context
 from cyrene.model.status import publish_context_model_status
 from cyrene.plugins.builtin.cyrene_model.deepseek_requests import adapt_provider_payload, restore_reasoning
 from cyrene.plugins.builtin.cyrene_model.response_guard import ResponseStreamGuard, validate_response_text
@@ -49,9 +50,27 @@ class _IPv4FallbackTransport(httpx.AsyncBaseTransport):
         self,
         primary: httpx.AsyncBaseTransport | None = None,
         ipv4: httpx.AsyncBaseTransport | None = None,
+        *,
+        ipv4_limits: httpx.Limits | None = None,
     ) -> None:
-        self._primary = primary or httpx.AsyncHTTPTransport()
-        self._ipv4 = ipv4 or httpx.AsyncHTTPTransport(local_address="0.0.0.0")
+        self._primary = primary or httpx.AsyncHTTPTransport(verify=default_ssl_context())
+        self._ipv4 = ipv4
+        self._ipv4_limits = ipv4_limits
+
+    def _get_ipv4(self) -> httpx.AsyncBaseTransport:
+        if self._ipv4 is None:
+            if self._ipv4_limits is not None:
+                self._ipv4 = httpx.AsyncHTTPTransport(
+                    verify=default_ssl_context(),
+                    limits=self._ipv4_limits,
+                    local_address="0.0.0.0",
+                )
+            else:
+                self._ipv4 = httpx.AsyncHTTPTransport(
+                    verify=default_ssl_context(),
+                    local_address="0.0.0.0",
+                )
+        return self._ipv4
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         try:
@@ -66,7 +85,7 @@ class _IPv4FallbackTransport(httpx.AsyncBaseTransport):
                 "retrying over IPv4 [host=%s]",
                 request.url.host,
             )
-            return await self._ipv4.handle_async_request(request)
+            return await self._get_ipv4().handle_async_request(request)
 
     @staticmethod
     async def _has_both_address_families(url: httpx.URL) -> bool:
@@ -81,7 +100,8 @@ class _IPv4FallbackTransport(httpx.AsyncBaseTransport):
 
     async def aclose(self) -> None:
         await self._primary.aclose()
-        await self._ipv4.aclose()
+        if self._ipv4 is not None:
+            await self._ipv4.aclose()
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,25 +272,33 @@ def _client_options(
             proxy = ""
         if proxy:
             options["proxy"] = proxy
+            options["verify"] = default_ssl_context()
     if "proxy" not in options and create_transport:
         options["transport"] = _IPv4FallbackTransport()
     return options
 
 
 @asynccontextmanager
-async def _model_client(context: PluginContext, provider: ModelProvider, *, base_url: str,
-                        api_key: str):
+async def _model_client(
+    context: PluginContext,
+    provider: ModelProvider,
+    *,
+    base_url: str,
+    api_key: str,
+    discovery: bool = False,
+):
     pool = context.services.get("model_http_clients")
     # Standalone callers and injected test transports retain explicit ownership.
     if pool is None or isinstance(context.data.get("http_transport"), httpx.AsyncBaseTransport):
-        async with httpx.AsyncClient(**_client_options(context, provider, discovery=False)) as client:
+        async with httpx.AsyncClient(**_client_options(context, provider, discovery=discovery)) as client:
             yield client
         return
     from cyrene.model.http_clients import MODEL_HTTP_LIMITS
 
-    options = _client_options(context, provider, discovery=False, create_transport=False)
+    options = _client_options(context, provider, discovery=discovery, create_transport=False)
     connection = _connection(context)
-    scope = (provider.id, str(connection.get("id") or connection.get("connection_id") or base_url))
+    conn_id = str(connection.get("id") or connection.get("connection_id") or base_url)
+    scope = (provider.id, "discovery", conn_id) if discovery else (provider.id, conn_id)
     # Credentials are request headers, never client defaults or readable pool keys.
     key = (base_url, hashlib.sha256(api_key.encode()).digest(),
            str(options.get("proxy") or ""),
@@ -280,8 +308,11 @@ async def _model_client(context: PluginContext, provider: ModelProvider, *, base
         configured = {**options, "limits": MODEL_HTTP_LIMITS}
         if "proxy" not in configured:
             configured["transport"] = _IPv4FallbackTransport(
-                primary=httpx.AsyncHTTPTransport(limits=MODEL_HTTP_LIMITS),
-                ipv4=httpx.AsyncHTTPTransport(limits=MODEL_HTTP_LIMITS, local_address="0.0.0.0"),
+                primary=httpx.AsyncHTTPTransport(
+                    verify=default_ssl_context(),
+                    limits=MODEL_HTTP_LIMITS,
+                ),
+                ipv4_limits=MODEL_HTTP_LIMITS,
             )
         return httpx.AsyncClient(**configured)
 
@@ -368,10 +399,12 @@ def _mount_observation(
     model: str,
     usage: Mapping[str, Any],
     latency_ms: float,
+    normalized: dict[str, Any] | None = None,
 ) -> str:
     if context.tree is None or not context.tree_id or not context.node_id:
         return ""
-    normalized = usage_observation(usage)
+    if normalized is None:
+        normalized = usage_observation(usage)
     identity = response_id or f"{time.time_ns()}"
     node_id = "model_observation_" + hashlib.sha256(
         f"{context.tree_id}:{context.node_id}:{identity}".encode("utf-8")
@@ -437,10 +470,14 @@ def _normalized_result(
     model: str,
     latency_ms: float,
     endpoint: str = "",
+    validated_content: str | None = None,
 ) -> dict[str, Any]:
     usage = dict(_mapping(message.get("usage")))
-    validate_response_text(message.get("content"))
+    content = message.get("content")
+    if not (isinstance(content, str) and validated_content is not None and content is validated_content):
+        validate_response_text(content)
     reasoning = _reasoning_text(message)
+    normalized_usage = usage_observation(usage)
     try:
         observation_node_id = _mount_observation(
             context,
@@ -449,12 +486,12 @@ def _normalized_result(
             model=model,
             usage=usage,
             latency_ms=latency_ms,
+            normalized=normalized_usage,
         )
     except Exception:
         # Observability is best effort. A successful provider response must
         # still advance the Agent if its diagnostic tree mount cannot commit.
         observation_node_id = ""
-    content = message.get("content")
     candidate = _candidate(context)
     try:
         from cyrene.plugins.model_catalog import candidate_identity
@@ -475,7 +512,6 @@ def _normalized_result(
             "endpoint": endpoint,
             "reasoningEffort": str(candidate.get("reasoning_effort") or ""),
         }
-    normalized_usage = usage_observation(usage)
     result = {
         "content": content if isinstance(content, str) else "",
         "reasoning": reasoning,
@@ -563,8 +599,8 @@ async def discover_models(
     )
     models: list[dict[str, Any]] = []
     seen_model_ids: set[str] = set()
-    async with httpx.AsyncClient(
-        **_client_options(context, provider, discovery=True)
+    async with _model_client(
+        context, provider, base_url=base_url, api_key=api_key, discovery=True
     ) as client:
         for _page in range(20):
             response = await client.get(endpoint, headers=headers)
@@ -659,6 +695,7 @@ def _finalize_stream_result(
     endpoint: str,
     timing: Mapping[str, float],
     started: float,
+    validated_content: str | None = None,
 ) -> dict[str, Any]:
     response_id = str(message.get("response_id") or "")
     returned_model = str(message.get("model") or model)
@@ -682,6 +719,7 @@ def _finalize_stream_result(
         model=returned_model,
         latency_ms=(time.perf_counter() - started) * 1000,
         endpoint=endpoint,
+        validated_content=validated_content,
     )
 
 
@@ -821,6 +859,11 @@ async def _complete_stream_endpoint(
         endpoint=endpoint,
         timing=timing,
         started=started,
+        validated_content=(
+            stream_callback.validated_text
+            if isinstance(stream_callback, ResponseStreamGuard)
+            else None
+        ),
     )
 
 
@@ -1092,8 +1135,8 @@ async def embed_model(
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    async with httpx.AsyncClient(
-        **_client_options(context, provider, discovery=False)
+    async with _model_client(
+        context, provider, base_url=base_url, api_key=api_key, discovery=False
     ) as client:
         response = await client.post(endpoint, headers=headers, json=payload)
     response.raise_for_status()

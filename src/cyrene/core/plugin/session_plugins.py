@@ -31,6 +31,9 @@ class SessionPlugins:
         self.required_ids = {pack.id for pack in registry.list_packs()
             if pack.has_session_contributions and bool(pack.metadata.get("required"))}
         self.sync_token = None
+        self._fast_sync_token = None
+        self._cached_host_ref = object()
+        self._resolved_host: Any | None = None
         self.directory_revision = None
         self.customization_revision = None
         self.host_service_names: set[str] = set()
@@ -43,11 +46,17 @@ class SessionPlugins:
 
     def _application_host(self) -> Any | None:
         host = self.application_scope
-        if host is None:
-            return None
-        if Path(host.plugin_directory).resolve() != self.plugin_directory:
-            return None
-        return host
+        if host is self._cached_host_ref:
+            return self._resolved_host
+        resolved = (
+            host
+            if host is not None
+            and Path(host.plugin_directory).resolve() == self.plugin_directory
+            else None
+        )
+        self._cached_host_ref = host
+        self._resolved_host = resolved
+        return resolved
 
 
     def _capture_application_host_services(self) -> None:
@@ -135,9 +144,6 @@ class SessionPlugins:
         for pack in self.registry.list_packs():
             if pack.has_session_contributions and bool(pack.metadata.get("required")):
                 self.required_ids.add(pack.id)
-        failures = list(self.load_failures)
-        if host is not None:
-            failures.extend(host.load_failures)
 
 
     def _required_session_pack_error(self, host: Any | None = None) -> str:
@@ -165,6 +171,8 @@ class SessionPlugins:
 
 
     def _ensure_required_session_packs(self) -> None:
+        if not self.required_ids or self.required_ids.issubset(self.attachments):
+            return
         error = self._required_session_pack_error(self._application_host())
         if error:
             raise RuntimeError(
@@ -297,6 +305,32 @@ class SessionPlugins:
                 return
             host = self._application_host()
             host_token = host.registry.sync_token if host is not None else None
+            host_state_rev = (
+                getattr(host, "state_revision", None)
+                if host is not None
+                else None
+            )
+            if not force:
+                if host is None:
+                    fast_token = (
+                        self.registry.sync_token,
+                        None,
+                        None,
+                        self.load_failures,
+                        (),
+                    )
+                    if fast_token == self._fast_sync_token:
+                        return
+                elif host_state_rev is not None:
+                    fast_token = (
+                        self.registry.sync_token,
+                        host_token,
+                        host_state_rev,
+                        self.load_failures,
+                        host.load_failures,
+                    )
+                    if fast_token == self._fast_sync_token:
+                        return
             failure_token = tuple(
                 sorted(self._failed_pack_sources(host))
             )
@@ -377,5 +411,21 @@ class SessionPlugins:
                 host.registry.sync_token if host is not None else None,
                 tuple(sorted(self._failed_pack_sources(host))),
                 self._application_pack_state_token(host),
+            )
+            final_host_state_rev = (
+                getattr(host, "state_revision", None)
+                if host is not None
+                else None
+            )
+            self._fast_sync_token = (
+                (
+                    self.registry.sync_token,
+                    host.registry.sync_token if host is not None else None,
+                    final_host_state_rev,
+                    self.load_failures,
+                    host.load_failures if host is not None else (),
+                )
+                if host is None or final_host_state_rev is not None
+                else None
             )
 

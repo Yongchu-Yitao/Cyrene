@@ -9,13 +9,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from ..hook import HookAwaitingUser
 from ..hook.actions import combine_decisions
 from ..observability import log_operation, operation
 from ..plugin_boundary import PLUGIN_BOUNDARY_ERRORS, PluginBoundaryError
 from .execution import bind_plugin_execution
-from .context import plugin_language, plugin_localized
+from .context import context_agent_id, plugin_language, plugin_localized
 from .circuit import PluginCircuitBreaker
 from .sync_execution import invoke_sync
 from .plugin import (
@@ -72,18 +73,7 @@ def _context_fields(context: PluginContext) -> dict[str, Any]:
     }
 
 
-def _context_agent_id(context: PluginContext) -> str:
-    """Resolve the calling Agent identity from the stable Plugin context."""
-
-    direct = str(context.data.get("agent_id") or "").strip()
-    if direct:
-        return direct
-    run_context = context.data.get("run_context")
-    if isinstance(run_context, Mapping):
-        nested = str(run_context.get("agent_id") or "").strip()
-        if nested:
-            return nested
-    return "main"
+_context_agent_id = context_agent_id
 
 
 def _context_run_id(context: PluginContext) -> str:
@@ -153,7 +143,7 @@ def _validation_error_text(
     elif isinstance(exc, PluginNotFoundError):
         chinese = "未找到请求的插件。"
     elif isinstance(exc, PluginUnavailableError):
-        chinese = "请求的插件当前不可用。"
+        chinese = exc.zh_message or "请求的插件当前不可用。"
     else:
         chinese = "无法验证插件调用。"
     # Validation messages can contain literal JSON object representations.
@@ -200,6 +190,8 @@ class PreparedPluginCall:
     permission_boundary: dict[str, Any] | None = None
     argument_repairs: tuple[dict[str, str], ...] = ()
     pack_id: str | None = None
+    allow_parallel: bool | None = None
+    _validated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +204,19 @@ class NormalizedPluginCall:
     effective_plugin: Plugin
     effective_arguments: dict[str, Any]
     argument_repairs: tuple[dict[str, str], ...] = ()
+    validated: bool = False
+
+
+def _effective_allow_parallel(normalization: NormalizedPluginCall) -> bool:
+    plugin = normalization.plugin
+    if plugin.name != "toolbox":
+        return plugin.allow_parallel
+    op = str(normalization.arguments.get("operation") or "")
+    if op in {"list", "describe"}:
+        return True
+    if op == "invoke" and normalization.effective_plugin is not plugin:
+        return normalization.effective_plugin.allow_parallel
+    return False
 
 
 async def _permission_boundary(
@@ -242,7 +247,13 @@ async def _validated_call(
     normalized = runtime.normalize_call(call, context)
     plugin = normalized.plugin
     arguments = normalized.arguments
-    validate_plugin_arguments(plugin.name, arguments, plugin.input_schema)
+    if not normalized.validated:
+        validate_plugin_arguments(
+            plugin.name,
+            arguments,
+            plugin.input_schema,
+            validator_cache=plugin._validator_cache,
+        )
     if (
         plugin_context_is_read_only(context)
         and not plugin.permits_read_only(arguments)
@@ -332,17 +343,26 @@ class PluginRuntime:
         context = context or PluginContext()
         agent_id = _context_agent_id(context)
         plugin = self.registry.resolve(call.name, agent_id=agent_id)
-        repairs = tuple(dict(item) for item in call.argument_repairs)
+        repairs = (
+            tuple(dict(item) for item in call.argument_repairs)
+            if call.argument_repairs
+            else ()
+        )
+        top_validated = False
         if call.arguments_normalized:
             arguments = dict(call.arguments)
         else:
             normalization = normalize_plugin_arguments(
                 call.arguments,
                 plugin.input_schema,
-                property_aliases=plugin.argument_aliases,
+                property_aliases=plugin._argument_aliases,
+                validator_cache=plugin._validator_cache,
+                _owned_arguments=True,
             )
             arguments = normalization.arguments
-            repairs += tuple(repair.as_dict() for repair in normalization.repairs)
+            if normalization.repairs:
+                repairs += tuple(repair.as_dict() for repair in normalization.repairs)
+            top_validated = normalization.validated
 
         effective_plugin = plugin
         effective_arguments = arguments
@@ -373,14 +393,19 @@ class PluginRuntime:
                     nested = normalize_plugin_arguments(
                         nested_arguments,
                         effective_plugin.input_schema,
-                        property_aliases=effective_plugin.argument_aliases,
+                        property_aliases=effective_plugin._argument_aliases,
+                        validator_cache=effective_plugin._validator_cache,
+                        _owned_arguments=True,
                     )
                     effective_arguments = nested.arguments
-                    repairs += tuple(repair.as_dict() for repair in nested.repairs)
+                    if nested.repairs:
+                        repairs += tuple(
+                            repair.as_dict() for repair in nested.repairs
+                        )
                 arguments["arguments"] = effective_arguments
                 nested_normalized = True
 
-        canonical_call = PluginCall(
+        canonical_call = PluginCall._from_owned(
             name=call.name,
             arguments=arguments,
             id=call.id,
@@ -395,6 +420,7 @@ class PluginRuntime:
             effective_plugin=effective_plugin,
             effective_arguments=effective_arguments,
             argument_repairs=repairs,
+            validated=top_validated,
         )
 
     async def run(
@@ -403,27 +429,42 @@ class PluginRuntime:
         context: PluginContext | None = None,
     ) -> PluginCallResult:
         context = context or PluginContext()
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        op_fields = (
+            {
+                "call_id": call.id,
+                "plugin": call.name,
+                "arguments": dict(call.arguments),
+                **_context_fields(context),
+            }
+            if debug_enabled
+            else {
+                "call_id": call.id,
+                "plugin": call.name,
+                "tree_id": context.tree_id,
+                "node_id": context.node_id,
+            }
+        )
         with operation(
             logger,
             "plugin.runtime",
             "run",
-            call_id=call.id,
-            plugin=call.name,
-            arguments=dict(call.arguments),
-            **_context_fields(context),
+            **op_fields,
         ) as op:
             reviewed = await self.review_batch((call,), context)
             prepared = reviewed[0]
             if isinstance(prepared, PluginCallResult):
-                op.finish(success=False, error=prepared.error, rejected=True)
+                if debug_enabled or logger.isEnabledFor(logging.DEBUG):
+                    op.finish(success=False, error=prepared.error, rejected=True)
                 return prepared
             result = await self.execute(prepared, context)
-            op.finish(
-                success=result.success,
-                error=result.error,
-                result=result.value,
-                rejected=False,
-            )
+            if debug_enabled or logger.isEnabledFor(logging.DEBUG):
+                op.finish(
+                    success=result.success,
+                    error=result.error,
+                    result=result.value,
+                    rejected=False,
+                )
             return result
 
     async def review_batch(
@@ -434,15 +475,27 @@ class PluginRuntime:
         """Resolve every call and review all valid tool calls as one Hook batch."""
 
         context = context or PluginContext()
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        op_fields = (
+            {
+                "calls": [
+                    {"call_id": call.id, "plugin": call.name, "arguments": dict(call.arguments)}
+                    for call in calls
+                ],
+                **_context_fields(context),
+            }
+            if debug_enabled
+            else {
+                "tree_id": context.tree_id,
+                "node_id": context.node_id,
+                "call_count": len(calls),
+            }
+        )
         with operation(
             logger,
             "plugin.runtime",
             "review_batch",
-            calls=[
-                {"call_id": call.id, "plugin": call.name, "arguments": dict(call.arguments)}
-                for call in calls
-            ],
-            **_context_fields(context),
+            **op_fields,
         ) as op:
             prepared: list[PreparedPluginCall | PluginCallResult | None] = []
             review_positions: list[int] = []
@@ -459,27 +512,28 @@ class PluginRuntime:
                     if isinstance(exc, asyncio.CancelledError):
                         exc = _local_cancellation(exc, review=True)
                     failure = _validation_failure(context, exc)
-                    log_operation(
-                        logger,
-                        "plugin.runtime",
-                        "validate",
-                        phase="rejected",
-                        call_id=call.id,
-                        plugin=call.name,
-                        original_arguments=dict(call.arguments),
-                        arguments=(
-                            normalization.arguments
-                            if normalization is not None
-                            else dict(call.arguments)
-                        ),
-                        argument_repairs=(
-                            list(normalization.argument_repairs)
-                            if normalization is not None
-                            else []
-                        ),
-                        error=exc,
-                        **_context_fields(context),
-                    )
+                    if debug_enabled:
+                        log_operation(
+                            logger,
+                            "plugin.runtime",
+                            "validate",
+                            phase="rejected",
+                            call_id=call.id,
+                            plugin=call.name,
+                            original_arguments=dict(call.arguments),
+                            arguments=(
+                                normalization.arguments
+                                if normalization is not None
+                                else dict(call.arguments)
+                            ),
+                            argument_repairs=(
+                                list(normalization.argument_repairs)
+                                if normalization is not None
+                                else []
+                            ),
+                            error=exc,
+                            **_context_fields(context),
+                        )
                     prepared.append(
                         PluginCallResult(
                             call.id,
@@ -492,30 +546,31 @@ class PluginRuntime:
                         )
                     )
                     continue
-                log_operation(
-                    logger,
-                    "plugin.runtime",
-                    "validate",
-                    phase="accepted",
-                    call_id=call.id,
-                    plugin=call.name,
-                    plugin_kind=plugin.kind,
-                    original_arguments=dict(call.arguments),
-                    arguments=arguments,
-                    argument_repairs=[
-                        dict(repair) for repair in normalization.argument_repairs
-                    ],
-                    **_context_fields(context),
-                )
+                if debug_enabled:
+                    log_operation(
+                        logger,
+                        "plugin.runtime",
+                        "validate",
+                        phase="accepted",
+                        call_id=call.id,
+                        plugin=call.name,
+                        plugin_kind=plugin.kind,
+                        original_arguments=dict(call.arguments),
+                        arguments=arguments,
+                        argument_repairs=[
+                            dict(repair) for repair in normalization.argument_repairs
+                        ],
+                        **_context_fields(context),
+                    )
                 item = PreparedPluginCall(
                     call=normalization.call,
                     pack_id=owner.pack_id if owner.plugin.handler is normalization.effective_plugin.handler else None,
                     plugin=plugin,
                     arguments=arguments,
                     permission_boundary=permission_request,
-                    argument_repairs=tuple(
-                        dict(repair) for repair in normalization.argument_repairs
-                    ),
+                    argument_repairs=normalization.argument_repairs,
+                    allow_parallel=_effective_allow_parallel(normalization),
+                    _validated=True,
                 )
                 prepared.append(item)
                 if _dispatches_own_tool_hooks(plugin) and context.hooks is not None:
@@ -560,16 +615,17 @@ class PluginRuntime:
                             retryable=False,
                             retry_scope="never",
                         )
-                        log_operation(
-                            logger,
-                            "plugin.runtime",
-                            "pre_tool_review",
-                            phase="rejected",
-                            call_id=item.call.id,
-                            plugin=item.call.name,
-                            error=decision,
-                            **_context_fields(context),
-                        )
+                        if debug_enabled:
+                            log_operation(
+                                logger,
+                                "plugin.runtime",
+                                "pre_tool_review",
+                                phase="rejected",
+                                call_id=item.call.id,
+                                plugin=item.call.name,
+                                error=decision,
+                                **_context_fields(context),
+                            )
                         prepared[position] = PluginCallResult(
                             item.call.id,
                             item.call.name,
@@ -579,6 +635,20 @@ class PluginRuntime:
                             _utc_now(),
                             failure,
                         )
+                    elif decision == item.arguments:
+                        if debug_enabled:
+                            log_operation(
+                                logger,
+                                "plugin.runtime",
+                                "pre_tool_review",
+                                phase="accepted",
+                                call_id=item.call.id,
+                                plugin=item.call.name,
+                                arguments=item.arguments,
+                                modified=False,
+                                argument_repairs=list(item.argument_repairs),
+                                **_context_fields(context),
+                            )
                     else:
                         try:
                             reviewed = self.normalize_call(
@@ -591,24 +661,27 @@ class PluginRuntime:
                                 context,
                             )
                             reviewed_arguments = reviewed.arguments
-                            validate_plugin_arguments(
-                                item.plugin.name,
-                                reviewed_arguments,
-                                item.plugin.input_schema,
-                            )
+                            if not reviewed.validated:
+                                validate_plugin_arguments(
+                                    item.plugin.name,
+                                    reviewed_arguments,
+                                    item.plugin.input_schema,
+                                    validator_cache=item.plugin._validator_cache,
+                                )
                         except PLUGIN_BOUNDARY_ERRORS as exc:
                             failure = _validation_failure(context, exc)
-                            log_operation(
-                                logger,
-                                "plugin.runtime",
-                                "pre_tool_review",
-                                phase="rejected",
-                                call_id=item.call.id,
-                                plugin=item.call.name,
-                                arguments=decision,
-                                error=exc,
-                                **_context_fields(context),
-                            )
+                            if debug_enabled:
+                                log_operation(
+                                    logger,
+                                    "plugin.runtime",
+                                    "pre_tool_review",
+                                    phase="rejected",
+                                    call_id=item.call.id,
+                                    plugin=item.call.name,
+                                    arguments=decision,
+                                    error=exc,
+                                    **_context_fields(context),
+                                )
                             prepared[position] = PluginCallResult(
                                 item.call.id,
                                 item.call.name,
@@ -619,18 +692,19 @@ class PluginRuntime:
                                 failure,
                             )
                         else:
-                            log_operation(
-                                logger,
-                                "plugin.runtime",
-                                "pre_tool_review",
-                                phase="accepted",
-                                call_id=item.call.id,
-                                plugin=item.call.name,
-                                arguments=reviewed_arguments,
-                                modified=reviewed_arguments != item.arguments,
-                                argument_repairs=list(reviewed.argument_repairs),
-                                **_context_fields(context),
-                            )
+                            if debug_enabled:
+                                log_operation(
+                                    logger,
+                                    "plugin.runtime",
+                                    "pre_tool_review",
+                                    phase="accepted",
+                                    call_id=item.call.id,
+                                    plugin=item.call.name,
+                                    arguments=reviewed_arguments,
+                                    modified=reviewed_arguments != item.arguments,
+                                    argument_repairs=list(reviewed.argument_repairs),
+                                    **_context_fields(context),
+                                )
                             prepared[position] = PreparedPluginCall(
                                 call=reviewed.call,
                                 pack_id=item.pack_id,
@@ -638,6 +712,8 @@ class PluginRuntime:
                                 arguments=reviewed_arguments,
                                 permission_boundary=item.permission_boundary,
                                 argument_repairs=reviewed.argument_repairs,
+                                allow_parallel=_effective_allow_parallel(reviewed),
+                                _validated=True,
                             )
                 contributions = []
                 for position, prompts in zip(review_positions, contexts):
@@ -665,11 +741,12 @@ class PluginRuntime:
                                     failure.message, _utc_now(), failure,
                                 )
             result = tuple(item for item in prepared if item is not None)
-            op.finish(
-                result_count=len(result),
-                accepted=sum(isinstance(item, PreparedPluginCall) for item in result),
-                rejected=sum(isinstance(item, PluginCallResult) for item in result),
-            )
+            if debug_enabled or logger.isEnabledFor(logging.DEBUG):
+                op.finish(
+                    result_count=len(result),
+                    accepted=sum(isinstance(item, PreparedPluginCall) for item in result),
+                    rejected=sum(isinstance(item, PluginCallResult) for item in result),
+                )
             return result
 
     async def _validate_prepared_call(
@@ -683,8 +760,18 @@ class PluginRuntime:
             plugin.name,
             agent_id=_context_agent_id(context),
         )
-        validate_plugin_arguments(plugin.name, arguments, plugin.input_schema)
-        current_boundary = await _permission_boundary(plugin, arguments, context)
+        if not prepared._validated:
+            validate_plugin_arguments(
+                plugin.name,
+                arguments,
+                plugin.input_schema,
+                validator_cache=plugin._validator_cache,
+            )
+        current_boundary = (
+            await _permission_boundary(plugin, arguments, context)
+            if plugin.permission_boundary is not None
+            else None
+        )
         if current_boundary != prepared.permission_boundary:
             raise PermissionError(
                 "Plugin permission boundary changed after review; retry the exact call."
@@ -702,19 +789,13 @@ class PluginRuntime:
                 value = await invoke_sync(plugin, arguments, context)
             else:
                 value = plugin.handler(arguments, context)
-                if inspect.isawaitable(value):
-                    if plugin.timeout_seconds is None:
-                        value = await value
-                    else:
-                        value = await asyncio.wait_for(
-                            value,
-                            timeout=plugin.timeout_seconds,
-                        )
             if inspect.isawaitable(value):
                 if plugin.timeout_seconds is None:
                     value = await value
                 else:
-                    value = await asyncio.wait_for(value, timeout=plugin.timeout_seconds)
+                    value = await asyncio.wait_for(
+                        value, timeout=plugin.timeout_seconds
+                    )
         return value
 
     def _handler_failure(
@@ -797,18 +878,32 @@ class PluginRuntime:
         call = prepared.call
         plugin = prepared.plugin
         arguments = dict(prepared.arguments)
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        op_fields = (
+            {
+                "call_id": call.id,
+                "plugin": call.name,
+                "plugin_kind": plugin.kind,
+                "arguments": arguments,
+                "argument_repairs": list(prepared.argument_repairs),
+                "timeout_seconds": plugin.timeout_seconds,
+                "allow_parallel": plugin.allow_parallel,
+                **_context_fields(context),
+            }
+            if debug_enabled
+            else {
+                "call_id": call.id,
+                "plugin": call.name,
+                "plugin_kind": plugin.kind,
+                "tree_id": context.tree_id,
+                "node_id": context.node_id,
+            }
+        )
         with operation(
             logger,
             "plugin.runtime",
             "execute",
-            call_id=call.id,
-            plugin=call.name,
-            plugin_kind=plugin.kind,
-            arguments=arguments,
-            argument_repairs=list(prepared.argument_repairs),
-            timeout_seconds=plugin.timeout_seconds,
-            allow_parallel=plugin.allow_parallel,
-            **_context_fields(context),
+            **op_fields,
         ) as op:
             try:
                 await self._validate_prepared_call(prepared, context)
@@ -906,15 +1001,30 @@ class PluginRuntime:
         arguments_normalized: bool = False,
         nested_arguments_normalized: bool = False,
         argument_repairs: tuple[Mapping[str, str], ...] = (),
+        _owned_arguments: bool = False,
     ) -> PluginCallResult:
-        call = PluginCall(
-            name=name,
-            arguments=arguments,
-            arguments_normalized=arguments_normalized,
-            nested_arguments_normalized=nested_arguments_normalized,
-            argument_repairs=argument_repairs,
-            **({} if call_id is None else {"id": call_id}),
-        )
+        if _owned_arguments and type(arguments) is dict:
+            call = PluginCall._from_owned(
+                name=str(name),
+                arguments=arguments,
+                id=f"call_{uuid4().hex}" if call_id is None else str(call_id),
+                arguments_normalized=bool(arguments_normalized),
+                nested_arguments_normalized=bool(nested_arguments_normalized),
+                argument_repairs=tuple(
+                    {str(k): str(v) for k, v in item.items()}
+                    for item in argument_repairs
+                    if isinstance(item, Mapping)
+                ),
+            )
+        else:
+            call = PluginCall(
+                name=name,
+                arguments=arguments,
+                arguments_normalized=arguments_normalized,
+                nested_arguments_normalized=nested_arguments_normalized,
+                argument_repairs=argument_repairs,
+                **({} if call_id is None else {"id": call_id}),
+            )
         return await self.run(call, context)
 
     async def call_canonical(
@@ -959,27 +1069,41 @@ class PluginRuntime:
         failure: PluginFailure | None = None,
     ) -> tuple:
         if context.hooks is None:
-            log_operation(
-                logger,
-                "plugin.runtime",
-                "post_tool_use",
-                phase="skipped",
-                plugin=name,
-                reason="no_hooks",
-                success=success,
-                **_context_fields(context),
-            )
+            if logger.isEnabledFor(logging.DEBUG):
+                log_operation(
+                    logger,
+                    "plugin.runtime",
+                    "post_tool_use",
+                    phase="skipped",
+                    plugin=name,
+                    reason="no_hooks",
+                    success=success,
+                    **_context_fields(context),
+                )
             return ()
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        op_fields = (
+            {
+                "plugin": name,
+                "arguments": arguments,
+                "result": value,
+                "success": success,
+                "error": error,
+                **_context_fields(context),
+            }
+            if debug_enabled
+            else {
+                "plugin": name,
+                "success": success,
+                "tree_id": context.tree_id,
+                "node_id": context.node_id,
+            }
+        )
         with operation(
             logger,
             "plugin.runtime",
             "post_tool_use",
-            plugin=name,
-            arguments=arguments,
-            result=value,
-            success=success,
-            error=error,
-            **_context_fields(context),
+            **op_fields,
         ) as op:
             try:
                 results = await context.hooks.post_tool_use(

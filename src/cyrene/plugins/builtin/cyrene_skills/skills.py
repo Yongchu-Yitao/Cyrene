@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat as stat_module
 import tempfile
+import threading
 import zipfile
 import hashlib
 from datetime import datetime, timezone
@@ -17,6 +19,8 @@ from cyrene.localization import localized
 from cyrene.platform.settings_store import get as get_setting, set_ as set_setting
 
 _SKILLS_DIR: Path | None = None
+_SKILL_DISK_CACHE_LOCK = threading.Lock()
+_SKILL_DISK_CACHE: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
 _ALLOWED_SKILL_EXTENSIONS = {".md", ".txt", ".prompt", ".json", ".yaml", ".yml"}
 _ALLOWED_ARCHIVE_EXTENSIONS = {".zip"}
 _MAX_SKILL_FILE_BYTES = 256 * 1024
@@ -355,6 +359,7 @@ def extract_skill_summary(path: Path) -> tuple[str, str, str]:
     text = read_skill_text(path)
     fm_name = _parse_frontmatter_field(text, "name")
     fm_desc = _parse_frontmatter_field(text, "description")
+    lines: list[str] | None = None
     if fm_name:
         name = fm_name
     else:
@@ -369,7 +374,8 @@ def extract_skill_summary(path: Path) -> tuple[str, str, str]:
                 break
     desc = fm_desc or ""
     if not desc:
-        lines = [line.rstrip() for line in text.splitlines()]
+        if lines is None:
+            lines = [line.rstrip() for line in text.splitlines()]
         for line in lines:
             stripped = line.strip()
             if not stripped or stripped == "---":
@@ -420,49 +426,152 @@ def _copy_skill_tree(source: Path, destination: Path) -> None:
             shutil.copy2(child, target)
 
 
-def skill_payload_from_record(record: dict[str, Any]) -> dict[str, Any] | None:
-    stored_path = _resolve_stored_skill_path(record.get("stored_path"))
-    if not stored_path.exists():
-        return None
-    entrypoint = _skill_entrypoint(stored_path)
-    if entrypoint is None:
-        return None
-    name, desc, preview = extract_skill_summary(entrypoint)
-    stat = entrypoint.stat()
-    files: list[dict[str, Any]] = []
+def _scan_skill_directory(
+    stored_path: Path,
+) -> tuple[Path | None, os.stat_result | None, list[dict[str, Any]], int, tuple[Any, ...]]:
+    """Single-pass os.scandir walk collecting files, entrypoint, and stat signature."""
+    root_str = str(stored_path)
+    direct_entry: Path | None = None
+    direct_stat: os.stat_result | None = None
+    fallback_candidates: list[tuple[tuple[int, str], Path, os.stat_result]] = []
+    file_entries: list[tuple[tuple[str, ...], dict[str, Any], tuple[str, int, int]]] = []
     total_size = 0
-    if stored_path.is_dir():
-        for child in sorted(stored_path.rglob("*")):
-            if child.is_file():
-                rel = str(child.relative_to(stored_path))
-                fs = child.stat().st_size
-                files.append({"path": rel, "name": child.name, "size": fs})
-                total_size += fs
+
+    stack = [root_str]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        st = entry.stat(follow_symlinks=True)
+                    except OSError:
+                        continue
+                    mode = st.st_mode
+                    if stat_module.S_ISDIR(mode):
+                        stack.append(entry.path)
+                    elif stat_module.S_ISREG(mode):
+                        rel = os.path.relpath(entry.path, root_str)
+                        parts = Path(rel).parts
+                        size = st.st_size
+                        total_size += size
+                        file_entries.append((
+                            parts,
+                            {"path": rel, "name": entry.name, "size": size},
+                            (rel, st.st_mtime_ns, size),
+                        ))
+                        if entry.name == "SKILL.md" and current == root_str:
+                            direct_entry = Path(entry.path)
+                            direct_stat = st
+                        elif direct_entry is None and entry.name.lower() == "skill.md":
+                            fallback_candidates.append(
+                                ((len(parts), entry.path.lower()), Path(entry.path), st)
+                            )
+        except OSError:
+            continue
+
+    if direct_entry is not None:
+        entrypoint = direct_entry
+        entry_stat = direct_stat
+    elif fallback_candidates:
+        _, entrypoint, entry_stat = min(fallback_candidates, key=lambda item: item[0])
     else:
-        files.append({"path": stored_path.name, "name": stored_path.name, "size": stat.st_size})
-        total_size = stat.st_size
-    return {
-        "id": str(record.get("id") or ""),
+        return None, None, [], 0, ()
+
+    file_entries.sort(key=lambda item: item[0])
+    files = [item[1] for item in file_entries]
+    signature = tuple(item[2] for item in file_entries)
+    return entrypoint, entry_stat, files, total_size, signature
+
+
+def _read_skill_disk_metadata(
+    stored_path: Path,
+    *,
+    need_content_hash: bool,
+) -> dict[str, Any] | None:
+    try:
+        root_stat = stored_path.stat()
+    except OSError:
+        return None
+
+    stored_key = str(stored_path)
+    is_dir = stat_module.S_ISDIR(root_stat.st_mode)
+    if is_dir:
+        entrypoint, entry_stat, files, total_size, sig_files = _scan_skill_directory(stored_path)
+        if entrypoint is None or entry_stat is None:
+            return None
+        signature: tuple[Any, ...] = ("dir", str(entrypoint), sig_files)
+    elif stat_module.S_ISREG(root_stat.st_mode):
+        entrypoint = stored_path
+        entry_stat = root_stat
+        files = [{"path": stored_path.name, "name": stored_path.name, "size": root_stat.st_size}]
+        total_size = root_stat.st_size
+        signature = (
+            "file",
+            root_stat.st_dev,
+            root_stat.st_ino,
+            root_stat.st_mtime_ns,
+            root_stat.st_size,
+        )
+    else:
+        return None
+
+    with _SKILL_DISK_CACHE_LOCK:
+        cached = _SKILL_DISK_CACHE.get(stored_key)
+    if cached is not None and cached[0] == signature:
+        meta = cached[1]
+        if not need_content_hash or meta.get("content_hash"):
+            return meta
+
+    name, desc, preview = extract_skill_summary(entrypoint)
+    computed_hash = _skill_content_hash(stored_path) if need_content_hash else ""
+    meta = {
         "name": name,
         "desc": desc,
+        "preview": preview,
+        "updated_at": datetime.fromtimestamp(entry_stat.st_mtime, tz=timezone.utc).isoformat(),
+        "size_bytes": total_size,
+        "entrypoint_path": str(entrypoint),
+        "entrypoint_name": entrypoint.name,
+        "is_dir": is_dir,
+        "files": tuple(files),
+        "content_hash": computed_hash,
+    }
+    with _SKILL_DISK_CACHE_LOCK:
+        if len(_SKILL_DISK_CACHE) >= 512:
+            _SKILL_DISK_CACHE.clear()
+        _SKILL_DISK_CACHE[stored_key] = (signature, meta)
+    return meta
+
+
+def skill_payload_from_record(record: dict[str, Any]) -> dict[str, Any] | None:
+    stored_path = _resolve_stored_skill_path(record.get("stored_path"))
+    recorded_hash = str(record.get("content_hash") or "")
+    meta = _read_skill_disk_metadata(stored_path, need_content_hash=not recorded_hash)
+    if meta is None:
+        return None
+    return {
+        "id": str(record.get("id") or ""),
+        "name": meta["name"],
+        "desc": meta["desc"],
         "enabled": bool(record.get("enabled", True)),
         "installed": True,
         "installed_at": str(record.get("installed_at") or ""),
-        "updated_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
-        "size_bytes": total_size,
+        "updated_at": meta["updated_at"],
+        "size_bytes": meta["size_bytes"],
         "source_path": str(record.get("source_path") or ""),
         "stored_path": str(stored_path),
-        "entrypoint_path": str(entrypoint),
+        "entrypoint_path": meta["entrypoint_path"],
         "file_name": stored_path.name,
-        "entrypoint_name": entrypoint.name,
-        "source_kind": str(record.get("source_kind") or ("directory" if stored_path.is_dir() else "file")),
-        "files": files,
-        "preview": preview,
+        "entrypoint_name": meta["entrypoint_name"],
+        "source_kind": str(record.get("source_kind") or ("directory" if meta["is_dir"] else "file")),
+        "files": [dict(item) for item in meta["files"]],
+        "preview": meta["preview"],
         "tags": ["external"],
         "version": "external",
         "author": "user",
         "agent_visible": bool(record.get("enabled", True)),
-        "content_hash": str(record.get("content_hash") or _skill_content_hash(stored_path)),
+        "content_hash": recorded_hash or meta["content_hash"],
         "source_url": str(record.get("source_url") or ""),
         "source_commit": str(record.get("source_commit") or ""),
         "source_subdir": str(record.get("source_subdir") or ""),

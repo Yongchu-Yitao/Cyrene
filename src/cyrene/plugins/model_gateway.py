@@ -69,6 +69,7 @@ class PluginModelGateway:
         session_id: str = "",
         model_identity: Mapping[str, Any] | None = None,
         context: PluginContext | None = None,
+        model_stream: Any = None,
     ) -> dict[str, Any]:
         arguments: dict[str, Any] = {
             "messages": [dict(message) for message in messages],
@@ -92,19 +93,36 @@ class PluginModelGateway:
         }
         if model_identity is not None:
             data["model_identity"] = dict(model_identity)
+        from cyrene.core.plugin.scopes import application_plugin_service
+
         if context is None:
-            invocation_context = PluginContext(data=data)
+            services: dict[str, Any] = {}
+            http_clients = application_plugin_service("model_http_clients")
+            if http_clients is not None:
+                services["model_http_clients"] = http_clients
+            if callable(model_stream):
+                services["model_stream"] = model_stream
+            invocation_context = PluginContext(data=data, services=services)
         else:
             context_data = dict(context.data)
             context_data.pop("model_identity", None)
+            services = dict(context.services)
+            if "model_http_clients" not in services:
+                http_clients = application_plugin_service("model_http_clients")
+                if http_clients is not None:
+                    services["model_http_clients"] = http_clients
+            if callable(model_stream):
+                services["model_stream"] = model_stream
             invocation_context = replace(
                 context,
                 data={**context_data, **data},
+                services=services,
             )
         result = await self.runtime.call(
             MODEL_ROUTER_PLUGIN,
             arguments,
             invocation_context,
+            arguments_normalized=True,
         )
         if not result.success:
             raise ModelGatewayError(result)

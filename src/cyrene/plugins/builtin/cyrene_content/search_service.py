@@ -5,6 +5,7 @@ vendors SearXNG and runs it via waitress on a configurable port.
 """
 
 import asyncio
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -82,9 +84,12 @@ class SearXNGManager:
     """Manage a SimpleXNG subprocess lifecycle."""
 
     def __init__(self) -> None:
+        self._lifecycle_lock = threading.Lock()
         self._process: subprocess.Popen | None = None
         self._url: str = ""
         self._external = False
+        self._stop_requested = False
+        self._stop_event = threading.Event()
 
     @property
     def url(self) -> str:
@@ -103,60 +108,80 @@ class SearXNGManager:
         Returns the base URL on success.  Raises RuntimeError if the process
         fails to start or doesn't become healthy within the timeout.
         """
-        if self.is_running:
-            logger.info("SimpleXNG already running at %s", self._url)
-            return self._url
+        with self._lifecycle_lock:
+            if self.is_running:
+                logger.info("SimpleXNG already running at %s", self._url)
+                return self._url
 
-        external_url = str(SEARXNG_URL or "").strip().rstrip("/")
-        if external_url:
-            self._external = True
-            self._url = external_url
-            logger.info("Using external SearXNG at %s", self._url)
-            return self._url
+            self._stop_requested = False
+            self._stop_event.clear()
+            external_url = str(SEARXNG_URL or "").strip().rstrip("/")
+            if external_url:
+                self._external = True
+                self._url = external_url
+                logger.info("Using external SearXNG at %s", self._url)
+                return self._url
 
-        self._external = False
-        requested_port = port
-        if not _is_port_available(host, port):
-            port = _find_available_port(host)
-            logger.warning(
-                "SimpleXNG port %d is already occupied; using fallback port %d",
-                requested_port,
-                port,
-            )
-        self._url = f"http://{host}:{port}"
+            self._external = False
+            requested_port = port
+            if not _is_port_available(host, port):
+                port = _find_available_port(host)
+                logger.warning(
+                    "SimpleXNG port %d is already occupied; using fallback port %d",
+                    requested_port,
+                    port,
+                )
+            target_url = f"http://{host}:{port}"
 
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
         fd, log_path = tempfile.mkstemp(prefix="simplexng_", suffix=".log", dir=TEMP_DIR)
         os.close(fd)
         self._stderr_path = log_path
+        with _cached_search_proxy():
+            try:
+                settings_path = _write_simplexng_settings(port, host)
+                launch_cmd = _build_simplexng_launch_cmd(port, host, settings_path=settings_path)
+                env = _build_simplexng_env(settings_path)
+                env["CYRENE_SIMPLEXNG_LOG_PATH"] = log_path
+                with self._lifecycle_lock:
+                    if self.is_running:
+                        return self._url
+                    if self._stop_requested:
+                        raise RuntimeError("SimpleXNG startup aborted by shutdown")
+                    self._url = target_url
+                    with open(log_path, "w") as stderr_file:
+                        self._process = subprocess.Popen(
+                            launch_cmd,
+                            stdout=stderr_file,
+                            stderr=stderr_file,
+                            env=env,
+                            creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                        )
+                    proc_pid = self._process.pid
+            except FileNotFoundError:
+                raise RuntimeError(
+                    "SimpleXNG runtime is unavailable (the WoA x64 sidecar may be missing)"
+                ) from None
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Failed to launch SimpleXNG: {exc}"
+                ) from exc
 
-        try:
-            settings_path = _write_simplexng_settings(port, host)
-            launch_cmd = _build_simplexng_launch_cmd(port, host, settings_path=settings_path)
-            env = _build_simplexng_env(settings_path)
-            env["CYRENE_SIMPLEXNG_LOG_PATH"] = log_path
-            with open(log_path, "w") as stderr_file:
-                self._process = subprocess.Popen(
-                    launch_cmd,
-                    stdout=stderr_file,
-                    stderr=stderr_file,
-                    env=env,
-                    creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-                )
-        except FileNotFoundError:
-            raise RuntimeError(
-                "SimpleXNG runtime is unavailable (the WoA x64 sidecar may be missing)"
-            ) from None
-        except Exception as exc:
-            raise RuntimeError(
-                f"Failed to launch SimpleXNG: {exc}"
-            ) from exc
+        logger.info("SimpleXNG launching on %s (pid=%d) ...", target_url, proc_pid)
 
-        logger.info("SimpleXNG launching on %s (pid=%d) ...", self._url, self._process.pid)
+        if self._stop_requested:
+            self.stop()
+            raise RuntimeError("SimpleXNG startup aborted by shutdown")
 
         if not self._wait_ready():
-            self._dump_stderr()
+            was_stopped = self._stop_requested
+            if not was_stopped:
+                self._dump_stderr()
             self.stop()
+            if was_stopped:
+                raise RuntimeError("SimpleXNG startup aborted by shutdown")
             raise RuntimeError(
                 f"SimpleXNG did not become healthy within {_HEALTH_CHECK_TIMEOUT}s"
             )
@@ -166,14 +191,17 @@ class SearXNGManager:
 
     def stop(self) -> None:
         """Terminate the SimpleXNG subprocess gracefully, then force-kill."""
-        if self._external:
-            self._external = False
+        self._stop_requested = True
+        self._stop_event.set()
+        with self._lifecycle_lock:
+            if self._external:
+                self._external = False
+                self._url = ""
+                return
+            if self._process is None:
+                return
+            proc, self._process = self._process, None
             self._url = ""
-            return
-        if self._process is None:
-            return
-        proc, self._process = self._process, None
-        self._url = ""
 
         if proc.poll() is not None:
             logger.info("SimpleXNG process already exited (rc=%d)", proc.returncode)
@@ -192,6 +220,12 @@ class SearXNGManager:
                 proc.wait(timeout=3)
         except Exception as exc:
             logger.warning("Error stopping SimpleXNG: %s", exc)
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
 
     def _dump_stderr(self) -> None:
         """Log the contents of the stderr capture file."""
@@ -209,8 +243,11 @@ class SearXNGManager:
         """Poll the local HTTP endpoint until the server responds 200."""
         deadline = time.monotonic() + _HEALTH_CHECK_TIMEOUT
         url = f"{self._url}/"
+        poll_interval = min(0.05, _HEALTH_CHECK_INTERVAL)
 
         while time.monotonic() < deadline:
+            if self._stop_requested:
+                return False
             if self._process and self._process.poll() is not None:
                 logger.error("SimpleXNG exited prematurely (rc=%d)", self._process.returncode)
                 return False
@@ -219,11 +256,20 @@ class SearXNGManager:
                 if r.status_code == 200:
                     # A different process may have answered on the target port.
                     # Confirm our child is still alive before accepting readiness.
-                    time.sleep(0.1)
-                    return self._process is not None and self._process.poll() is None
+                    if self._stop_requested:
+                        return False
+                    if self._stop_event.wait(0.05):
+                        return False
+                    return (
+                        not self._stop_requested
+                        and self._process is not None
+                        and self._process.poll() is None
+                    )
             except Exception:
                 pass
-            time.sleep(_HEALTH_CHECK_INTERVAL)
+            if self._stop_event.wait(poll_interval):
+                return False
+            poll_interval = min(poll_interval * 1.5, _HEALTH_CHECK_INTERVAL)
 
         return False
 
@@ -360,8 +406,31 @@ def _build_simplexng_env(settings_path: Path) -> dict[str, str]:
     return env
 
 
+_SCOPED_PROXY = threading.local()
+
+
+
+
+@contextmanager
+def _cached_search_proxy():
+    depth = getattr(_SCOPED_PROXY, "depth", 0)
+    if depth == 0:
+        _SCOPED_PROXY.active = False
+        _SCOPED_PROXY.value = ""
+    _SCOPED_PROXY.depth = depth + 1
+    try:
+        yield
+    finally:
+        _SCOPED_PROXY.depth = depth
+        if depth == 0:
+            _SCOPED_PROXY.active = False
+            _SCOPED_PROXY.value = ""
+
+
 def _get_effective_search_proxy() -> str:
     """Return the configured or system proxy if it is reachable."""
+    if getattr(_SCOPED_PROXY, "depth", 0) > 0 and getattr(_SCOPED_PROXY, "active", False):
+        return str(_SCOPED_PROXY.value)
     from cyrene.platform.network_proxy import scoped_proxy_url
 
     scoped_proxy = scoped_proxy_url("search")
@@ -369,6 +438,9 @@ def _get_effective_search_proxy() -> str:
         # The user explicitly selected this proxy for search. Fail closed when
         # it is unavailable instead of silently leaking the request to a
         # direct/system route.
+        if getattr(_SCOPED_PROXY, "depth", 0) > 0:
+            _SCOPED_PROXY.value = scoped_proxy
+            _SCOPED_PROXY.active = True
         return scoped_proxy
     proxy_url = (SEARCH_PROXY or "").strip()
     if not proxy_url:
@@ -382,10 +454,19 @@ def _get_effective_search_proxy() -> str:
         )
     proxy_url = str(proxy_url or "").strip()
     if not proxy_url:
+        if getattr(_SCOPED_PROXY, "depth", 0) > 0:
+            _SCOPED_PROXY.value = ""
+            _SCOPED_PROXY.active = True
         return ""
     if not _is_proxy_reachable(proxy_url):
         logger.warning("Ignoring unreachable search proxy: %s", proxy_url)
+        if getattr(_SCOPED_PROXY, "depth", 0) > 0:
+            _SCOPED_PROXY.value = ""
+            _SCOPED_PROXY.active = True
         return ""
+    if getattr(_SCOPED_PROXY, "depth", 0) > 0:
+        _SCOPED_PROXY.value = proxy_url
+        _SCOPED_PROXY.active = True
     return proxy_url
 
 
@@ -501,12 +582,23 @@ class WebSearchService:
 
         self._provider_health = ProviderHealthRegistry()
         self._startup_error = ""
+        self._startup_task: asyncio.Task[str] | None = None
 
     @property
     def manager(self) -> SearXNGManager:
         return get_manager()
 
+    async def _await_pending_startup(self) -> None:
+        task = self._startup_task
+        if task is None or task.done():
+            return
+        try:
+            await asyncio.shield(task)
+        except Exception:
+            pass
+
     async def search(self, topic: str, **options: object) -> str:
+        await self._await_pending_startup()
         from .search_backend import deep_search
 
         return await deep_search(
@@ -539,10 +631,11 @@ class WebSearchService:
         self.reset_provider_health()
         return url
 
-    async def startup_best_effort(self) -> str:
-        """Start local search without disabling unrelated content capabilities."""
+    async def _run_startup_best_effort(self) -> str:
         try:
             url = await self.startup()
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             self._startup_error = f"{type(exc).__name__}: {exc}"
             logger.warning(
@@ -554,7 +647,38 @@ class WebSearchService:
         self._startup_error = ""
         return url
 
+    async def ensure_started(self) -> str:
+        """Start local SimpleXNG lazily once on first actual search/config demand."""
+        if not SEARXNG_AUTO_START:
+            return ""
+        if self.manager.is_running:
+            return self.manager.url
+        task = self._startup_task
+        if task is None or task.done():
+            task = asyncio.create_task(
+                self._run_startup_best_effort(),
+                name="cyrene-simplexng-startup",
+            )
+            self._startup_task = task
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return ""
+
+    async def startup_best_effort(self) -> str:
+        """Defer local SimpleXNG launch until first use so boot stays fast and quiet."""
+        self._startup_error = ""
+        external_url = str(SEARXNG_URL or "").strip().rstrip("/")
+        if external_url:
+            return await self._run_startup_best_effort()
+        return ""
+
     async def restart(self, port: int, host: str) -> str:
+        task, self._startup_task = self._startup_task, None
+        if task is not None and not task.done():
+            task.cancel()
         await asyncio.to_thread(self.manager.stop)
         url = await start_searxng(int(port), str(host))
         self.reset_provider_health()
@@ -579,6 +703,9 @@ class WebSearchService:
         await self.restart(int(SEARXNG_PORT), str(SEARXNG_HOST))
 
     def shutdown(self) -> None:
+        task, self._startup_task = self._startup_task, None
+        if task is not None and not task.done():
+            task.cancel()
         stop_searxng()
 
 

@@ -2,15 +2,184 @@
 
 from __future__ import annotations
 
+from collections import Counter, OrderedDict
 import csv
+from functools import lru_cache
+import hashlib
 import io
 import json
+import math
 import re
+import sqlite3
+import threading
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Sequence
 from xml.etree import ElementTree
+
+_VECTOR_TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u3400-\u9fff]")
+
+
+@lru_cache(maxsize=16384)
+def token_hash_component(token: str, dimensions: int) -> tuple[int, float]:
+    digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest[:4], "big") % dimensions, (-1.0 if digest[4] & 1 else 1.0)
+
+
+def fast_vectorize(text: str, dimensions: int) -> list[float]:
+    counts = Counter(_VECTOR_TOKEN_RE.findall(str(text or "").casefold()))
+    values = [0.0] * dimensions
+    for token, freq in counts.items():
+        index, sign = token_hash_component(token, dimensions)
+        values[index] += sign * freq
+    norm = math.sqrt(sum(value * value for value in values))
+    return [value / norm for value in values] if norm else values
+
+
+class KnowledgeSearchCache:
+    """Data-version-verified bounded search cache with single-flight coalescing."""
+
+    def __init__(self, max_entries: int = 256) -> None:
+        self._max_entries = max(16, int(max_entries))
+        self._lock = threading.Lock()
+        self._version_conn: sqlite3.Connection | None = None
+        self._last_dv: int | None = None
+        self._has_fts: bool | None = None
+        self._has_deleted: bool | None = None
+        self._entries: OrderedDict[tuple[Any, ...], tuple[dict[str, Any], ...]] = OrderedDict()
+        self._inflight: dict[tuple[Any, ...], threading.Event] = {}
+
+    def open(self, db_path: Path) -> None:
+        conn = sqlite3.connect(db_path, timeout=30, check_same_thread=False)
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=30000")
+        dv = int(conn.execute("PRAGMA data_version").fetchone()[0])
+        with self._lock:
+            old = self._version_conn
+            self._version_conn = conn
+            self._last_dv = dv
+            self._has_fts = None
+            self._has_deleted = None
+            self._entries.clear()
+        if old is not None:
+            old.close()
+
+    def close(self) -> None:
+        with self._lock:
+            conn = self._version_conn
+            self._version_conn = None
+            self._last_dv = None
+            self._has_fts = None
+            self._has_deleted = None
+            self._entries.clear()
+            for event in self._inflight.values():
+                event.set()
+            self._inflight.clear()
+        if conn is not None:
+            conn.close()
+
+    def _current_dv_locked(self) -> int | None:
+        if self._version_conn is None:
+            return None
+        dv = int(self._version_conn.execute("PRAGMA data_version").fetchone()[0])
+        if dv != self._last_dv:
+            self._last_dv = dv
+            self._has_fts = None
+            self._has_deleted = None
+            self._entries.clear()
+        return dv
+
+    def has_fts(self, connection: sqlite3.Connection) -> bool:
+        with self._lock:
+            if self._has_fts is not None:
+                return self._has_fts
+        present = bool(connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_fts'"
+        ).fetchone())
+        with self._lock:
+            self._has_fts = present
+        return present
+
+    def has_deleted_items(self, connection: sqlite3.Connection) -> bool:
+        with self._lock:
+            if self._has_deleted is not None:
+                return self._has_deleted
+        present = bool(connection.execute(
+            "SELECT 1 FROM items WHERE deleted_at IS NOT NULL LIMIT 1"
+        ).fetchone())
+        with self._lock:
+            self._has_deleted = present
+        return present
+
+    def get_or_compute(
+        self,
+        key: tuple[Any, ...],
+        compute: Callable[[], list[dict[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        while True:
+            with self._lock:
+                dv = self._current_dv_locked()
+                if dv is None:
+                    return compute()
+                cached = self._entries.get(key)
+                if cached is not None:
+                    self._entries.move_to_end(key)
+                    return [dict(item) for item in cached]
+                waiter = self._inflight.get(key)
+                if waiter is None:
+                    event = threading.Event()
+                    self._inflight[key] = event
+                    owner = True
+                else:
+                    event = waiter
+                    owner = False
+            if not owner:
+                event.wait(timeout=5.0)
+                continue
+            try:
+                result = compute()
+            except BaseException:
+                with self._lock:
+                    self._inflight.pop(key, None)
+                    event.set()
+                raise
+            with self._lock:
+                current_dv = self._current_dv_locked()
+                if current_dv == dv:
+                    self._entries[key] = tuple(dict(item) for item in result)
+                    self._entries.move_to_end(key)
+                    while len(self._entries) > self._max_entries:
+                        self._entries.popitem(last=False)
+                self._inflight.pop(key, None)
+                event.set()
+            return result
+
+
+def prepare_chunk_rows(
+    workspace: str,
+    item_id: str,
+    attachment_id: str | None,
+    text: str,
+    *,
+    new_id_fn: Callable[[str], str],
+    vectorize_fn: Callable[[str], list[float]],
+    pack_fn: Callable[[Sequence[float]], bytes],
+    index_rows_fn: Callable[[str, str, Sequence[float]], list[tuple[str, str, int, float]]],
+    model: str,
+    dimensions: int,
+) -> tuple[list[tuple[Any, ...]], list[tuple[str, str, int, float]]]:
+    chunk_rows: list[tuple[Any, ...]] = []
+    index_rows: list[tuple[str, str, int, float]] = []
+    for ordinal, content in enumerate(split_text(text)):
+        chunk_id = new_id_fn("chunk")
+        vector = vectorize_fn(content)
+        chunk_rows.append((
+            chunk_id, workspace, item_id, attachment_id, ordinal,
+            content, "[]", pack_fn(vector), model, dimensions,
+        ))
+        index_rows.extend(index_rows_fn(chunk_id, workspace, vector))
+    return chunk_rows, index_rows
 
 
 class _HTMLText(HTMLParser):
@@ -424,4 +593,12 @@ def parse_bibliography(filename: str, data: bytes) -> list[dict[str, Any]] | Non
     return None
 
 
-__all__ = ["extract_text", "parse_bibliography", "split_text"]
+__all__ = [
+    "KnowledgeSearchCache",
+    "extract_text",
+    "fast_vectorize",
+    "parse_bibliography",
+    "prepare_chunk_rows",
+    "split_text",
+    "token_hash_component",
+]

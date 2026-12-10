@@ -6,7 +6,12 @@ Supports tracking and managing various entity types:
 
 from __future__ import annotations
 
+import asyncio
+import os
+import sqlite3
+import threading
 import uuid
+from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 from typing import Any
 
@@ -60,6 +65,7 @@ CREATE TABLE IF NOT EXISTS entities (
 );
 CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(type);
 CREATE INDEX IF NOT EXISTS idx_entities_status ON entities(status);
+CREATE INDEX IF NOT EXISTS idx_entities_status_updated ON entities(status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_entities_due ON entities(due_date);
 CREATE INDEX IF NOT EXISTS idx_entities_project_id ON entities(project_id);
 
@@ -86,14 +92,70 @@ CREATE TABLE IF NOT EXISTS entity_type_confidence (
 """
 
 
+@asynccontextmanager
+async def _connect(db_path: str):
+    async with aiosqlite.connect(db_path, timeout=15) as db:
+        await db.execute("PRAGMA busy_timeout = 5000")
+        await db.execute("PRAGMA synchronous = NORMAL")
+        await db.execute("PRAGMA temp_store = MEMORY")
+        yield db
+
+
+_INITIALIZED_ENTITY_LOCK = threading.Lock()
+_INITIALIZED_ENTITY_DBS: set[tuple[str, int, int]] = set()
+_REQUIRED_ENTITY_TABLES = frozenset({"entities", "entity_candidates", "entity_type_confidence"})
+
+
+def _entity_db_identity(db_path: str) -> tuple[str, int, int] | None:
+    try:
+        resolved = os.path.abspath(db_path)
+        st = os.stat(resolved)
+        return (resolved, st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _initialize_store_sync(db_path: str) -> None:
+    identity = _entity_db_identity(db_path)
+    if identity is not None and identity in _INITIALIZED_ENTITY_DBS:
+        return
+    with closing(sqlite3.connect(db_path, timeout=15)) as db:
+        db.execute("PRAGMA busy_timeout = 5000")
+        db.execute("PRAGMA synchronous = NORMAL")
+        db.execute("PRAGMA temp_store = MEMORY")
+        existing = {
+            row[0]
+            for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name IN ('entities', 'entity_candidates', 'entity_type_confidence')"
+            ).fetchall()
+        }
+        if not _REQUIRED_ENTITY_TABLES.issubset(existing):
+            mode = db.execute("PRAGMA journal_mode").fetchone()
+            if not mode or str(mode[0]).lower() != "wal":
+                db.execute("PRAGMA journal_mode = WAL")
+            db.execute("PRAGMA foreign_keys = ON")
+            db.executescript(_SCHEMA_SQL)
+            db.commit()
+        else:
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_entities_status_updated "
+                "ON entities(status, updated_at DESC)"
+            )
+            db.commit()
+    identity = _entity_db_identity(db_path)
+    if identity is not None:
+        with _INITIALIZED_ENTITY_LOCK:
+            _INITIALIZED_ENTITY_DBS.add(identity)
+
+
 async def _initialize_store(db_path: str) -> None:
     """Create every table and index owned by this Plugin pack."""
 
-    async with aiosqlite.connect(db_path) as db:
-        await db.execute("PRAGMA journal_mode = WAL")
-        await db.execute("PRAGMA foreign_keys = ON")
-        await db.executescript(_SCHEMA_SQL)
-        await db.commit()
+    identity = _entity_db_identity(db_path)
+    if identity is not None and identity in _INITIALIZED_ENTITY_DBS:
+        return
+    await asyncio.to_thread(_initialize_store_sync, db_path)
 
 
 def _now() -> str:
@@ -167,7 +229,7 @@ async def create_entity(
     if metadata is None:
         metadata = {}
 
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
         await db.execute(
             """
@@ -241,7 +303,7 @@ async def update_entity(db_path: str, entity_id: str, **fields) -> dict | None:
 
     values.append(entity_id)
 
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
         await db.execute(
             f"UPDATE entities SET {', '.join(set_clauses)} WHERE id = ?",
@@ -262,7 +324,7 @@ async def delete_entity(db_path: str, entity_id: str, permanent: bool = False) -
     If permanent=True, deletes the entity permanently.
     Reminder coordination belongs to :class:`EntityService`.
     """
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
 
         cursor = await db.execute("SELECT 1 FROM entities WHERE id = ?", (entity_id,))
@@ -309,7 +371,7 @@ async def find_entities_by_title(
     query += " ORDER BY updated_at DESC LIMIT ?"
     params.append(limit)
 
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(query, params)
         rows = await cursor.fetchall()
@@ -328,7 +390,7 @@ async def find_entities_by_id_prefix(
     if not normalized_prefix:
         return []
 
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
         query = "SELECT * FROM entities WHERE substr(id, 1, ?) = ?"
         params: list[Any] = [len(normalized_prefix), normalized_prefix]
@@ -344,7 +406,7 @@ async def find_entities_by_id_prefix(
 
 async def get_entity(db_path: str, entity_id: str) -> dict | None:
     """Get a single entity by ID."""
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM entities WHERE id = ?", (entity_id,))
         row = await cursor.fetchone()
@@ -386,17 +448,24 @@ async def list_entities(
         query += " AND due_date IS NOT NULL"
 
     if project_id is not None:
-        query += " AND COALESCE(project_id, 'default') = ?"
-        params.append(project_id)
+        normalized_project = str(project_id)
+        if normalized_project == "default":
+            query += " AND (project_id = 'default' OR project_id IS NULL)"
+        else:
+            query += " AND project_id = ?"
+            params.append(normalized_project)
 
     query += " ORDER BY updated_at DESC LIMIT ?"
     params.append(limit)
 
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute(query, params)
-        rows = await cursor.fetchall()
-        return [_row_to_entity(row) for row in rows]
+    def _query_sync() -> list[dict]:
+        from cyrene.platform.persistence.sqlite_pool import pooled_connection
+
+        with pooled_connection(db_path, timeout=15.0, busy_timeout_ms=5000, row_factory=sqlite3.Row) as db:
+            rows = db.execute(query, params).fetchall()
+            return [_row_to_entity(row) for row in rows]
+
+    return await asyncio.to_thread(_query_sync)
 
 
 async def query_entities(
@@ -442,17 +511,24 @@ async def query_entities(
         params.append(due_before)
 
     if project_id is not None:
-        query += " AND COALESCE(project_id, 'default') = ?"
-        params.append(project_id)
+        normalized_project = str(project_id)
+        if normalized_project == "default":
+            query += " AND (project_id = 'default' OR project_id IS NULL)"
+        else:
+            query += " AND project_id = ?"
+            params.append(normalized_project)
 
     query += " ORDER BY updated_at DESC LIMIT ?"
     params.append(limit)
 
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute(query, params)
-        rows = await cursor.fetchall()
-        return [_row_to_entity(row) for row in rows]
+    def _query_sync() -> list[dict]:
+        from cyrene.platform.persistence.sqlite_pool import pooled_connection
+
+        with pooled_connection(db_path, timeout=15.0, busy_timeout_ms=5000, row_factory=sqlite3.Row) as db:
+            rows = db.execute(query, params).fetchall()
+            return [_row_to_entity(row) for row in rows]
+
+    return await asyncio.to_thread(_query_sync)
 
 
 async def add_candidate(
@@ -470,7 +546,7 @@ async def add_candidate(
     candidate_id = _new_id()
     now = _now()
 
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         await db.execute(
             """
             INSERT INTO entity_candidates (
@@ -510,7 +586,7 @@ async def list_candidates(
         params.append(project_id)
     query += " ORDER BY created_at DESC LIMIT ?"
     params.append(limit)
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(query, params)
         rows = await cursor.fetchall()
@@ -532,7 +608,7 @@ async def list_candidates(
 
 async def promote_candidate(db_path: str, candidate_id: str) -> dict | None:
     """Promote a candidate to a full entity."""
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT * FROM entity_candidates WHERE id = ?",
@@ -564,7 +640,7 @@ async def promote_candidate(db_path: str, candidate_id: str) -> dict | None:
 
 async def reject_candidate(db_path: str, candidate_id: str) -> bool:
     """Reject a candidate and lower the type confidence."""
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT type FROM entity_candidates WHERE id = ?",
@@ -602,7 +678,7 @@ async def process_candidates(db_path: str) -> list[dict]:
 
     Returns the list of promoted entities.
     """
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             "SELECT id FROM entity_candidates WHERE confidence >= 0.8 ORDER BY created_at ASC",
@@ -631,7 +707,7 @@ async def has_similar_entity(
     Uses substring matching so "买点菜" matches "记得买菜" etc.
     """
     search = f"%{title}%"
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         # Check entities
         cursor = await db.execute(
             "SELECT COUNT(*) FROM entities "
@@ -659,7 +735,7 @@ async def has_similar_entity(
 
 async def adjust_type_confidence(db_path: str, type: str, delta: float) -> None:
     """Adjust the confidence adjustment for a specific entity type."""
-    async with aiosqlite.connect(db_path) as db:
+    async with _connect(db_path) as db:
         await db.execute(
             """
             INSERT INTO entity_type_confidence (type, adjustment, sample_count, updated_at)

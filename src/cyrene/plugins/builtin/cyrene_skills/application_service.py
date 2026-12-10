@@ -12,8 +12,33 @@ from urllib.parse import quote
 
 from cyrene.localization import localized
 
-from . import orchestrator as learning
 from .artifacts import local_file_path, step_artifact_paths, structured_paths
+
+
+_LAZY_LEARNING_ROOTS: tuple[Path, Path] | None = None
+
+
+def configure_lazy_learning_roots(data_dir: Path, workspace_dir: Path) -> None:
+    global _LAZY_LEARNING_ROOTS
+    _LAZY_LEARNING_ROOTS = (
+        Path(data_dir).expanduser().resolve(),
+        Path(workspace_dir).expanduser().resolve(),
+    )
+
+
+class _LazyLearningModule:
+    """Defer importing the behavior-learning pipeline until a learning route runs."""
+
+    def __getattr__(self, name: str) -> Any:
+        from . import orchestrator
+
+        if _LAZY_LEARNING_ROOTS is not None and not orchestrator._INIT_DONE:
+            orchestrator.configure_initialized_roots(*_LAZY_LEARNING_ROOTS)
+        globals()["learning"] = orchestrator
+        return getattr(orchestrator, name)
+
+
+learning: Any = _LazyLearningModule()
 
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}

@@ -7,8 +7,58 @@ from typing import Any
 from .plugin import PluginCallResult, PluginFailure
 
 
+_EXACT_JSON_SCALARS = (str, int, float, bool, type(None))
+
+
+def _json_key(key: Any) -> str:
+    key_type = type(key)
+    if key_type is str:
+        return key
+    if key is None:
+        return "null"
+    if key_type is bool:
+        return "true" if key else "false"
+    if key_type in (int, float):
+        return str(key)
+    raise TypeError(f"unsupported dict key type: {key_type.__name__}")
+
+
+def _normalize_json(value: Any) -> Any:
+    value_type = type(value)
+    if value_type in _EXACT_JSON_SCALARS:
+        return value
+    if value_type is list:
+        return [_normalize_json(item) for item in value]
+    if value_type is dict:
+        return {
+            (k if type(k) is str else _json_key(k)): _normalize_json(v)
+            for k, v in value.items()
+        }
+    if value_type is tuple:
+        return [_normalize_json(item) for item in value]
+    if isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        return float(value)
+    if isinstance(value, str):
+        return str(value)
+    if isinstance(value, dict):
+        return {
+            (k if type(k) is str else _json_key(k)): _normalize_json(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_normalize_json(item) for item in value]
+    return str(value)
+
+
 def json_value(value: Any) -> Any:
-    return json.loads(json.dumps(value, ensure_ascii=False, default=str))
+    try:
+        return _normalize_json(value)
+    except (TypeError, RecursionError):
+        return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
 
 def decoded_plugin_value(value: Any) -> Any:

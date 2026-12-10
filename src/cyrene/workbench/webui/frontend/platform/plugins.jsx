@@ -7,6 +7,7 @@ function emptyPluginSnapshot() {
     loaded: false,
     loading: false,
     reloading: false,
+    view: "none",
     ok: true,
     directory: null,
     packs: [],
@@ -32,6 +33,7 @@ function normalizePluginSnapshot(payload, pending) {
     loaded: true,
     loading: false,
     reloading: false,
+    view: String(payload.view || ((Array.isArray(payload.packs) && payload.packs.length) || (Array.isArray(payload.plugins) && payload.plugins.length) ? "full" : "shell")),
     ok: payload.ok !== false,
     directory: payload.directory && typeof payload.directory === "object" ? payload.directory : null,
     packs: Array.isArray(payload.packs) ? payload.packs : [],
@@ -131,7 +133,10 @@ var PluginFrontendService = (function () {
   var state = emptyPluginSnapshot()
   var listeners = []
   var refreshPromise = null
+  var refreshTargetView = ""
   var reloadPromise = null
+  var fullRequested = false
+  var requestSeq = 0
 
   function snapshot() { return state }
 
@@ -144,14 +149,21 @@ var PluginFrontendService = (function () {
 
   function commit(next) { state = next; notify(); return state }
 
-  function refresh() {
-    if (refreshPromise) return refreshPromise
+  function refresh(options) {
+    var wantsFull = Boolean((options && options.full) || fullRequested || state.view === "full")
+    var targetView = wantsFull ? "full" : "shell"
+    if (refreshPromise && (refreshTargetView === "full" || targetView === "shell")) return refreshPromise
+    var seq = ++requestSeq
+    refreshTargetView = targetView
     state = Object.assign({}, state, { loading: true, error: "", request: "status" })
     notify()
     var api = workbenchServices.api()
-    refreshPromise = api.json("/api/plugins", { toast: false }).then(function (payload) {
+    var endpoint = wantsFull ? "/api/plugins" : "/api/plugins?view=shell"
+    var currentPromise = api.json(endpoint, { toast: false }).then(function (payload) {
+      if (seq !== requestSeq) return state
       return commit(normalizePluginSnapshot(payload, "status"))
     }).catch(function (error) {
+      if (seq !== requestSeq) return state
       return commit(Object.assign({}, state, {
         loaded: true,
         loading: false,
@@ -159,13 +171,26 @@ var PluginFrontendService = (function () {
         request: "status",
       }))
     }).finally(function () {
-      refreshPromise = null
+      if (refreshPromise === currentPromise) {
+        refreshPromise = null
+        refreshTargetView = ""
+      }
     })
-    return refreshPromise
+    refreshPromise = currentPromise
+    return currentPromise
+  }
+
+  function ensureFull() {
+    fullRequested = true
+    if (state.loaded && state.view === "full" && !refreshPromise) {
+      return Promise.resolve(state)
+    }
+    return refresh({ full: true })
   }
 
   function reload() {
     if (reloadPromise) return reloadPromise
+    var seq = ++requestSeq
     state = Object.assign({}, state, { reloading: true, error: "", request: "reload" })
     notify()
     var api = workbenchServices.api()
@@ -173,13 +198,16 @@ var PluginFrontendService = (function () {
       method: "POST",
       toast: false,
     }).then(function (payload) {
+      if (seq !== requestSeq) return state
       return commit(normalizePluginSnapshot(payload, "reload"))
     }).catch(function (error) {
-      commit(Object.assign({}, state, {
-        reloading: false,
-        error: api.errorText(error),
-        request: "reload",
-      }))
+      if (seq === requestSeq) {
+        commit(Object.assign({}, state, {
+          reloading: false,
+          error: api.errorText(error),
+          request: "reload",
+        }))
+      }
       throw error
     }).finally(function () {
       reloadPromise = null
@@ -222,6 +250,7 @@ var PluginFrontendService = (function () {
 
   return {
     refresh: refresh,
+    ensureFull: ensureFull,
     reload: reload,
     updateTool: function (canonicalId, payload) { return mutateTool(canonicalId, payload, false) },
     deleteTool: function (canonicalId) { return mutateTool(canonicalId, null, true) },

@@ -1,19 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AssistantHomeCards } from './assistant-home-cards.jsx';
 import { requestCard } from './assistant-cards.jsx';
-import { wbcProjectTranscript } from './runtime-timeline.jsx';
 import { captureHomePosition } from './home-timeline.mjs';
 
 const homeClientStartedAt = Date.now() / 1000;
 
 // Only a claimed daily/time-slot display moves the home. Data updates never move it.
-export function AssistantHomeTranscript({ Transcript, messages, runtime, sessionId, active, onOpenFile, onOpenResult }) {
+export function AssistantHomeTranscript({ Transcript, messages, runtime, sessionId, active, deferDisplay, onOpenFile, onOpenResult }) {
   const [position, setPosition] = useState(null);
   const [clientId] = useState(() => crypto.randomUUID());
   const shownSlot = useRef(null);
+  const [claimedSlot, setClaimedSlot] = useState(null);
   const [ready, setReady] = useState(false);
-  const latest = useRef(null);
-  latest.current = { messages, runtime };
   const onReady = useRef(() => setReady(true)).current;
   useEffect(() => {
     if (!active || !ready) return;
@@ -25,11 +23,7 @@ export function AssistantHomeTranscript({ Transcript, messages, runtime, session
         const result = await requestCard('/api/assistant/cards/home/display', {
           method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({client_id: clientId, started_at: homeClientStartedAt, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone}),
         });
-        if (!cancelled && result.slot && result.slot !== shownSlot.current) {
-          shownSlot.current = result.slot;
-          const snapshot = latest.current;
-          setPosition(captureHomePosition(wbcProjectTranscript(snapshot.messages, snapshot.runtime), sessionId));
-        }
+        if (!cancelled && result.slot) setClaimedSlot(result.slot);
       } catch { /* Keep the current surface and retry on the next tick. */ }
       finally { pending = false; }
     }
@@ -44,6 +38,20 @@ export function AssistantHomeTranscript({ Transcript, messages, runtime, session
       document.removeEventListener('visibilitychange', check);
     };
   }, [active, ready, sessionId, clientId]);
+  useEffect(() => {
+    if (!active || deferDisplay || !claimedSlot || claimedSlot === shownSlot.current) return;
+    function display() {
+      if (document.hidden || claimedSlot === shownSlot.current) return;
+      shownSlot.current = claimedSlot;
+      setPosition(captureHomePosition(messages, sessionId));
+    }
+    if (!document.hidden) {
+      display();
+      return;
+    }
+    document.addEventListener('visibilitychange', display);
+    return () => document.removeEventListener('visibilitychange', display);
+  }, [active, deferDisplay, claimedSlot, messages, sessionId]);
   return <Transcript messages={messages} runtime={runtime} chatId={sessionId} onOpenFile={onOpenFile}
     homeInsertion={{ position, content: <AssistantHomeCards onOpenResult={onOpenResult} active={active} sessionId={sessionId} onReady={onReady} visible={!!position} /> }} />;
 }

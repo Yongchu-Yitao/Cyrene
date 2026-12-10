@@ -80,7 +80,7 @@ class QemuVirtualMachine(
             "-machine", if (armGuest) "virt" else "pc",
             "-cpu", if (armGuest) "cortex-a72" else if (bundle.desktopBackend) "max" else "qemu64",
             "-smp", if (bundle.desktopBackend) "4" else "1",
-            "-accel", if (armGuest) "tcg,thread=multi" else "tcg",
+            "-accel", if (armGuest) "tcg,thread=multi,tb-size=256" else "tcg",
             "-m", bundle.memoryMiB.toString(),
             "-kernel", bundle.kernel.absolutePath,
             "-initrd", bundle.initramfs.absolutePath,
@@ -131,13 +131,15 @@ class QemuVirtualMachine(
             val clock = execute("date -u -s @${System.currentTimeMillis() / 1000}", deadlineEpochMs)
             check(clock.exitCode == 0) { "Unable to update guest clock" }
         }
-        // Linux's canonical TTY discipline truncates lines around 4 KiB. The
-        // serial protocol carries base64 commands on one line, so switch the
-        // guest console to raw line delivery before accepting real work.
-        val console = if (armGuest) "ttyAMA0" else "ttyS0"
-        val serialSetup = execute("stty -icanon -echo min 1 time 0 </dev/$console", deadlineEpochMs)
-        check(serialSetup.exitCode == 0) {
-            "Unable to configure the QEMU command channel: ${serialSetup.stderr.ifBlank { serialSetup.stdout }}"
+        if (!bundle.desktopBackend || restore) {
+            // Linux's canonical TTY discipline truncates lines around 4 KiB. The
+            // serial protocol carries base64 commands on one line, so switch the
+            // guest console to raw line delivery before accepting real work.
+            val console = if (armGuest) "ttyAMA0" else "ttyS0"
+            val serialSetup = execute("stty -icanon -echo min 1 time 0 </dev/$console", deadlineEpochMs)
+            check(serialSetup.exitCode == 0) {
+                "Unable to configure the QEMU command channel: ${serialSetup.stderr.ifBlank { serialSetup.stdout }}"
+            }
         }
         return health
     }

@@ -15,8 +15,15 @@ class PluginToolScope:
     pack_ids: frozenset[str] = frozenset()
     include_core: bool = True
     excluded_tool_names: frozenset[str] = frozenset()
+    excluded_tool_messages: tuple[tuple[str, str, str], ...] = ()
     model_audience: str = "default"
     include_all_tools: bool = False
+
+    def unavailable_message(self, name: str) -> tuple[str, str] | None:
+        for tool_name, english, chinese in self.excluded_tool_messages:
+            if tool_name == name:
+                return (english, chinese)
+        return None
 
     def allows(self, registered) -> bool:
         if registered.plugin.kind == "tool" and registered.plugin.name in self.excluded_tool_names:
@@ -74,6 +81,9 @@ class ScopedPluginRegistry:
     def resolve(self, name, *, agent_id="main"):
         registered = self.registered(name)
         if not self.scope.allows(registered):
+            guidance = self.scope.unavailable_message(name)
+            if guidance is not None:
+                raise PluginUnavailableError(guidance[0], zh_message=guidance[1], guidance=True)
             raise PluginUnavailableError(f"Plugin is outside this session's tool scope: {name}")
         self._registry.resolve(name, agent_id=agent_id, model_audience=self.scope.model_audience)
         return registered.plugin

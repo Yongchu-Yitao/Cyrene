@@ -338,7 +338,12 @@ async function build() {
     const rel = relative(WORKBENCH_DIR, srcPath)
     const outPath = join(APP_DIR, rel)
     mkdirSync(dirname(outPath), { recursive: true })
-    copyFileSync(srcPath, outPath)
+    if (rel === 'fonts.css') {
+      const fontsCss = readFileSync(srcPath, 'utf8').replace(/(\?v=)[A-Za-z0-9.+-]+/g, `$1${revision}`)
+      writeFileSync(outPath, fontsCss)
+    } else {
+      copyFileSync(srcPath, outPath)
+    }
     console.log(`✓ ${rel}`)
   }
 

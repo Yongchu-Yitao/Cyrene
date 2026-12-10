@@ -1277,15 +1277,7 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
 // this wrapper so the existing child alignment stays intact: user bubbles keep
 // hugging the lane's right edge and assistant content keeps its left edge.
 function wbcNavigationPreview(value) {
-  return String(value == null ? "" : value)
-    .replace(/```[\s\S]*?```/g, function (block) { return block.replace(/```[^\n]*\n?/g, "").replace(/```/g, ""); })
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/(^|\s)[#>*_`~-]+/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 150);
+  return String(value ?? "").trim();
 }
 
 function wbcUserMessageNavigationMeta(message) {

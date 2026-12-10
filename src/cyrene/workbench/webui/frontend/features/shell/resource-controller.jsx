@@ -35,7 +35,7 @@ function wbReloadRecentChats(context, projects) {
   return Promise.all(projectList.map(function (project) {
     var projectId = String((project && project.id) || "");
     if (!projectId) return Promise.resolve({ projectId: "", chats: [] });
-    return api.json("/api/workbench/chats?project=" + encodeURIComponent(projectId), { toast: false })
+    return api.json("/api/workbench/chats?project=" + encodeURIComponent(projectId), { toast: false, coalesceTtlMs: 1500 })
       .then(function (payload) {
         return { projectId: projectId, chats: payload && Array.isArray(payload.chats) ? payload.chats : [] };
       })

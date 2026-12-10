@@ -154,7 +154,11 @@ def safe_log_value(value: Any, *, _depth: int = 0) -> Any:
         return f"<{type(value).__name__}:{len(value)} bytes>"
     if is_dataclass(value) and not isinstance(value, type):
         try:
-            value = {field.name: getattr(value, field.name) for field in fields(value)}
+            value = {
+                field.name: getattr(value, field.name)
+                for field in fields(value)
+                if field.init or not field.name.startswith("_")
+            }
         except Exception:
             return _trim(repr(value))
     if isinstance(value, Mapping):
@@ -265,11 +269,26 @@ def _bounded_operation_payload(payload: Mapping[str, Any]) -> str:
     return _encode_payload(fallback)
 
 
+_ERROR_PHASES = frozenset({"failed", "failed_closed", "failed_open"})
+_WARNING_PHASES = frozenset({"blocked", "cancelled"})
+_DEBUG_PHASES = frozenset({"started", "completed"})
+
+
 def _default_log_level(fields: Mapping[str, Any]) -> int:
-    phase = str(fields.get("phase") or "").strip().lower()
-    if phase in {"failed", "failed_closed", "failed_open"}:
+    phase = fields.get("phase")
+    if type(phase) is str:
+        if phase in _DEBUG_PHASES:
+            return logging.DEBUG
+        if phase in _ERROR_PHASES:
+            return logging.ERROR
+        if phase in _WARNING_PHASES:
+            return logging.WARNING
+        phase = phase.strip().lower()
+    else:
+        phase = str(phase or "").strip().lower()
+    if phase in _ERROR_PHASES:
         return logging.ERROR
-    if phase in {"blocked", "cancelled"}:
+    if phase in _WARNING_PHASES:
         return logging.WARNING
     return logging.DEBUG
 
@@ -343,11 +362,18 @@ class OperationLog:
 
     def __enter__(self) -> OperationLog:
         self._started = time.perf_counter()
+        try:
+            debug_enabled = self.logger.isEnabledFor(logging.DEBUG)
+        except Exception:
+            debug_enabled = False
+        if not debug_enabled:
+            return self
         fields = {**self.fields, "phase": "started"}
         log_operation(
             self.logger,
             self.component,
             self.action,
+            level=logging.DEBUG,
             **fields,
         )
         return self
@@ -358,17 +384,26 @@ class OperationLog:
         self.result_fields.update(fields)
 
     def __exit__(self, exc_type: Any, exc: BaseException | None, traceback: Any) -> bool:
-        duration_ms = round((time.perf_counter() - self._started) * 1_000, 3)
-        fields = {**self.fields, **self.result_fields, "duration_ms": duration_ms}
         if exc is None:
+            try:
+                debug_enabled = self.logger.isEnabledFor(logging.DEBUG)
+            except Exception:
+                debug_enabled = False
+            if not debug_enabled:
+                return False
+            duration_ms = round((time.perf_counter() - self._started) * 1_000, 3)
+            fields = {**self.fields, **self.result_fields, "duration_ms": duration_ms}
             fields["phase"] = "completed"
             log_operation(
                 self.logger,
                 self.component,
                 self.action,
+                level=logging.DEBUG,
                 **fields,
             )
             return False
+        duration_ms = round((time.perf_counter() - self._started) * 1_000, 3)
+        fields = {**self.fields, **self.result_fields, "duration_ms": duration_ms}
         cancelled = isinstance(exc, asyncio.CancelledError)
         fields.update(
             phase="cancelled" if cancelled else "failed",

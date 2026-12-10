@@ -16,7 +16,7 @@ from cyrene.core.plugin import PluginContext
 
 from .definitions import get_native_tool_def
 
-TOOL_NAME = "DeepReflect"
+TOOL_NAME = "deep_reflect"
 TOOL_DEF = get_native_tool_def(TOOL_NAME)
 TOOL_METADATA = {
     "session_transition": "deep_reflection",
@@ -381,7 +381,7 @@ async def _tool_deep_reflect(
     _context: PluginContext,
 ) -> str:
     raise RuntimeError(
-        "DeepReflect must be executed as an AgentSession context transition"
+        "deep_reflect must be executed as an AgentSession context transition"
     )
 
 

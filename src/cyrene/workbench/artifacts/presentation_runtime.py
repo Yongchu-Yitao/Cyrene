@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import getpass
-import json
 import logging
 import os
 import re
@@ -25,9 +24,8 @@ from cyrene.localization import localized
 from cyrene.platform.onboarding import get_onboarding_status
 from cyrene.platform.version import get_version_label
 from cyrene.workbench.projects import project_repository, project_runtime
-from cyrene.workbench.sessions import session_metrics, session_view
+from cyrene.workbench.sessions import session_metrics
 from cyrene.workbench.sessions.session_presentation import (
-    WorkbenchSessionError,
     WorkbenchSessionPresentation,
 )
 
@@ -187,9 +185,39 @@ def _resolve_ui_tz(tz_name: str=''):
 async def _build_ui_data(tz_name: str='', db_path: str | Path | None = None) -> dict:
     """Assemble the full DATA payload the SPA expects."""
     resolved_db_path = str(db_path or project_repository._db_path or DB_PATH)
-    sessions = await asyncio.to_thread(_build_sessions, resolved_db_path)
     ui_tz = _resolve_ui_tz(tz_name)
-    return {'user': _build_user(), 'assistantName': ASSISTANT_NAME, 'appVersion': get_version_label(), 'dashboard': await _build_dashboard(ui_tz, resolved_db_path, sessions=sessions), 'sessions': sessions, 'status': await _build_status(resolved_db_path, sessions=sessions), 'settings': _build_settings_meta(), 'onboarding': get_onboarding_status(), 'entities': await _build_entities_summary(resolved_db_path)}
+    sessions, st_entries, soul, onboarding, user, entities = await asyncio.gather(
+        asyncio.to_thread(_build_sessions, resolved_db_path),
+        asyncio.to_thread(load_entries),
+        asyncio.to_thread(_soul_presentation),
+        asyncio.to_thread(get_onboarding_status),
+        asyncio.to_thread(_build_user),
+        _build_entities_summary(resolved_db_path),
+    )
+    dashboard = await _build_dashboard(
+        ui_tz,
+        resolved_db_path,
+        sessions=sessions,
+        soul=soul,
+        st_entries=st_entries,
+    )
+    status = await _build_status(
+        resolved_db_path,
+        sessions=sessions,
+        soul=soul,
+        st_entries=st_entries,
+    )
+    return {
+        'user': user,
+        'assistantName': ASSISTANT_NAME,
+        'appVersion': get_version_label(),
+        'dashboard': dashboard,
+        'sessions': sessions,
+        'status': status,
+        'settings': _build_settings_meta(),
+        'onboarding': onboarding,
+        'entities': entities,
+    }
 
 async def _build_entities_summary(db_path: str | Path | None = None) -> list:
     """Return active entities for the SPA bootstrap payload."""
@@ -226,39 +254,6 @@ def _resolve_local_username() -> str:
             return candidate.strip()
     return 'user'
 
-async def _delete_chat_session(
-    session_id: str,
-    db_path: str | Path | None = None,
-) -> tuple[dict[str, Any], int]:
-    """Delete one Workbench chat and its ContextTree.
-
-    Kept as a narrow compatibility seam for callers that have not yet moved to
-    :class:`WorkbenchSessionPresentation`; retired singleton/archive identifiers
-    are intentionally unsupported.
-    """
-    resolved_db_path = str(db_path or project_repository._db_path or DB_PATH)
-    try:
-        await asyncio.to_thread(
-            WorkbenchSessionPresentation(
-                resolved_db_path,
-                memory_service=_memory_service(),
-            ).delete,
-            str(session_id),
-        )
-    except WorkbenchSessionError as exc:
-        return (
-            {"error": exc.message, "code": exc.code},
-            exc.status_code,
-        )
-    return (
-        {
-            'ok': True,
-            'sessions': await asyncio.to_thread(_build_sessions, resolved_db_path),
-        },
-        200,
-    )
-
-
 def _build_sessions(db_path: str | Path | None = None) -> list[dict]:
     """Return SQLite Workbench chats enriched from their durable ContextTrees."""
     resolved_db_path = str(db_path or project_repository._db_path or DB_PATH)
@@ -269,67 +264,105 @@ def build_sessions(db_path: str | Path | None = None) -> list[dict]:
     """Public Workbench session-list projection."""
     return _build_sessions(db_path)
 
-def _build_summary(raw_msgs: list[dict]) -> dict:
-    usage = session_metrics.usage_totals(raw_msgs)
-    return {'tokens': session_metrics.format_tokens(usage), 'spend': _calc_messages_spend(raw_msgs), 'toolCalls': session_view.count_tool_calls(raw_msgs), 'requests': usage['requests'], 'total_tokens': usage['total_tokens']}
-
-def _build_current_session(db_path: str | Path | None = None) -> dict | None:
-    """Return the most recently updated Workbench chat, if one exists."""
-    sessions = _build_sessions(db_path)
-    return sessions[0] if sessions else None
-
 
 async def _build_status(
     db_path: str | Path | None = None,
     *,
     sessions: list[dict[str, Any]] | None = None,
+    soul: dict[str, Any] | None = None,
+    st_entries: list[dict[str, Any]] | None = None,
 ) -> dict:
     """Status data for the Status / Dashboard page."""
-    soul = _soul_presentation()
+    if soul is None:
+        soul = await asyncio.to_thread(_soul_presentation)
+    if st_entries is None:
+        st_entries = await asyncio.to_thread(load_entries)
     session_rows = sessions if sessions is not None else await asyncio.to_thread(_build_sessions, db_path)
     subagents = [agent for session in session_rows for agent in session.get('subagents', [])]
-    return {'phase': 'evolve', 'state': localized('Evolving', '进化'), 'metrics': [], 'sparkData': [], 'workers': subagents, 'logs': [], 'services': [], 'model': project_runtime._get_model(), 'base_url': project_runtime._get_base_url(), 'short_term_entries': len(load_entries()), 'session_messages': sum(int(session.get('messageCount') or 0) for session in session_rows), 'scheduled_tasks': 0, 'soul_exists': bool(soul.get('path'))}
+    return {'phase': 'evolve', 'state': localized('Evolving', '进化'), 'metrics': [], 'sparkData': [], 'workers': subagents, 'logs': [], 'services': [], 'model': project_runtime._get_model(), 'base_url': project_runtime._get_base_url(), 'short_term_entries': len(st_entries), 'session_messages': sum(int(session.get('messageCount') or 0) for session in session_rows), 'scheduled_tasks': 0, 'soul_exists': bool(soul.get('path'))}
 
 
 async def build_status(
-    db_path: str | Path | None = None, *, sessions: list[dict[str, Any]] | None = None,
+    db_path: str | Path | None = None,
+    *,
+    sessions: list[dict[str, Any]] | None = None,
+    soul: dict[str, Any] | None = None,
+    st_entries: list[dict[str, Any]] | None = None,
 ) -> dict:
     """Public status projection for adjacent application services."""
-    return await _build_status(db_path, sessions=sessions)
+    return await _build_status(db_path, sessions=sessions, soul=soul, st_entries=st_entries)
 
 async def _build_dashboard(
     ui_tz=None,
     db_path: str | Path | None = None,
     *,
     sessions: list[dict[str, Any]] | None = None,
+    soul: dict[str, Any] | None = None,
+    st_entries: list[dict[str, Any]] | None = None,
 ) -> dict:
     """Aggregate homepage data from memory, soul, archive, and scheduler state."""
     from cyrene.platform import database as cy_db
     resolved_db_path = str(db_path or project_repository._db_path or DB_PATH)
     ui_tz = ui_tz or (datetime.now().astimezone().tzinfo or timezone.utc)
     now_local = datetime.now(ui_tz)
-    st_entries = load_entries()
-    try:
-        from cyrene.core.plugin import application_plugin_service
-
-        schedule_application = application_plugin_service("schedule_application")
-        tasks = (
-            await schedule_application.list_all_tasks()
-            if schedule_application is not None
-            else []
-        )
-    except Exception:
-        logger.warning('Failed to load tasks from the schedule Plugin; task list empty', exc_info=True)
-        tasks = []
     today = now_local.strftime('%Y-%m-%d')
-    soul = _soul_presentation()
+    hist_days = 27
+    day_from = (now_local - timedelta(days=hist_days)).strftime('%Y-%m-%d')
+    day_to = today
+
+    async def _load_schedule_tasks() -> list[dict[str, Any]]:
+        try:
+            from cyrene.core.plugin import application_plugin_service
+
+            schedule_application = application_plugin_service("schedule_application")
+            return (
+                await schedule_application.list_all_tasks()
+                if schedule_application is not None
+                else []
+            )
+        except Exception:
+            logger.warning('Failed to load tasks from the schedule Plugin; task list empty', exc_info=True)
+            return []
+
+    async def _load_archive_docs() -> list[dict[str, Any]]:
+        memory_service = _memory_service()
+        if memory_service is None:
+            return []
+        return await asyncio.to_thread(memory_service.list_archive_documents, limit=7)
+
+    (
+        resolved_entries,
+        resolved_soul,
+        resolved_sessions,
+        tasks,
+        documents,
+        stats_rows,
+        model_stats_rows,
+        topic_rows,
+        tool_rows,
+        execution_time,
+        archive_day_count,
+    ) = await asyncio.gather(
+        asyncio.to_thread(load_entries) if st_entries is None else asyncio.sleep(0, result=st_entries),
+        asyncio.to_thread(_soul_presentation) if soul is None else asyncio.sleep(0, result=soul),
+        asyncio.to_thread(_build_sessions, db_path) if sessions is None else asyncio.sleep(0, result=sessions),
+        _load_schedule_tasks(),
+        _load_archive_docs(),
+        cy_db.get_daily_stats_range(resolved_db_path, day_from, day_to),
+        cy_db.get_model_stats_range(resolved_db_path, day_from, day_to),
+        cy_db.get_topic_counts_range(resolved_db_path, day_from, day_to, limit=18),
+        cy_db.get_tool_counts_range(resolved_db_path, day_from, day_to, limit=5),
+        cy_db.get_execution_time_totals(resolved_db_path),
+        cy_db.count_stat_days(resolved_db_path),
+    )
+    st_entries = resolved_entries
+    soul = resolved_soul
     recent_memories = sorted(st_entries, key=lambda entry: (str(entry.get('last_mentioned', '')), int(entry.get('mention_count', 0))), reverse=True)[:6]
     today_entries = [entry for entry in st_entries if str(entry.get('last_mentioned', '')).strip() == today]
     learned_today = sorted(today_entries, key=lambda entry: int(entry.get('mention_count', 0)), reverse=True)[:4]
-    session_summaries = sessions if sessions is not None else await asyncio.to_thread(_build_sessions, db_path)
     session_message_count = sum(
         int(session.get('messageCount') or 0)
-        for session in session_summaries
+        for session in resolved_sessions
     )
     reminder_items = []
     for task in sorted(tasks, key=lambda item: str(item.get('next_run') or '')):
@@ -340,12 +373,6 @@ async def _build_dashboard(
         reminder_items.append({'id': str(task.get('id') or ''), 'prompt': str(task.get('prompt') or '').strip(), 'next_run': next_run, 'schedule_type': str(task.get('schedule_type') or '').strip(), 'status': status})
     reminder_items = reminder_items[:6]
     archive_snippets: list[dict[str, Any]] = []
-    memory_service = _memory_service()
-    documents = (
-        memory_service.list_archive_documents(limit=7)
-        if memory_service is not None
-        else []
-    )
     for document in documents:
         date_str = str(document.get('date') or '')
         sections = document.get('sections') or []
@@ -355,16 +382,7 @@ async def _build_dashboard(
             if user_body or assistant_body:
                 archive_snippets.append({'date': date_str, 'title': str(section.get('round_title') or section.get('session_title') or '').strip(), 'user': user_body, 'assistant': assistant_body})
     archive_snippets = archive_snippets[:6]
-    hist_days = 27
-    day_from = (now_local - timedelta(days=hist_days)).strftime('%Y-%m-%d')
-    day_to = today
-    stats_rows = await cy_db.get_daily_stats_range(resolved_db_path, day_from, day_to)
     stats_by_day = {str(row.get('day') or ''): row for row in stats_rows if str(row.get('day') or '').strip()}
-    model_stats_rows = await cy_db.get_model_stats_range(resolved_db_path, day_from, day_to)
-    topic_rows = await cy_db.get_topic_counts_range(resolved_db_path, day_from, day_to, limit=18)
-    tool_rows = await cy_db.get_tool_counts_range(resolved_db_path, day_from, day_to, limit=5)
-    execution_time = await cy_db.get_execution_time_totals(resolved_db_path)
-    archive_day_count = await cy_db.count_stat_days(resolved_db_path)
     historical_prompt = sum((r.get('prompt_tokens') or 0 for r in stats_by_day.values()))
     historical_completion = sum((r.get('completion_tokens') or 0 for r in stats_by_day.values()))
     historical_total = sum((r.get('total_tokens') or 0 for r in stats_by_day.values()))
@@ -401,73 +419,6 @@ async def _build_dashboard(
         heatmap_buckets[label] = [int((stats_by_day.get(day) or {}).get(column) or 0) for day in heatmap_days]
     activity_heatmap = {'days': heatmap_days, 'rows': [{'label': label, 'values': heatmap_buckets[label]} for label, _, _ in heatmap_row_defs]}
     return {'today': {'learned': learned_today, 'learned_count': len(today_entries), 'memory_count': len(st_entries), 'archive_days': archive_day_count}, 'soul': {'path': str(soul.get('path') or ''), 'updated_at': str(soul.get('updated_at') or ''), 'recent_items': list(soul.get('recent_items') or ()), 'section_count': int(soul.get('section_count') or 0)}, 'topic_cloud': topic_rows, 'usage': {'requests': historical_requests, 'tokens': session_metrics.format_tokens({'prompt_tokens': historical_prompt, 'completion_tokens': historical_completion, 'total_tokens': historical_total}), 'spend': spend_str, 'spend_cny': round(total_spend_cny, 6), 'spend_usd': round(total_spend_usd, 6), 'prompt_tokens': historical_prompt, 'completion_tokens': historical_completion, 'total_tokens': historical_total, 'cache_hit_tokens': historical_cache_hit, 'cache_miss_tokens': historical_cache_miss, 'total_messages': session_message_count, 'active_days': sum((1 for row in stats_by_day.values() if int(row.get('llm_requests') or 0) > 0)), 'current_streak': _calc_current_streak(stats_by_day, today), 'longest_streak': _calc_longest_streak(stats_by_day), 'peak_hour': _calc_peak_hour(stats_by_day), 'execution_time': execution_time, 'top_tools': tool_rows, 'timeline': [{'date': day, 'prompt': values['prompt'], 'completion': values['completion'], 'requests': values['requests']} for day, values in token_timeline.items()]}, 'reminders': reminder_items, 'recent_memories': recent_memories, 'recent_archive': archive_snippets, 'activity_heatmap': activity_heatmap, 'model_stats': model_stats_rows}
-
-def _extract_topic_terms(text: str, limit: int=12) -> list[str]:
-    """Extract simple high-signal topic terms from mixed Chinese/English text."""
-    source = (text or '').lower()
-    english_stop = {'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'about', 'what', 'when', 'your', 'just', 'into', 'then', 'they', 'them', 'their', 'would', 'could', 'should', 'there', 'here', 'been', 'were', 'will', 'some', 'more', 'than', 'after', 'before', 'need', 'want', 'like', 'today', 'yesterday', 'tomorrow', 'really', 'also', 'maybe', 'because', 'http', 'https', 'assistant', 'cyrene', 'user'}
-    chinese_stop = {'今天', '最近', '这个', '那个', '一下', '已经', '我们', '你们', '然后', '需要', '可以', '还是', '就是', '一个', '没有', '什么', '怎么', '如果', '现在', '自己', '因为', '所以', '以及', '但是', '进行', '相关', '问题', '工作', '页面', '功能', '内容'}
-    tokens = re.findall('[\\u4e00-\\u9fff]{2,}|[a-z][a-z0-9_-]{2,}', source)
-    results: list[str] = []
-    for token in tokens:
-        if token in english_stop or token in chinese_stop:
-            continue
-        if token.isascii() and len(token) < 4:
-            continue
-        results.append(token)
-        if len(results) >= limit:
-            break
-    return results
-
-def _read_recent_logs() -> list[dict]:
-    """Read the most recent debug log file and convert to status log rows."""
-    from cyrene.config import DATA_DIR
-    if not DATA_DIR.exists():
-        return _placeholder_logs()
-    log_files = sorted(DATA_DIR.glob('debug_*.jsonl'), reverse=True)
-    if not log_files:
-        return _placeholder_logs()
-    latest = log_files[0]
-    rows: list[dict] = []
-    try:
-        with open(latest, 'r', encoding='utf-8') as fh:
-            lines = fh.readlines()
-    except Exception:
-        return _placeholder_logs()
-    for line in lines[-40:]:
-        try:
-            entry = json.loads(line)
-        except Exception:
-            continue
-        kind = entry.get('type', 'info')
-        ts = entry.get('timestamp', '')[11:19]
-        if kind == 'llm_call':
-            caller = entry.get('caller', '?')
-            phase = entry.get('phase', '?')
-            duration = entry.get('duration_ms', 0)
-            rows.append({'t': ts, 'lvl': 'info', 'msg': f'{caller} · {phase} · {duration}ms'})
-        elif kind == 'tool_call':
-            caller = entry.get('caller', '?')
-            tool = entry.get('tool', '?')
-            rows.append({'t': ts, 'lvl': 'ok', 'msg': f'{caller} → {tool}'})
-        elif kind == 'session_start':
-            rows.append({
-                't': ts,
-                'lvl': 'info',
-                'msg': localized('Session started', '会话已开始'),
-            })
-    return list(reversed(rows[-20:]))
-
-def _placeholder_logs() -> list[dict]:
-    now = datetime.now(timezone.utc).strftime('%H:%M:%S')
-    return [{
-        't': now,
-        'lvl': 'info',
-        'msg': localized(
-            'No debug logs yet — verbose mode is enabled; logs appear after agent runs.',
-            '暂无调试日志——详细模式已启用，智能体运行后会显示日志。',
-        ),
-    }]
 
 def _build_settings_meta() -> dict:
     labels = {
@@ -508,125 +459,6 @@ def _build_config() -> dict:
         **plugin_values,
     }
 
-
-def _load_messages(db_path: str | Path | None = None) -> list[dict]:
-    """Load the latest Workbench transcript from the SQLite chat repository."""
-    result = []
-    for message in _load_state_messages(db_path):
-        role = str(message.get('role') or '')
-        if role not in ('user', 'assistant'):
-            continue
-        content = message.get('content', message.get('body', ''))
-        if not isinstance(content, str) or not content.strip():
-            continue
-        result.append({'role': role, 'content': content})
-    return result
-
-
-def _load_state_messages(db_path: str | Path | None = None) -> list[dict]:
-    """Deprecated name for the latest repository-backed chat transcript."""
-    from cyrene.workbench.persistence import store as workbench_store
-
-    resolved_db_path = str(db_path or project_repository._db_path or DB_PATH)
-    chats = workbench_store.read_chat_summaries(
-        resolved_db_path,
-        lambda: {'chats': []},
-    )
-    candidates = [
-        chat
-        for chat in chats
-        if isinstance(chat, dict)
-        and str(chat.get('kind') or 'chat') == 'chat'
-        and str(chat.get('id') or '').strip()
-    ]
-    candidates.sort(key=lambda chat: str(chat.get('updatedAt') or ''), reverse=True)
-    if not candidates:
-        return []
-    chat = workbench_store.read_chat(
-        resolved_db_path,
-        str(candidates[0].get('id') or ''),
-        lambda: {'chats': []},
-    )
-    return [
-        dict(message)
-        for message in (chat or {}).get('messages') or []
-        if isinstance(message, dict)
-    ]
-
-def _model_pricing(model: str='') -> dict[str, float] | None:
-    """Return token pricing for an actual response model, or the active model.
-
-    Missing or invalid configured prices use the built-in catalog when known;
-    unknown models resolve to zero.
-    """
-    from cyrene.model.pricing import effective_price
-    return effective_price(str(model or project_runtime._get_model()))
-
-def _calc_spend(usage: dict[str, int | None] | None, model: str='') -> str:
-    if not isinstance(usage, dict):
-        return '—'
-    pricing = _model_pricing(model)
-    if pricing is None:
-        return '—'
-    prompt_tokens = usage.get('prompt_tokens')
-    completion_tokens = usage.get('completion_tokens')
-    cache_hit_tokens = usage.get('prompt_cache_hit_tokens')
-    cache_miss_tokens = usage.get('prompt_cache_miss_tokens')
-    from cyrene.model.pricing import estimate_cost
-    cost = estimate_cost(pricing, int(prompt_tokens or 0), int(completion_tokens or 0), cache_hit_tokens=int(cache_hit_tokens or 0), cache_miss_tokens=int(cache_miss_tokens or 0))
-    currency = pricing.get('currency', 'USD')
-    if currency == 'CNY':
-        sym = '¥'
-        threshold = 0.07
-    else:
-        sym = '$'
-        threshold = 0.01
-    if cost == 0:
-        return f'{sym}0.00'
-    if cost < threshold:
-        return f'<{sym}{threshold:.2g}'
-    return f'{sym}{cost:.2f}'
-
-def _calc_messages_spend(messages: list[dict[str, Any]]) -> str:
-    """Sum usage with each response's actual model price.
-
-    Fallback can change models between calls in one session.  Aggregating all
-    tokens first and applying the configured primary price misprices those
-    mixed-model sessions, so calculate each recorded response independently.
-    """
-    from cyrene.model.pricing import CNY_PER_USD, estimate_cost
-    totals = {'CNY': 0.0, 'USD': 0.0}
-    found = False
-    for message in messages or []:
-        if not isinstance(message, dict):
-            continue
-        usage = message.get('usage')
-        if not isinstance(usage, dict):
-            continue
-        model = str(usage.get('model') or message.get('model') or project_runtime._get_model()).strip()
-        pricing = _model_pricing(model)
-        if pricing is None:
-            continue
-        found = True
-        cost = estimate_cost(pricing, int(usage.get('prompt_tokens') or 0), int(usage.get('completion_tokens') or 0), cache_hit_tokens=int(usage.get('prompt_cache_hit_tokens') or 0), cache_miss_tokens=int(usage.get('prompt_cache_miss_tokens') or 0))
-        currency = str(pricing.get('currency') or 'CNY').upper()
-        totals[currency if currency in totals else 'CNY'] += cost
-    if not found:
-        return '—'
-    if totals['CNY'] and totals['USD']:
-        cost = totals['CNY'] + totals['USD'] * CNY_PER_USD
-        currency = 'CNY'
-    elif totals['USD']:
-        cost = totals['USD']
-        currency = 'USD'
-    else:
-        cost = totals['CNY']
-        currency = 'CNY'
-    symbol = '¥' if currency == 'CNY' else '$'
-    threshold = 0.07 if currency == 'CNY' else 0.01
-    if cost == 0:
-        return f'{symbol}0.00'
-    return f'<{symbol}{threshold:.2g}' if cost < threshold else f'{symbol}{cost:.2f}'
 
 def _calc_current_streak(stats_by_day: dict[str, dict], today: str) -> int:
     streak = 0

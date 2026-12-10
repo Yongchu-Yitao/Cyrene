@@ -189,10 +189,6 @@ def _rdp_listener_state(port: int) -> str:
     return "non_rdp"
 
 
-def _loopback_port_is_open(port: int) -> bool:
-    return _rdp_listener_state(port) != "closed"
-
-
 def _gnome_remote_desktop_available() -> bool:
     candidates = (
         shutil.which("gnome-remote-desktop-daemon") or "",

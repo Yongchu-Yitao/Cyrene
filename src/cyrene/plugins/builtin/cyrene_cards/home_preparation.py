@@ -23,18 +23,31 @@ class HomeModelUnavailable(RuntimeError):
 
 def home_model_identity(owner):
     from cyrene.plugins.model_catalog import candidate_identity, resolve_session_model_candidate
+    from cyrene.plugins.model_router import downgrade_reasoning_effort_to_lowest
 
     candidate = resolve_session_model_candidate(owner)
     if candidate is None:
         raise HomeModelUnavailable("No model is configured for the assistant home")
-    return candidate_identity(candidate)
+    identity = dict(candidate_identity(candidate))
+    if identity.get("reasoningEffort"):
+        identity["reasoningEffort"] = downgrade_reasoning_effort_to_lowest(
+            identity.get("reasoningEffort"),
+            candidate,
+        )
+    return identity
 
 
 def home_tool_scope():
     from cyrene.core.plugin.tool_scope import PluginToolScope
-    # Use the normal live tool catalog, including user-installed plugins and
-    # core toolbox discovery. Assistant audience additionally exposes card tools.
-    return PluginToolScope(model_audience="assistant", include_all_tools=True)
+    # Home maintenance edits staged welcome cards from host-supplied snapshots;
+    # restrict tools to HOME_CARD_TOOLS to keep the prompt compact and prevent
+    # shell, search, or multi-step side-effect loops.
+    return PluginToolScope(
+        tool_names=frozenset(HOME_CARD_TOOLS),
+        include_core=False,
+        model_audience="assistant",
+        include_all_tools=False,
+    )
 
 
 def home_documents(service, owner):

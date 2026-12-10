@@ -2088,33 +2088,13 @@
 
 .wb-simplexng-engines[hidden] { display: none; }
 .wb-search-engine-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
   margin-left: 8px;
-  padding: 0 4px;
   border: 0;
   background: transparent;
-  color: var(--wb-muted);
-  font: inherit;
-  font-size: calc(12px * var(--wb-ui-font-scale, 1));
-  font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
 }
-.wb-search-engine-trigger::after {
-  content: "";
-  width: 5px;
-  height: 5px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
-  margin: 0 3px;
-}
-.wb-search-engine-trigger[aria-expanded="true"]::after { transform: rotate(45deg); }
-.wb-search-engine-trigger:hover { color: var(--wb-text); }
-.wb-search-engine-trigger:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; border-radius: 4px; }
+.wb-search-engine-trigger[aria-expanded="true"] .settings-action-icon { transform: rotate(180deg); }
 .wb-search-engine-count {
   font-size: 11px;
   font-variant-numeric: tabular-nums;

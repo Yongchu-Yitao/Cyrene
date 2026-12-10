@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from cyrene.core.plugin.registry import (
 )
 from cyrene.core.plugin.runtime import PluginRuntime
 from cyrene.core.plugin.scopes import application_plugin_scope, application_plugin_service
+from cyrene.model.cache_invalidation import register_model_cache_invalidator
 
 
 def seed_builtin_plugin_directory(_root: Path) -> None:
@@ -37,6 +39,19 @@ _CACHE_SIGNATURE: tuple[tuple[str, int, int], ...] = ()
 _CACHE_REGISTRY: PluginRegistry | None = None
 _CACHE_FAILURES: tuple[PluginLoadFailure, ...] = ()
 _CACHE_SETTINGS_SIGNATURE: tuple[Any, ...] = ()
+_PROVIDER_INDEX_CACHE: "weakref.WeakKeyDictionary[Any, tuple[Any, dict[str, Any]]]" = weakref.WeakKeyDictionary()
+_AFFINITY_MEMO_SCOPE: tuple[str, int] | None = None
+_AFFINITY_MEMO: dict[str, dict[str, str]] = {}
+
+
+def _clear_catalog_caches() -> None:
+    global _AFFINITY_MEMO_SCOPE
+    with _LOCK:
+        _AFFINITY_MEMO_SCOPE = None
+        _AFFINITY_MEMO.clear()
+
+
+register_model_cache_invalidator(_clear_catalog_caches)
 
 
 def _model_configuration_port() -> Any:
@@ -82,7 +97,6 @@ def editable_model_registry(
     global _CACHE_SETTINGS_SIGNATURE
     root = Path(directory or default_plugin_impl_directory()).expanduser().resolve()
     with _LOCK:
-        seed_builtin_plugin_directory(root)
         signature = _model_pack_signature(root)
         from cyrene.platform import settings_store
 
@@ -104,6 +118,8 @@ def editable_model_registry(
             and _CACHE_SETTINGS_SIGNATURE == settings_signature
         ):
             return _CACHE_REGISTRY, _CACHE_FAILURES
+        seed_builtin_plugin_directory(root)
+        signature = _model_pack_signature(root)
         registry = PluginRegistry(
             include_core=False,
             activation=PluginActivationState(
@@ -204,6 +220,33 @@ def _fallback_provider_id(adapter_id: Any) -> str:
     }.get(normalized_adapter, normalized_adapter)
 
 
+def _model_provider_index(registry: PluginRegistry) -> dict[str, Any]:
+    sync_token = getattr(registry, "sync_token", None)
+    if sync_token is not None:
+        try:
+            with _LOCK:
+                cached = _PROVIDER_INDEX_CACHE.get(registry)
+                if cached is not None and cached[0] == sync_token:
+                    return cached[1]
+        except TypeError:
+            sync_token = None
+    all_by_id: dict[str, Any] = {}
+    for registered in registry.list_plugins():
+        provider = registered.plugin.metadata.get("provider")
+        if registered.plugin.kind != "model" or not isinstance(provider, Mapping):
+            continue
+        identity = str(provider.get("id") or "").strip().lower()
+        if identity:
+            all_by_id[identity] = registered
+    if sync_token is not None:
+        try:
+            with _LOCK:
+                _PROVIDER_INDEX_CACHE[registry] = (sync_token, all_by_id)
+        except TypeError:
+            pass
+    return all_by_id
+
+
 def resolve_registered_model_plugin(
     registry: PluginRegistry,
     provider_id: str,
@@ -213,14 +256,7 @@ def resolve_registered_model_plugin(
 
     normalized_provider = str(provider_id or "").strip().lower()
     normalized_adapter = str(adapter_id or "").strip().lower()
-    all_by_id: dict[str, Any] = {}
-    for registered in registry.list_plugins():
-        provider = registered.plugin.metadata.get("provider")
-        if registered.plugin.kind != "model" or not isinstance(provider, Mapping):
-            continue
-        identity = str(provider.get("id") or "").strip().lower()
-        if identity:
-            all_by_id[identity] = registered
+    all_by_id = _model_provider_index(registry)
     registered = all_by_id.get(normalized_provider)
     if registered is not None:
         try:
@@ -233,11 +269,15 @@ def resolve_registered_model_plugin(
         # falling back to a different protocol implementation.
         return None
 
-    catalog = registered_model_plugin_catalog(registry)
-    by_id = {str(item.get("id") or ""): item for item in catalog}
     fallback_id = _fallback_provider_id(normalized_adapter)
-    item = by_id.get(fallback_id)
-    return registry.resolve(str(item["plugin_name"])) if item is not None else None
+    fallback_registered = all_by_id.get(fallback_id)
+    if fallback_registered is not None:
+        try:
+            if registry.plugin_enabled(fallback_registered.plugin.name):
+                return registry.resolve(fallback_registered.plugin.name)
+        except Exception:
+            pass
+    return None
 
 
 def _base_root(url: Any) -> str:
@@ -543,14 +583,11 @@ def remember_model_success(
 ) -> None:
     """Persist endpoint affinity for one candidate in one conversation."""
 
+    global _AFFINITY_MEMO_SCOPE
     normalized_session = str(session_id or "").strip()
     normalized_endpoint = str(endpoint or "").strip()
     if not normalized_session or not normalized_endpoint:
         return
-    from cyrene.platform.settings_store import get as get_setting, set_ as set_setting
-
-    raw = get_setting(_LAST_SUCCESS_SETTING, {})
-    saved = dict(raw) if isinstance(raw, Mapping) else {}
     normalized_route = str(route or "primary").strip().lower()
     if normalized_route not in {"primary", "secondary", "vision", "embedding"}:
         raise ValueError(f"Unsupported model route: {route}")
@@ -562,13 +599,53 @@ def remember_model_success(
         "base_url": str(candidate.get("base_url") or ""),
         "endpoint": normalized_endpoint,
     }
+    from cyrene.platform import config_store, settings_store
+
+    get_setting = settings_store.get
+    set_setting = settings_store.set_
+    can_memoize = (
+        getattr(get_setting, "__module__", "") == "cyrene.platform.settings_store"
+        and getattr(set_setting, "__module__", "") == "cyrene.platform.settings_store"
+    )
+    if can_memoize:
+        enc_path = str(getattr(config_store, "_ENCRYPTED_PATH", ""))
+        scope = (enc_path, config_store.get_settings_revision())
+        with _LOCK:
+            if _AFFINITY_MEMO_SCOPE == scope and _AFFINITY_MEMO.get(key) == affinity:
+                return
+    raw = get_setting(_LAST_SUCCESS_SETTING, {})
+    saved = dict(raw) if isinstance(raw, Mapping) else {}
     if saved.get(key) == affinity:
+        if can_memoize:
+            scope = (
+                str(getattr(config_store, "_ENCRYPTED_PATH", "")),
+                config_store.get_settings_revision(),
+            )
+            with _LOCK:
+                if _AFFINITY_MEMO_SCOPE != scope:
+                    _AFFINITY_MEMO.clear()
+                    _AFFINITY_MEMO_SCOPE = scope
+                if len(_AFFINITY_MEMO) >= 256:
+                    _AFFINITY_MEMO.clear()
+                _AFFINITY_MEMO[key] = affinity
         return
     saved[key] = affinity
     scoped = [item for item in saved if str(item).startswith(_SESSION_AFFINITY_PREFIX)]
     while len(scoped) > _MAX_SESSION_AFFINITIES:
         saved.pop(scoped.pop(0), None)
     set_setting(_LAST_SUCCESS_SETTING, saved)
+    if can_memoize:
+        scope = (
+            str(getattr(config_store, "_ENCRYPTED_PATH", "")),
+            config_store.get_settings_revision(),
+        )
+        with _LOCK:
+            if _AFFINITY_MEMO_SCOPE != scope:
+                _AFFINITY_MEMO.clear()
+                _AFFINITY_MEMO_SCOPE = scope
+            if len(_AFFINITY_MEMO) >= 256:
+                _AFFINITY_MEMO.clear()
+            _AFFINITY_MEMO[key] = affinity
 
 
 def candidate_identity(

@@ -173,24 +173,3 @@ def _recognize_sync(image: Any) -> str:
 async def recognize(image: Any) -> str:
     async with _INFERENCE_LIMIT:
         return await asyncio.to_thread(_recognize_sync, image)
-
-
-def read_cache(content_hash: str) -> dict[str, Any] | None:
-    if not content_hash:
-        return None
-    path = OCR_CACHE / f"{content_hash}.json"
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        return payload if isinstance(payload, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
-def write_cache(content_hash: str, pages: list[str]) -> None:
-    if not content_hash:
-        return
-    OCR_CACHE.mkdir(parents=True, exist_ok=True)
-    path = OCR_CACHE / f"{content_hash}.json"
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps({"version": 1, "model": MODEL_ID, "pages": pages}, ensure_ascii=False), encoding="utf-8")
-    temp.replace(path)

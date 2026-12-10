@@ -11,9 +11,6 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
-from pypdf import PdfReader
-
 from cyrene.config import DATA_DIR
 from cyrene.localization import localized
 from cyrene.model.messages import assistant_text, truncate
@@ -29,7 +26,14 @@ ANALYSIS_CACHE_DIR = DATA_DIR / "attachment_cache"
 
 # Bump when the parsing/analysis logic changes in a way that should invalidate
 # every previously cached result.
-_ANALYSIS_PARSER_VERSION = "4"
+_ANALYSIS_PARSER_VERSION = "5"
+_VISION_MAX_EDGE = 2048
+_NATIVE_IMAGE_FORMATS: dict[str, tuple[str, str]] = {
+    "PNG": ("image/png", ".png"),
+    "JPEG": ("image/jpeg", ".jpg"),
+    "WEBP": ("image/webp", ".webp"),
+    "GIF": ("image/gif", ".gif"),
+}
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff"}
 _AUDIO_EXTENSIONS = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav"}
@@ -109,7 +113,13 @@ def _local_ocr_fingerprint() -> str:
         return "unavailable:0"
 
 
-def _analysis_cache_key(path: Path, prompt: str, session_id: str = "") -> str:
+def _analysis_cache_key(
+    path: Path,
+    prompt: str,
+    session_id: str = "",
+    *,
+    native_vision: bool = False,
+) -> str:
     """Cache key from file content, prompt, vision-model config, and parser version.
 
     Any change to one of these yields a different key, so a stale analysis is
@@ -125,6 +135,7 @@ def _analysis_cache_key(path: Path, prompt: str, session_id: str = "") -> str:
             else _vision_model_fingerprint()
         ),
         _local_ocr_fingerprint(),
+        "1" if native_vision else "0",
     ])
     return hashlib.sha256(parts.encode("utf-8")).hexdigest()
 
@@ -318,11 +329,139 @@ def primary_model_supports_vision() -> bool:
         return False
 
 
+def session_primary_supports_vision(context: Any) -> bool:
+    """Return whether the active session's primary model supports vision input."""
+    if context is None:
+        return False
+    data = getattr(context, "data", None)
+    if not isinstance(data, Mapping):
+        return False
+    session_id = _vision_session_id(context)
+    route = str(data.get("model_route") or "primary").strip().lower() or "primary"
+    try:
+        from cyrene.plugins.model_router import _routed_candidates
+
+        candidates, _candidate_context = _routed_candidates(
+            session_id,
+            route,
+            data.get("model_identity"),
+        )
+    except Exception:
+        return False
+    return bool(candidates and "vision" in set(candidates[0].get("capabilities") or []))
+
+
+def _prepare_vision_image_bytes(
+    path: Path,
+    *,
+    max_edge: int = _VISION_MAX_EDGE,
+) -> tuple[bytes, str, dict[str, Any]]:
+    """Load an image, resize oversized frames proportionally, and return bytes + MIME + meta."""
+    Image = _pil_image()
+    with Image.open(path) as image:
+        orig_format = str(image.format or "").upper()
+        orig_width, orig_height = int(image.width), int(image.height)
+        orig_mode = str(image.mode or "")
+        longest = max(orig_width, orig_height)
+        needs_resize = max_edge > 0 and longest > max_edge
+        detected = _NATIVE_IMAGE_FORMATS.get(orig_format)
+
+        if not needs_resize and detected is not None:
+            mime_type, suffix = detected
+            raw_bytes = path.read_bytes()
+            return (
+                raw_bytes,
+                mime_type,
+                {
+                    "format": orig_format,
+                    "width": orig_width,
+                    "height": orig_height,
+                    "original_width": orig_width,
+                    "original_height": orig_height,
+                    "mode": orig_mode,
+                    "suffix": suffix,
+                },
+            )
+
+        target = image
+        if needs_resize:
+            scale = max_edge / float(longest)
+            new_size = (
+                max(1, int(round(orig_width * scale))),
+                max(1, int(round(orig_height * scale))),
+            )
+            resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", None)
+            target = image.resize(new_size, resampling) if resampling is not None else image.resize(new_size)
+        else:
+            target = image.copy()
+
+        save_format = orig_format if orig_format in {"PNG", "JPEG", "WEBP"} else "PNG"
+        if save_format == "JPEG" and target.mode not in {"RGB", "L"}:
+            target = target.convert("RGB")
+        elif save_format == "PNG" and target.mode not in {"RGB", "RGBA", "L", "LA", "P"}:
+            target = target.convert("RGBA")
+
+        buf = io.BytesIO()
+        save_kwargs: dict[str, Any] = {"optimize": True}
+        if save_format in {"JPEG", "WEBP"}:
+            save_kwargs["quality"] = 88
+        target.save(buf, format=save_format, **save_kwargs)
+        mime_type, suffix = _NATIVE_IMAGE_FORMATS[save_format]
+        return (
+            buf.getvalue(),
+            mime_type,
+            {
+                "format": orig_format or save_format,
+                "width": int(target.width),
+                "height": int(target.height),
+                "original_width": orig_width,
+                "original_height": orig_height,
+                "mode": orig_mode,
+                "suffix": suffix,
+            },
+        )
+
+
+def prepare_native_image_observation(
+    path: Path,
+    *,
+    max_edge: int = _VISION_MAX_EDGE,
+) -> dict[str, Any]:
+    """Write a stable content-addressed image snapshot for native multimodal projection."""
+    raw_bytes, mime_type, meta = _prepare_vision_image_bytes(path, max_edge=max_edge)
+    digest = hashlib.sha256(raw_bytes).hexdigest()[:24]
+    snapshots_dir = ANALYSIS_CACHE_DIR / "snapshots"
+    snapshots_dir.mkdir(parents=True, exist_ok=True)
+    snapshot_path = snapshots_dir / f"{digest}{meta['suffix']}"
+    if not snapshot_path.exists():
+        try:
+            fd = os.open(snapshot_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw_bytes)
+    return {
+        "path": str(snapshot_path.resolve()),
+        "source_path": str(path),
+        "mime_type": mime_type,
+        "format": meta["format"],
+        "width": meta["width"],
+        "height": meta["height"],
+        "original_width": meta["original_width"],
+        "original_height": meta["original_height"],
+    }
+
+
 async def analyze_image_with_primary_model(path_str: str, prompt: str) -> dict[str, Any]:
     """Send a local image to the configured primary model as multimodal input."""
     path = Path(path_str).resolve()
-    mime_type = mimetypes.guess_type(str(path))[0] or "image/png"
-    image_b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+    try:
+        raw_bytes, mime_type, _meta = _prepare_vision_image_bytes(path)
+    except Exception:
+        mime_type = mimetypes.guess_type(str(path))[0] or "image/png"
+        raw_bytes = path.read_bytes()
+    image_b64 = base64.b64encode(raw_bytes).decode("ascii")
     content = [
         {"type": "text", "text": prompt},
         {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{image_b64}"}},
@@ -401,8 +540,26 @@ def build_public_attachment_payload(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _pil_image() -> Any:
+    cached = globals().get("Image")
+    if cached is not None:
+        return cached
+    return __getattr__("Image")
+
+
+def __getattr__(name: str) -> Any:
+    if name == "Image":
+        from PIL import Image as _image
+
+        globals()["Image"] = _image
+        return _image
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _image_dimensions(path: Path) -> tuple[int | None, int | None]:
     try:
+        Image = _pil_image()
+
         with Image.open(path) as image:
             return int(image.width), int(image.height)
     except Exception:
@@ -468,6 +625,8 @@ def register_generated_image_bytes(
     if not content:
         raise ValueError("generated image is empty")
     try:
+        Image = _pil_image()
+
         with Image.open(io.BytesIO(content)) as image:
             image_format = str(image.format or "").upper()
             width, height = int(image.width), int(image.height)
@@ -627,6 +786,8 @@ def _write_cache(key: str, payload: dict[str, Any]) -> None:
 
 
 def _pdf_analysis(path: Path, max_chars: int = 12000) -> dict[str, Any]:
+    from pypdf import PdfReader
+
     reader = PdfReader(str(path))
     pages: list[str] = []
     for page in reader.pages:
@@ -644,6 +805,8 @@ def _pdf_analysis(path: Path, max_chars: int = 12000) -> dict[str, Any]:
 
 
 def _image_metadata(path: Path) -> dict[str, Any]:
+    Image = _pil_image()
+
     with Image.open(path) as image:
         return {
             "format": str(image.format or "").upper(),
@@ -659,9 +822,16 @@ async def _vision_analysis(
     *,
     context: Any = None,
 ) -> dict[str, Any]:
-    mime_type = mimetypes.guess_type(str(path))[0] or "image/png"
-    image_b64 = base64.b64encode(path.read_bytes()).decode("ascii")
-    content_prompt = prompt.strip() or "Describe this image in detail and extract any visible text."
+    try:
+        raw_bytes, mime_type, _meta = _prepare_vision_image_bytes(path)
+    except Exception:
+        mime_type = mimetypes.guess_type(str(path))[0] or "image/png"
+        raw_bytes = path.read_bytes()
+    image_b64 = base64.b64encode(raw_bytes).decode("ascii")
+    content_prompt = (
+        prompt.strip()
+        or "Concisely describe the key visual content of this image and extract any visible text directly, without unnecessary preamble."
+    )
     content = [
         {"type": "text", "text": content_prompt},
         {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{image_b64}"}},
@@ -671,16 +841,6 @@ async def _vision_analysis(
         content_prompt=content_prompt,
         context=context,
     )
-
-
-async def vision_analysis(
-    path: Path,
-    prompt: str = "",
-    *,
-    context: Any = None,
-) -> dict[str, Any]:
-    """Public primary-model vision boundary for Knowledge ingestion."""
-    return await _vision_analysis(path, prompt, context=context)
 
 
 def _vision_session_id(context: Any) -> str:
@@ -746,10 +906,21 @@ async def analyze_attachment(
     if not path.exists() or not path.is_file():
         raise FileNotFoundError(f"Attachment file not found: {path}")
     session_id = _vision_session_id(context)
-    cache_key = _analysis_cache_key(path, prompt, session_id=session_id)
+    native_vision = is_image_path(path) and session_primary_supports_vision(context)
+    cache_key = _analysis_cache_key(
+        path,
+        prompt,
+        session_id=session_id,
+        native_vision=native_vision,
+    )
     cached = None if force_refresh else _read_cache(cache_key)
     if cached:
-        return cached
+        if native_vision:
+            obs = cached.get("_cyrene_image_observation")
+            if isinstance(obs, Mapping) and Path(str(obs.get("path") or "")).is_file():
+                return cached
+        else:
+            return cached
 
     payload: dict[str, Any] = {
         "path": str(path),
@@ -785,9 +956,20 @@ async def analyze_attachment(
             logger.debug("Local OCR failed for %s", path, exc_info=True)
             payload["local_ocr_status"] = "failed"
 
+        if native_vision:
+            try:
+                obs = prepare_native_image_observation(path)
+                payload["native_vision"] = True
+                payload["_cyrene_image_observation"] = obs
+                payload["note"] = "Image attached directly to the model's visual context."
+            except Exception:
+                logger.debug("Native image observation failed for %s; falling back to vision chat", path, exc_info=True)
+                native_vision = False
+
         # Good OCR is enough for the default text-extraction request. A short
-        # result or an explicit semantic prompt still falls back to vision.
-        needs_vision = len(recognized) < 30 or bool(prompt.strip())
+        # result or an explicit semantic prompt still falls back to vision
+        # when the session's primary model cannot inspect images directly.
+        needs_vision = not native_vision and (len(recognized) < 30 or bool(prompt.strip()))
         if needs_vision:
             try:
                 payload.update(

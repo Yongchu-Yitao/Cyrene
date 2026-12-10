@@ -19,8 +19,42 @@ from uuid import uuid4
 class ContextCommitVersions:
     def __init__(self, max_entries: int = 64):
         self._entries = OrderedDict()
+        self._index_entries = OrderedDict()
         self._lock = threading.Lock()
         self._max_entries = max_entries
+
+    def lookup_tree_database_path(self, directory: Path, chat_id: str) -> Path | None:
+        index = (directory / "index.sqlite3").resolve()
+        try:
+            stat = index.stat()
+        except OSError:
+            return None
+        identity = (stat.st_dev, stat.st_ino)
+        with self._lock:
+            entry = self._index_entries.pop(index, None)
+            if entry is not None and entry[0] != identity:
+                entry[1].close()
+                entry = None
+            if entry is None:
+                conn = sqlite3.connect(
+                    index.as_uri() + "?mode=ro",
+                    uri=True,
+                    isolation_level=None,
+                    check_same_thread=False,
+                )
+                entry = (identity, conn)
+            try:
+                row = entry[1].execute(
+                    "SELECT database_path FROM context_tree_index WHERE tree_id = ?",
+                    (chat_id,),
+                ).fetchone()
+            except BaseException:
+                entry[1].close()
+                raise
+            self._index_entries[index] = entry
+            while len(self._index_entries) > max(8, self._max_entries // 4):
+                self._index_entries.popitem(last=False)[1][1].close()
+        return directory / row[0] if row else None
 
     def read(self, path: Path) -> str:
         path = path.resolve()
@@ -54,6 +88,8 @@ class ContextCommitVersions:
         with self._lock:
             while self._entries:
                 self._entries.popitem()[1][1].close()
+            while self._index_entries:
+                self._index_entries.popitem()[1][1].close()
 
 
 CONTEXT_COMMIT_VERSIONS = ContextCommitVersions()
@@ -61,18 +97,8 @@ atexit.register(CONTEXT_COMMIT_VERSIONS.close)
 
 
 def activity_revision(directory: Path, chat_id: str) -> str:
-    index = directory / "index.sqlite3"
-    if not index.is_file():
-        return "absent"
-    # Resolve through the index rather than deriving a tree filename from input.
-    conn = sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)
-    try:
-        row = conn.execute(
-            "SELECT database_path FROM context_tree_index WHERE tree_id = ?", (chat_id,),
-        ).fetchone()
-    finally:
-        conn.close()
-    return CONTEXT_COMMIT_VERSIONS.read(directory / row[0]) if row else "absent"
+    tree_path = CONTEXT_COMMIT_VERSIONS.lookup_tree_database_path(directory, chat_id)
+    return CONTEXT_COMMIT_VERSIONS.read(tree_path) if tree_path is not None else "absent"
 
 
 def chat_sync_revision(context, chat_id: str) -> str:

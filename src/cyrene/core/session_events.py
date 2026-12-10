@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import logging
 import threading
-from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
+from .context.serialization import clone_json_value
 from .observability import log_operation
 
 
@@ -89,7 +89,13 @@ class SessionEvents:
         node_id: str | None = None,
         time: datetime | None = None,
         data: Mapping[str, Any] | None = None,
+        _owned_data: bool = False,
     ) -> Any:
+        event_data = (
+            data
+            if (_owned_data and type(data) is dict)
+            else (clone_json_value(dict(data)) if data else {})
+        )
         with self._event_lock:
             self._event_sequence += 1
             event = self.event_factory(
@@ -99,23 +105,25 @@ class SessionEvents:
                 run_id=str(run_id or ""),
                 node_id=node_id,
                 time=time or datetime.now(timezone.utc),
-                data=deepcopy(dict(data or {})),
+                data=event_data,
             )
             listeners = tuple(self._event_listeners.values())
-        log_operation(
-            self.logger,
-            "cyrene.core.session",
-            "emit_event",
-            phase="started",
-            tree_id=self.tree_id,
-            run_id=event.run_id,
-            node_id=event.node_id,
-            sequence=event.sequence,
-            event_type=event.type,
-            event_time=event.time,
-            data=event.data,
-            listener_count=len(listeners),
-        )
+        debug_enabled = self.logger.isEnabledFor(logging.DEBUG)
+        if debug_enabled:
+            log_operation(
+                self.logger,
+                "cyrene.core.session",
+                "emit_event",
+                phase="started",
+                tree_id=self.tree_id,
+                run_id=event.run_id,
+                node_id=event.node_id,
+                sequence=event.sequence,
+                event_type=event.type,
+                event_time=event.time,
+                data=event.data,
+                listener_count=len(listeners),
+            )
         delivered = 0
         failed = 0
         for listener in listeners:
@@ -140,17 +148,18 @@ class SessionEvents:
                 )
             else:
                 delivered += 1
-        log_operation(
-            self.logger,
-            "cyrene.core.session",
-            "emit_event",
-            phase="completed",
-            tree_id=self.tree_id,
-            run_id=event.run_id,
-            node_id=event.node_id,
-            sequence=event.sequence,
-            event_type=event.type,
-            delivered=delivered,
-            failed=failed,
-        )
+        if debug_enabled:
+            log_operation(
+                self.logger,
+                "cyrene.core.session",
+                "emit_event",
+                phase="completed",
+                tree_id=self.tree_id,
+                run_id=event.run_id,
+                node_id=event.node_id,
+                sequence=event.sequence,
+                event_type=event.type,
+                delivered=delivered,
+                failed=failed,
+            )
         return event

@@ -302,9 +302,23 @@
     return ctrl;
   }
 
+  function ensurePdfJsReady() {
+    if (
+      typeof window !== "undefined"
+      && window.CyreneUI
+      && window.CyreneUI.lazyAssets
+      && typeof window.CyreneUI.lazyAssets.ensurePdfJs === "function"
+    ) {
+      return window.CyreneUI.lazyAssets.ensurePdfJs();
+    }
+    if (typeof window !== "undefined" && window.pdfjsLib && window.pdfjsViewer) {
+      return Promise.resolve({ lib: window.pdfjsLib, viewer: window.pdfjsViewer });
+    }
+    return Promise.reject(new Error("PDF.js loader unavailable"));
+  }
+
   var pdfService = {
-    lib: window.pdfjsLib,
-    viewer: window.pdfjsViewer,
+    ensureReady: ensurePdfJsReady,
     setupViewer: pdfjsSetupViewer,
     loadPdf: pdfjsLoadPdf,
     getSelectedText: pdfjsGetSelectedText,
@@ -312,5 +326,17 @@
     extractAnalysisContext: pdfjsExtractAnalysisContext,
     installSelectionSanitizer: pdfjsInstallSelectionSanitizer,
   };
+  Object.defineProperties(pdfService, {
+    lib: {
+      enumerable: true,
+      configurable: true,
+      get: function () { return typeof window !== "undefined" ? window.pdfjsLib : undefined; },
+    },
+    viewer: {
+      enumerable: true,
+      configurable: true,
+      get: function () { return typeof window !== "undefined" ? window.pdfjsViewer : undefined; },
+    },
+  });
   window.CyreneUI.pdf = window.CyreneUI.register("pdf", pdfService);
 })();

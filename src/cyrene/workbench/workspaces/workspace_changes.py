@@ -26,6 +26,7 @@ from pathspec import GitIgnoreSpec
 from watchfiles import awatch
 
 from cyrene.platform.paths import CYRENE_DIR_NAME
+from cyrene.workbench.persistence.schema import connect as _pooled_connect
 from cyrene.workbench.persistence.store import ensure_schema
 
 logger = logging.getLogger(__name__)
@@ -108,6 +109,7 @@ class WorkspaceIgnoreMatcher:
     @classmethod
     def load(cls, root: Path) -> "WorkspaceIgnoreMatcher":
         rules: list[_IgnoreRuleSet] = []
+        matcher = cls(root, ())
         for current, dirnames, filenames in os.walk(root):
             dirnames[:] = [name for name in dirnames if name not in _IGNORED_DIRS]
             current_path = Path(current)
@@ -121,8 +123,8 @@ class WorkspaceIgnoreMatcher:
                     name for name in dirnames
                     if name not in _CYRENE_MANAGED_ROOT_DIRS
                 ]
-            ignore_file = current_path / ".gitignore"
             if ".gitignore" in filenames:
+                ignore_file = current_path / ".gitignore"
                 try:
                     lines = ignore_file.read_text(encoding="utf-8").splitlines()
                 except (OSError, UnicodeError):
@@ -134,15 +136,14 @@ class WorkspaceIgnoreMatcher:
                             spec=GitIgnoreSpec.from_lines(lines),
                         )
                     )
-            matcher = cls(root, tuple(rules))
-            dirnames[:] = [
-                name for name in dirnames
-                if not matcher.is_ignored(
-                    (current_path / name).relative_to(root).as_posix(),
-                    is_dir=True,
-                )
-            ]
-        return cls(root, tuple(rules))
+                    matcher = cls(root, tuple(rules))
+            if rules:
+                prefix = f"{relative_dir}/" if relative_dir else ""
+                dirnames[:] = [
+                    name for name in dirnames
+                    if not matcher.is_ignored(f"{prefix}{name}", is_dir=True)
+                ]
+        return matcher
 
     def is_ignored(self, relative: str, *, is_dir: bool = False) -> bool:
         normalized = relative.strip("/").replace("\\", "/")
@@ -243,11 +244,9 @@ class WorkspaceSnapshotIndex:
             # scan-then-subscribe race.
             next_changes = asyncio.create_task(anext(watcher))
             await asyncio.sleep(0)
-            matcher = await asyncio.to_thread(WorkspaceIgnoreMatcher.load, self.root)
-            initial = await asyncio.to_thread(
-                capture_workspace_snapshot,
+            initial, matcher = await asyncio.to_thread(
+                _scan_workspace_and_matcher,
                 self.root,
-                ignore_matcher=matcher,
             )
             async with self._snapshot_lock:
                 self._matcher = matcher
@@ -261,15 +260,10 @@ class WorkspaceSnapshotIndex:
                 async with self._snapshot_lock:
                     previous = self._snapshot
                     if ignore_changed:
-                        matcher = await asyncio.to_thread(
-                            WorkspaceIgnoreMatcher.load,
-                            self.root,
-                        )
-                        updated = await asyncio.to_thread(
-                            capture_workspace_snapshot,
+                        updated, matcher = await asyncio.to_thread(
+                            _scan_workspace_and_matcher,
                             self.root,
                             previous=previous,
-                            ignore_matcher=matcher,
                         )
                         self._matcher = matcher
                     elif previous is not None:
@@ -332,55 +326,64 @@ def _read_file_state(
         return None
 
 
-def capture_workspace_snapshot(
-    workspace_root: str | Path | None,
+def _scan_workspace_and_matcher(
+    root: Path,
     *,
     previous: WorkspaceSnapshot | None = None,
-    changed_paths: set[str] | None = None,
     ignore_matcher: WorkspaceIgnoreMatcher | None = None,
-) -> WorkspaceSnapshot | None:
-    """Capture a bounded snapshot, reusing unchanged state when available.
-
-    The pre-run snapshot still owns the before-text needed for durable diffs.
-    During finalization, unchanged files can reuse that immutable state after a
-    cheap metadata check instead of being read and hashed for a second time.
-    """
-    if not workspace_root:
-        return None
-    try:
-        root = Path(workspace_root).expanduser().resolve()
-    except OSError:
-        return None
-    if not root.exists() or not root.is_dir():
-        return None
+) -> tuple[WorkspaceSnapshot, WorkspaceIgnoreMatcher]:
+    """Build both snapshot and ignore matcher in one top-down os.walk pass."""
     if previous is None or previous.root != root:
         previous = None
-    matcher = ignore_matcher or WorkspaceIgnoreMatcher.load(root)
-    if previous is not None and changed_paths is not None:
-        return _capture_incremental_snapshot(root, previous, changed_paths, matcher)
-
+    collect_rules = ignore_matcher is None
+    rules: list[_IgnoreRuleSet] = []
+    matcher = ignore_matcher or WorkspaceIgnoreMatcher(root, ())
     files: dict[str, WorkspaceFileState] = {}
     captured_text_bytes = 0
     captured_text_files = 0
     try:
         for current, dirnames, filenames in os.walk(root):
             current_path = Path(current)
-            dirnames[:] = [
-                name for name in dirnames
-                if not matcher.is_ignored(
-                    (current_path / name).relative_to(root).as_posix(),
-                    is_dir=True,
-                )
-            ]
+            try:
+                relative_dir = current_path.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if relative_dir == ".":
+                relative_dir = ""
+                dirnames[:] = [
+                    name for name in dirnames
+                    if name not in _IGNORED_DIRS and name not in _CYRENE_MANAGED_ROOT_DIRS
+                ]
+            else:
+                dirnames[:] = [name for name in dirnames if name not in _IGNORED_DIRS]
+            if collect_rules and ".gitignore" in filenames:
+                try:
+                    lines = (current_path / ".gitignore").read_text(encoding="utf-8").splitlines()
+                except (OSError, UnicodeError):
+                    lines = []
+                if lines:
+                    rules.append(
+                        _IgnoreRuleSet(
+                            base=relative_dir,
+                            spec=GitIgnoreSpec.from_lines(lines),
+                        )
+                    )
+                    matcher = WorkspaceIgnoreMatcher(root, tuple(rules))
+            prefix = f"{relative_dir}/" if relative_dir else ""
+            if matcher.rules:
+                dirnames[:] = [
+                    name for name in dirnames
+                    if not matcher.is_ignored(f"{prefix}{name}", is_dir=True)
+                ]
             for filename in filenames:
+                rel = f"{prefix}{filename}"
+                if matcher.rules and matcher.is_ignored(rel):
+                    continue
                 target = current_path / filename
                 try:
-                    rel = target.relative_to(root).as_posix()
-                    if matcher.is_ignored(rel):
-                        continue
                     stat = target.stat()
                     size = stat.st_size
-                except (OSError, ValueError):
+                except OSError:
                     continue
                 prior = previous.files.get(rel) if previous is not None else None
                 if (
@@ -410,7 +413,41 @@ def capture_workspace_snapshot(
                     captured_text_bytes += size
     except OSError:
         pass
-    return WorkspaceSnapshot(root=root, files=files, captured_at=_utc_now_iso())
+    return WorkspaceSnapshot(root=root, files=files, captured_at=_utc_now_iso()), matcher
+
+
+def capture_workspace_snapshot(
+    workspace_root: str | Path | None,
+    *,
+    previous: WorkspaceSnapshot | None = None,
+    changed_paths: set[str] | None = None,
+    ignore_matcher: WorkspaceIgnoreMatcher | None = None,
+) -> WorkspaceSnapshot | None:
+    """Capture a bounded snapshot, reusing unchanged state when available.
+
+    The pre-run snapshot still owns the before-text needed for durable diffs.
+    During finalization, unchanged files can reuse that immutable state after a
+    cheap metadata check instead of being read and hashed for a second time.
+    """
+    if not workspace_root:
+        return None
+    try:
+        root = Path(workspace_root).expanduser().resolve()
+    except OSError:
+        return None
+    if not root.exists() or not root.is_dir():
+        return None
+    if previous is None or previous.root != root:
+        previous = None
+    if previous is not None and changed_paths is not None:
+        matcher = ignore_matcher or WorkspaceIgnoreMatcher.load(root)
+        return _capture_incremental_snapshot(root, previous, changed_paths, matcher)
+    snapshot, _matcher = _scan_workspace_and_matcher(
+        root,
+        previous=previous,
+        ignore_matcher=ignore_matcher,
+    )
+    return snapshot
 
 
 def _capture_incremental_snapshot(
@@ -663,10 +700,7 @@ def build_change_set(
 
 
 def _changes_connect(db_path: str) -> sqlite3.Connection:
-    ensure_schema(db_path)
-    conn = sqlite3.connect(db_path, timeout=30)
-    conn.execute("PRAGMA busy_timeout = 30000")
-    return conn
+    return _pooled_connect(db_path, busy_timeout_ms=30000)
 
 
 def _touch_normalized_store(conn: sqlite3.Connection) -> None:

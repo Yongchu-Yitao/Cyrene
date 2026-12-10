@@ -8,11 +8,21 @@ import threading
 
 _lock = threading.Lock()
 _listeners: dict[Path, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+_revisions: dict[Path, int] = {}
+
+
+def database_revision(path: Path) -> int:
+    """Return a monotonic local commit counter for *path*."""
+    key = Path(path).resolve()
+    with _lock:
+        return _revisions.get(key, 0)
 
 
 def notify_database_commit(path: Path) -> None:
+    key = Path(path).resolve()
     with _lock:
-        listeners = tuple(_listeners.get(Path(path).resolve(), ()))
+        _revisions[key] = _revisions.get(key, 0) + 1
+        listeners = tuple(_listeners.get(key, ()))
     for loop, changed in listeners:
         try:
             loop.call_soon_threadsafe(changed.set)

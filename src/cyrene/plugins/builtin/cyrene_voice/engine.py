@@ -10,10 +10,10 @@ import tempfile
 import threading
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-import soundfile as sf
+if TYPE_CHECKING:
+    import numpy as np
 
 from cyrene.config import CACHE_DIR
 from cyrene.core.plugin import application_plugin_service
@@ -407,7 +407,38 @@ def update_settings(
     return status()
 
 
+def __getattr__(name: str) -> Any:
+    if name == "np":
+        import numpy as _numpy
+
+        globals()["np"] = _numpy
+        return _numpy
+    if name == "sf":
+        import soundfile as _soundfile
+
+        globals()["sf"] = _soundfile
+        return _soundfile
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _np() -> Any:
+    cached = globals().get("np")
+    if cached is not None:
+        return cached
+    return __getattr__("np")
+
+
+def _sf() -> Any:
+    cached = globals().get("sf")
+    if cached is not None:
+        return cached
+    return __getattr__("sf")
+
+
 def _decode_audio(payload: bytes) -> tuple[np.ndarray, int]:
+    np = _np()
+    sf = _sf()
+
     if not payload:
         raise ValueError("audio is required")
     if len(payload) > MAX_AUDIO_BYTES:
@@ -432,6 +463,8 @@ def _decode_audio(payload: bytes) -> tuple[np.ndarray, int]:
 
 
 def _resample(samples: np.ndarray, source_rate: int, target_rate: int) -> np.ndarray:
+    np = _np()
+
     if source_rate == target_rate:
         return np.ascontiguousarray(samples, dtype=np.float32)
     target_size = max(1, int(round(len(samples) * target_rate / source_rate)))
@@ -474,6 +507,8 @@ def _load_asr() -> tuple[Any, Any, Any]:
 
 
 def _speech_segments(sherpa_onnx: Any, samples: np.ndarray, root: Path) -> list[np.ndarray]:
+    np = _np()
+
     sample_rate = 16_000
     config = sherpa_onnx.VadModelConfig()
     config.silero_vad.model = str(root / "silero_vad.onnx")
@@ -594,6 +629,8 @@ def save_voice_profile(payload: bytes, reference_text: str) -> dict[str, Any]:
         had_previous = REFERENCE_AUDIO.exists()
         reference_replaced = False
         try:
+            sf = _sf()
+
             sf.write(temporary, samples, sample_rate, subtype="PCM_16")
             if had_previous:
                 os.replace(REFERENCE_AUDIO, backup)
@@ -769,6 +806,8 @@ def normalize_tts_text(text: str) -> str:
 
 def _smooth_tts_audio_edges(samples: np.ndarray, sample_rate: int) -> np.ndarray:
     """Prevent hard waveform edges from sounding like a false initial consonant."""
+    np = _np()
+
     audio = np.ascontiguousarray(samples, dtype=np.float32).copy()
     if audio.size == 0 or sample_rate <= 0:
         return audio
@@ -817,6 +856,9 @@ def synthesize(text: str, *, num_steps: int | None = None) -> bytes:
         )
         uses_zipvoice = selected_model == CUSTOM_TTS_MODEL_ID
         if uses_zipvoice:
+            np = _np()
+            sf = _sf()
+
             if custom_selected:
                 reference_path, reference_text = _active_reference(settings)
             else:
@@ -860,6 +902,8 @@ def synthesize(text: str, *, num_steps: int | None = None) -> bytes:
             raise RuntimeError(f"{engine_name} generated empty audio")
         smoothed_samples = _smooth_tts_audio_edges(audio.samples, int(audio.sample_rate))
         output = io.BytesIO()
+        sf = _sf()
+
         sf.write(output, smoothed_samples, int(audio.sample_rate), format="WAV", subtype="PCM_16")
         return output.getvalue()
 

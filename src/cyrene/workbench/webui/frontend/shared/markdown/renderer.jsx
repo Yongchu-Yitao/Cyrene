@@ -1,8 +1,10 @@
 // One Markdown/sanitization pipeline shared by Workbench features. Callers may
 // select their historical fallback and DOMPurify options without duplicating
 // parse/sanitize ordering.
-(function (root) {
+(function (root, createRenderCache) {
   "use strict";
+
+  var renderCache = createRenderCache(root);
 
   function rendererT(key, fallback, params) {
     var resolved = fallback;
@@ -317,7 +319,10 @@
   // visible text and hidden blocks so a standalone `:::` inside code is never
   // mistaken for a directive boundary.
   function analyzeInteractiveBlocks(value) {
-    var source = String(value == null ? "" : value).replace(/\r\n?/g, "\n");
+    var source = renderCache.normalize(value);
+    if (source.indexOf(":::") < 0) {
+      return { normalizedSource: source, visible: source, openInteractiveStart: -1 };
+    }
     var lines = source.split("\n");
     var visible = [];
     var interactive = false;
@@ -382,21 +387,24 @@
     return analyzeInteractiveBlocks(value).visible;
   }
 
+  function renderUncached(source, opts) {
+    var html = root.marked && typeof root.marked.parse === "function"
+      ? root.marked.parse(source) : fallbackHtml(source, opts.fallback || "raw");
+    return root.DOMPurify && typeof root.DOMPurify.sanitize === "function"
+      ? root.DOMPurify.sanitize(html, opts.sanitizeOptions || {}) : html;
+  }
+
   function render(value, options) {
-    var opts = options || {};
-    var source = String(value == null ? "" : value);
+    var opts = options || {}, source = String(value == null ? "" : value);
+    var cacheKey = renderCache.key(source, opts);
+    var cached = cacheKey === null ? undefined : renderCache.get(cacheKey);
+    if (cached !== undefined) return cached;
     try {
-      var html = root.marked && typeof root.marked.parse === "function"
-        ? root.marked.parse(source)
-        : fallbackHtml(source, opts.fallback || "raw");
-      if (root.DOMPurify && typeof root.DOMPurify.sanitize === "function") {
-        return root.DOMPurify.sanitize(html, opts.sanitizeOptions || {});
-      }
-      return html;
+      var output = renderUncached(source, opts);
+      if (cacheKey !== null) renderCache.put(cacheKey, output);
+      return output;
     } catch (error) {
-      if (Object.prototype.hasOwnProperty.call(opts, "errorValue")) {
-        return opts.errorValue;
-      }
+      if (Object.prototype.hasOwnProperty.call(opts, "errorValue")) return opts.errorValue;
       return fallbackHtml(source, opts.errorFallback || opts.fallback || "raw");
     }
   }
@@ -444,16 +452,9 @@
       // part in incremental rendering. Fall back to one active block rather
       // than splitting the source at a guessed character offset.
       if (reconstructed !== pendingSource) return pendingResult();
-      var lastToken = tokens[tokens.length - 1] || {};
-      var stableLength = String(lastToken.type || "") === "space"
-        ? pendingSource.length
-        : rawParts.slice(0, -1).reduce(function (total, raw) { return total + raw.length; }, 0);
-      if (interactiveAnalysis.openInteractiveStart >= 0) {
-        stableLength = Math.min(stableLength, interactiveAnalysis.openInteractiveStart);
-      }
-      if (stableLength <= 0 || stableLength > pendingSource.length) return pendingResult();
-      var stableAddition = pendingSource.slice(0, stableLength);
-      var stableTokens = root.marked.lexer(stableAddition);
+      var stableSlice = renderCache.stableSlice(tokens, rawParts, pendingSource, interactiveAnalysis.openInteractiveStart);
+      if (!stableSlice) return pendingResult();
+      var stableAddition = stableSlice.addition, stableTokens = stableSlice.tokens, stableLength = stableAddition.length;
       var stableBlocks = baseBlocks.slice();
       stableTokens.forEach(function (token) {
         var raw = String(token && token.raw || "");
@@ -481,16 +482,67 @@
     escapeHtml: escapeHtml,
     render: render,
     renderRich: function (value, options) {
-      var opts = options || {};
-      var source = opts.interactive === false ? stripInteractiveBlocks(value) : value;
-      return render(source, {
-        fallback: "raw",
-        sanitizeOptions: { ADD_ATTR: ["data-line", "data-language"] },
-      });
+      var opts = options || {}, source = opts.interactive === false ? stripInteractiveBlocks(value) : value;
+      return render(source, { fallback: "raw", sanitizeOptions: { ADD_ATTR: ["data-line", "data-language"] } });
     },
-    sanitizeHtml: sanitizeHtml,
-    splitStableBlocks: splitStableBlocks,
-    stripInteractiveBlocks: stripInteractiveBlocks,
+    sanitizeHtml: sanitizeHtml, splitStableBlocks: splitStableBlocks, stripInteractiveBlocks: stripInteractiveBlocks,
   };
   root.CyreneUI.markdown = root.CyreneUI.register("markdown", service);
-})(window);
+})(window, function (root) {
+  var MAX_ENTRIES = 512, MAX_CHARS = 4 * 1024 * 1024, MAX_ITEM = 128 * 1024;
+  var cache = new Map(), totalChars = 0, envMarked = null, envPurify = null, envChart = null;
+  function syncEnv() {
+    var chart = root.CyreneUI ? root.CyreneUI.chartSpec : null;
+    if (root.marked !== envMarked || root.DOMPurify !== envPurify || chart !== envChart) {
+      cache.clear(); totalChars = 0; envMarked = root.marked; envPurify = root.DOMPurify; envChart = chart;
+    }
+  }
+  function langFor(source) {
+    if (source.indexOf(":::") < 0) return "";
+    try {
+      var i18n = root.CyreneUI && root.CyreneUI.has && root.CyreneUI.has("i18n") ? root.CyreneUI.require("i18n") : null;
+      return i18n && typeof i18n.getLanguage === "function" ? String(i18n.getLanguage() || "") : "";
+    } catch (e) { return ""; }
+  }
+  return {
+    normalize: function (value) {
+      var s = String(value == null ? "" : value);
+      return s.indexOf("\r") >= 0 ? s.replace(/\r\n?/g, "\n") : s;
+    },
+    key: function (source, opts) {
+      syncEnv();
+      if (source.length > MAX_ITEM || Object.prototype.hasOwnProperty.call(opts, "errorValue")) return null;
+      var sKey = "";
+      if (opts.sanitizeOptions !== undefined) {
+        try { sKey = JSON.stringify(opts.sanitizeOptions); } catch (e) { return null; }
+        if (typeof sKey !== "string") return null;
+      }
+      return String(opts.fallback || "raw") + "\0" + String(opts.errorFallback || "") + "\0" + sKey + "\0" + langFor(source) + "\0" + source;
+    },
+    get: function (key) {
+      if (!cache.has(key)) return undefined;
+      var html = cache.get(key);
+      cache.delete(key); cache.set(key, html);
+      return html;
+    },
+    put: function (key, html) {
+      if (typeof html !== "string" || html.length > MAX_ITEM) return;
+      if (cache.has(key)) { totalChars -= cache.get(key).length; cache.delete(key); }
+      cache.set(key, html); totalChars += html.length;
+      while (cache.size > MAX_ENTRIES || totalChars > MAX_CHARS) {
+        var oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        totalChars -= cache.get(oldest).length; cache.delete(oldest);
+      }
+    },
+    stableSlice: function (tokens, rawParts, pendingSource, openStart) {
+      var lastIsSpace = String((tokens[tokens.length - 1] || {}).type || "") === "space";
+      var naturalLen = lastIsSpace ? pendingSource.length : rawParts.slice(0, -1).reduce(function (a, b) { return a + b.length; }, 0);
+      var len = openStart >= 0 ? Math.min(naturalLen, openStart) : naturalLen;
+      if (len <= 0 || len > pendingSource.length) return null;
+      var addition = pendingSource.slice(0, len);
+      var stableTokens = len === naturalLen ? (lastIsSpace ? tokens : tokens.slice(0, -1)) : root.marked.lexer(addition);
+      return { addition: addition, tokens: stableTokens };
+    },
+  };
+});

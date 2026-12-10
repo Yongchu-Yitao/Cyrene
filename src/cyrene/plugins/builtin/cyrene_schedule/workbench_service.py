@@ -155,6 +155,19 @@ class ScheduleApplicationService:
         }
 
     async def list_all_tasks(self) -> list[dict[str, Any]]:
+        if type(self.gateway).call is SchedulePluginGateway.call:
+            if not self.gateway.registry.plugin_enabled("schedule.list"):
+                return []
+            scopes = set(self.workspace_resolver.scopes())
+            await self.gateway.service.ensure_ready()
+            rows = await self.gateway.service.repository.list()
+            return [
+                task.to_dict()
+                for task in rows
+                if not scopes
+                or task.project_id in scopes
+                or task.project_id == ASSISTANT_SCOPE_ID
+            ]
         groups = await asyncio.gather(
             *(
                 self.tasks_for_project(project_id)

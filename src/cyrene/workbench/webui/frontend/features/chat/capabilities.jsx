@@ -397,9 +397,10 @@ var WBC_OFFICE_RENDERER_LOADS = {};
 function wbcOfficeAssetRevisionQuery() {
   try {
     var script = Array.from(document.scripts || []).find(function (item) {
-      return String(item && item.src || "").indexOf("/compiled/workbench-chat.js") !== -1;
+      var src = String(item && item.src || "");
+      return src.indexOf("/compiled/app.js") !== -1 || src.indexOf("/compiled/workbench-chat.js") !== -1;
     });
-    return script ? new URL(script.src, window.location.href).search : "";
+    return script ? new URL(script.src, location.href).search : "";
   } catch (e) {
     return "";
   }

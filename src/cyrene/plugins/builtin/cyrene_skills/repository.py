@@ -2,10 +2,39 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import closing
+import os
 import sqlite3
+import threading
 from pathlib import Path
 
 import aiosqlite
+
+_INITIALIZED_LEARNING_LOCK = threading.Lock()
+_INITIALIZED_LEARNING_DBS: set[tuple[str, int, int]] = set()
+_REQUIRED_LEARNING_TABLES = frozenset({
+    "behavior_sessions",
+    "behavior_turns",
+    "behavior_actions",
+    "learned_skills",
+    "learned_skill_versions",
+    "learned_skill_runs",
+    "learned_skill_patches",
+    "behavior_turn_tool_chains",
+    "behavior_browser_user_events",
+    "behavior_skill_candidates",
+    "behavior_skill_candidate_turns",
+})
+
+
+def _learning_db_identity(db_file: Path) -> tuple[str, int, int] | None:
+    try:
+        resolved = os.path.abspath(str(db_file))
+        st = os.stat(resolved)
+        return (resolved, st.st_dev, st.st_ino)
+    except OSError:
+        return None
 
 
 class LearningConnection:
@@ -24,6 +53,11 @@ class LearningConnection:
         )
         await self._connection.__aenter__()
         self._connection.row_factory = sqlite3.Row
+        await self._connection.execute(
+            f"PRAGMA busy_timeout = {max(1000, int(self._busy_timeout * 1000))}"
+        )
+        await self._connection.execute("PRAGMA synchronous = NORMAL")
+        await self._connection.execute("PRAGMA temp_store = MEMORY")
         return self._connection
 
     async def __aexit__(self, *args):
@@ -42,13 +76,41 @@ class LearningRepository:
     def connect(self) -> LearningConnection:
         return LearningConnection(self._db_file, self._busy_timeout)
 
+    def _initialize_sync(self) -> None:
+        identity = _learning_db_identity(self._db_file)
+        if identity is not None and identity in _INITIALIZED_LEARNING_DBS:
+            return
+        self._db_file.parent.mkdir(parents=True, exist_ok=True)
+        with closing(
+            sqlite3.connect(str(self._db_file), timeout=self._busy_timeout)
+        ) as conn:
+            conn.execute(
+                f"PRAGMA busy_timeout = {max(1000, int(self._busy_timeout * 1000))}"
+            )
+            conn.execute("PRAGMA synchronous = NORMAL")
+            conn.execute("PRAGMA temp_store = MEMORY")
+            existing = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if not _REQUIRED_LEARNING_TABLES.issubset(existing):
+                mode = conn.execute("PRAGMA journal_mode").fetchone()
+                if not mode or str(mode[0]).lower() != "wal":
+                    conn.execute("PRAGMA journal_mode = WAL")
+                conn.executescript(LEARNING_SCHEMA)
+                conn.commit()
+        identity = _learning_db_identity(self._db_file)
+        if identity is not None:
+            with _INITIALIZED_LEARNING_LOCK:
+                _INITIALIZED_LEARNING_DBS.add(identity)
+
     async def initialize(self) -> None:
-        async with self.connect() as conn:
-            cursor = await conn.execute("PRAGMA journal_mode = WAL")
-            await cursor.fetchone()
-            await cursor.close()
-            await conn.executescript(LEARNING_SCHEMA)
-            await conn.commit()
+        identity = _learning_db_identity(self._db_file)
+        if identity is not None and identity in _INITIALIZED_LEARNING_DBS:
+            return
+        await asyncio.to_thread(self._initialize_sync)
 
 LEARNING_SCHEMA = """
 CREATE TABLE IF NOT EXISTS behavior_sessions (

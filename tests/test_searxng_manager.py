@@ -246,6 +246,8 @@ async def test_search_service_startup_failure_is_degraded(monkeypatch):
     service = manager_module.WebSearchService()
 
     assert await service.startup_best_effort() == ""
+    assert service.startup_error == ""
+    assert await service.ensure_started() == ""
     assert service.startup_error == "RuntimeError: sidecar unavailable"
 
 

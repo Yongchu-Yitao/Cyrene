@@ -10,6 +10,26 @@ _HOOK_ID = "cyrene-user-language-turn-start"
 _PLUGIN_ID = "cyrene_user_language.mount"
 
 
+def _build_language_context(language: str, name: str) -> str:
+    return "\n".join((
+        f'<user_language code="{language}">',
+        f"The user's current Cyrene language preference is {name}.",
+        f"Use {name} for all user-facing communication, including progress "
+        "updates, questions, explanations, and final replies, unless the "
+        "user explicitly requests another language. Follow an explicit "
+        "language request for the scope specified by the user.",
+        "Preserve code, commands, identifiers, paths, and exact quotations "
+        "in their original form where needed. The language of tools, "
+        "documents, or quoted material does not change the reply language.",
+        "This preference supersedes earlier user_language snapshots.",
+        "</user_language>",
+    ))
+
+
+_ZH_CONTEXT = _build_language_context("zh", "Simplified Chinese")
+_EN_CONTEXT = _build_language_context("en", "English")
+
+
 def setup_user_language(context: PluginSetupContext) -> None:
     """Bind the language mount without caching a session's initial preference."""
 
@@ -17,21 +37,8 @@ def setup_user_language(context: PluginSetupContext) -> None:
         # Read the authoritative setting on every turn: run_context may have
         # been captured before the user changed the application's language.
         language = app_language()
-        name = "Simplified Chinese" if language == "zh" else "English"
         return {
-            "context": "\n".join((
-                f'<user_language code="{language}">',
-                f"The user's current Cyrene language preference is {name}.",
-                f"Use {name} for all user-facing communication, including progress "
-                "updates, questions, explanations, and final replies, unless the "
-                "user explicitly requests another language. Follow an explicit "
-                "language request for the scope specified by the user.",
-                "Preserve code, commands, identifiers, paths, and exact quotations "
-                "in their original form where needed. The language of tools, "
-                "documents, or quoted material does not change the reply language.",
-                "This preference supersedes earlier user_language snapshots.",
-                "</user_language>",
-            )),
+            "context": _ZH_CONTEXT if language == "zh" else _EN_CONTEXT,
             "context_position": "system",
             "context_kind": "user_language",
             "context_source": "cyrene_user_language",

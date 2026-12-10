@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import re
-import sqlite3
 import threading
 from typing import Any
 
+from cyrene.workbench.persistence.schema import connect as _pooled_connect
 from cyrene.workbench.persistence.store import ensure_schema
 
 _DEFAULT_DATA_KEY = "default"
@@ -47,8 +48,7 @@ def read_project_state() -> dict[str, Any]:
     """Public lightweight project state for adjacent read-only resolvers."""
     database = _database()
     ensure_schema(database)
-    with sqlite3.connect(database, timeout=5) as conn:
-        conn.execute("PRAGMA busy_timeout = 5000")
+    with closing(_pooled_connect(database, busy_timeout_ms=5000)) as conn:
         row = conn.execute(
             "SELECT payload_json FROM workbench_state WHERE key = 'projects'"
         ).fetchone()
@@ -95,8 +95,7 @@ def resolve_workbench_project_id(project_ref: str | None) -> str | None:
 def _sqlite_scope_signature() -> tuple[Any, ...]:
     database = _database()
     ensure_schema(database)
-    with sqlite3.connect(database, timeout=5) as conn:
-        conn.execute("PRAGMA busy_timeout = 5000")
+    with closing(_pooled_connect(database, busy_timeout_ms=5000)) as conn:
         rows = conn.execute(
             """
             SELECT key, updated_at FROM workbench_state
@@ -110,18 +109,28 @@ def _scope_signature() -> tuple[Any, ...]:
     return _sqlite_scope_signature()
 
 
-def _scope_sources() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _scope_sources_with_signature() -> tuple[tuple[Any, ...], list[dict[str, Any]], list[dict[str, Any]]]:
     database = _database()
     ensure_schema(database)
-    with sqlite3.connect(database, timeout=5) as conn:
-        conn.execute("PRAGMA busy_timeout = 5000")
-        chat_rows = conn.execute(
-            "SELECT payload_json FROM workbench_chats ORDER BY ordinal, chat_id"
-        ).fetchall()
-        project_row = conn.execute(
-            "SELECT payload_json FROM workbench_state WHERE key = 'projects'"
-        ).fetchone()
+    with closing(_pooled_connect(database, busy_timeout_ms=5000)) as conn:
+        conn.execute("BEGIN")
+        try:
+            sig_rows = conn.execute(
+                """
+                SELECT key, updated_at FROM workbench_state
+                WHERE key IN ('chats', 'projects') ORDER BY key
+                """
+            ).fetchall()
+            chat_rows = conn.execute(
+                "SELECT payload_json FROM workbench_chats ORDER BY ordinal, chat_id"
+            ).fetchall()
+            project_row = conn.execute(
+                "SELECT payload_json FROM workbench_state WHERE key = 'projects'"
+            ).fetchone()
+        finally:
+            conn.rollback()
 
+    signature = ("sqlite",) + tuple((str(key), str(updated_at)) for key, updated_at in sig_rows)
     chats: list[dict[str, Any]] = []
     for (payload_json,) in chat_rows:
         try:
@@ -132,17 +141,24 @@ def _scope_sources() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             chats.append(chat)
 
     if project_row is None:
-        return chats, []
+        return signature, chats, []
     try:
         projects_payload = json.loads(str(project_row[0]))
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
         raise RuntimeError("invalid Workbench projects payload") from exc
     projects = projects_payload.get("projects") if isinstance(projects_payload, dict) else None
-    return chats, projects if isinstance(projects, list) else []
+    return signature, chats, projects if isinstance(projects, list) else []
 
 
-def _build_scope_cache() -> dict[str, Any]:
-    chats, projects = _scope_sources()
+def _scope_sources() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    _signature, chats, projects = _scope_sources_with_signature()
+    return chats, projects
+
+
+def _build_scope_cache(
+    sources: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    chats, projects = sources if sources is not None else _scope_sources()
     sessions: dict[str, dict[str, str]] = {}
     project_ids_by_data_key: dict[str, str] = {}
     project_keys: dict[str, str] = {}
@@ -180,18 +196,9 @@ def _scope_cache() -> dict[str, Any]:
     with _SCOPE_CACHE_LOCK:
         if signature == _SCOPE_CACHE_SIGNATURE:
             return _SCOPE_CACHE
-        # Recheck after building so a concurrent chat/project commit cannot
-        # publish an index paired with the preceding version marker.
-        for _attempt in range(2):
-            cache = _build_scope_cache()
-            latest_signature = _scope_signature()
-            if latest_signature == signature:
-                _SCOPE_CACHE = cache
-                _SCOPE_CACHE_SIGNATURE = latest_signature
-                return _SCOPE_CACHE
-            signature = latest_signature
-        _SCOPE_CACHE = cache
-        _SCOPE_CACHE_SIGNATURE = signature
+        snap_signature, chats, projects = _scope_sources_with_signature()
+        _SCOPE_CACHE = _build_scope_cache((chats, projects))
+        _SCOPE_CACHE_SIGNATURE = snap_signature
         return _SCOPE_CACHE
 
 

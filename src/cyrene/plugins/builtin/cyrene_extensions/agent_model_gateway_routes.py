@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
@@ -165,6 +166,38 @@ def _responses_sse_event(event_type: str, payload: dict[str, Any]) -> str:
     )
 
 
+def _responses_function_call_events(
+    item: dict[str, Any],
+    output_index: int,
+) -> list[str]:
+    arguments = str(item.get("arguments") or "{}")
+    added_item = {**item, "status": "in_progress", "arguments": ""}
+    coordinates = {
+        "item_id": str(item.get("id") or ""),
+        "output_index": output_index,
+    }
+    events = [
+        _responses_sse_event(
+            "response.output_item.added",
+            {"output_index": output_index, "item": added_item},
+        ),
+    ]
+    if arguments:
+        events.append(_responses_sse_event(
+            "response.function_call_arguments.delta",
+            {**coordinates, "delta": arguments},
+        ))
+    events.append(_responses_sse_event(
+        "response.function_call_arguments.done",
+        {**coordinates, "arguments": arguments},
+    ))
+    events.append(_responses_sse_event(
+        "response.output_item.done",
+        {"output_index": output_index, "item": item},
+    ))
+    return events
+
+
 def _responses_stream_events(payload: dict[str, Any]) -> list[str]:
     """Build a complete Responses SSE lifecycle for text and tool calls.
 
@@ -220,32 +253,73 @@ def _responses_stream_events(payload: dict[str, Any]) -> list[str]:
                 {"output_index": output_index, "item": item},
             ))
         elif item_type == "function_call":
-            arguments = str(item.get("arguments") or "{}")
-            added_item = {**item, "status": "in_progress", "arguments": ""}
-            coordinates = {
-                "item_id": str(item.get("id") or ""),
-                "output_index": output_index,
-            }
-            events.append(_responses_sse_event(
-                "response.output_item.added",
-                {"output_index": output_index, "item": added_item},
-            ))
-            if arguments:
-                events.append(_responses_sse_event(
-                    "response.function_call_arguments.delta",
-                    {**coordinates, "delta": arguments},
-                ))
-            events.append(_responses_sse_event(
-                "response.function_call_arguments.done",
-                {**coordinates, "arguments": arguments},
-            ))
-            events.append(_responses_sse_event(
-                "response.output_item.done",
-                {"output_index": output_index, "item": item},
-            ))
+            events.extend(_responses_function_call_events(item, output_index))
     events.append(_responses_sse_event("response.completed", {"response": payload}))
     events.append("data: [DONE]\n\n")
     return events
+
+
+_CHAT_STREAM_EVENT_TYPES = frozenset({"reply_delta", "reasoning_delta"})
+_RESPONSES_STREAM_EVENT_TYPES = frozenset({"reply_delta"})
+
+
+async def _start_gateway_stream(
+    body: dict[str, Any],
+    scope: dict[str, Any],
+    *,
+    allowed_event_types: frozenset[str],
+) -> tuple[
+    asyncio.Task[None],
+    asyncio.Queue[tuple[str, Any]],
+    tuple[str, Any],
+]:
+    """Run ``call_model_gateway`` concurrently while forwarding live deltas.
+
+    Awaiting the first queue item before returning ``StreamingResponse`` keeps
+    pre-stream validation, auth, and upstream connection errors on standard
+    JSON HTTP error responses while starting SSE immediately on token #1.
+    """
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+    async def on_stream_event(event: dict[str, Any]) -> None:
+        if not isinstance(event, dict):
+            return
+        if str(event.get("type") or "") in allowed_event_types and event.get("delta"):
+            queue.put_nowait(("event", event))
+
+    async def runner() -> None:
+        try:
+            result = await call_model_gateway(
+                body,
+                scope,
+                model_stream=on_stream_event,
+            )
+        except BaseException as exc:
+            queue.put_nowait(("error", exc))
+        else:
+            queue.put_nowait(("done", result))
+
+    task = asyncio.create_task(runner())
+    try:
+        first = await queue.get()
+    except BaseException:
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+        raise
+    return task, queue, first
+
+
+async def _cancel_gateway_task(task: asyncio.Task[None]) -> None:
+    if not task.done():
+        task.cancel()
+        try:
+            await task
+        except BaseException:
+            pass
 
 
 def register_agent_model_gateway_routes(router: APIRouter) -> None:
@@ -266,27 +340,158 @@ def register_agent_model_gateway_routes(router: APIRouter) -> None:
             return body_error
         assert body is not None
         try:
-            result = await call_model_gateway(body, scope)
-            if result == "":
+            if not body.get("stream"):
+                result = await call_model_gateway(body, scope)
+                if result == "":
+                    return _gateway_error(
+                        "Cyrene model is not configured",
+                        "尚未配置 Cyrene 模型。",
+                        "model_gateway_unavailable",
+                        503,
+                    )
+                message = result if isinstance(result, dict) else {"role": "assistant", "content": str(result or "")}
+                return _openai_response(message, str(body.get("model") or ""))
+
+            task, queue, first = await _start_gateway_stream(
+                body,
+                scope,
+                allowed_event_types=_CHAT_STREAM_EVENT_TYPES,
+            )
+            if first[0] == "error":
+                raise first[1]
+            if first[0] == "done" and first[1] == "":
                 return _gateway_error(
                     "Cyrene model is not configured",
                     "尚未配置 Cyrene 模型。",
                     "model_gateway_unavailable",
                     503,
                 )
-            message = result if isinstance(result, dict) else {"role": "assistant", "content": str(result or "")}
-            payload = _openai_response(message, str(body.get("model") or ""))
-            if not body.get("stream"):
-                return payload
+
+            requested_model = str(body.get("model") or "")
+            completion_id = f"chatcmpl_{secrets.token_hex(8)}"
+            created = int(time.time())
+            default_model = str(
+                (scope.get("modelIdentity") or {}).get("model")
+                or requested_model
+                or "cyrene-managed"
+            )
+
+            def _chunk(
+                delta: dict[str, Any],
+                *,
+                finish_reason: str | None = None,
+                model: str | None = None,
+                usage: dict[str, Any] | None = None,
+            ) -> str:
+                frame: dict[str, Any] = {
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model or default_model,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+                }
+                if usage:
+                    frame["usage"] = usage
+                return "data: " + json.dumps(frame, ensure_ascii=False) + "\n\n"
 
             async def stream() -> AsyncIterator[str]:
-                choice = payload["choices"][0]
-                yield "data: " + json.dumps({
-                    **payload,
-                    "object": "chat.completion.chunk",
-                    "choices": [{"index": 0, "delta": dict(choice["message"]), "finish_reason": choice["finish_reason"]}],
-                }, ensure_ascii=False) + "\n\n"
-                yield "data: [DONE]\n\n"
+                sent_role = False
+                streamed_text: list[str] = []
+                streamed_any = False
+                current = first
+                try:
+                    while True:
+                        kind, item = current
+                        if kind == "event":
+                            etype = str(item.get("type") or "")
+                            delta_text = str(item.get("delta") or "")
+                            if delta_text:
+                                delta_payload: dict[str, Any] = {}
+                                if not sent_role:
+                                    delta_payload["role"] = "assistant"
+                                    sent_role = True
+                                if etype == "reply_delta":
+                                    delta_payload["content"] = delta_text
+                                    streamed_text.append(delta_text)
+                                    streamed_any = True
+                                    yield _chunk(delta_payload)
+                                elif etype == "reasoning_delta":
+                                    delta_payload["reasoning_content"] = delta_text
+                                    streamed_any = True
+                                    yield _chunk(delta_payload)
+                        elif kind == "done":
+                            message = (
+                                item
+                                if isinstance(item, dict)
+                                else {"role": "assistant", "content": str(item or "")}
+                            )
+                            if not streamed_any:
+                                payload = _openai_response(message, requested_model)
+                                choice = payload["choices"][0]
+                                yield "data: " + json.dumps({
+                                    **payload,
+                                    "object": "chat.completion.chunk",
+                                    "choices": [{"index": 0, "delta": dict(choice["message"]), "finish_reason": choice["finish_reason"]}],
+                                }, ensure_ascii=False) + "\n\n"
+                                yield "data: [DONE]\n\n"
+                                return
+                            final_model = str(message.get("model") or default_model)
+                            usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+                            already = "".join(streamed_text)
+                            final_content = str(message.get("content") or "")
+                            if final_content:
+                                suffix = (
+                                    final_content
+                                    if not already
+                                    else final_content[len(already):]
+                                    if final_content.startswith(already)
+                                    else ""
+                                )
+                                if suffix:
+                                    tail_delta: dict[str, Any] = {"content": suffix}
+                                    if not sent_role:
+                                        tail_delta["role"] = "assistant"
+                                        sent_role = True
+                                    yield _chunk(tail_delta, model=final_model)
+                            tool_calls = message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []
+                            if tool_calls:
+                                delta_tool_calls = [
+                                    {"index": idx, **call}
+                                    for idx, call in enumerate(tool_calls)
+                                    if isinstance(call, dict)
+                                ]
+                                if delta_tool_calls:
+                                    tc_delta: dict[str, Any] = {"tool_calls": delta_tool_calls}
+                                    if not sent_role:
+                                        tc_delta["role"] = "assistant"
+                                        sent_role = True
+                                    yield _chunk(tc_delta, model=final_model)
+                            finish_reason = "tool_calls" if tool_calls else "stop"
+                            yield _chunk({}, finish_reason=finish_reason, model=final_model, usage=usage)
+                            yield "data: [DONE]\n\n"
+                            return
+                        elif kind == "error":
+                            exc = item
+                            err_kind = str(getattr(exc, "kind", "") or "model_request_failed")
+                            logger.exception(
+                                "External Agent chat-completions gateway stream failed [%s]",
+                                err_kind,
+                                exc_info=exc if isinstance(exc, BaseException) else None,
+                            )
+                            yield "data: " + json.dumps(
+                                {
+                                    "error": {
+                                        "message": localized("Cyrene model request failed", "Cyrene 模型请求失败。"),
+                                        "code": err_kind,
+                                    }
+                                },
+                                ensure_ascii=False,
+                            ) + "\n\n"
+                            yield "data: [DONE]\n\n"
+                            return
+                        current = await queue.get()
+                finally:
+                    await _cancel_gateway_task(task)
 
             return StreamingResponse(stream(), media_type="text/event-stream")
         except ValueError:
@@ -343,32 +548,228 @@ def register_agent_model_gateway_routes(router: APIRouter) -> None:
                 "tools": _responses_tools(body.get("tools")),
                 "max_tokens": body.get("max_output_tokens"),
             }
-            result = await call_model_gateway(gateway_body, scope)
-            if result == "":
+            if not body.get("stream"):
+                result = await call_model_gateway(gateway_body, scope)
+                if result == "":
+                    return _gateway_error(
+                        "Cyrene model is not configured",
+                        "尚未配置 Cyrene 模型。",
+                        "model_gateway_unavailable",
+                        503,
+                    )
+                message = result if isinstance(result, dict) else {"role": "assistant", "content": str(result or "")}
+                text = str(message.get("content") or "")
+                return {
+                    "id": f"resp_{secrets.token_hex(8)}",
+                    "object": "response",
+                    "created_at": int(time.time()),
+                    "status": "completed",
+                    "model": str(message.get("model") or body.get("model") or "cyrene-managed"),
+                    "output": _responses_output(message),
+                    "output_text": text,
+                    "usage": message.get("usage") if isinstance(message.get("usage"), dict) else {},
+                }
+
+            task, queue, first = await _start_gateway_stream(
+                gateway_body,
+                scope,
+                allowed_event_types=_RESPONSES_STREAM_EVENT_TYPES,
+            )
+            if first[0] == "error":
+                raise first[1]
+            if first[0] == "done" and first[1] == "":
                 return _gateway_error(
                     "Cyrene model is not configured",
                     "尚未配置 Cyrene 模型。",
                     "model_gateway_unavailable",
                     503,
                 )
-            message = result if isinstance(result, dict) else {"role": "assistant", "content": str(result or "")}
-            text = str(message.get("content") or "")
-            payload = {
-                "id": f"resp_{secrets.token_hex(8)}",
-                "object": "response",
-                "created_at": int(time.time()),
-                "status": "completed",
-                "model": str(message.get("model") or body.get("model") or "cyrene-managed"),
-                "output": _responses_output(message),
-                "output_text": text,
-                "usage": message.get("usage") if isinstance(message.get("usage"), dict) else {},
-            }
-            if not body.get("stream"):
-                return payload
+
+            response_id = f"resp_{secrets.token_hex(8)}"
+            created_at = int(time.time())
+            default_model = str(
+                (scope.get("modelIdentity") or {}).get("model")
+                or body.get("model")
+                or "cyrene-managed"
+            )
 
             async def stream() -> AsyncIterator[str]:
-                for event in _responses_stream_events(payload):
-                    yield event
+                message_opened = False
+                msg_id = ""
+                streamed_text: list[str] = []
+                in_progress_response = {
+                    "id": response_id,
+                    "object": "response",
+                    "created_at": created_at,
+                    "status": "in_progress",
+                    "model": default_model,
+                    "output": [],
+                    "output_text": "",
+                    "usage": {},
+                }
+                current = first
+                try:
+                    while True:
+                        kind, item = current
+                        if kind == "event":
+                            delta_text = str(item.get("delta") or "")
+                            if delta_text:
+                                if not message_opened:
+                                    message_opened = True
+                                    msg_id = f"msg_{secrets.token_hex(8)}"
+                                    yield _responses_sse_event(
+                                        "response.created",
+                                        {"response": in_progress_response},
+                                    )
+                                    yield _responses_sse_event(
+                                        "response.output_item.added",
+                                        {
+                                            "output_index": 0,
+                                            "item": {
+                                                "id": msg_id,
+                                                "type": "message",
+                                                "role": "assistant",
+                                                "status": "in_progress",
+                                                "content": [],
+                                            },
+                                        },
+                                    )
+                                    yield _responses_sse_event(
+                                        "response.content_part.added",
+                                        {
+                                            "item_id": msg_id,
+                                            "output_index": 0,
+                                            "content_index": 0,
+                                            "part": {
+                                                "type": "output_text",
+                                                "text": "",
+                                                "annotations": [],
+                                            },
+                                        },
+                                    )
+                                streamed_text.append(delta_text)
+                                yield _responses_sse_event(
+                                    "response.output_text.delta",
+                                    {
+                                        "item_id": msg_id,
+                                        "output_index": 0,
+                                        "content_index": 0,
+                                        "delta": delta_text,
+                                    },
+                                )
+                        elif kind == "done":
+                            message = (
+                                item
+                                if isinstance(item, dict)
+                                else {"role": "assistant", "content": str(item or "")}
+                            )
+                            final_model = str(message.get("model") or default_model)
+                            usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+                            if not message_opened:
+                                text = str(message.get("content") or "")
+                                payload = {
+                                    "id": response_id,
+                                    "object": "response",
+                                    "created_at": created_at,
+                                    "status": "completed",
+                                    "model": final_model,
+                                    "output": _responses_output(message),
+                                    "output_text": text,
+                                    "usage": usage,
+                                }
+                                for event in _responses_stream_events(payload):
+                                    yield event
+                                return
+
+                            already = "".join(streamed_text)
+                            final_text = str(message.get("content") or "") or already
+                            if final_text.startswith(already) and len(final_text) > len(already):
+                                yield _responses_sse_event(
+                                    "response.output_text.delta",
+                                    {
+                                        "item_id": msg_id,
+                                        "output_index": 0,
+                                        "content_index": 0,
+                                        "delta": final_text[len(already):],
+                                    },
+                                )
+                            completed_part = {
+                                "type": "output_text",
+                                "text": final_text,
+                                "annotations": [],
+                            }
+                            completed_msg = {
+                                "id": msg_id,
+                                "type": "message",
+                                "role": "assistant",
+                                "status": "completed",
+                                "content": [completed_part],
+                            }
+                            coords = {
+                                "item_id": msg_id,
+                                "output_index": 0,
+                                "content_index": 0,
+                            }
+                            yield _responses_sse_event(
+                                "response.output_text.done",
+                                {**coords, "text": final_text},
+                            )
+                            yield _responses_sse_event(
+                                "response.content_part.done",
+                                {**coords, "part": completed_part},
+                            )
+                            yield _responses_sse_event(
+                                "response.output_item.done",
+                                {"output_index": 0, "item": completed_msg},
+                            )
+                            output: list[dict[str, Any]] = [completed_msg]
+                            tool_items = _responses_output({
+                                "content": "",
+                                "tool_calls": message.get("tool_calls"),
+                            })
+                            for offset, tool_item in enumerate(tool_items, start=1):
+                                output.append(tool_item)
+                                for event in _responses_function_call_events(tool_item, offset):
+                                    yield event
+                            payload = {
+                                "id": response_id,
+                                "object": "response",
+                                "created_at": created_at,
+                                "status": "completed",
+                                "model": final_model,
+                                "output": output,
+                                "output_text": final_text,
+                                "usage": usage,
+                            }
+                            yield _responses_sse_event("response.completed", {"response": payload})
+                            yield "data: [DONE]\n\n"
+                            return
+                        elif kind == "error":
+                            exc = item
+                            err_kind = str(getattr(exc, "kind", "") or "model_request_failed")
+                            logger.exception(
+                                "External Agent responses gateway stream failed [%s]",
+                                err_kind,
+                                exc_info=exc if isinstance(exc, BaseException) else None,
+                            )
+                            yield _responses_sse_event(
+                                "response.failed",
+                                {
+                                    "response": {
+                                        **in_progress_response,
+                                        "status": "failed",
+                                        "error": {
+                                            "code": err_kind,
+                                            "message": localized("Cyrene model request failed", "Cyrene 模型请求失败。"),
+                                        },
+                                    }
+                                },
+                            )
+                            yield "data: [DONE]\n\n"
+                            return
+                        current = await queue.get()
+                finally:
+                    await _cancel_gateway_task(task)
 
             return StreamingResponse(stream(), media_type="text/event-stream")
         except ValueError:

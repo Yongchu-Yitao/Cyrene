@@ -5,6 +5,52 @@
 // idempotently. Environments without echarts keep the raw spec text (the
 // renderer embeds it inside each chart block as the default content).
 (function (root) {
+  var echartsLoad = null;
+
+  function echartsAssetSrc() {
+    if (typeof document === "undefined") return "echarts.min.js";
+    try {
+      var script = Array.from(document.scripts || []).find(function (item) {
+        var src = String(item && item.src || "");
+        return src.indexOf("/compiled/app.js") !== -1 || src.indexOf("/compiled/workbench-chat.js") !== -1;
+      });
+      var query = script ? new URL(script.src, location.href).search : "";
+      return query ? "echarts.min.js" + query : "echarts.min.js";
+    } catch (error) {
+      return "echarts.min.js";
+    }
+  }
+
+  function ensureEchartsLoaded() {
+    if (root.echarts && typeof root.echarts.init === "function") return Promise.resolve(root.echarts);
+    if (typeof document === "undefined" || !document.head) return Promise.reject(new Error("echarts unavailable"));
+    if (echartsLoad) return echartsLoad;
+    var src = echartsAssetSrc();
+    echartsLoad = new Promise(function (resolve, reject) {
+      var existing = Array.from(document.querySelectorAll("script[src]")).find(function (node) {
+        return String(node.getAttribute("src") || "").split("?")[0] === "echarts.min.js";
+      });
+      var script = existing || document.createElement("script");
+      if (!existing) {
+        script.src = src;
+        script.async = true;
+      }
+      function finish() {
+        if (root.echarts && typeof root.echarts.init === "function") resolve(root.echarts);
+        else {
+          echartsLoad = null;
+          reject(new Error("echarts failed to initialize"));
+        }
+      }
+      script.addEventListener("load", finish, { once: true });
+      script.addEventListener("error", function () {
+        echartsLoad = null;
+        reject(new Error("Failed to load " + src));
+      }, { once: true });
+      if (!existing) document.head.appendChild(script);
+    });
+    return echartsLoad;
+  }
   "use strict";
 
   var instances = typeof WeakMap === "function" ? new WeakMap() : null;
@@ -94,7 +140,19 @@
   }
 
   function mountOne(element) {
-    if (!root.echarts || typeof root.echarts.init !== "function" || !instances) return null;
+    if (!instances) return null;
+    if (!root.echarts || typeof root.echarts.init !== "function") {
+      if (!element.dataset.wbcChartLoading) {
+        element.dataset.wbcChartLoading = "1";
+        ensureEchartsLoaded().then(function () {
+          delete element.dataset.wbcChartLoading;
+          if (element.isConnected && !instances.has(element)) mountOne(element);
+        }).catch(function () {
+          delete element.dataset.wbcChartLoading;
+        });
+      }
+      return null;
+    }
     var raw = element.getAttribute("data-wbc-chart");
     if (!raw) return null;
     var payload;

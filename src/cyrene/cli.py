@@ -741,10 +741,6 @@ def cmd_status(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _mcp_call(method: str = "GET", **kwargs) -> dict | list:
-    return _api_json("/api/settings/mcp", method=method, **kwargs)
-
-
 def cmd_mcp_list(args: argparse.Namespace) -> None:
     """List MCP servers."""
     data = _api_json("/api/settings/mcp")

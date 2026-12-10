@@ -2,6 +2,22 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.0] - 2026-12-10
+
+### Features and interface updates
+
+- Improve startup, opening chats, sending messages and continuing long tasks by reducing repeated history reads, tool preparation and processing of unchanged content. Search starts when needed, and idle sessions and unchanged files require less repeated work while retaining history, context, edits and execution records.
+- Improve history browsing with neighboring-page prefetch and earlier edge loading while preserving adjacent messages and reading position. A centered, touch-friendly Load earlier messages control replaces the previous page controls; errors keep existing content visible. Return to live conversation through the scroll-to-bottom action.
+- Improve consistency and responsiveness of task context, plugin state, chat appends and concurrent edits. Restore, cancellation and failure recovery remain tied to the corresponding execution. Shutdown releases background tasks and connections without letting one stuck cleanup block the others.
+- Improve streamed replies and external-agent model connections. Model gateways relay text incrementally; idle connections retain status delivery without unnecessary work for slow consumers. Tool names remain readable and distinct, including long or similar names.
+- Improve permission checks and assistant task delegation. The personal assistant directs terminal work to tasks. Eligible read permissions can be reused within the same execution, while denied, one-time, write and terminal permissions retain their boundaries. Permission and vision work use appropriate reasoning settings.
+- Improve image attachment reading and analysis by allowing vision-capable primary models to observe images directly. Reduce repeated copying when storing and reading attachments, knowledge and diagnostic records while preserving content, access scope and downloads.
+- Improve scheduled home refresh and weather cards. Scheduled-only refresh avoids repeated preparation between time slots; failures back off and new slots are checked afresh. Weather uses structured current observations and short forecasts first, with search fallback. Missing weather cards no longer trigger repeated weather refreshes.
+- Streamline background skill learning by reducing work on empty catalogs, repeated workflows and oversized execution records. Each learning step receives the relevant content and recent representative workflows.
+- Load charts, maps, PDFs, mathematical rendering and code highlighting when needed to reduce initial interface load. Previews, interactive cards, maps and budget trends render once their resources are ready, retaining interaction and zoom controls.
+- Automatically load the next page while scrolling file-library lists and card views. Improve navigation text wrapping, content spacing, settings controls and popup layout. Versioned font and style resources reduce stale presentation after upgrades.
+- Improve Android desktop-environment startup and control. Long commands avoid transport truncation, frontend updates and internal access are more reliable, and desktop-service startup and recovery remain consistent.
+
 ## [0.9.2.16] - 2026-12-04
 
 ### Features and interface updates

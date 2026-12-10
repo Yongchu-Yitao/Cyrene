@@ -17,6 +17,9 @@ from cyrene.platform.host_bridge import HostBridgeError, call_host
 _STATE_PATH = DATA_DIR / "app_control_actions.json"
 _LOCK = threading.RLock()
 _ALLOWED_ACTIONS = frozenset({"restart_backend", "restart_app", "quit", "update_install"})
+# Stat-validated cache: (path_str, mtime_ns, size) when known to have zero
+# actions with status == "waiting_for_run_finalization".
+_NO_WAITING_STAT: tuple[str, int, int] | None = None
 
 
 def _emit_status(record: dict[str, Any]) -> None:
@@ -48,10 +51,12 @@ def _read() -> dict[str, Any]:
 
 
 def _write(state: dict[str, Any]) -> None:
+    global _NO_WAITING_STAT
     _STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = _STATE_PATH.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(_STATE_PATH)
+    _NO_WAITING_STAT = None
 
 
 def list_actions(*, include_terminal: bool = False) -> list[dict[str, Any]]:
@@ -136,23 +141,37 @@ async def finalize_origin(
     origin_run_id: str = "",
 ) -> None:
     """Mark actions ready only after the final assistant reply is durable."""
+    global _NO_WAITING_STAT
     ready: list[dict[str, Any]] = []
     with _LOCK:
+        try:
+            st = _STATE_PATH.stat()
+        except OSError:
+            return
+        sig = (str(_STATE_PATH), st.st_mtime_ns, st.st_size)
+        if _NO_WAITING_STAT == sig:
+            return
         state = _read()
+        has_waiting = False
         for item in state.get("actions", []):
             if item.get("status") != "waiting_for_run_finalization":
                 continue
             if item.get("origin_session_id") != session_id:
+                has_waiting = True
                 continue
             if round_id and item.get("origin_round_id") != round_id:
+                has_waiting = True
                 continue
             if origin_run_id and item.get("origin_run_id") != origin_run_id:
+                has_waiting = True
                 continue
             item["status"] = "queued"
             item["run_finalized_at"] = _now()
             ready.append(dict(item))
         if ready:
             _write(state)
+        elif not has_waiting:
+            _NO_WAITING_STAT = sig
     if not ready:
         return
     # Give the HTTP/SSE response time to flush the already persisted terminal

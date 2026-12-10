@@ -236,11 +236,6 @@ async def _prepare_application(
     return application
 
 
-async def _prepare_cli() -> None:
-    """Historical setup hook retained with its original no-argument contract."""
-    await _prepare_application()
-
-
 # ---------------------------------------------------------------------------
 # MCP CLI helpers (shared between menu and command-line flags)
 # ---------------------------------------------------------------------------

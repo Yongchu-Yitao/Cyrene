@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import threading
-from copy import deepcopy
 from typing import Any, Mapping
+
+from ..context.serialization import clone_json_value
 
 
 class PluginCustomizationState:
@@ -60,7 +61,7 @@ class PluginCustomizationState:
 
     def get(self, canonical_name: str) -> dict[str, Any]:
         with self._lock:
-            return deepcopy(self._values.get(str(canonical_name), {}))
+            return clone_json_value(self._values.get(str(canonical_name), {}))
 
     def set(self, canonical_name: str, value: Mapping[str, Any]) -> None:
         normalized = self._entry(canonical_name, value)
@@ -75,7 +76,7 @@ class PluginCustomizationState:
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         with self._lock:
-            return deepcopy(self._values)
+            return clone_json_value(self._values)
 
 
 _ACTIVE_LOCK = threading.RLock()

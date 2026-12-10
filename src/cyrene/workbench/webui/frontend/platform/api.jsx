@@ -13,6 +13,22 @@ var WorkbenchAPI = (function () {
   // Default budget for ordinary JSON calls. Streaming sends and open-ended agent
   // calls opt out with `timeout: 0`.
   var DEFAULT_TIMEOUT_MS = 30000;
+  var jsonInflight = {};
+  var jsonRecent = {};
+
+  function invalidateJsonCache(url) {
+    var target = String(url || "");
+    var prefixes = ["/api/workbench/chats", "/api/workbench/chat-groups"];
+    prefixes.forEach(function (prefix) {
+      if (target.indexOf(prefix) === -1) return;
+      Object.keys(jsonRecent).forEach(function (key) {
+        if (key.indexOf(prefix) !== -1) delete jsonRecent[key];
+      });
+      Object.keys(jsonInflight).forEach(function (key) {
+        if (key.indexOf(prefix) !== -1) delete jsonInflight[key];
+      });
+    });
+  }
 
   function apiT(key, fallback, params) {
     var i18n = window.CyreneUI.require("i18n");
@@ -97,9 +113,11 @@ var WorkbenchAPI = (function () {
     var external = opts.signal || null;
 
     // Hand fetch only standard init keys.
+    var method = String(opts.method || "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") invalidateJsonCache(url);
     var init = {};
     Object.keys(opts).forEach(function (k) {
-      if (k !== "timeout" && k !== "toast" && k !== "toastPrefix") init[k] = opts[k];
+      if (k !== "timeout" && k !== "toast" && k !== "toastPrefix" && k !== "coalesceTtlMs" && k !== "fresh") init[k] = opts[k];
     });
 
     if (!timeoutMs || typeof AbortController === "undefined") {
@@ -179,7 +197,26 @@ var WorkbenchAPI = (function () {
     opts = opts || {};
     var withToast = opts.toast !== false; // default: surface failures to the user
     var prefix = opts.toastPrefix || "";
-    return wbFetch(url, opts).then(function (response) {
+    var method = String(opts.method || "GET").toUpperCase();
+    var ttlMs = Number(opts.coalesceTtlMs || 0);
+    var fresh = Boolean(opts.fresh);
+    var urlKey = String(url || "");
+    var cacheKey = (ttlMs > 0 && method === "GET" && !opts.signal) ? urlKey : "";
+    if (fresh && urlKey) {
+      delete jsonRecent[urlKey];
+    }
+    if (cacheKey && !fresh) {
+      var recent = jsonRecent[cacheKey];
+      if (recent && (Date.now() - recent.at) < ttlMs) {
+        return Promise.resolve(JSON.parse(JSON.stringify(recent.payload)));
+      }
+      if (jsonInflight[cacheKey]) {
+        return jsonInflight[cacheKey].then(function (payload) {
+          return JSON.parse(JSON.stringify(payload));
+        });
+      }
+    }
+    var requestPromise = wbFetch(url, opts).then(function (response) {
       return response.json().catch(function (err) {
         if (typeof response.__workbenchNormalizeAbort === "function") {
           err = response.__workbenchNormalizeAbort(err);
@@ -196,6 +233,9 @@ var WorkbenchAPI = (function () {
           error.payload = payload;
           throw error;
         }
+        if (cacheKey) {
+          jsonRecent[cacheKey] = { at: Date.now(), payload: JSON.parse(JSON.stringify(payload)) };
+        }
         return payload;
       }).then(function (payload) {
         if (typeof response.__workbenchRequestDone === "function") response.__workbenchRequestDone();
@@ -209,6 +249,13 @@ var WorkbenchAPI = (function () {
       if (withToast) toastError(err, prefix);
       throw err;
     });
+    if (cacheKey) {
+      jsonInflight[cacheKey] = requestPromise;
+      requestPromise.finally(function () {
+        if (jsonInflight[cacheKey] === requestPromise) delete jsonInflight[cacheKey];
+      }).catch(function () {});
+    }
+    return requestPromise;
   }
 
   // Imperative toast for a thrown value (skips silent user-cancels).

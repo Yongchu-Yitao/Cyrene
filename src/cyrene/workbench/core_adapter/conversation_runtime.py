@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
-import inspect
 import logging
 import shutil
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -25,10 +23,17 @@ from cyrene.core.plugin.session_state import (
     without_plugin_session_state,
 )
 from cyrene.plugins.model_router import MODEL_ROUTER_PLUGIN
+from cyrene.workbench.persistence.document_merge import plain as _clone_json
 from .bridge import (
     WorkbenchChatResult,
     WorkbenchPublisher,
     WorkbenchSessionBridge,
+)
+from .chat_runtime import (
+    ThreadsafeWorkbenchPublisher,
+    make_background_submitter,
+    make_owner_caller,
+    workbench_agent_data_directory,
 )
 from cyrene.localization import app_language
 from .publication import PublicationQueue
@@ -36,6 +41,22 @@ from .checkpoint import context_checkpoint_from_nodes
 from cyrene.platform.task_lifecycle import cancel_and_wait
 
 logger = logging.getLogger(__name__)
+
+_ThreadsafeConversationPublisher = ThreadsafeWorkbenchPublisher
+_conversation_data_directory = workbench_agent_data_directory
+
+_IDLE_BRIDGE_TTL_SECONDS = 300.0
+_MAX_IDLE_BRIDGES = 4
+
+
+@dataclass(slots=True)
+class _IdleBridge:
+    bridge: WorkbenchSessionBridge
+    key: tuple[Any, ...]
+    tool_scope: PluginToolScope | None
+    application_host: Any
+    loop: asyncio.AbstractEventLoop
+    timer: asyncio.TimerHandle | None = None
 
 
 class UnfinishedRunError(RuntimeError):
@@ -62,49 +83,6 @@ def _accounting_publisher(session_id: str) -> WorkbenchPublisher:
 
     publish.accepts_event_type = accepts_usage_event
     return publish
-
-
-class _ThreadsafeConversationPublisher:
-    """Marshal worker-loop Plugin events onto the Workbench owner loop."""
-
-    def __init__(
-        self,
-        loop: asyncio.AbstractEventLoop,
-        publish: WorkbenchPublisher,
-    ) -> None:
-        self._loop = loop
-        self._publish = publish
-
-    async def _send(self, event: dict[str, Any]) -> Any:
-        result = self._publish(dict(event))
-        if inspect.isawaitable(result):
-            return await result
-        return result
-
-    async def __call__(self, event: dict[str, Any]) -> Any:
-        try:
-            current = asyncio.get_running_loop()
-        except RuntimeError:
-            current = None
-        if current is self._loop:
-            return await self._send(event)
-        future = asyncio.run_coroutine_threadsafe(self._send(event), self._loop)
-        return await asyncio.wrap_future(future)
-
-
-def _conversation_data_directory(
-    db_path: str,
-    override: str | Path | None = None,
-) -> Path:
-    if override is not None:
-        return Path(override).expanduser().resolve()
-    if str(db_path or "").strip():
-        return Path(db_path).expanduser().resolve().parent / "agent-state"
-    from cyrene.platform.paths import USER_DATA_DIR
-
-    return Path(USER_DATA_DIR).expanduser().resolve() / "agent-state"
-
-
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +131,8 @@ class ConversationConfig:
     read_only: bool = False
     assistant_home_owner: str = ""
     assistant_home_cards: Any = None
+    chat_metadata: Mapping[str, Any] | None = None
+    keep_warm_for_commit: bool = False
 
 
 def _apply_turn_context(turn_metadata, config):
@@ -161,6 +141,12 @@ def _apply_turn_context(turn_metadata, config):
     turn_metadata["ephemeral_context"] = str(config.system_extra or "")
     if config.input_images:
         turn_metadata["input_images"] = [dict(image) for image in config.input_images]
+
+
+class RuntimeShuttingDownError(RuntimeError):
+    """Raised when work is submitted to a ConversationRuntime that is shutting down."""
+
+    retryable = False
 
 
 class ConversationRuntime:
@@ -174,6 +160,9 @@ class ConversationRuntime:
         self._db_path = str(db_path or "")
         self._active_lock = threading.RLock()
         self._active: dict[str, WorkbenchSessionBridge] = {}
+        self._idle_bridges: OrderedDict[str, _IdleBridge] = OrderedDict()
+        self._idle_close_tasks: set[asyncio.Task[None]] = set()
+        self._in_outbox_drain: set[str] = set()
         self._configs: dict[str, ConversationConfig] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._outbox_tasks: dict[str, asyncio.Task[int]] = {}
@@ -181,11 +170,111 @@ class ConversationRuntime:
         self._shutting_down = False
         self._stopping = False
 
+    def _idle_bridge_key(self, config: ConversationConfig) -> tuple[Any, ...]:
+        chat_meta = config.chat_metadata if isinstance(config.chat_metadata, Mapping) else None
+        return (
+            str(config.session_id),
+            str(config.db_path or ""),
+            str(config.workspace_dir or ""),
+            str(self._state_root(config)),
+            str(config.plugin_directory or ""),
+            str(config.assistant_home_owner or ""),
+            str(config.project_id or ""),
+            config.host_chat_id,
+            config.max_model_calls,
+            tuple(config.extra_direct_tool_names or ()),
+            bool(config.read_only),
+            config.soul_enabled,
+            config.workspace_enabled,
+            bool(config.memory_write_enabled),
+            bool(config.memory_trigger_enabled),
+            bool(config.memory_archive_enabled),
+            bool(config.memory_short_term_enabled),
+            bool(config.memory_project_enabled),
+            str(chat_meta.get("kind") or "") if chat_meta else "",
+            str(chat_meta.get("remoteControllerDeviceId") or "") if chat_meta else "",
+        )
+
+    def _pop_idle_bridge(self, chat_id: str) -> _IdleBridge | None:
+        with self._active_lock:
+            entry = self._idle_bridges.pop(str(chat_id), None)
+        if entry is not None and entry.timer is not None:
+            try:
+                entry.timer.cancel()
+            except Exception:
+                pass
+            entry.timer = None
+        return entry
+
+    def _close_idle_bridge_sync(self, chat_id: str) -> None:
+        entry = self._pop_idle_bridge(chat_id)
+        if entry is not None:
+            entry.bridge.close()
+
+    def _close_all_idle_bridges_sync(self) -> None:
+        with self._active_lock:
+            entries = list(self._idle_bridges.values())
+            self._idle_bridges.clear()
+        for entry in entries:
+            if entry.timer is not None:
+                try:
+                    entry.timer.cancel()
+                except Exception:
+                    pass
+                entry.timer = None
+            entry.bridge.close()
+
+    def _schedule_idle_eviction(
+        self,
+        chat_id: str,
+        entry: _IdleBridge,
+        *,
+        already_popped: bool = False,
+        loop: asyncio.AbstractEventLoop | None = None,
+    ) -> None:
+        target_loop = loop or entry.loop
+        if target_loop.is_closed():
+            entry.bridge.close()
+            return
+
+        async def _evict() -> None:
+            async with self._chat_lock(chat_id):
+                if not already_popped:
+                    with self._active_lock:
+                        if self._idle_bridges.get(chat_id) is not entry:
+                            return
+                        self._idle_bridges.pop(chat_id, None)
+                entry.timer = None
+                await asyncio.to_thread(entry.bridge.close)
+
+        task = target_loop.create_task(_evict())
+        self._idle_close_tasks.add(task)
+
+        def _done(completed: asyncio.Task[None]) -> None:
+            self._idle_close_tasks.discard(completed)
+            if not completed.cancelled():
+                exc = completed.exception()
+                if exc is not None:
+                    logger.debug("Idle bridge eviction failed for %s: %s", chat_id, exc)
+
+        task.add_done_callback(_done)
+
+    async def release_idle_bridge(self, chat_id: str) -> None:
+        """Close any warm idle bridge stashed for chat_id."""
+        target = str(chat_id or "").strip()
+        if not target:
+            return
+        async with self._chat_lock(target):
+            entry = self._pop_idle_bridge(target)
+            if entry is not None:
+                await asyncio.to_thread(entry.bridge.close)
+
     def configure(self, db_path: str) -> None:
         with self._active_lock:
             if self._active:
                 raise RuntimeError("cannot reconfigure ConversationRuntime while runs are active")
             self._db_path = str(db_path or "")
+        self._close_all_idle_bridges_sync()
 
     def _state_root(self, config: ConversationConfig | None = None) -> Path:
         if config is not None and config.data_directory is not None:
@@ -204,12 +293,34 @@ class ConversationRuntime:
         finally:
             router.close()
 
+    def _checkpoint_with_router(self, router: ContextStoreRouter, chat_id: str) -> dict[str, Any] | None:
+        from cyrene.core.context.turn_reads import checkpoint_inputs
+        from cyrene.workbench.chat.context_read_cache import CONTEXT_READ_CACHE
+
+        try:
+            path = router.tree_database_path(chat_id)
+            return CONTEXT_READ_CACHE.read(
+                path,
+                lambda _owner, target=chat_id: context_checkpoint_from_nodes(
+                    *checkpoint_inputs(router, target)
+                ),
+                lambda _name: None,
+                variant="checkpoint",
+            )
+        except TreeNotFoundError:
+            return None
+
     def context_checkpoint(self, chat_id: str, config: ConversationConfig | None = None) -> dict[str, Any] | None:
         """Read a tree's durable outcome without binding Plugins or resuming Hooks."""
         return self.context_checkpoints((chat_id,), config).get(str(chat_id))
 
     def context_checkpoints(self, chat_ids, config: ConversationConfig | None = None):
         """Batch status reads; unchanged trees reuse only their small checkpoint."""
+        if "context_checkpoint" in self.__dict__:
+            return {
+                chat_id: self.context_checkpoint(chat_id, config)
+                for chat_id in dict.fromkeys(str(item) for item in chat_ids)
+            }
         from cyrene.core.context.turn_reads import checkpoint_inputs
         from cyrene.workbench.chat.context_read_cache import CONTEXT_READ_CACHE
 
@@ -242,6 +353,7 @@ class ConversationRuntime:
         with self._active_lock:
             if chat_id in self._active:
                 return False
+        self._close_idle_bridge_sync(chat_id)
         checkpoint = self.context_checkpoint(chat_id, config)
         if not checkpoint or checkpoint.get("status") != "running":
             return False
@@ -296,6 +408,8 @@ class ConversationRuntime:
             raise ValueError("source and target chat ids must differ")
         if ordinal < 1 and not boundary_node_id:
             raise ValueError("user_ordinal must be at least one")
+        self._close_idle_bridge_sync(source_id)
+        self._close_idle_bridge_sync(target_id)
 
         router = ContextStoreRouter(self._state_root() / "context")
         target_created = False
@@ -379,7 +493,7 @@ class ConversationRuntime:
                 router.mount(
                     target.id,
                     parent_id,
-                    rebase_artifacts(deepcopy(node.value)),
+                    rebase_artifacts(_clone_json(node.value)),
                     node_id=node.id,
                 )
                 parent_id = node.id
@@ -403,6 +517,7 @@ class ConversationRuntime:
     def delete_context(self, chat_id: str) -> bool:
         """Delete one conversation tree and every recorded subagent tree."""
 
+        self._close_idle_bridge_sync(chat_id)
         router = ContextStoreRouter(self._state_root() / "context")
         deleted = False
         visited: set[str] = set()
@@ -450,38 +565,11 @@ class ConversationRuntime:
     def _background_submitter(
         owner_loop: asyncio.AbstractEventLoop,
     ) -> Callable[[Awaitable[Any]], Any]:
-        def submit(awaitable: Awaitable[Any]):
-            try:
-                current = asyncio.get_running_loop()
-            except RuntimeError:
-                current = None
-            if current is owner_loop:
-                return owner_loop.create_task(awaitable)
-            return asyncio.run_coroutine_threadsafe(awaitable, owner_loop)
-
-        return submit
+        return make_background_submitter(owner_loop)
 
     @staticmethod
     def _owner_caller(owner_loop: asyncio.AbstractEventLoop) -> Callable[[Callable[[], Any]], Any]:
-        def call(callback: Callable[[], Any]) -> Any:
-            try:
-                current = asyncio.get_running_loop()
-            except RuntimeError:
-                current = None
-            if current is owner_loop:
-                return callback()
-            result: concurrent.futures.Future[Any] = concurrent.futures.Future()
-
-            def invoke() -> None:
-                try:
-                    result.set_result(callback())
-                except BaseException as exc:
-                    result.set_exception(exc)
-
-            owner_loop.call_soon_threadsafe(invoke)
-            return result.result(timeout=30)
-
-        return call
+        return make_owner_caller(owner_loop)
 
     def _open_bridge(
         self,
@@ -492,12 +580,16 @@ class ConversationRuntime:
         resume_on_restore: bool = True,
     ) -> WorkbenchSessionBridge:
         from .assistant_profile import personal_assistant_config
-        host = application_plugin_scope()
-        management = host.active_services.get("session_management") if host else None
+        application_host = application_plugin_scope()
+        management = application_host.active_services.get("session_management") if application_host else None
         from cyrene.workbench.chat.chat_repository import ChatRepository
-        read_metadata = (getattr(management.host, "chat_metadata", management.host.chat) if management
-                         else ChatRepository(config.db_path).get_metadata)
-        chat = read_metadata(str(config.session_id))
+        chat = config.chat_metadata
+        read_metadata = None
+        if chat is None or config.assistant_home_owner:
+            read_metadata = (getattr(management.host, "chat_metadata", management.host.chat) if management
+                             else ChatRepository(config.db_path).get_metadata)
+        if chat is None and read_metadata is not None:
+            chat = read_metadata(str(config.session_id))
         if chat and chat.get('kind') == 'assistant-task' and chat.get('workDevice'):
             raise ValueError('This task runs on its selected device; continue it through the assistant.')
         personal_assistant = bool(chat and chat.get('kind') == 'personal-assistant')
@@ -505,7 +597,7 @@ class ConversationRuntime:
             config = personal_assistant_config(config)
         if config.assistant_home_owner:
             from cyrene.plugins.builtin.cyrene_cards.home_preparation import HOME_CARD_TOOLS, home_tool_scope
-            source = read_metadata(config.assistant_home_owner) if management else None
+            source = read_metadata(config.assistant_home_owner) if (management and read_metadata is not None) else None
             if not source or source.get("kind") != "personal-assistant" or config.assistant_home_cards is None:
                 raise ValueError("Invalid assistant home maintenance owner")
             if config.session_id == config.assistant_home_owner:
@@ -528,7 +620,7 @@ class ConversationRuntime:
                 raw_publisher,
             )
 
-        application_host = application_plugin_scope()
+        live_stream_active = [raw_publisher is not None]
         plugin_services = dict(
             application_host.active_services
             if application_host is not None
@@ -551,7 +643,7 @@ class ConversationRuntime:
 
                 ChatRepository(config.db_path).mutate_one(tree_id, append)
                 # After a public commit there is no live run stream to wake the UI.
-                if raw_publisher is None and not owner_loop.is_closed():
+                if not live_stream_active[0] and not owner_loop.is_closed():
                     asyncio.run_coroutine_threadsafe(publish_chat_changed(
                         tree_id, config.project_id, "updated", message_id=message_id,
                     ), owner_loop)
@@ -596,15 +688,15 @@ class ConversationRuntime:
         state_root = self._state_root(config)
         plugin_context_data = {
             "session_id": str(config.session_id),
-            "context_activations": deepcopy(
+            "context_activations": _clone_json(
                 dict(config.context_activations or {})
             ),
-            "resolved_context_activations": deepcopy(
+            "resolved_context_activations": _clone_json(
                 dict(config.resolved_context_activations or {})
             ),
             "project_id": str(config.project_id or ""),
             "project_memory_snapshot": (
-                deepcopy(dict(config.project_memory_snapshot))
+                _clone_json(dict(config.project_memory_snapshot))
                 if isinstance(config.project_memory_snapshot, Mapping)
                 else None
             ),
@@ -633,11 +725,11 @@ class ConversationRuntime:
             if chat and chat.get("kind") == "assistant-task" else ""
         )
         if config.model_identity:
-            plugin_context_data["model_identity"] = deepcopy(
+            plugin_context_data["model_identity"] = _clone_json(
                 dict(config.model_identity)
             )
 
-        return WorkbenchSessionBridge.open(
+        bridge = WorkbenchSessionBridge.open(
             state_root,
             config.workspace_dir,
             plugin_root,
@@ -659,6 +751,123 @@ class ConversationRuntime:
             resume_on_restore=resume_on_restore,
         )
 
+        if isinstance(bridge, WorkbenchSessionBridge):
+            def _prepare_for_idle_handoff() -> None:
+                live_stream_active[0] = False
+                run_context.pop("reply_stream_writer", None)
+                run_context.pop("runtime_event_writer", None)
+                plugin_services.pop("guidance_channel", None)
+                session_services = getattr(bridge.session, "_plugin_service_values", None)
+                if isinstance(session_services, dict):
+                    session_services.pop("guidance_channel", None)
+                    guidance_svc = session_services.get("guidance")
+                    if guidance_svc is not None and hasattr(guidance_svc, "channel"):
+                        guidance_svc.channel = None
+
+            def _rebind_for_turn(
+                next_config: ConversationConfig,
+                next_owner_loop: asyncio.AbstractEventLoop,
+                next_raw_publisher: WorkbenchPublisher | None,
+            ) -> None:
+                effective = personal_assistant_config(next_config) if personal_assistant else next_config
+                live_stream_active[0] = next_raw_publisher is not None
+                next_perm = self._permission_mode(effective.permission_mode)
+                run_context.update(
+                    {
+                        "client_request_id": str(effective.client_request_id or ""),
+                        "command": str(effective.command or ""),
+                        "user_request_text": str(effective.public_user_message or ""),
+                        "conversation_source": str(effective.conversation_source or ""),
+                        "language": app_language(),
+                        "ui_instance_id": str(effective.ui_instance_id or ""),
+                        "permission_mode": next_perm,
+                        "temporary_full_access": next_perm == "full_access",
+                        "response_capabilities": frozenset(
+                            str(item or "").strip()
+                            for item in effective.response_capabilities
+                            if str(item or "").strip()
+                        ),
+                        "deep_research": str(effective.command or "").strip() == "deep-research",
+                        "attachment_paths": dict(effective.attachment_paths),
+                    }
+                )
+                if next_raw_publisher is not None:
+                    next_worker_pub = _ThreadsafeConversationPublisher(
+                        next_owner_loop,
+                        next_raw_publisher,
+                    )
+                    run_context["reply_stream_writer"] = next_worker_pub
+                    run_context["runtime_event_writer"] = next_worker_pub
+                else:
+                    run_context.pop("reply_stream_writer", None)
+                    run_context.pop("runtime_event_writer", None)
+
+                session_data = getattr(bridge.session, "_plugin_context_data", None)
+                if isinstance(session_data, dict):
+                    session_data.update(
+                        {
+                            "context_activations": _clone_json(
+                                dict(effective.context_activations or {})
+                            ),
+                            "resolved_context_activations": _clone_json(
+                                dict(effective.resolved_context_activations or {})
+                            ),
+                            "project_memory_snapshot": (
+                                _clone_json(dict(effective.project_memory_snapshot))
+                                if isinstance(effective.project_memory_snapshot, Mapping)
+                                else None
+                            ),
+                            "session_title": str(effective.session_title or ""),
+                            "remote_device_ids": tuple(
+                                str(item or "").strip()
+                                for item in effective.remote_device_ids
+                                if str(item or "").strip()
+                            ),
+                            "retry": bool(effective.retry),
+                            "completed_turn_count": max(
+                                0, int(effective.completed_turn_count or 0)
+                            ),
+                            "run_context": run_context,
+                        }
+                    )
+                    if effective.model_identity:
+                        session_data["model_identity"] = _clone_json(
+                            dict(effective.model_identity)
+                        )
+                    else:
+                        session_data.pop("model_identity", None)
+
+                session_services = getattr(bridge.session, "_plugin_service_values", None)
+                if isinstance(session_services, dict):
+                    if effective.guidance_channel is not None:
+                        session_services["guidance_channel"] = effective.guidance_channel
+                        plugin_services["guidance_channel"] = effective.guidance_channel
+                    else:
+                        session_services.pop("guidance_channel", None)
+                        plugin_services.pop("guidance_channel", None)
+                    guidance_svc = session_services.get("guidance")
+                    if guidance_svc is not None and hasattr(guidance_svc, "channel"):
+                        guidance_svc.channel = effective.guidance_channel
+                    memory_svc = session_services.get("memory.v1")
+                    if (
+                        memory_svc is not None
+                        and isinstance(getattr(memory_svc, "data", None), dict)
+                        and isinstance(session_data, dict)
+                    ):
+                        memory_svc.data.update(session_data)
+
+            bridge._on_idle_handoff = _prepare_for_idle_handoff  # type: ignore[attr-defined]
+            bridge._rebind_for_turn = _rebind_for_turn  # type: ignore[attr-defined]
+            bridge._reusable_across_turns = not (  # type: ignore[attr-defined]
+                bool(config.assistant_home_owner)
+                or bool(chat and chat.get("remoteControllerDeviceId"))
+            )
+        return bridge
+
+    @property
+    def is_shutting_down(self) -> bool:
+        return bool(self._stopping or self._shutting_down)
+
     async def _with_bridge(
         self,
         config: ConversationConfig,
@@ -669,7 +878,7 @@ class ConversationRuntime:
         replace_interrupted_run: bool = False,
     ) -> Any:
         if self._stopping or (self._shutting_down and asyncio.current_task() not in self._outbox_tasks.values()):
-            raise RuntimeError("Conversation runtime is shutting down")
+            raise RuntimeShuttingDownError("Conversation runtime is shutting down")
         # The runtime, not a request/waiter, owns the bridge and its chat lock.
         operation_options = {}
         if replace_interrupted_run:
@@ -702,44 +911,92 @@ class ConversationRuntime:
             raise ValueError("session_id cannot be empty")
         owner_loop = asyncio.get_running_loop()
         async with self._chat_lock(chat_id):
+            reuse_idle = publish is None and chat_id in self._in_outbox_drain
+            idle = self._pop_idle_bridge(chat_id)
+            bridge_key = self._idle_bridge_key(config)
+            current_app_host = application_plugin_scope()
+            can_reuse_base = (
+                idle is not None
+                and idle.key == bridge_key
+                and idle.tool_scope == config.tool_scope
+                and idle.application_host is current_app_host
+                and not getattr(idle.bridge.session._transitions, "closed", True)
+                and getattr(idle.bridge.session._transitions.thread, "is_alive", lambda: False)()
+            )
+            can_reuse_for_turn = (
+                can_reuse_base
+                and not reuse_idle
+                and config.keep_warm_for_commit
+                and idle is not None
+                and idle.loop is owner_loop
+                and getattr(idle.bridge, "_reusable_across_turns", False)
+                and callable(getattr(idle.bridge, "_rebind_for_turn", None))
+            )
+            can_reuse_for_outbox = can_reuse_base and reuse_idle
             checkpoint = None
             if expected_run_id is not None:
-                checkpoint = await asyncio.to_thread(self.context_checkpoint, chat_id, config)
+                if (can_reuse_for_turn or can_reuse_for_outbox) and idle is not None and "context_checkpoint" not in self.__dict__:
+                    checkpoint = await asyncio.to_thread(self._checkpoint_with_router, idle.bridge.router, chat_id)
+                else:
+                    checkpoint = await asyncio.to_thread(self.context_checkpoint, chat_id, config)
                 if (checkpoint and checkpoint.get("status") == "running"
                     and checkpoint.get("run_id") != expected_run_id
                     and not replace_interrupted_run):
+                    if idle is not None:
+                        await asyncio.to_thread(idle.bridge.close)
                     raise UnfinishedRunError(checkpoint.get("run_id"))
-            open_started = time.perf_counter()
-            open_options = {}
-            if (replace_interrupted_run and checkpoint
+            replace_running = bool(
+                replace_interrupted_run
+                and checkpoint
                 and checkpoint.get("status") == "running"
-                and checkpoint.get("run_id") != expected_run_id):
-                open_options["resume_on_restore"] = False
-            opening = asyncio.create_task(asyncio.to_thread(
-                self._open_bridge, config, owner_loop=owner_loop, raw_publisher=publish,
-                **open_options,
-            ))
-            try:
-                bridge = await asyncio.shield(opening)
-            except asyncio.CancelledError:
-                # Cancelling to_thread cannot stop the worker. The operation
-                # retains the lock and owns the acquired bridge through close.
-                bridge = await opening
-                await asyncio.to_thread(bridge.close)
-                raise
-            open_duration_ms = max(
-                0.0,
-                (time.perf_counter() - open_started) * 1000,
+                and checkpoint.get("run_id") != expected_run_id
             )
+            reused_bridge = False
+            if (
+                idle is not None
+                and not replace_running
+                and (can_reuse_for_outbox or can_reuse_for_turn)
+            ):
+                bridge = idle.bridge
+                if can_reuse_for_turn:
+                    bridge._rebind_for_turn(config, owner_loop, publish)  # type: ignore[attr-defined]
+                open_duration_ms = 0.0
+                reused_bridge = True
+            else:
+                if idle is not None:
+                    await asyncio.to_thread(idle.bridge.close)
+                open_started = time.perf_counter()
+                open_options = {}
+                if replace_running:
+                    open_options["resume_on_restore"] = False
+                opening = asyncio.create_task(asyncio.to_thread(
+                    self._open_bridge, config, owner_loop=owner_loop, raw_publisher=publish,
+                    **open_options,
+                ))
+                try:
+                    bridge = await asyncio.shield(opening)
+                except asyncio.CancelledError:
+                    # Cancelling to_thread cannot stop the worker. The operation
+                    # retains the lock and owns the acquired bridge through close.
+                    bridge = await opening
+                    await asyncio.to_thread(bridge.close)
+                    raise
+                open_duration_ms = max(
+                    0.0,
+                    (time.perf_counter() - open_started) * 1000,
+                )
             with self._active_lock:
                 self._configs[chat_id] = config
                 self._active[chat_id] = bridge
             timing = PublicationQueue(publish) if publish is not None else None
+            operation_result: Any = None
+            operation_succeeded = False
             try:
                 if checkpoint and checkpoint.get("status") == "completed":
                     # A saved answer may still have compensatory SessionEnd
                     # work. Settle that work before accepting another turn.
-                    await bridge.session.drain()
+                    if not (reused_bridge and not bridge.session.has_pending_drain_work()):
+                        await bridge.session.drain()
                 if timing is not None:
                     timing.submit(
                         {
@@ -748,24 +1005,85 @@ class ConversationRuntime:
                             "durationMs": round(open_duration_ms, 3),
                         }
                     )
-                return await operation(bridge)
+                operation_result = await operation(bridge)
+                operation_succeeded = True
+                return operation_result
             finally:
                 try:
-                    close_started = time.perf_counter()
-                    closing = asyncio.create_task(asyncio.to_thread(bridge.close))
-                    try:
-                        await asyncio.shield(closing)
-                    except asyncio.CancelledError:
-                        await closing
-                        raise
-                    finally:
+                    foreground_handoff = (
+                        not reuse_idle
+                        and isinstance(operation_result, WorkbenchChatResult)
+                        and operation_result.status == "completed"
+                    )
+                    outbox_handoff = (
+                        reuse_idle
+                        and getattr(bridge, "_reusable_across_turns", False)
+                    )
+                    can_handoff = (
+                        operation_succeeded
+                        and config.keep_warm_for_commit
+                        and (foreground_handoff or outbox_handoff)
+                        and isinstance(bridge, WorkbenchSessionBridge)
+                        and not self._stopping
+                        and not self._shutting_down
+                        and not owner_loop.is_closed()
+                    )
+                    if can_handoff:
+                        handoff = getattr(bridge, "_on_idle_handoff", None)
+                        if callable(handoff):
+                            handoff()
+                        evicted: list[tuple[str, _IdleBridge]] = []
+                        entry = _IdleBridge(
+                            bridge=bridge,
+                            key=bridge_key,
+                            tool_scope=config.tool_scope,
+                            application_host=current_app_host,
+                            loop=owner_loop,
+                        )
                         with self._active_lock:
                             if self._active.get(chat_id) is bridge:
                                 self._active.pop(chat_id, None)
-                    close_duration_ms = max(
-                        0.0,
-                        (time.perf_counter() - close_started) * 1000,
-                    )
+                            self._idle_bridges[chat_id] = entry
+                            self._idle_bridges.move_to_end(chat_id)
+                            while len(self._idle_bridges) > _MAX_IDLE_BRIDGES:
+                                evicted_id, evicted_entry = self._idle_bridges.popitem(last=False)
+                                evicted.append((evicted_id, evicted_entry))
+                        entry.timer = owner_loop.call_later(
+                            _IDLE_BRIDGE_TTL_SECONDS,
+                            self._schedule_idle_eviction,
+                            chat_id,
+                            entry,
+                        )
+                        for _evicted_id, evicted_entry in evicted:
+                            if evicted_entry.timer is not None:
+                                try:
+                                    evicted_entry.timer.cancel()
+                                except Exception:
+                                    pass
+                                evicted_entry.timer = None
+                            self._schedule_idle_eviction(
+                                _evicted_id,
+                                evicted_entry,
+                                already_popped=True,
+                                loop=owner_loop,
+                            )
+                        close_duration_ms = 0.0
+                    else:
+                        close_started = time.perf_counter()
+                        closing = asyncio.create_task(asyncio.to_thread(bridge.close))
+                        try:
+                            await asyncio.shield(closing)
+                        except asyncio.CancelledError:
+                            await closing
+                            raise
+                        finally:
+                            with self._active_lock:
+                                if self._active.get(chat_id) is bridge:
+                                    self._active.pop(chat_id, None)
+                        close_duration_ms = max(
+                            0.0,
+                            (time.perf_counter() - close_started) * 1000,
+                        )
                     if timing is not None and not self._stopping:
                         timing.submit({
                             "type": "chat_timing",
@@ -965,7 +1283,12 @@ class ConversationRuntime:
             return True
 
         while await asyncio.to_thread(repository.has_pending_commit, target):
-            if not await self._with_bridge(config, operate, publish=None):
+            self._in_outbox_drain.add(target)
+            try:
+                keep_going = await self._with_bridge(config, operate, publish=None)
+            finally:
+                self._in_outbox_drain.discard(target)
+            if not keep_going:
                 break
         return completed
 
@@ -1065,6 +1388,10 @@ class ConversationRuntime:
             (*self._operations, *self._outbox_tasks.values()), timeout=timeout,
         )
         self._outbox_tasks.clear()
+        await asyncio.to_thread(self._close_all_idle_bridges_sync)
+        if self._idle_close_tasks:
+            await cancel_and_wait(tuple(self._idle_close_tasks), timeout=timeout)
+            self._idle_close_tasks.clear()
 
     async def compact(
         self,

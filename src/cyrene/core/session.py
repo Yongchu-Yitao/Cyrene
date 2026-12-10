@@ -21,7 +21,7 @@ import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from copy import deepcopy
+from .context.serialization import clone_json_value
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +30,7 @@ from uuid import uuid4
 
 from .context import (
     ContextChange,
+    ContextError,
     ContextNode,
     ContextStoreRouter,
     NodeNotFoundError,
@@ -95,12 +96,12 @@ _MODEL_TOOL_CALL_CORRECTION_TYPE = "cyrene.tool_call_correction"
 
 
 def _initial_root_value(store, tree, projection):
-    root = working_node(store, tree.id, tree.root_id)
+    root = working_node(store, tree.id, tree.root_id, readonly=True)
     if projection is not None and root.value.get("context_projection") != projection:
-        store.update_node(tree.id, tree.root_id, dict(root.value, context_projection=deepcopy(projection)))
-        root = working_node(store, tree.id, tree.root_id)
+        store.update_node(tree.id, tree.root_id, dict(root.value, context_projection=clone_json_value(projection)))
+        root = working_node(store, tree.id, tree.root_id, readonly=True)
     value = root.value
-    return deepcopy({k: v for k, v in value.items() if k != TASK_STATE_KEY} if isinstance(value, dict) else value)
+    return clone_json_value({k: v for k, v in value.items() if k != TASK_STATE_KEY} if isinstance(value, dict) else value)
 
 
 def _l(en: str, zh: str, **values: Any) -> str:
@@ -274,7 +275,7 @@ class AgentSessionEvent:
             "run_id": self.run_id,
             "node_id": self.node_id,
             "time": self.time.isoformat(),
-            "data": deepcopy(dict(self.data)),
+            "data": clone_json_value(dict(self.data)),
         }
 
 
@@ -298,6 +299,7 @@ class _PreparedModelInput:
     compaction_tokens: int
     routing_tokens: int
     services: dict[str, Any]
+    tool_results_shrunk: bool = False
 
 
 class AgentSession:
@@ -380,7 +382,9 @@ class AgentSession:
                 ),
             )
         self._initial_plugin_load_failures = failures
-        self._model_tools = self._direct_model_tool_definitions()
+        self._model_tools: tuple[dict[str, Any], ...] = ()
+        self._tool_defs_cache: tuple[Any, tuple[dict[str, Any], ...], int] | None = None
+        self._last_messages_meta = threading.local()
         model = self.registry.resolve(model_plugin)
         if model.kind != "model":
             raise ValueError(f"Plugin is not a model component: {model_plugin}")
@@ -457,7 +461,7 @@ class AgentSession:
                     "content": "",
                 }
                 if initial_root_value is _DEFAULT_INITIAL_ROOT
-                else deepcopy(initial_root_value)
+                else clone_json_value(initial_root_value)
             )
             self.tree = self.store.create_tree(
                 root_value,
@@ -491,47 +495,39 @@ class AgentSession:
         self.hook_actions = HookActionStore(self.store.tree_database_path(self.tree.id))
         self.hooks = self.store.hooks_for(self.tree.id)
         existing_hooks = {hook.id for hook in self.hooks.list()}
-        if "agent-session-context-mount" in existing_hooks:
-            self.hooks.bind_plugin(
-                "cyrene.core.session.context_mount",
-                self._context_mount_changed,
-                replace=True,
-            )
-        else:
-            self.hooks.register(
-                CONTEXT_CHANGE,
-                self._context_mount_changed,
+        for registration in (
+            HookRegistration(
+                event=CONTEXT_CHANGE,
                 plugin_id="cyrene.core.session.context_mount",
+                plugin=self._context_mount_changed,
                 hook_id="agent-session-context-mount",
-            )
-        if "agent-session-transition" in existing_hooks:
-            self.hooks.bind_plugin(
-                "cyrene.core.session.transition",
-                self._context_changed,
-                replace=True,
-            )
-        else:
-            self.hooks.register(
-                CONTEXT_CHANGE,
-                self._context_changed,
+            ),
+            HookRegistration(
+                event=CONTEXT_CHANGE,
                 plugin_id="cyrene.core.session.transition",
+                plugin=self._context_changed,
                 hook_id="agent-session-transition",
-            )
-        if "core-permission-review" in existing_hooks:
-            self.hooks.bind_plugin("core.permission", permission, replace=True)
-        else:
-            registration = permission.registration()
-            self.hooks.register(
-                registration.event,
-                registration.plugin,
-                plugin_id=registration.plugin_id,
-                hook_id=registration.hook_id,
-                root_only=registration.root_only,
-                matcher=registration.matcher,
-                failure_policy=registration.failure_policy,
-                config=registration.config,
-                enabled=registration.enabled,
-            )
+            ),
+            permission.registration(),
+        ):
+            if registration.hook_id in existing_hooks:
+                self.hooks.bind_plugin(
+                    registration.plugin_id,
+                    registration.plugin,
+                    replace=True,
+                )
+            else:
+                self.hooks.register(
+                    registration.event,
+                    registration.plugin,
+                    plugin_id=registration.plugin_id,
+                    hook_id=registration.hook_id,
+                    root_only=registration.root_only,
+                    matcher=registration.matcher,
+                    failure_policy=registration.failure_policy,
+                    config=registration.config,
+                    enabled=registration.enabled,
+                )
         self._attach_plugin_packs()
         self.hooks.set_before_dispatch(self.reconcile_plugins)
         self._events.initialize_sequence(durable_event_node_count(self.store, self.tree.id))
@@ -545,22 +541,23 @@ class AgentSession:
                 self._restore()
             else:
                 self._restore(resume=False)
-        log_operation(
-            logger,
-            "cyrene.core.session",
-            "initialize",
-            phase="completed",
-            tree_id=self.tree.id,
-            root_id=self.tree.root_id,
-            workspace=self.workspace,
-            model_plugin=self.model_plugin,
-            max_model_calls=self._max_model_calls,
-            plugin_directory=self.plugin_directory,
-            plugin_count=len(self.registry.list_plugins()),
-            restored_status=self._status,
-            restored_leaf_id=self._leaf_id,
-            restored_run_id=self._current_run_id,
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "cyrene.core.session",
+                "initialize",
+                phase="completed",
+                tree_id=self.tree.id,
+                root_id=self.tree.root_id,
+                workspace=self.workspace,
+                model_plugin=self.model_plugin,
+                max_model_calls=self._max_model_calls,
+                plugin_directory=self.plugin_directory,
+                plugin_count=len(self.registry.list_plugins()),
+                restored_status=self._status,
+                restored_leaf_id=self._leaf_id,
+                restored_run_id=self._current_run_id,
+            )
         self._transitions.thread.start()
         if self._plugins.owns_driver:
             self._plugins.driver.attach()
@@ -602,9 +599,6 @@ class AgentSession:
         self, fingerprint: str, session_fingerprint: str = "",
     ) -> bool:
         return self._permission_grants.consume(fingerprint, session_fingerprint)
-
-    def _persist_session_permission_grant(self, fingerprint: str) -> None:
-        self._permission_grants.persist(fingerprint, self.store, self.tree)
 
     def _permission_requirement(self, event: HookEvent) -> PermissionRequirement:
         """Apply the 0.7.13 boundary/mode rules inside the review Plugin."""
@@ -859,7 +853,7 @@ class AgentSession:
 
     @property
     def initial_root_value(self) -> Any:
-        return deepcopy(self._initial_root_value)
+        return clone_json_value(self._initial_root_value)
 
     @property
     def session_driver(self) -> Any:
@@ -905,7 +899,7 @@ class AgentSession:
 
     def _graph_mount_overrides(self, mounts, lifecycle, *, root=None):
         if root is None:
-            root = working_node(self.store, self.tree.id, self.tree.root_id)
+            root = working_node(self.store, self.tree.id, self.tree.root_id, readonly=True)
         overrides = root.value.get("context_graph_overrides", {})
         result = [dict(m) for m in mounts]
         by_kind = {m.get("kind"): m for m in result}
@@ -927,10 +921,11 @@ class AgentSession:
 
         self.reconcile_plugins()
         self._ensure_required_session_packs()
-        await asyncio.to_thread(self._session_start_build_lock.acquire)
+        if not self._session_start_build_lock.acquire(blocking=False):
+            await asyncio.to_thread(self._session_start_build_lock.acquire)
         try:
             fingerprint = await self._session_start_fingerprint(details)
-            root = working_node(self.store, self.tree.id, self.tree.root_id)
+            root = working_node(self.store, self.tree.id, self.tree.root_id, readonly=True)
             cached = self._cached_session_start_mounts(root, fingerprint)
             if cached is not None:
                 return self._graph_mount_overrides(cached, "session", root=root)
@@ -1098,7 +1093,7 @@ class AgentSession:
         return bool(
             self.hooks.list(SESSION_START)
             or self.hooks.list(TURN_START)
-            or self._cached_session_start_mounts(working_node(self.store, self.tree.id, self.tree.root_id)) is not None
+            or self._cached_session_start_mounts(working_node(self.store, self.tree.id, self.tree.root_id, readonly=True)) is not None
         )
 
     def _model_stream_sink(
@@ -1127,23 +1122,30 @@ class AgentSession:
             "reasoning_done": "assistant.reasoning.done",
         }
 
+        marked_streamed = False
+
         async def publish(event: Mapping[str, Any]) -> None:
+            nonlocal marked_streamed
             source_type = str(event.get("type") or "")
             event_type = event_types.get(source_type)
             if event_type is None or self._is_cancelled(run_id):
                 return
-            if source_type.startswith("reply_"):
+            if not marked_streamed and source_type.startswith("reply_"):
+                marked_streamed = True
                 with self._state_lock:
                     self._streamed_transition_keys.add(transition_key)
+            payload = {
+                key: clone_json_value(value)
+                for key, value in event.items()
+                if key != "type"
+            }
+            payload["sourceId"] = stream_id
             self._emit_event(
                 event_type,
                 run_id=run_id,
                 node_id=trigger_id,
-                data={
-                    key: deepcopy(value)
-                    for key, value in event.items()
-                    if key != "type"
-                } | {"sourceId": stream_id},
+                data=payload,
+                _owned_data=True,
             )
 
         return publish
@@ -1217,10 +1219,23 @@ class AgentSession:
         return self._events.subscribe(listener, replay=replay, after_sequence=after_sequence)
 
     def _emit_event(
-        self, event_type: AgentEventType, *, run_id: str = "", node_id: str | None = None,
-        time: datetime | None = None, data: Mapping[str, Any] | None = None,
+        self,
+        event_type: AgentEventType,
+        *,
+        run_id: str = "",
+        node_id: str | None = None,
+        time: datetime | None = None,
+        data: Mapping[str, Any] | None = None,
+        _owned_data: bool = False,
     ) -> AgentSessionEvent:
-        return self._events.emit(event_type, run_id=run_id, node_id=node_id, time=time, data=data)
+        return self._events.emit(
+            event_type,
+            run_id=run_id,
+            node_id=node_id,
+            time=time,
+            data=data,
+            _owned_data=_owned_data,
+        )
 
     @staticmethod
     def _event_for_node(
@@ -1256,7 +1271,7 @@ class AgentSession:
             run_id=str(value.get("run_id") or ""),
             node_id=node.id,
             time=node.created_at,
-            data=deepcopy(dict(value)),
+            data=clone_json_value(dict(value)),
         )
 
     def events(self, *, after_sequence: int = 0, run_id: str | None = None) -> tuple[AgentSessionEvent, ...]:
@@ -1288,7 +1303,7 @@ class AgentSession:
             for raw_review in reviews:
                 if not isinstance(raw_review, Mapping):
                     continue
-                review = deepcopy(dict(raw_review))
+                review = clone_json_value(dict(raw_review))
                 raw_time = str(review.get("created_at") or "")
                 try:
                     review_time = datetime.fromisoformat(raw_time)
@@ -1336,7 +1351,7 @@ class AgentSession:
 
     def _publish_context_output(self, change: ContextChange) -> None:
         try:
-            node = working_node(self.store, change.tree_id, change.node_id)
+            node = working_node(self.store, change.tree_id, change.node_id, readonly=True)
         except Exception:
             return
         value = node.value if isinstance(node.value, Mapping) else {}
@@ -1393,7 +1408,8 @@ class AgentSession:
         self._detail = detail
         if leaf_id is not None:
             self._leaf_id = leaf_id
-            self.task_contexts.sync()
+            if status in {"idle", "awaiting_user"}:
+                self.task_contexts.sync()
         return status, detail, self._current_run_id, self._leaf_id
 
     def _emit_state_snapshot(self, snapshot: tuple[str, str, str, str]) -> None:
@@ -1645,26 +1661,56 @@ class AgentSession:
                 current = self.store.update_node(self.tree.id, current.id, value)
             return current
 
+    def _restore_stopped_run_locked(self, run_id: str) -> None:
+        if not run_id or run_id in self._checked_stopped_runs:
+            return
+        cancelled, failed = stopped_run(self.store, self.tree.id, run_id)
+        if cancelled:
+            self._cancelled_run_ids.add(run_id)
+        if failed:
+            self._failed_run_ids.add(run_id)
+        self._checked_stopped_runs.add(run_id)
+
     def _restore_stopped_run(self, run_id):
         with self._state_lock:
-            if not run_id or run_id in self._checked_stopped_runs:
-                return
-            cancelled, failed = stopped_run(self.store, self.tree.id, run_id)
-            if cancelled:
-                self._cancelled_run_ids.add(run_id)
-            if failed:
-                self._failed_run_ids.add(run_id)
-            self._checked_stopped_runs.add(run_id)
+            self._restore_stopped_run_locked(run_id)
 
     def _is_cancelled(self, run_id: str) -> bool:
-        self._restore_stopped_run(run_id)
+        if not run_id:
+            return False
         with self._state_lock:
-            return bool(run_id and run_id in self._cancelled_run_ids)
+            if run_id not in self._checked_stopped_runs:
+                self._restore_stopped_run_locked(run_id)
+            return run_id in self._cancelled_run_ids
 
     def _is_run_terminated(self, run_id: str) -> bool:
-        self._restore_stopped_run(run_id)
+        if not run_id:
+            return False
         with self._state_lock:
+            if run_id not in self._checked_stopped_runs:
+                self._restore_stopped_run_locked(run_id)
             return run_id in self._cancelled_run_ids or run_id in self._failed_run_ids
+
+    @staticmethod
+    def _latest_user_node(
+        nodes: Sequence[ContextNode],
+        *,
+        run_id: str | None = None,
+    ) -> ContextNode | None:
+        target_run_id = None if run_id is None else str(run_id)
+        for node in reversed(nodes):
+            value = node.value
+            if (
+                isinstance(value, Mapping)
+                and value.get("role") == "user"
+                and value.get("runtime_guidance") is not True
+                and (
+                    target_run_id is None
+                    or str(value.get("run_id") or "") == target_run_id
+                )
+            ):
+                return node
+        return None
 
     def _turn_user_context(
         self, run_id: str
@@ -1673,17 +1719,7 @@ class AgentSession:
             turn_path = self.store.get_path(self.tree.id, self._leaf_id)
         except Exception:
             turn_path = []
-        turn_user = next(
-            (
-                node
-                for node in reversed(turn_path)
-                if isinstance(node.value, Mapping)
-                and node.value.get("role") == "user"
-                and node.value.get("runtime_guidance") is not True
-                and str(node.value.get("run_id") or "") == str(run_id)
-            ),
-            None,
-        )
+        turn_user = self._latest_user_node(turn_path, run_id=run_id)
         if (
             turn_user is not None
             and isinstance(turn_user.value, Mapping)
@@ -1699,7 +1735,6 @@ class AgentSession:
         *,
         run_id: str,
     ) -> dict[str, Any] | None:
-        turn_metadata, turn_user = self._turn_user_context(run_id)
         calls_by_id = {
             str(call.get("id") or ""): call
             for call in calls
@@ -1732,6 +1767,7 @@ class AgentSession:
                 or str(payload.get("status") or "") != "awaiting_user"
             ):
                 continue
+            turn_metadata, turn_user = self._turn_user_context(run_id)
             kind = str(payload.get("kind") or "").strip()
             text = str(payload.get("text") or arguments.get("text") or "").strip()
             raw_options = payload.get("options")
@@ -1792,7 +1828,7 @@ class AgentSession:
             or str(pending.get("status") or "awaiting_user") != "awaiting_user"
         ):
             return None
-        return deepcopy(dict(pending))
+        return clone_json_value(dict(pending))
 
     def pending_output(self) -> dict[str, Any] | None:
         """Return the newest unanswered question stored in the ContextTree."""
@@ -1916,16 +1952,7 @@ class AgentSession:
     def _restore_run_context(self, leaf: ContextNode) -> None:
         owner = self._node_run_id(leaf)
         path = request_path(self.store, self.tree.id, leaf.id, owner=owner)
-        latest_user = next(
-            (
-                node
-                for node in reversed(path)
-                if isinstance(node.value, Mapping)
-                and node.value.get("role") == "user"
-                and node.value.get("runtime_guidance") is not True
-            ),
-            None,
-        )
+        latest_user = self._latest_user_node(path)
         self._current_run_id = owner
         request_parts: list[str] = []
         for request_node in path:
@@ -1996,7 +2023,7 @@ class AgentSession:
         )
         from .context.paths import select_context_leaf
         nodes, committed = checkpoint_inputs(self.store, self.tree.id)
-        root = working_node(self.store, self.tree.id, self.tree.root_id)
+        root = working_node(self.store, self.tree.id, self.tree.root_id, readonly=True)
         self._permission_grants.restore(root.value if isinstance(root.value, Mapping) else {})
         leaf = self.store.get_node(self.tree.id, select_context_leaf(nodes, committed).id)
         self._restore_stopped_run(self._node_run_id(leaf))
@@ -2151,7 +2178,7 @@ class AgentSession:
         normalized_run_id = str(run_id or f"run_{uuid4().hex}").strip()
         if not normalized_run_id:
             raise ValueError(_l("run_id cannot be empty.", "run_id 不能为空。"))
-        normalized_metadata = deepcopy(dict(metadata or {}))
+        normalized_metadata = clone_json_value(dict(metadata or {}))
         public_request = str(
             normalized_metadata.get("public_user_message") or content
         ).strip()
@@ -2378,7 +2405,7 @@ class AgentSession:
         if getattr(change, "action", "") not in {"mount", "update"}:
             return
         try:
-            source = working_node(self.store, event.tree_id, str(change.node_id))
+            source = working_node(self.store, event.tree_id, str(change.node_id), readonly=True)
         except NodeNotFoundError:
             return
         except Exception:
@@ -2418,7 +2445,7 @@ class AgentSession:
             "parent_agent_id": self.parent_agent_id,
             "user_request": str(value.get("content") or ""),
             "user_node_id": source.id,
-            "metadata": deepcopy(dict(metadata)),
+            "metadata": clone_json_value(dict(metadata)),
         }
         if value.get("turn_start_complete") is True:
             mounts = self._stored_context_mounts(value.get("context_mounts"))
@@ -2447,7 +2474,7 @@ class AgentSession:
             source_value = dict(value)
             if value.get("turn_start_complete") is not True:
                 source_value["turn_start_complete"] = True
-                source_value["context_mounts"] = deepcopy(mounts)
+                source_value["context_mounts"] = clone_json_value(mounts)
                 # Freeze the request owner with its turn context so preparing the
                 # model input does not have to rewrite the task catalog.
                 owner = self.task_contexts.field("active")
@@ -2469,6 +2496,36 @@ class AgentSession:
         run_id: str,
         mounts: list[dict[str, str]],
     ) -> None:
+        if not mounts:
+            self._leaf_id = source.id
+            return
+        last_index = len(mounts) - 1
+        if len(mounts) > 1 and not self.store.has_child(self.tree.id, source.id):
+            items = [
+                (
+                    {
+                        "role": "context",
+                        "content": mount["content"],
+                        "context_kind": mount["kind"],
+                        "context_source": mount["source"],
+                        "context_lifecycle": str(mount.get("lifecycle") or ""),
+                        "source_node_id": source.id,
+                        "context_index": index,
+                        "metadata": {"source": mount["source"]},
+                        "run_id": run_id,
+                        "trigger_model": index == last_index,
+                    },
+                    self._stable_id("context", f"{source.id}:{index}:{mount['kind']}"),
+                )
+                for index, mount in enumerate(mounts)
+            ]
+            try:
+                mounted = self.store.mount_many(self.tree.id, source.id, items)
+            except ContextError:
+                pass
+            else:
+                self._leaf_id = mounted[-1].id
+                return
         parent = source
         for index, mount in enumerate(mounts):
             node_id = self._stable_id(
@@ -2491,7 +2548,7 @@ class AgentSession:
                         "context_index": index,
                         "metadata": {"source": mount["source"]},
                         "run_id": run_id,
-                        "trigger_model": index == len(mounts) - 1,
+                        "trigger_model": index == last_index,
                     },
                     node_id=node_id,
                 )
@@ -2501,7 +2558,7 @@ class AgentSession:
                     if isinstance(child.value, Mapping)
                     else {}
                 )
-                should_trigger = index == len(mounts) - 1
+                should_trigger = index == last_index
                 changed = False
                 if child_value.get("trigger_model") is not should_trigger:
                     child_value["trigger_model"] = should_trigger
@@ -2542,28 +2599,25 @@ class AgentSession:
             )
             return 0
 
-    def _direct_model_tool_definitions(self) -> tuple[dict[str, Any], ...]:
-        """Return ordinary direct tools plus explicit session-local tools.
+    def _direct_model_tool_definitions_and_tokens(
+        self,
+    ) -> tuple[tuple[dict[str, Any], ...], int]:
+        """Cached direct + session-local tool definitions with precomputed token cost.
 
-        Session-local tools let a product workflow expose a hidden control
-        protocol without adding it to every Agent conversation or Toolbox.
-        Activation and Agent-scope checks still go through the registry.
+        Tool definitions stay byte-stable across a run even when a plugin circuit
+        opens; PluginRuntime enforces open circuits at execution time without
+        mutating tools[] and invalidating the prompt cache from token 0.
         """
 
-        current_run_id = str(getattr(self, "_current_run_id", "") or "")
-        runtime = getattr(self, "runtime", None)
-
-        def circuit_is_open(name: str) -> bool:
-            return bool(
-                current_run_id
-                and runtime is not None
-                and runtime.circuit_failure(
-                    name,
-                    current_run_id,
-                    agent_id=self.agent_id,
-                )
-                is not None
-            )
+        cache_key = (
+            self.registry.sync_token,
+            self.agent_id,
+            self._read_only,
+            self._extra_direct_tool_names,
+        )
+        cached = self._tool_defs_cache
+        if cached is not None and cached[0] == cache_key:
+            return cached[1], cached[2]
 
         definitions = list(
             self.registry.direct_tool_definitions(
@@ -2571,18 +2625,6 @@ class AgentSession:
                 read_only=self._read_only,
             )
         )
-        if current_run_id:
-            definitions = [
-                definition
-                for definition in definitions
-                if not (
-                    isinstance(definition, Mapping)
-                    and isinstance(definition.get("function"), Mapping)
-                    and circuit_is_open(
-                        str(definition["function"].get("name") or "")
-                    )
-                )
-            ]
         seen = {
             str((definition.get("function") or {}).get("name") or "")
             for definition in definitions
@@ -2590,7 +2632,7 @@ class AgentSession:
             and isinstance(definition.get("function"), Mapping)
         }
         for name in self._extra_direct_tool_names:
-            if name in seen or circuit_is_open(name):
+            if name in seen:
                 continue
             plugin = self.registry.resolve(name, agent_id=self.agent_id)
             if plugin.kind != "tool":
@@ -2605,20 +2647,25 @@ class AgentSession:
                 )
             )
             seen.add(name)
-        return tuple(definitions)
-
-    def _model_tool_tokens(self) -> int:
-        self.reconcile_plugins()
-        self._ensure_required_session_packs()
-        self._model_tools = self._direct_model_tool_definitions()
-        if not self._model_tools:
-            return 0
-        return message_token_estimate(
-            {
-                "role": "system",
-                "tools": list(self._model_tools),
-            }
+        frozen_definitions = tuple(definitions)
+        tool_tokens = (
+            message_token_estimate({"role": "system", "tools": definitions})
+            if definitions
+            else 0
         )
+        self._tool_defs_cache = (cache_key, frozen_definitions, tool_tokens)
+        return frozen_definitions, tool_tokens
+
+    def _direct_model_tool_definitions(self) -> tuple[dict[str, Any], ...]:
+        """Return ordinary direct tools plus explicit session-local tools.
+
+        Session-local tools let a product workflow expose a hidden control
+        protocol without adding it to every Agent conversation or Toolbox.
+        Activation and Agent-scope checks still go through the registry.
+        """
+
+        definitions, _tool_tokens = self._direct_model_tool_definitions_and_tokens()
+        return definitions
 
     def _prepare_model_input(self, trigger: ContextNode) -> _PreparedModelInput:
         """Build the sole messages/tools/token snapshot for one transition."""
@@ -2632,13 +2679,25 @@ class AgentSession:
         ) as op:
             self.reconcile_plugins()
             self._ensure_required_session_packs()
-            self._model_tools = self._direct_model_tool_definitions()
-            tools = deepcopy(list(self._model_tools))
+            self._model_tools, tool_tokens = (
+                self._direct_model_tool_definitions_and_tokens()
+            )
+            tools = clone_json_value(list(self._model_tools))
             # Establish the initial catalog before calling the model, and record
             # new requests in the active context without changing that catalog.
             self.task_contexts.ensure(trigger.id, create_after_unload=False)
+            self._last_messages_meta.value = None
             messages = self._messages(trigger.id)
-            latest_trigger = self.store.get_node(self.tree.id, trigger.id)
+            meta = getattr(self._last_messages_meta, "value", None)
+            if meta is not None and meta[0] == trigger.id:
+                path, tool_results_shrunk = meta[1], meta[2]
+            else:
+                path, tool_results_shrunk = (), True
+            latest_trigger = (
+                path[-1]
+                if path and path[-1].id == trigger.id
+                else self.store.get_node(self.tree.id, trigger.id)
+            )
             latest_value = (
                 latest_trigger.value
                 if isinstance(latest_trigger.value, Mapping)
@@ -2662,11 +2721,6 @@ class AgentSession:
                     ),
                 })
             message_tokens = messages_token_estimate(messages)
-            tool_tokens = (
-                message_token_estimate({"role": "system", "tools": tools})
-                if tools
-                else 0
-            )
             prepared = _PreparedModelInput(
                 trigger_id=trigger.id,
                 registry_sync_token=self.registry.sync_token,
@@ -2677,6 +2731,7 @@ class AgentSession:
                 compaction_tokens=message_tokens + tool_tokens,
                 routing_tokens=message_tokens + tool_tokens,
                 services=dict(self._plugin_service_values),
+                tool_results_shrunk=tool_results_shrunk,
             )
             op.finish(
                 message_count=len(messages),
@@ -2812,6 +2867,7 @@ class AgentSession:
             context_limit=limit,
             force=force,
             reserved_tokens=reserved_tokens,
+            before_tokens=before if compact_input is messages else None,
         )
         if not compacted.compacted:
             base_result["reason"] = (
@@ -2822,8 +2878,10 @@ class AgentSession:
             )
             # A fresh leaf has no compaction to replay. Hash the task document
             # only when a matching child could already exist.
-            if not any(isinstance(child.value, Mapping) and child.value.get("role") == "context_compaction"
-                       for child in self.store.get_children(self.tree.id, trigger.id)):
+            if not self.store.has_child(self.tree.id, trigger.id) or not any(
+                isinstance(child.value, Mapping) and child.value.get("role") == "context_compaction"
+                for child in self.store.get_children(self.tree.id, trigger.id)
+            ):
                 return None, base_result
 
         compaction_key = self._stable_id(
@@ -2908,6 +2966,7 @@ class AgentSession:
                     "task_context_id": self.task_contexts.field("active"),
                 }
                 state = self.task_contexts.read()
+                state.pop("catalog_prefix", None)
                 doc = state["documents"][state["active"]]
                 path = self.store.get_path(self.tree.id, trigger.id)
                 doc["covered"] = list(dict.fromkeys([*doc["covered"], *(n.id for n in task_nodes(path, state, state["active"]))]))
@@ -3021,16 +3080,7 @@ class AgentSession:
                     "重试要求 Agent 处于空闲状态。",
                 ))
             path = self.store.get_path(self.tree.id, self._leaf_id)
-            latest_user = next(
-                (
-                    node
-                    for node in reversed(path)
-                    if isinstance(node.value, Mapping)
-                    and node.value.get("role") == "user"
-                    and node.value.get("runtime_guidance") is not True
-                ),
-                None,
-            )
+            latest_user = self._latest_user_node(path)
             if latest_user is None or latest_user.parent_id is None:
                 raise RuntimeError(_l(
                     "The conversation has no user turn to retry.",
@@ -3076,13 +3126,17 @@ class AgentSession:
         if getattr(change, "action", "") not in {"mount", "update"}:
             return
         try:
-            node = working_node(self.store, event.tree_id, str(change.node_id))
+            node = working_node(self.store, event.tree_id, str(change.node_id), readonly=True)
         except Exception:
             return
         value = node.value if isinstance(node.value, Mapping) else {}
         if value.get("trigger_model") is not True:
             return
         if self._is_run_terminated(self._node_run_id(node)):
+            return
+        try:
+            node = working_node(self.store, event.tree_id, str(change.node_id))
+        except Exception:
             return
         self._enqueue_transition("advance", node)
 
@@ -3104,6 +3158,13 @@ class AgentSession:
             limit = self._configured_compaction_limit()
             if not limit:
                 op.finish(compacted=False, reason="context_limit_unavailable", limit=0)
+                return trigger, prepared, run_id
+            if (
+                not prepared.tool_results_shrunk
+                and prepared.compaction_tokens + 16 <= int(limit * COMPACT_TRIGGER_RATIO)
+                and not self.store.has_child(self.tree.id, trigger.id)
+            ):
+                op.finish(compacted=False, reason="below_trigger", limit=limit)
                 return trigger, prepared, run_id
             compacted_node, result = await self._compact_at_node(
                 trigger,
@@ -3211,9 +3272,8 @@ class AgentSession:
                 ),
                 leaf_id=latest.id,
             )
-            with self._state_lock:
-                streamed = transition_key in self._streamed_transition_keys
-                self._streamed_transition_keys.discard(transition_key)
+            streamed = transition_key in self._streamed_transition_keys
+            self._streamed_transition_keys.discard(transition_key)
             self.store.update_node(self.tree.id, latest.id, value)
         if streamed:
             self._emit_event(
@@ -3327,8 +3387,11 @@ class AgentSession:
     async def _prepare_advance_input(self, trigger, run_id):
         with model_read_scope(self.store, self.tree.id):
             prepared = self._prepare_model_input(trigger)
-            model_start_runtime = {"prepared_model_input": prepared,
-                                   "resuming_hook_question": "hook_model_actions" in trigger.value}
+            model_start_runtime = {
+                "prepared_model_input": prepared,
+                "trigger_node": trigger,
+                "resuming_hook_question": "hook_model_actions" in trigger.value,
+            }
             contributions = await self.hooks.model_start_mounts({
                 "node_id": trigger.id, "run_id": run_id,
             }, runtime=model_start_runtime)
@@ -3350,6 +3413,51 @@ class AgentSession:
                     trigger, prepared, run_id
                 )
             return trigger, prepared, run_id
+
+    async def _race_with_guidance(
+        self,
+        work_task: asyncio.Task[Any],
+        guidance_service: Any | None,
+    ) -> tuple[bool, Any]:
+        """Race one async task against loop-neutral guidance wakeup.
+
+        Returns ``(interrupted_by_guidance, result)``. When interrupted, ``work_task``
+        is already cancelled and awaited before returning.
+        """
+
+        if guidance_service is None:
+            try:
+                return False, await work_task
+            except BaseException:
+                if not work_task.done():
+                    work_task.cancel()
+                    await asyncio.gather(work_task, return_exceptions=True)
+                raise
+        wait_task: asyncio.Task[bool] = asyncio.create_task(guidance_service.wait())
+        try:
+            await asyncio.wait(
+                (work_task, wait_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if wait_task.done() and bool(wait_task.result()) and not work_task.done():
+                work_task.cancel()
+                await asyncio.gather(work_task, return_exceptions=True)
+                return True, None
+            if not wait_task.done():
+                wait_task.cancel()
+                await asyncio.gather(wait_task, return_exceptions=True)
+            return False, await work_task
+        except BaseException:
+            pending_tasks = [
+                task
+                for task in (work_task, wait_task)
+                if not task.done()
+            ]
+            for task in pending_tasks:
+                task.cancel()
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            raise
 
     async def _advance(self, trigger: ContextNode) -> None:
         run_id = self._node_run_id(trigger)
@@ -3460,52 +3568,41 @@ class AgentSession:
             data={"model": self.model_plugin, "call": count},
         )
         model_task = asyncio.create_task(
-            self.runtime.call(self.model_plugin, arguments, model_context)
+            self.runtime.call(
+                self.model_plugin,
+                arguments,
+                model_context,
+                _owned_arguments=True,
+            )
         )
-        wait_task: asyncio.Task[bool] | None = None
         try:
-            if guidance_service is not None:
-                wait_task = asyncio.create_task(guidance_service.wait())
-                await asyncio.wait(
-                    (model_task, wait_task),
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if wait_task.done() and bool(wait_task.result()) and not model_task.done():
-                    model_task.cancel()
-                    await asyncio.gather(model_task, return_exceptions=True)
-                    # Guidance cancels this model attempt, not the run or its
-                    # tools. Close its visible output before mounting guidance.
-                    await model_services["model_stream"]({
-                        "type": "stream_cancelled", "reason": "user_guidance",
-                    })
-                    with self._state_lock:
-                        self._streamed_transition_keys.discard(transition_key)
-                    guidance_events = await self._collect_guidance()
-                    if guidance_events:
-                        mounted_guidance = await self._mount_guidance(
-                            trigger,
-                            guidance_events,
-                            run_id=run_id,
-                        )
-                        if mounted_guidance is not None:
-                            return
-                    model_task = asyncio.create_task(
-                        self.runtime.call(self.model_plugin, arguments, model_context)
+            interrupted, result = await self._race_with_guidance(
+                model_task, guidance_service
+            )
+            if interrupted:
+                # Guidance cancels this model attempt, not the run or its
+                # tools. Close its visible output before mounting guidance.
+                await model_services["model_stream"]({
+                    "type": "stream_cancelled", "reason": "user_guidance",
+                })
+                with self._state_lock:
+                    self._streamed_transition_keys.discard(transition_key)
+                guidance_events = await self._collect_guidance()
+                if guidance_events:
+                    mounted_guidance = await self._mount_guidance(
+                        trigger,
+                        guidance_events,
+                        run_id=run_id,
                     )
-                if wait_task is not None and not wait_task.done():
-                    wait_task.cancel()
-                    await asyncio.gather(wait_task, return_exceptions=True)
-            result = await model_task
+                    if mounted_guidance is not None:
+                        return
+                result = await self.runtime.call(
+                    self.model_plugin,
+                    arguments,
+                    model_context,
+                    _owned_arguments=True,
+                )
         except BaseException:
-            pending_tasks = [
-                task
-                for task in (model_task, wait_task)
-                if task is not None and not task.done()
-            ]
-            for task in pending_tasks:
-                task.cancel()
-            if pending_tasks:
-                await asyncio.gather(*pending_tasks, return_exceptions=True)
             with self._state_lock:
                 self._streamed_transition_keys.discard(transition_key)
             raise
@@ -3740,9 +3837,9 @@ class AgentSession:
                     "assistant_node_id": assistant.id,
                     "assistant_text": str(value.get("content") or ""),
                     "model": str(value.get("model") or ""),
-                    "model_identity": deepcopy(dict(value.get("model_identity") or {})),
-                    "usage": deepcopy(dict(value.get("usage") or {})),
-                    "metadata": deepcopy(dict(metadata)),
+                    "model_identity": clone_json_value(dict(value.get("model_identity") or {})),
+                    "usage": clone_json_value(dict(value.get("usage") or {})),
+                    "metadata": clone_json_value(dict(metadata)),
                 },
                 checkpoint=checkpoint,
             )
@@ -3818,6 +3915,18 @@ class AgentSession:
         """Persist the Runtime's canonical call and host-only resource metadata."""
 
         prepared: list[Any] = []
+        if not calls:
+            return prepared
+        prepare_context = PluginContext(
+            workspace=self.workspace,
+            tree=self.store,
+            tree_id=self.tree.id,
+            data=self._plugin_data(
+                model_call_kind="tool_prepare",
+                user_request=self.current_user_request,
+            ),
+            services=self._plugin_services(),
+        )
         for raw in calls:
             if not isinstance(raw, Mapping):
                 prepared.append(raw)
@@ -3843,16 +3952,7 @@ class AgentSession:
                             provider_nested_arguments_normalized
                         ),
                     ),
-                    PluginContext(
-                        workspace=self.workspace,
-                        tree=self.store,
-                        tree_id=self.tree.id,
-                        data=self._plugin_data(
-                            model_call_kind="tool_prepare",
-                            user_request=self.current_user_request,
-                        ),
-                        services=self._plugin_services(),
-                    ),
+                    prepare_context,
                 )
                 arguments = dict(normalized.arguments)
                 argument_repairs = list(normalized.argument_repairs)
@@ -3915,32 +4015,47 @@ class AgentSession:
             "instance_id": self._stable_id("tool", json.dumps([self.tree.id, assistant_id, result.call_id])),
         }}
 
-    def _persist_effect_result(self, assistant_id: str, result: PluginCallResult) -> None:
+    def _persist_effect_result(
+        self,
+        assistant_id: str,
+        result: PluginCallResult,
+        *,
+        source_call: Mapping[str, Any] | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        if source_call is None or run_id is None:
+            with self._state_lock:
+                node = self.store.get_node(self.tree.id, assistant_id)
+                value = dict(node.value) if isinstance(node.value, Mapping) else {}
+                calls = value.get("tool_calls")
+                calls = calls if isinstance(calls, list) else []
+                if source_call is None:
+                    source_call = next(
+                        (
+                            call
+                            for call in calls
+                            if isinstance(call, Mapping)
+                            and str(call.get("id") or "") == result.call_id
+                        ),
+                        None,
+                    )
+                if run_id is None:
+                    run_id = str(value.get("run_id") or "")
+        stored_result = self._stored_result(result)
+        stored_result.update(self._tool_result_origin(result, assistant_id))
+        presentation = self._resource_presentation(
+            source_call,
+            phase="completed",
+        )
+        if presentation:
+            stored_result["presentation"] = presentation
         with self._state_lock:
-            node = self.store.get_node(self.tree.id, assistant_id)
-            value = dict(node.value) if isinstance(node.value, Mapping) else {}
-            calls = value.get("tool_calls")
-            calls = calls if isinstance(calls, list) else []
-            source_call = next((
-                call for call in calls
-                if isinstance(call, Mapping)
-                and str(call.get("id") or "") == result.call_id
-            ), None)
-            stored_result = self._stored_result(result)
-            stored_result.update(self._tool_result_origin(result, assistant_id))
-            presentation = self._resource_presentation(
-                source_call,
-                phase="completed",
-            )
-            if presentation:
-                stored_result["presentation"] = presentation
             self.store.save_effect_result(
                 self.tree.id,
                 assistant_id,
                 result.call_id,
                 stored_result,
             )
-            run_id = str(value.get("run_id") or "")
         self._emit_event(
             "tool.completed",
             run_id=run_id,
@@ -3948,6 +4063,7 @@ class AgentSession:
             time=result.time,
             data=stored_result,
         )
+        return stored_result
 
     def _reflection_call(
         self,
@@ -4013,7 +4129,7 @@ class AgentSession:
             if receipt not in state["receipts"]:
                 try:
                     if not callable(getattr(service, "reflect", None)):
-                        raise RuntimeError("DeepReflect Plugin service is unavailable")
+                        raise RuntimeError("deep_reflect Plugin service is unavailable")
                     pack = await service.reflect(source, dict(call.get("arguments") or {}), PluginContext(
                         workspace=self.workspace, tree=self.store, tree_id=self.tree.id,
                         node_id=assistant.id, hooks=self.hooks,
@@ -4023,15 +4139,15 @@ class AgentSession:
                     if (not isinstance(pack, Mapping)
                         or not isinstance(pack.get("rendered_model_context"), str)
                         or not pack["rendered_model_context"].strip()):
-                        raise ValueError("DeepReflect returned an empty or invalid context pack")
+                        raise ValueError("deep_reflect returned an empty or invalid context pack")
                 except (Exception, asyncio.CancelledError) as exc:
                     task = asyncio.current_task()
                     if self._is_cancelled(run_id) or (isinstance(exc, asyncio.CancelledError)
                                                      and task is not None and task.cancelling()):
                         raise
-                    logger.warning("DeepReflect failed; preserving task context", exc_info=True)
+                    logger.warning("deep_reflect failed; preserving task context", exc_info=True)
                     self._context_control_error(assistant, [call],
-                        "DeepReflect failed; original task context is unchanged. "
+                        "deep_reflect failed; original task context is unchanged. "
                         "Continue with the existing context or retry reflection. " + str(exc))
                     return
                 if self._is_cancelled(run_id):
@@ -4161,7 +4277,7 @@ class AgentSession:
 
         reflection_call = self._reflection_call(calls)
         if len(calls) != 1 and (reflection_call is not None or any(c.get("name") in TASK_CONTEXT_TOOLS for c in calls)):
-            self._context_control_error(assistant, calls, "Context management and DeepReflect must be called alone; no tools in this batch were executed.")
+            self._context_control_error(assistant, calls, "Context management and deep_reflect must be called alone; no tools in this batch were executed.")
             return
         if reflection_call is not None:
             await self._continue_reflection(assistant, reflection_call)
@@ -4228,6 +4344,21 @@ class AgentSession:
             async with pre_tool_lock:
                 await self._apply_pre_tool_context(assistant, contributions)
 
+        call_by_id = {
+            str(call.get("id") or ""): call
+            for call in calls
+            if isinstance(call, Mapping)
+        }
+        persisted_results: dict[str, dict[str, Any]] = {}
+
+        def on_tool_result(result: PluginCallResult) -> None:
+            persisted_results[result.call_id] = self._persist_effect_result(
+                assistant.id,
+                result,
+                source_call=call_by_id.get(result.call_id),
+                run_id=run_id,
+            )
+
         results = await self.batch.run(
             plugin_calls,
             PluginContext(
@@ -4244,10 +4375,10 @@ class AgentSession:
                 services={**self._plugin_services(), "pre_tool_context": deliver_pre_tool_context},
             ),
             completed=completed,
-            on_result=lambda result: self._persist_effect_result(assistant.id, result),
+            on_result=on_tool_result,
             before_execute=lambda call: self._claim_effect(assistant.id, call),
         )
-        if self._is_cancelled(run_id):
+        if self._transitions.closed or self._is_cancelled(run_id):
             return
         batch_key = str(value.get("batch_key") or self._stable_id("batch", assistant.id))
         guidance_service = self._guidance_service()
@@ -4265,15 +4396,15 @@ class AgentSession:
                 run_id=run_id,
             )
         )
+        result_values = self._tool_result_values(
+            assistant.id,
+            call_by_id,
+            results,
+            cached_stored=persisted_results,
+        )
         with self._linearized_context_commit():
             if self._transitions.closed or self._is_cancelled(run_id):
                 return
-            call_by_id = {
-                str(call.get("id") or ""): call
-                for call in calls
-                if isinstance(call, Mapping)
-            }
-            result_values = self._tool_result_values(assistant.id, call_by_id, results)
             tool_node = self.store.mount(
                 self.tree.id,
                 assistant.id,
@@ -4327,28 +4458,36 @@ class AgentSession:
         assistant_id: str,
         call_by_id: Mapping[str, Mapping[str, Any]],
         results: Sequence[PluginCallResult],
+        *,
+        cached_stored: Mapping[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         values: list[dict[str, Any]] = []
         for item in results:
-            stored = {
-                **self._tool_result_origin(item, assistant_id),
-                "call_id": item.call_id,
-                "name": item.name,
-                "success": item.success,
-                "value": self._json_value(item.value),
-                "error": item.error,
-                **(
-                    {"failure": item.failure.as_dict()}
-                    if item.failure is not None
-                    else {}
-                ),
-            }
-            presentation = self._resource_presentation(
-                call_by_id.get(item.call_id),
-                phase="completed",
-            )
-            if presentation:
-                stored["presentation"] = presentation
+            cached = cached_stored.get(item.call_id) if cached_stored else None
+            if cached is not None:
+                stored: dict[str, Any] = {
+                    k: v for k, v in cached.items() if k != "time"
+                }
+            else:
+                stored = {
+                    **self._tool_result_origin(item, assistant_id),
+                    "call_id": item.call_id,
+                    "name": item.name,
+                    "success": item.success,
+                    "value": self._json_value(item.value),
+                    "error": item.error,
+                    **(
+                        {"failure": item.failure.as_dict()}
+                        if item.failure is not None
+                        else {}
+                    ),
+                }
+                presentation = self._resource_presentation(
+                    call_by_id.get(item.call_id),
+                    phase="completed",
+                )
+                if presentation:
+                    stored["presentation"] = presentation
             self.task_contexts.reference(stored, call_by_id.get(item.call_id))
             values.append(stored)
         return values
@@ -4383,7 +4522,7 @@ class AgentSession:
                     "caused_by": caused_by,
                 }
                 if metadata:
-                    value.update(deepcopy(dict(metadata)))
+                    value.update(clone_json_value(dict(metadata)))
                 node = self.store.mount(
                     self.tree.id,
                     parent_id,
@@ -4417,29 +4556,58 @@ class AgentSession:
         value["intermediate"] = True
         metadata = getattr(self._plugins.driver, "waiting_metadata", {})
         if isinstance(metadata, Mapping):
-            value.update(deepcopy(dict(metadata)))
+            value.update(clone_json_value(dict(metadata)))
         self.store.update_node(self.tree.id, leaf_id, value)
 
-    def _messages(self, node_id: str) -> list[dict[str, Any]]:
+    def _messages_with_path(
+        self, node_id: str
+    ) -> tuple[list[dict[str, Any]], Sequence[ContextNode], bool]:
         from .context.tool_results import project_tool_messages, result_session_id
 
         services = self._plugin_services()
-        path = working_path(self.store, self.tree.id, node_id) if isinstance(self.store, ContextStoreRouter) else model_path(self.store, self.tree.id, node_id)
+        path = (
+            working_path(self.store, self.tree.id, node_id)
+            if isinstance(self.store, ContextStoreRouter)
+            else model_path(self.store, self.tree.id, node_id)
+        )
         root = path[0].value if path and isinstance(path[0].value, Mapping) else {}
         policy = root.get("context_projection") or {}
-        if isinstance(self.store, ContextStoreRouter) and (TASK_STATE_KEY not in root or policy.get("task_context") is False):
+        if isinstance(self.store, ContextStoreRouter) and (
+            TASK_STATE_KEY not in root or policy.get("task_context") is False
+        ):
             # A plugin observation builder may consume mutable raw tool results.
             path = self.store.get_path(self.tree.id, node_id)
-        messages = project_model_messages(
-            path,
-            observation_services=tuple(services.values()),
+        observation_services = tuple(
+            service
+            for service in services.values()
+            if callable(getattr(service, "build_observation_content", None))
         )
-        return project_tool_messages(
-            messages,
-            service=services.get("tool_results"),
+        raw_messages = project_model_messages(
+            path,
+            observation_services=observation_services,
+        )
+        tool_result_service = services.get("tool_results")
+        if tool_result_service is None:
+            return raw_messages, path, False
+        projected = project_tool_messages(
+            raw_messages,
+            service=tool_result_service,
             session_id=result_session_id(self._plugin_context_data, self.tree.id),
             context_limit_tokens=self._configured_compaction_limit(),
         )
+        shrunk = projected is not raw_messages and any(
+            raw.get("role") == "tool"
+            and len(str(proj.get("content") or "")) < len(str(raw.get("content") or ""))
+            for raw, proj in zip(raw_messages, projected)
+        )
+        return projected, path, shrunk
+
+    def _messages(self, node_id: str) -> list[dict[str, Any]]:
+        messages, path, shrunk = AgentSession._messages_with_path(self, node_id)
+        meta = getattr(self, "_last_messages_meta", None)
+        if meta is not None:
+            meta.value = (node_id, path, shrunk)
+        return messages
 
     def _persist_auxiliary_model_usage(
         self,
@@ -4583,6 +4751,22 @@ class AgentSession:
             if isinstance(request.get("tools"), list)
             else PERMISSION_DECIDE_TOOL
         )
+        plugin_data = self._plugin_data(
+            run_id=run_id,
+            model_call_kind="permission",
+            user_request=user_request,
+        )
+        raw_identity = plugin_data.get("model_identity")
+        if isinstance(raw_identity, Mapping):
+            from cyrene.plugins.model_router import downgrade_reasoning_effort_to_lowest
+
+            identity = dict(raw_identity)
+            if identity.get("reasoningEffort"):
+                identity["reasoningEffort"] = downgrade_reasoning_effort_to_lowest(
+                    identity.get("reasoningEffort"),
+                    identity,
+                )
+            plugin_data["model_identity"] = identity
         result = await self.runtime.call(
             self.model_plugin,
             {
@@ -4601,11 +4785,7 @@ class AgentSession:
                 tree=self.store,
                 tree_id=self.tree.id,
                 node_id=assistant_id,
-                data=self._plugin_data(
-                    run_id=run_id,
-                    model_call_kind="permission",
-                    user_request=user_request,
-                ),
+                data=plugin_data,
                 services=self._plugin_services(),
             ),
         )
@@ -4824,7 +5004,7 @@ class AgentSession:
         node = max(candidates, key=lambda item: (item.created_at, item.id))
         result = {
             "node_id": node.id,
-            **deepcopy(dict(node.value)),
+            **clone_json_value(dict(node.value)),
         }
         log_operation(
             logger,
@@ -4880,7 +5060,7 @@ class AgentSession:
             "run_id": run_id,
             "event_sequence": event_sequence,
             "workspace": str(self.workspace),
-            "taskContexts": context_catalog(self.task_contexts._stored()) if include_history else [],
+            "taskContexts": context_catalog(self.task_contexts._stored_readonly()) if include_history else [],
             "nodes": [
                 {
                     "id": node.id,
@@ -4895,21 +5075,22 @@ class AgentSession:
         if self._plugins.owns_driver and self._plugins.driver is not None:
             snapshot = self._plugins.driver.session_snapshot()
             if isinstance(snapshot, Mapping):
-                result.update(deepcopy(dict(snapshot)))
-        log_operation(
-            logger,
-            "cyrene.core.session",
-            "snapshot",
-            phase="completed",
-            tree_id=self.tree.id,
-            run_id=run_id,
-            root_id=self.tree.root_id,
-            leaf_id=leaf_id,
-            status=public_status,
-            detail=public_detail,
-            event_sequence=event_sequence,
-            node_count=len(nodes),
-        )
+                result.update(clone_json_value(dict(snapshot)))
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "cyrene.core.session",
+                "snapshot",
+                phase="completed",
+                tree_id=self.tree.id,
+                run_id=run_id,
+                root_id=self.tree.root_id,
+                leaf_id=leaf_id,
+                status=public_status,
+                detail=public_detail,
+                event_sequence=event_sequence,
+                node_count=len(nodes),
+            )
         return result
 
     async def _drive_session_driver_with_guidance(
@@ -4922,42 +5103,51 @@ class AgentSession:
         if driver is None:
             return False, []
         drive_task = asyncio.create_task(driver.drive())
-        wait_task: asyncio.Task[bool] | None = None
-        try:
-            if guidance_service is not None:
-                wait_task = asyncio.create_task(guidance_service.wait())
-                await asyncio.wait(
-                    (drive_task, wait_task),
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if (
-                    wait_task.done()
-                    and bool(wait_task.result())
-                    and not drive_task.done()
-                ):
-                    drive_task.cancel()
-                    await asyncio.gather(drive_task, return_exceptions=True)
-                    return False, await self._collect_guidance()
-                if not wait_task.done():
-                    wait_task.cancel()
-                    await asyncio.gather(wait_task, return_exceptions=True)
-            drove = bool(await drive_task)
-            if (
-                guidance_service is not None
-                and bool(guidance_service.has_pending)
-            ):
-                return drove, await self._collect_guidance()
-            return drove, []
-        finally:
-            pending_tasks = [
-                task
-                for task in (drive_task, wait_task)
-                if task is not None and not task.done()
-            ]
-            for task in pending_tasks:
-                task.cancel()
-            if pending_tasks:
-                await asyncio.gather(*pending_tasks, return_exceptions=True)
+        interrupted, raw_drove = await self._race_with_guidance(
+            drive_task, guidance_service
+        )
+        if interrupted:
+            return False, await self._collect_guidance()
+        drove = bool(raw_drove)
+        if guidance_service is not None and bool(guidance_service.has_pending):
+            return drove, await self._collect_guidance()
+        return drove, []
+
+    async def _mount_drain_guidance(
+        self,
+        leaf_id: str,
+        guidance_events: list[dict[str, Any]],
+        *,
+        require_mounted: bool,
+    ) -> bool:
+        with self._state_lock:
+            guidance_parent_id = self._leaf_id
+            guidance_run_id = self._current_run_id
+        guidance_parent = self.store.get_node(self.tree.id, guidance_parent_id)
+        mounted_guidance = await self._mount_guidance(
+            guidance_parent,
+            guidance_events,
+            run_id=guidance_run_id,
+        )
+        if require_mounted and mounted_guidance is None:
+            return False
+        self._mark_leaf_waiting_for_driver(leaf_id)
+        return True
+
+    def has_pending_drain_work(self) -> bool:
+        with self._transitions.condition:
+            if self._transitions.pending:
+                return True
+        with self._state_lock:
+            if self._status not in {"idle", "awaiting_user"}:
+                return True
+        if (
+            self._plugins.owns_driver
+            and self._plugins.driver is not None
+            and self._plugins.driver.has_pending_work
+        ):
+            return True
+        return self.hooks.has_pending_work()
 
     async def drain(self) -> None:
         """Wait until queued Hooks and all resulting transitions are idle."""
@@ -4972,9 +5162,11 @@ class AgentSession:
             attempt = 0
             while True:
                 attempt += 1
-                await asyncio.shield(self.hooks.drain())
+                if self.hooks.has_pending_work():
+                    await asyncio.shield(self.hooks.drain())
                 await asyncio.to_thread(self._wait_for_transitions)
-                await asyncio.shield(self.hooks.drain())
+                if self.hooks.has_pending_work():
+                    await asyncio.shield(self.hooks.drain())
                 with self._transitions.condition:
                     pending = bool(self._transitions.pending)
                 with self._state_lock:
@@ -5007,40 +5199,19 @@ class AgentSession:
                             and bool(guidance_service.has_pending)
                         ):
                             guidance_events = await self._collect_guidance()
-                            if guidance_events:
-                                with self._state_lock:
-                                    guidance_parent_id = self._leaf_id
-                                    guidance_run_id = self._current_run_id
-                                guidance_parent = self.store.get_node(
-                                    self.tree.id, guidance_parent_id
-                                )
-                                await self._mount_guidance(
-                                    guidance_parent,
-                                    guidance_events,
-                                    run_id=guidance_run_id,
-                                )
-                                self._mark_leaf_waiting_for_driver(leaf_id)
+                            if guidance_events and await self._mount_drain_guidance(
+                                leaf_id, guidance_events, require_mounted=False
+                            ):
                                 continue
                         drove, guidance_events = (
                             await self._drive_session_driver_with_guidance(
                                 guidance_service
                             )
                         )
-                        if guidance_events:
-                            with self._state_lock:
-                                guidance_parent_id = self._leaf_id
-                                guidance_run_id = self._current_run_id
-                            guidance_parent = self.store.get_node(
-                                self.tree.id, guidance_parent_id
-                            )
-                            mounted_guidance = await self._mount_guidance(
-                                guidance_parent,
-                                guidance_events,
-                                run_id=guidance_run_id,
-                            )
-                            if mounted_guidance is not None:
-                                self._mark_leaf_waiting_for_driver(leaf_id)
-                                continue
+                        if guidance_events and await self._mount_drain_guidance(
+                            leaf_id, guidance_events, require_mounted=True
+                        ):
+                            continue
                         if drove:
                             self._mark_leaf_waiting_for_driver(leaf_id)
                             continue
@@ -5050,42 +5221,47 @@ class AgentSession:
     def close(self) -> None:
         """Stop process-local workers while leaving unfinished tree state recoverable."""
 
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
         with self._transitions.condition:
             if self._transitions.closed:
+                if debug_enabled:
+                    log_operation(
+                        logger,
+                        "cyrene.core.session",
+                        "close",
+                        phase="skipped",
+                        tree_id=self.tree.id,
+                        reason="already_closed",
+                    )
+                return
+            if debug_enabled:
                 log_operation(
                     logger,
                     "cyrene.core.session",
                     "close",
-                    phase="skipped",
+                    phase="started",
                     tree_id=self.tree.id,
-                    reason="already_closed",
+                    run_id=self._current_run_id,
+                    status=self._status,
+                    pending_transitions=len(self._transitions.pending),
                 )
-                return
-            log_operation(
-                logger,
-                "cyrene.core.session",
-                "close",
-                phase="started",
-                tree_id=self.tree.id,
-                run_id=self._current_run_id,
-                status=self._status,
-                pending_transitions=len(self._transitions.pending),
-            )
             self._transitions.stop_locked()
         self._transitions.join()
         if self._plugins.owns_driver and self._plugins.driver is not None:
             self._plugins.driver.close()
         self._unsubscribe_context_events()
+        self.hook_actions.close()
         self.store.close()
-        log_operation(
-            logger,
-            "cyrene.core.session",
-            "close",
-            phase="completed",
-            tree_id=self.tree.id,
-            run_id=self._current_run_id,
-            status=self._status,
-        )
+        if debug_enabled:
+            log_operation(
+                logger,
+                "cyrene.core.session",
+                "close",
+                phase="completed",
+                tree_id=self.tree.id,
+                run_id=self._current_run_id,
+                status=self._status,
+            )
 
 __all__ = [
     "AgentEventListener",

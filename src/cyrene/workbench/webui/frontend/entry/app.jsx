@@ -1,6 +1,7 @@
 // Single browser entry point. Import order is the reviewed compatibility
 // contract while legacy global declarations are migrated to explicit exports.
 import "../platform/runtime.jsx"
+import "../shared/runtime/lazy-assets.jsx"
 import "../shared/markdown/math.jsx"
 import "../shared/markdown/highlight.jsx"
 import "../platform/readiness.jsx"

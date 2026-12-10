@@ -19,6 +19,7 @@ from cyrene.workbench.chat.chat_attachment_service import (
 )
 from cyrene.localization import localized
 from cyrene.workbench.chat import chat_groups
+from cyrene.workbench.persistence.document_merge import plain as _clone_json
 from cyrene.workbench.chat.chat_events import publish_chat_changed
 from cyrene.workbench.chat.chat_external_turn_service import (
     ExternalAgentTurnApplicationService,
@@ -320,7 +321,7 @@ class _SendOperation:
             if not self.private_wake_context:
                 return localized_error_response("Private check is no longer pending.", "此内部检查已失效。",
                                                 410, "assistant_wake_stale", language=self.options.lang)
-        self.base_chat = copy.deepcopy(self.chat)
+        self.base_chat = _clone_json(self.chat)
         if self.origin.agent_originated and self.chat.get("pendingQuestion"):
             return localized_error_response(
                 "The target is waiting for the user.", "目标正在等待用户回答。",
@@ -332,7 +333,7 @@ class _SendOperation:
         self.is_external_agent = not binding.is_builtin
         if self.is_external_agent and "_appendRevision" in self.chat:
             self.chat = await asyncio.to_thread(repository.get, self.chat_id)
-            self.base_chat = copy.deepcopy(self.chat)
+            self.base_chat = _clone_json(self.chat)
         source, error = await resolve_send_command(self.input, self.chat, self.is_external_agent, self.options.lang)
         if error is not None:
             return error
@@ -477,7 +478,8 @@ class _SendOperation:
                 language=self.options.lang,
             )
         try:
-            resolved_input = self.service.resolve_composer_input_context(
+            resolved_input = await asyncio.to_thread(
+                self.service.resolve_composer_input_context,
                 {**self.chat, "contextActivations": self.context_activations},
                 workspace_dir,
                 strict=True,
@@ -533,7 +535,11 @@ class _SendOperation:
             from cyrene.core.plugin import application_plugin_service
 
             model_service = application_plugin_service("model_configuration")
-            selectable_candidates = model_service.selectable_model_candidates() if model_service is not None else []
+            selectable_candidates = (
+                await asyncio.to_thread(model_service.selectable_model_candidates)
+                if model_service is not None
+                else []
+            )
 
             selected_candidate = next(
                 (
@@ -557,13 +563,22 @@ class _SendOperation:
                         "model_not_found",
                         language=self.options.lang,
                     )
-                models = model_service.candidates_for_route("primary") if model_service is not None else []
+                models = (
+                    await asyncio.to_thread(model_service.candidates_for_route, "primary")
+                    if model_service is not None
+                    else []
+                )
                 selected_candidate = models[0] if models else None
                 if selected_candidate is not None:
                     recovered_stale_selection = True
                     selected_key = str(selected_candidate.get("id") or selected_candidate.get("model") or selected_candidate.get("name") or "").strip()
         if selected_candidate is not None:
-            self._persist_model_selection(selected_candidate, selected_key, recovered_stale_selection)
+            await asyncio.to_thread(
+                self._persist_model_selection,
+                selected_candidate,
+                selected_key,
+                recovered_stale_selection,
+            )
         if self.service.run_manager.get(self.chat_id) is not None:
             return None, localized_error_response(
                 "This chat already has a reply in progress.",
@@ -619,7 +634,10 @@ class _SendOperation:
     async def _persist_user_turn(self):
         if not self.is_side_agent and (self.chat.get("kind") or "chat") == "chat":
             try:
-                await chat_groups.reconcile_session(self.chat_id)
+                await chat_groups.reconcile_session(
+                    self.chat_id,
+                    getattr(self, "project_id", ""),
+                )
             except Exception:
                 logger.exception(
                     "Failed to reconcile chat-group context for %s",
@@ -659,7 +677,7 @@ class _SendOperation:
             track_session_title_task(asyncio.create_task(task))
 
     async def _rollback_persisted_user_turn(self) -> None:
-        snapshot = copy.deepcopy(self.base_chat)
+        snapshot = _clone_json(self.base_chat)
 
         def restore(chat: dict[str, Any]) -> None:
             if "_appendRevision" in snapshot:
@@ -668,7 +686,7 @@ class _SendOperation:
             else:
                 original = snapshot
             chat.clear()
-            chat.update(copy.deepcopy(original))
+            chat.update(_clone_json(original))
 
         restored = await asyncio.to_thread(
             self.service.repository.mutate_one,
@@ -677,7 +695,7 @@ class _SendOperation:
         )
         if restored is None:
             raise RuntimeError("Conversation disappeared while rolling back workflow start")
-        self.chat = copy.deepcopy(dict(restored))
+        self.chat = _clone_json(dict(restored))
         await self._restore_retry_state_async()
 
     async def _restore_retry_state_async(self) -> None:
@@ -807,6 +825,8 @@ class _SendOperation:
             ui_instance_id=self.origin.ui_instance_id,
             conversation_source=source,
             guidance_channel=run.guidance_channel,
+            chat_metadata=self.chat,
+            keep_warm_for_commit=True,
         )
 
     async def _run_turn(self, run: ChatRun) -> Any:
@@ -829,7 +849,10 @@ class _SendOperation:
 
         from cyrene.workbench.application.commands import command_system_prompt
 
-        memory_snapshot = self.service.ensure_chat_memory_snapshot(self.chat)
+        memory_snapshot = await asyncio.to_thread(
+            self.service.ensure_chat_memory_snapshot,
+            self.chat,
+        )
         turn_system_extras = [
             command_system_prompt(self.turn.input.command),
             self.turn.input.dynamic_command_prompt,
@@ -885,15 +908,19 @@ class _SendOperation:
             dict(message) for message in result.activity_messages
         ]
         plan = result.active_plan
-        for event in run.events:
-            if str(event.get("type") or "") not in {"plan", "plan_progress"}:
-                continue
-            payload = event.get("payload") if isinstance(event.get("payload"), dict) else event
-            candidate = payload.get("plan") if isinstance(payload, dict) else None
-            if isinstance(candidate, dict):
-                plan = candidate
+        if hasattr(run, "latest_plan"):
+            if isinstance(run.latest_plan, dict):
+                plan = run.latest_plan
+        else:
+            for event in run.events:
+                if str(event.get("type") or "") not in {"plan", "plan_progress"}:
+                    continue
+                payload = event.get("payload") if isinstance(event.get("payload"), dict) else event
+                candidate = payload.get("plan") if isinstance(payload, dict) else None
+                if isinstance(candidate, dict):
+                    plan = candidate
         if isinstance(plan, dict):
-            self.external.plan = copy.deepcopy(plan)
+            self.external.plan = _clone_json(plan)
         self.agent_result = result
         return result
 
@@ -1086,7 +1113,7 @@ class _SendOperation:
         now: str,
     ) -> list[dict[str, Any]]:
         timeline = [
-            copy.deepcopy(dict(item))
+            _clone_json(dict(item))
             for item in terminal_timeline
             if isinstance(item, dict)
         ]
@@ -1145,7 +1172,7 @@ class _SendOperation:
             chat = reader(self.chat_id)
             if not chat:
                 raise RuntimeError("chat disappeared while persisting Agent outcome")
-            base_chat = copy.deepcopy(chat)
+            base_chat = _clone_json(chat)
             self._commit_retry_cut(chat)
             chat.pop("contextGraphReplay", None)
             timeline = self._builtin_timeline(
@@ -1192,7 +1219,7 @@ class _SendOperation:
             if model:
                 chat["lastModel"] = model
             if isinstance(self.external.plan, dict):
-                chat["activePlan"] = copy.deepcopy(self.external.plan)
+                chat["activePlan"] = _clone_json(self.external.plan)
             chat["updatedAt"] = now
             commit_event = self._builtin_commit_event(
                 result=result,
@@ -1246,9 +1273,6 @@ class _SendOperation:
                 }
             )
             return
-        await run.publish(
-            {"type": "run_finalizing", "chatId": self.chat_id, "runId": result.run_id}
-        )
         saved = {
             "type": "saved",
             **payload,
@@ -1301,14 +1325,17 @@ class _SendOperation:
                 )
             workspace_finalized = True
             if not awaiting:
-                await run.publish({"type": "run_finalizing", "chatId": self.chat_id})
-            terminal_timeline = run.terminal_timeline_messages(
-                [
-                    copy.deepcopy(dict(item))
-                    for item in (getattr(result, "activity_messages", ()) or ())
-                    if isinstance(item, dict)
-                ]
-            )
+                await run.publish(
+                    {
+                        "type": "run_finalizing",
+                        "chatId": self.chat_id,
+                        "runId": str(getattr(result, "run_id", "") or run.run_id),
+                    }
+                )
+            flush_live = getattr(run, "flush_live_checkpoints", None)
+            if callable(flush_live):
+                await flush_live()
+            terminal_timeline = run.terminal_timeline_messages([])
             payload = await asyncio.to_thread(
                 self._persist_builtin_result,
                 result,
@@ -1339,6 +1366,13 @@ class _SendOperation:
                 on_retry=retrying,
             )
         except asyncio.CancelledError:
+            release_idle = getattr(
+                self.service.run_manager.conversation_runtime,
+                "release_idle_bridge",
+                None,
+            )
+            if callable(release_idle):
+                await release_idle(self.chat_id)
             await self.service.finalize_workspace_changes(
                 chat_id=self.chat_id,
                 run_id=run.run_id,
@@ -1354,6 +1388,13 @@ class _SendOperation:
             raise
         except Exception as exc:
             logger.exception("Workbench ContextTree run failed for %s", self.chat_id)
+            release_idle = getattr(
+                self.service.run_manager.conversation_runtime,
+                "release_idle_bridge",
+                None,
+            )
+            if callable(release_idle):
+                await release_idle(self.chat_id)
             await self.service.finalize_workspace_changes(
                 chat_id=self.chat_id,
                 run_id=run.run_id,

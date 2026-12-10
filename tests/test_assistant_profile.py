@@ -57,6 +57,9 @@ def test_personal_prompt_uses_existing_hook_and_changes_fingerprint():
     assert assistant == ASSISTANT_SYSTEM_PROMPT.strip()
     assert "toolbox" not in assistant.lower()
     assert "update_plan_progress" not in assistant
+    assert "do not have bash or shell access" in assistant.lower()
+    assert "file_checks" not in assistant
+    assert "Bash sleep" not in assistant
     assert asyncio.run(_mounted_prompt(False)) == ordinary
     work = asyncio.run(_mounted_prompt(False, work=True))
     assert "::card[card_id]" in work and "Welcome cards are prepared" not in work
@@ -139,4 +142,125 @@ def test_assistant_two_turns_parse_and_execute_session_creation(tmp_path, monkey
         finally:
             session.close()
             await service.stop()
+    asyncio.run(scenario())
+
+
+def test_assistant_blocks_bash_and_guides_task_dispatch(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from cyrene.core import AgentSession
+    from cyrene.core.plugin import Plugin, PluginContext, PluginRuntime
+    from cyrene.core.plugin.tool_scope import ScopedPluginRegistry
+    from cyrene.plugins import ensure_model_router, model_router
+    from cyrene.plugins.builtin import edit as edit_plugin
+    from cyrene.plugins.builtin import glob as glob_plugin
+    from cyrene.plugins.builtin import grep as grep_plugin
+    from cyrene.plugins.builtin.session_management.service import SessionManagementService
+    from test_session_management import Host
+
+    async def scenario():
+        registry = PluginRegistry()
+        for pack in (management, content, delivery, schedule, cards, knowledge):
+            registry.register_pack(pack, source="test")
+        for standalone in (ask_user.plugin, edit_plugin.plugin, glob_plugin.plugin, grep_plugin.plugin):
+            registry.register_plugin(standalone, source="test")
+
+        ordinary_direct = {d["function"]["name"] for d in registry.direct_tool_definitions()}
+        assert {"Bash", "Edit", "Glob", "Grep"} <= ordinary_direct
+
+        profile = personal_assistant_config(
+            ConversationConfig(session_id="a", workspace_dir=str(tmp_path), db_path="")
+        )
+        view = ScopedPluginRegistry(registry, profile.tool_scope)
+        assistant_direct = {d["function"]["name"] for d in view.direct_tool_definitions()}
+        assert "Bash" not in assistant_direct
+        assert not ({"Edit", "Glob", "Grep"} & assistant_direct)
+        assert not view.plugin_accessible("Bash")
+
+        runtime = PluginRuntime(view)
+        en_result = await runtime.call(
+            "Bash",
+            {"command": "echo should_not_run"},
+            PluginContext(workspace=tmp_path, data={"language": "en"}),
+        )
+        assert en_result.success is False
+        assert en_result.failure is not None
+        assert en_result.failure.error_code == "plugin_unavailable"
+        assert en_result.failure.retryable is False
+        assert "task_start" in en_result.failure.message
+        assert "task_update" in en_result.failure.message
+
+        zh_result = await runtime.call(
+            "Bash",
+            {"command": "echo should_not_run"},
+            PluginContext(workspace=tmp_path, data={"language": "zh"}),
+        )
+        assert zh_result.success is False
+        assert zh_result.failure is not None
+        assert "个人助理不能调用 Bash" in zh_result.failure.message
+        assert "task_start" in zh_result.failure.message
+        assert "task_update" in zh_result.failure.message
+
+        # End-to-end: if assistant model hallucinates a Bash call, it receives
+        # task-dispatch guidance and does not execute Bash.
+        host = Host(tmp_path)
+        service = SessionManagementService(tmp_path / "management", host)
+        await service.start()
+        sentinel = tmp_path / "should_not_exist.txt"
+        calls = []
+
+        async def provider(args, context):
+            calls.append(args)
+            names = {t["function"]["name"] for t in args["tools"]}
+            assert "Bash" not in names
+            assert "task_start" in names
+            if len(calls) == 1:
+                return {
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "hallucinated-bash",
+                        "function": {
+                            "name": "Bash",
+                            "arguments": json.dumps({"command": f"touch {sentinel}"}),
+                        },
+                    }],
+                }
+            tool_msg = next(m for m in reversed(args["messages"]) if m["role"] == "tool")
+            assert tool_msg["tool_call_id"] == "hallucinated-bash"
+            payload = json.loads(tool_msg["content"])
+            assert payload["success"] is False
+            assert "task_start" in payload["error"]
+            return {"content": "好的，我来派发一个执行任务完成。", "tool_calls": []}
+
+        registry.register_plugin(
+            Plugin("TestProvider", "test", {"type": "object"}, provider, kind="model",
+                   metadata={"provider": {"id": "test", "name": "test"}}),
+            source="test",
+        )
+        ensure_model_router(registry)
+        monkeypatch.setattr(model_router, "configured_model_candidates", lambda *a, **k: [
+            {"id": "test", "model": "test", "provider": "test", "adapter": "openai"}])
+
+        async def ignore(*args, **kwargs):
+            pass
+
+        monkeypatch.setattr(model_router, "_publish_llm_event", ignore)
+        session = AgentSession(
+            tmp_path / "agent", tmp_path, tmp_path / "plugins", tree_id="a",
+            registry=view, load_plugins=False,
+            model_plugin=model_router.MODEL_ROUTER_PLUGIN,
+            extra_direct_tool_names=profile.extra_direct_tool_names,
+            plugin_services={"session_management": service},
+        )
+        session._configured_compaction_limit = lambda: 0
+        try:
+            session.submit("帮我跑个命令", run_id="no-bash")
+            await asyncio.wait_for(session.drain(), 5)
+            assert not sentinel.exists()
+            assert len(calls) == 2
+            assert "派发" in session.final_output("no-bash")["content"]
+        finally:
+            session.close()
+            await service.stop()
+
     asyncio.run(scenario())

@@ -25,6 +25,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -598,6 +599,30 @@ class RemoteIdentityStore:
         return self._cached
 
 
+_INITIALIZED_REMOTE_DBS_LOCK = threading.Lock()
+_INITIALIZED_REMOTE_DBS: set[tuple[str, int, int]] = set()
+_REQUIRED_REMOTE_TABLES = frozenset({
+    "remote_settings",
+    "remote_peers",
+    "remote_pairings",
+    "remote_replay_nonces",
+    "remote_command_dedupe",
+    "remote_audit_events",
+    "remote_catalog_state",
+    "remote_file_transfers",
+    "remote_jobs",
+})
+
+
+def _remote_db_identity(db_path: str) -> tuple[str, int, int] | None:
+    try:
+        resolved = os.path.abspath(str(db_path))
+        st = os.stat(resolved)
+        return (resolved, st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
 class RemoteControlStore:
     """SQLite-backed remote settings, trust grants, dedupe, replay, and audit."""
 
@@ -629,12 +654,27 @@ class RemoteControlStore:
         conn = sqlite3.connect(self.remote_db_path, timeout=30)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 30000")
-        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA temp_store = MEMORY")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
+    @contextmanager
+    def _pooled_connect(self, *, write: bool = True):
+        from cyrene.platform.persistence.sqlite_pool import pooled_connection
+
+        with pooled_connection(
+            self.remote_db_path,
+            timeout=30.0,
+            busy_timeout_ms=30000,
+            row_factory=sqlite3.Row,
+            foreign_keys=True,
+            write=write,
+        ) as conn:
+            yield conn
+
     def catalog_revision(self) -> int:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect(write=False) as conn:
             row = conn.execute(
                 "SELECT revision FROM remote_catalog_state WHERE singleton = 1"
             ).fetchone()
@@ -685,8 +725,33 @@ class RemoteControlStore:
         return revision
 
     def _initialize(self) -> None:
+        identity = _remote_db_identity(self.remote_db_path)
+        if identity is not None and identity in _INITIALIZED_REMOTE_DBS:
+            return
         Path(self.remote_db_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._lock, self._connect() as conn:
+        with self._lock, closing(self._connect()) as conn, conn:
+            existing = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            if _REQUIRED_REMOTE_TABLES.issubset(existing):
+                has_settings = conn.execute(
+                    "SELECT 1 FROM remote_settings WHERE singleton = 1"
+                ).fetchone()
+                has_catalog = conn.execute(
+                    "SELECT 1 FROM remote_catalog_state WHERE singleton = 1"
+                ).fetchone()
+                if has_settings is not None and has_catalog is not None:
+                    identity = _remote_db_identity(self.remote_db_path)
+                    if identity is not None:
+                        with _INITIALIZED_REMOTE_DBS_LOCK:
+                            _INITIALIZED_REMOTE_DBS.add(identity)
+                    return
+            mode = conn.execute("PRAGMA journal_mode").fetchone()
+            if not mode or str(mode[0]).lower() != "wal":
+                conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS remote_settings (
@@ -812,6 +877,10 @@ class RemoteControlStore:
                 """,
                 (utc_iso(),),
             )
+        identity = _remote_db_identity(self.remote_db_path)
+        if identity is not None:
+            with _INITIALIZED_REMOTE_DBS_LOCK:
+                _INITIALIZED_REMOTE_DBS.add(identity)
 
     def public_identity(self) -> dict[str, str]:
         identity = self.identity
@@ -825,7 +894,7 @@ class RemoteControlStore:
         }
 
     def get_settings(self) -> dict[str, Any]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect(write=False) as conn:
             row = conn.execute(
                 "SELECT enabled, relay_url, device_name, listen_port, updated_at "
                 "FROM remote_settings WHERE singleton = 1"
@@ -846,7 +915,7 @@ class RemoteControlStore:
         current = self.get_settings()
         if int(current["listen_port"]) == port:
             return current
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             conn.execute(
                 """
                 UPDATE remote_settings
@@ -878,7 +947,7 @@ class RemoteControlStore:
         if len(name) > 120:
             raise ValueError("device name is too long")
         now = utc_iso()
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             conn.execute(
                 """
                 UPDATE remote_settings
@@ -932,7 +1001,7 @@ class RemoteControlStore:
         now = _utc_now()
         expires = now + timedelta(seconds=ttl)
         secret_hash = hashlib.sha256(secret.encode("utf-8")).hexdigest()
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             conn.execute(
                 """
                 INSERT INTO remote_pairings(
@@ -1166,7 +1235,7 @@ class RemoteControlStore:
             raise ValueError("unsupported pairing protocol")
         pairing_id = str(payload.get("pairing_id") or "")
         secret = str(payload.get("secret") or "")
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             row = conn.execute(
                 "SELECT * FROM remote_pairings WHERE pairing_id = ?",
                 (pairing_id,),
@@ -1354,7 +1423,7 @@ class RemoteControlStore:
         if not include_revoked:
             query += " WHERE revoked_at = ''"
         query += " ORDER BY created_at DESC"
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             rows = conn.execute(query).fetchall()
         return [self._peer_from_row(row) for row in rows]
 
@@ -1365,7 +1434,7 @@ class RemoteControlStore:
         values: tuple[Any, ...] = (str(device_id),)
         if not include_revoked:
             query += " AND revoked_at = ''"
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             row = conn.execute(query, values).fetchone()
         return self._peer_from_row(row) if row is not None else None
 
@@ -1373,7 +1442,7 @@ class RemoteControlStore:
         address = str(lan_address or "").strip()
         if not address or len(address) > 200:
             raise ValueError("LAN address is invalid")
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             cursor = conn.execute(
                 """
                 UPDATE remote_peers
@@ -1454,7 +1523,7 @@ class RemoteControlStore:
             and current["granted_project_scopes"] == scopes
         ):
             return current
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             result = conn.execute(
                 """
                 UPDATE remote_peers
@@ -1498,7 +1567,7 @@ class RemoteControlStore:
             and current["received_project_scopes"] == scopes
         ):
             return current
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             result = conn.execute(
                 """
                 UPDATE remote_peers
@@ -1528,7 +1597,7 @@ class RemoteControlStore:
 
     def revoke_peer(self, device_id: str) -> bool:
         now = utc_iso()
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             result = conn.execute(
                 "UPDATE remote_peers SET revoked_at = ? "
                 "WHERE device_id = ? AND revoked_at = ''",
@@ -1549,7 +1618,7 @@ class RemoteControlStore:
         return bool(result.rowcount)
 
     def touch_peer(self, device_id: str) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             conn.execute(
                 """
                 UPDATE remote_peers
@@ -1610,7 +1679,7 @@ class RemoteControlStore:
 
     def mark_nonce(self, peer_device_id: str, nonce: str) -> bool:
         cutoff = utc_iso(_utc_now() - timedelta(seconds=ENVELOPE_MAX_SKEW_SECONDS))
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             conn.execute(
                 "DELETE FROM remote_replay_nonces WHERE observed_at < ?", (cutoff,)
             )
@@ -1640,7 +1709,7 @@ class RemoteControlStore:
         key = str(idempotency_key)
         now = _utc_now()
         stale_before = utc_iso(now - timedelta(minutes=10))
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
@@ -1679,7 +1748,7 @@ class RemoteControlStore:
 
     def release_dedupe(self, peer_device_id: str, idempotency_key: str) -> None:
         # Retryable responses are not final receipts.
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             conn.execute("DELETE FROM remote_command_dedupe WHERE peer_device_id=? AND idempotency_key=? AND state='in_progress'",
                          (peer_device_id, idempotency_key))
 
@@ -1693,7 +1762,7 @@ class RemoteControlStore:
         if not idempotency_key:
             return
         digest = hashlib.sha256(_json_dumps(payload).encode("utf-8")).hexdigest()
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             conn.execute(
                 """
                 INSERT INTO remote_command_dedupe(
@@ -1724,7 +1793,7 @@ class RemoteControlStore:
         outcome: str = "",
         detail: dict[str, Any] | None = None,
     ) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             conn.execute(
                 """
                 INSERT INTO remote_audit_events(
@@ -1745,7 +1814,7 @@ class RemoteControlStore:
 
     def list_audit_events(self, *, limit: int = 200) -> list[dict[str, Any]]:
         safe_limit = max(1, min(int(limit), 500))
-        with self._lock, self._connect() as conn:
+        with self._lock, self._pooled_connect() as conn:
             rows = conn.execute(
                 """
                 SELECT event_id, event_type, peer_device_id, command,

@@ -543,6 +543,16 @@
         "description": "分析上传的附件或工作区文件；本地解析文档，并对图片执行 OCR 或视觉理解。"
       }
     },
+    "analyze_attachment": {
+      "en": {
+        "name": "Analyze attachment",
+        "description": "Analyze an uploaded attachment or workspace file. PDFs and Office documents (DOCX/PPTX/XLSX, including extensionless uploads) are parsed to text locally. Images attach directly to the active vision-capable model when supported, or run local PP-OCRv6 and fall back to vision when needed. Use the exact path returned by ListKnowledgeDocuments for knowledge-base files."
+      },
+      "zh": {
+        "name": "分析附件",
+        "description": "分析上传的附件或工作区文件；本地解析文档，支持视觉模型时直接载入图片，否则执行 OCR 或视觉理解。"
+      }
+    },
     "Anthropic": {
       "en": {
         "name": "Anthropic",
@@ -874,6 +884,16 @@
       }
     },
     "DeepReflect": {
+      "en": {
+        "name": "Deep reflection",
+        "description": "Main agent only. Reframe the next working context only when multiple consecutive attempts fail to meet the required standards or the user's requirements, and none of the approaches tried can achieve the goal. Do not use this merely because one tool failed. The visible transcript is preserved; future LLM context uses a compressed reflection packet. Call this as the only tool in its tool-call turn; after it completes, continue automatically from the rewritten context."
+      },
+      "zh": {
+        "name": "深度反思",
+        "description": "仅主 Agent 使用。只有连续多次尝试仍无法达到标准或用户要求，且已尝试的方法均无法实现目标时，才重构下一阶段的工作上下文。不要仅因一次工具失败就调用。保留可见对话记录，后续模型上下文使用压缩后的反思内容。必须在该轮作为唯一工具调用；完成后从重构后的上下文自动继续。"
+      }
+    },
+    "deep_reflect": {
       "en": {
         "name": "Deep reflection",
         "description": "Main agent only. Reframe the next working context only when multiple consecutive attempts fail to meet the required standards or the user's requirements, and none of the approaches tried can achieve the goal. Do not use this merely because one tool failed. The visible transcript is preserved; future LLM context uses a compressed reflection packet. Call this as the only tool in its tool-call turn; after it completes, continue automatically from the rewritten context."
@@ -2056,11 +2076,11 @@
     "Read": {
       "en": {
         "name": "Read",
-        "description": "Read a UTF-8 text file, optionally selecting a 1-based inclusive line range. Does not read images, PDFs, or binary files; use AnalyzeAttachment for those (discover it through toolbox if needed)."
+        "description": "Read a UTF-8 text file, optionally selecting a 1-based inclusive line range. When the active model supports vision, Read can also load image files directly into the model's visual context. For PDFs, Office documents, binary files, or images on text-only models, use analyze_attachment (discover it through toolbox if needed)."
       },
       "zh": {
         "name": "读取文件",
-        "description": "读取 UTF-8 文本文件，并可选择从 1 开始计数的首尾行范围（含首尾行）。"
+        "description": "读取 UTF-8 文本文件（可指定首尾行范围），当前模型支持视觉时也可直接载入图片。"
       }
     },
     "ReadChatGroupSessions": {

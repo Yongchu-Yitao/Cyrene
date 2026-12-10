@@ -339,3 +339,55 @@ def test_eight_process_counter_burst_has_no_lost_updates_or_lock_failures(tmp_pa
 
     entries = read_document(db_path, "memory:project", list)
     assert entries[0]["mention_count"] == worker_count
+
+
+def test_pooled_connections_closed_on_short_lived_thread_exit(tmp_path: Path) -> None:
+    """Short-lived threads must release SQLite pool holders and close FDs on exit."""
+    import gc
+    import threading
+    from cyrene.workbench.persistence import schema
+
+    db_path = str(tmp_path / "thread_pool_leak.sqlite3")
+    schema.ensure_schema(db_path)
+    gc.collect()
+    before_holders = {id(holder) for holder in list(schema._ALL_POOLS)}
+
+    raw_conns: list[sqlite3.Connection] = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        try:
+            conn = schema.connect(db_path)
+            conn.execute("SELECT 1").fetchone()
+            with lock:
+                raw_conns.append(conn._conn)
+            conn.close()
+        except BaseException as exc:
+            with lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+
+    assert not errors
+    assert len(raw_conns) == 20
+
+    gc.collect()
+    leaked_holders = [
+        holder for holder in list(schema._ALL_POOLS) if id(holder) not in before_holders
+    ]
+    assert len(leaked_holders) == 0
+
+    open_conns = 0
+    for raw_conn in raw_conns:
+        try:
+            raw_conn.execute("SELECT 1")
+            open_conns += 1
+        except sqlite3.ProgrammingError:
+            pass
+    assert open_conns == 0

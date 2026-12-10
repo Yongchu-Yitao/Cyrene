@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+from collections import OrderedDict
+from contextlib import contextmanager
 import copy
 import json
 import logging
+import os
+import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import weakref
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +24,134 @@ from cyrene.core.context.projection import (
 from cyrene.localization import localized
 
 logger = logging.getLogger(__name__)
+
+_ROUTER_POOL_LOCAL = threading.local()
+_ALL_ROUTER_POOLS_LOCK = threading.Lock()
+_ALL_ROUTER_POOLS: list[tuple[threading.Lock, OrderedDict[str, tuple[tuple[int, int], Any]], set[str]]] = []
+_MAX_CACHED_ROUTERS_PER_THREAD = 8
+
+
+def _index_identity(directory: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(directory / "index.sqlite3")
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _thread_router_pool() -> tuple[threading.Lock, OrderedDict[str, tuple[tuple[int, int], Any]], set[str]]:
+    entry = getattr(_ROUTER_POOL_LOCAL, "pool", None)
+    if entry is None:
+        entry = (threading.Lock(), OrderedDict(), set())
+        _ROUTER_POOL_LOCAL.pool = entry
+        with _ALL_ROUTER_POOLS_LOCK:
+            _ALL_ROUTER_POOLS.append(entry)
+
+        def _cleanup(ref=weakref.ref(threading.current_thread()), target=entry) -> None:
+            del ref
+            lock, pool, _checked_out = target
+            with lock:
+                routers = [item[1] for item in pool.values()]
+                pool.clear()
+            for router in routers:
+                try:
+                    router.close()
+                except Exception:
+                    pass
+
+        register_thread_exit = getattr(threading, "_register_atexit", None)
+        if callable(register_thread_exit):
+            register_thread_exit(_cleanup)
+    return entry
+
+
+def close_cached_routers() -> None:
+    """Close every cached ContextStoreRouter held across threads."""
+    with _ALL_ROUTER_POOLS_LOCK:
+        pools = list(_ALL_ROUTER_POOLS)
+    for lock, pool, checked_out in pools:
+        with lock:
+            routers = [
+                pool.pop(key)[1]
+                for key in list(pool)
+                if key not in checked_out
+            ]
+        for router in routers:
+            try:
+                router.close()
+            except Exception:
+                pass
+
+
+atexit.register(close_cached_routers)
+
+
+@contextmanager
+def _lease_router(context_directory: Path) -> Iterator[Any]:
+    from cyrene.core.context import ContextStoreRouter
+
+    resolved = Path(context_directory).expanduser().resolve()
+    key = str(resolved)
+    identity = _index_identity(resolved)
+    if identity is None:
+        with ContextStoreRouter(resolved) as router:
+            yield router
+        return
+
+    pool_lock, pool, checked_out = _thread_router_pool()
+    if key in checked_out:
+        with ContextStoreRouter(resolved) as router:
+            yield router
+        return
+
+    stale_router = None
+    router = None
+    with pool_lock:
+        entry = pool.pop(key, None)
+        if entry is not None:
+            cached_identity, cached_router = entry
+            if cached_identity == identity and not getattr(cached_router, "_closed", False):
+                router = cached_router
+            else:
+                stale_router = cached_router
+    if stale_router is not None:
+        try:
+            stale_router.close()
+        except Exception:
+            pass
+    if router is None:
+        router = ContextStoreRouter(resolved)
+
+    checked_out.add(key)
+    healthy = True
+    try:
+        yield router
+    except BaseException:
+        healthy = False
+        raise
+    finally:
+        checked_out.discard(key)
+        current_identity = _index_identity(resolved) if healthy else None
+        if (
+            not healthy
+            or getattr(router, "_closed", False)
+            or current_identity != identity
+        ):
+            try:
+                router.close()
+            except Exception:
+                pass
+        else:
+            evicted = []
+            with pool_lock:
+                pool[key] = (identity, router)
+                while len(pool) > _MAX_CACHED_ROUTERS_PER_THREAD:
+                    evicted.append(pool.popitem(last=False)[1][1])
+            for old in evicted:
+                try:
+                    old.close()
+                except Exception:
+                    pass
 
 
 class ConversationNotFoundError(LookupError):
@@ -695,7 +829,7 @@ class AgentContextRepository:
         self.plugin_owner = plugin_owner or _active_plugin_owner
 
     def read_activity(self, tree_id: str):
-        from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
+        from cyrene.core.context import TreeNotFoundError
         from cyrene.core.context.paths import select_context_leaf
         from cyrene.core.context.turn_reads import checkpoint_inputs, has_tool_activity, read_view
         from cyrene.workbench.chat.context_read_cache import CONTEXT_READ_CACHE
@@ -703,7 +837,7 @@ class AgentContextRepository:
 
         if not (self.context_directory / "index.sqlite3").is_file():
             return []
-        with ContextStoreRouter(self.context_directory) as router:
+        with _lease_router(self.context_directory) as router:
             def load(_owner):
                 with read_view(router, tree_id) as (store, db):
                     if not has_tool_activity(db):
@@ -742,7 +876,7 @@ class AgentContextRepository:
 
         if not (self.context_directory / "index.sqlite3").is_file():
             return {}
-        from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
+        from cyrene.core.context import TreeNotFoundError
 
         targets = tuple(
             dict.fromkeys(
@@ -754,7 +888,7 @@ class AgentContextRepository:
         if not targets:
             return {}
         states: dict[str, dict[str, Any]] = {}
-        with ContextStoreRouter(self.context_directory) as router:
+        with _lease_router(self.context_directory) as router:
             existing = router.existing_tree_ids(targets)
             for tree_id in targets:
                 if tree_id not in existing:
@@ -794,11 +928,11 @@ class AgentContextRepository:
         owner = str(pack_id or "").strip()
         if not target or not owner or not (self.context_directory / "index.sqlite3").is_file():
             return False
-        from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
+        from cyrene.core.context import TreeNotFoundError
         from cyrene.core.plugin import plugin_session_state, with_plugin_session_state
 
         try:
-            with ContextStoreRouter(self.context_directory) as router:
+            with _lease_router(self.context_directory) as router:
                 tree = router.get_tree(target)
                 root = router.get_node(tree.id, tree.root_id)
                 if not isinstance(root.value, Mapping):
@@ -846,13 +980,12 @@ class AgentContextRepository:
         if len(replacement) > 1_000_000:
             raise ConversationContextUpdateError("context node content is too large")
         from cyrene.core.context import (
-            ContextStoreRouter,
             NodeNotFoundError,
             TreeNotFoundError,
         )
 
         try:
-            with ContextStoreRouter(self.context_directory) as router:
+            with _lease_router(self.context_directory) as router:
                 node = router.get_node(target_tree, target_node)
                 expected = str(expected_updated_at or "").strip()
                 if expected and node.updated_at.isoformat() != expected:
@@ -923,13 +1056,12 @@ class AgentContextRepository:
         if not prompt.strip():
             raise ConversationContextUpdateError("system prompt cannot be empty")
         from cyrene.core.context import (
-            ContextStoreRouter,
             NodeNotFoundError,
             TreeNotFoundError,
         )
 
         try:
-            with ContextStoreRouter(self.context_directory) as router:
+            with _lease_router(self.context_directory) as router:
                 node = router.get_node(target_tree, target_node)
                 value = node.value if isinstance(node.value, Mapping) else {}
                 role = str(value.get("role") or "")
@@ -997,27 +1129,11 @@ class AgentContextRepository:
             if latest_model_node is not None
             else ""
         )
-        model_identity = (
-            dict(latest_model_node.value.get("model_identity") or {})
-            if latest_model_node is not None
-            and isinstance(latest_model_node.value.get("model_identity"), Mapping)
-            else {}
-        )
-        ephemeral_context = _agent_latest_ephemeral_context(path)
         used_packs, used_standalone = _agent_path_plugin_usage(
             path,
             self.plugin_owner,
         )
-        context_mounts = _agent_context_mounts(path)
         root_value = path[0].value if path and isinstance(path[0].value, Mapping) else {}
-        mounted_system_prompt = next(
-            (
-                str(mount.get("content") or "")
-                for mount in context_mounts
-                if str(mount.get("kind") or "") == "system_prompt"
-            ),
-            "",
-        )
         plugin_snapshot = plugin_public_session_snapshot(root_value)
         raw_subagents = plugin_snapshot.get("subagents")
         subagents = {
@@ -1056,6 +1172,22 @@ class AgentContextRepository:
                 "checkpoint": context_checkpoint_from_nodes(nodes, committed),
                 "updatedAt": max((node.updated_at for node in nodes), default=leaf.updated_at).isoformat(),
             }
+        model_identity = (
+            dict(latest_model_node.value.get("model_identity") or {})
+            if latest_model_node is not None
+            and isinstance(latest_model_node.value.get("model_identity"), Mapping)
+            else {}
+        )
+        ephemeral_context = _agent_latest_ephemeral_context(path)
+        context_mounts = _agent_context_mounts(path)
+        mounted_system_prompt = next(
+            (
+                str(mount.get("content") or "")
+                for mount in context_mounts
+                if str(mount.get("kind") or "") == "system_prompt"
+            ),
+            "",
+        )
         compaction_nodes = [
             node
             for node in path

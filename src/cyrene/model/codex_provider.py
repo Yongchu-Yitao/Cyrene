@@ -452,6 +452,7 @@ class CodexAppServer:
         self._image_start_lock = asyncio.Lock()
         self._limits_cache: tuple[float, dict[str, Any]] | None = None
         self._limits_refresh_task: asyncio.Task[dict[str, Any]] | None = None
+        self._models_cache: list[dict[str, Any]] = []
         # Set when the latest _start_client attempt failed with an installed
         # runtime; snapshot() reports cli.broken to offer a forced reinstall.
         self._client_start_error: str | None = None
@@ -593,11 +594,41 @@ class CodexAppServer:
             timeout=30,
         )
         payload = _model_dump(result)
-        return [
+        items = [
             item
             for item in payload.get("data") or []
             if isinstance(item, dict) and not item.get("hidden")
         ]
+        self._models_cache = items
+        return items
+
+    def cached_supported_reasoning_efforts(self, model: str) -> tuple[str, ...]:
+        target = str(model or "").strip().lower()
+        if not target or not self._models_cache:
+            return ()
+        for item in self._models_cache:
+            candidates = {
+                str(item.get("model") or "").strip().lower(),
+                str(item.get("id") or "").strip().lower(),
+            }
+            if target not in candidates:
+                continue
+            raw = item.get("supportedReasoningEfforts") or item.get("supported_reasoning_efforts") or ()
+            efforts = []
+            for option in raw:
+                if isinstance(option, dict):
+                    val = str(
+                        option.get("reasoningEffort")
+                        or option.get("reasoning_effort")
+                        or option.get("effort")
+                        or ""
+                    ).strip().lower()
+                else:
+                    val = str(option or "").strip().lower()
+                if val:
+                    efforts.append(val)
+            return tuple(efforts)
+        return ()
 
     async def image_generation_capability(self) -> bool:
         """Whether the connected account/provider exposes image generation."""
@@ -667,50 +698,19 @@ class CodexAppServer:
         notification_task: asyncio.Task[Any] | None = None
 
         async def interrupt_turn() -> None:
-            if not turn_id:
-                return
-            try:
-                await asyncio.wait_for(
-                    client.turn_interrupt(thread_id, turn_id),
-                    timeout=5,
-                )
-            except Exception:
-                logger.debug(
-                    "Failed to interrupt Codex image-generation turn %s",
-                    turn_id,
-                    exc_info=True,
-                )
+            await self._interrupt_turn(
+                client,
+                thread_id,
+                turn_id,
+                timeout=5,
+                label="Codex image-generation turn",
+            )
 
         async def settle_notification_wait() -> None:
             nonlocal notification_task
             task = notification_task
             notification_task = None
-            if task is None:
-                return
-            if not task.done():
-                try:
-                    await asyncio.wait_for(asyncio.shield(task), timeout=3)
-                except TimeoutError:
-                    if isinstance(client, AsyncCodexClient):
-                        if self._image_client is client:
-                            self._image_client = None
-                            self._image_client_loop = None
-                        try:
-                            await client.close()
-                        except Exception:
-                            logger.debug(
-                                "Failed to retire a stalled Codex image client",
-                                exc_info=True,
-                            )
-                    else:
-                        task.cancel()
-                except BaseException:
-                    pass
-            if task.done():
-                try:
-                    task.result()
-                except BaseException:
-                    pass
+            await self._settle_notification_wait(client, task, image_client=True)
 
         try:
             turn_result = await asyncio.wait_for(
@@ -1093,57 +1093,19 @@ class CodexAppServer:
                     )
 
         async def interrupt_turn() -> None:
-            if not turn_id:
-                return
-            try:
-                await asyncio.wait_for(
-                    client.turn_interrupt(thread_id, turn_id),
-                    timeout=3,
-                )
-            except Exception:
-                logger.debug(
-                    "Failed to interrupt Codex provider turn %s",
-                    turn_id,
-                    exc_info=True,
-                )
+            await self._interrupt_turn(
+                client,
+                thread_id,
+                turn_id,
+                timeout=3,
+                label="Codex provider turn",
+            )
 
         async def settle_notification_wait() -> None:
-            """Wake the SDK's blocking notification worker before loop shutdown."""
             nonlocal notification_task
             task = notification_task
             notification_task = None
-            if task is None:
-                return
-            if not task.done():
-                try:
-                    # An interrupt normally produces turn/completed, which
-                    # releases the SDK's thread-backed queue wait.
-                    await asyncio.wait_for(asyncio.shield(task), timeout=3)
-                except TimeoutError:
-                    # The transport itself may be gone, so no completion can
-                    # arrive. Closing the official client terminates app-server
-                    # and makes its router wake every blocked waiter.
-                    if isinstance(client, AsyncCodexClient):
-                        if self._client is client:
-                            self._client = None
-                            self._client_loop = None
-                        try:
-                            await client.close()
-                        except Exception:
-                            logger.debug(
-                                "Failed to retire a stalled Codex SDK client",
-                                exc_info=True,
-                            )
-                    else:
-                        task.cancel()
-                except BaseException:
-                    pass
-            if not task.done():
-                task.cancel()
-            try:
-                await task
-            except BaseException:
-                pass
+            await self._settle_notification_wait(client, task, image_client=False)
 
         try:
             turn_input = request_material["turn_input"]
@@ -1225,12 +1187,28 @@ class CodexAppServer:
                 notification_task = None
 
                 method = str(notification.method or "")
-                params = _model_dump(notification.payload)
                 if method == "item/agentMessage/delta":
-                    await output.text_delta(params)
-                elif method == "item/reasoning/summaryTextDelta":
-                    await output.reasoning_delta(params)
-                elif method == "error":
+                    payload = notification.payload
+                    if isinstance(payload, dict):
+                        await output.text_delta(payload)
+                    else:
+                        delta = getattr(payload, "delta", None)
+                        await output.text_delta(
+                            {"delta": delta} if delta is not None else _model_dump(payload)
+                        )
+                    continue
+                if method == "item/reasoning/summaryTextDelta":
+                    payload = notification.payload
+                    if isinstance(payload, dict):
+                        await output.reasoning_delta(payload)
+                    else:
+                        delta = getattr(payload, "delta", None)
+                        await output.reasoning_delta(
+                            {"delta": delta} if delta is not None else _model_dump(payload)
+                        )
+                    continue
+                params = _model_dump(notification.payload)
+                if method == "error":
                     error = params.get("error") or {}
                     error = error if isinstance(error, dict) else {}
                     message = str(error.get("message") or "Codex provider error")
@@ -1316,6 +1294,76 @@ class CodexAppServer:
             await settle_notification_wait()
             if turn_id:
                 client.unregister_turn_notifications(turn_id)
+
+    async def _interrupt_turn(
+        self,
+        client: Any,
+        thread_id: str,
+        turn_id: str,
+        *,
+        timeout: float,
+        label: str,
+    ) -> None:
+        if not turn_id:
+            return
+        try:
+            await asyncio.wait_for(
+                client.turn_interrupt(thread_id, turn_id),
+                timeout=timeout,
+            )
+        except Exception:
+            logger.debug(
+                "Failed to interrupt %s %s",
+                label,
+                turn_id,
+                exc_info=True,
+            )
+
+    async def _settle_notification_wait(
+        self,
+        client: Any,
+        task: asyncio.Task[Any] | None,
+        *,
+        image_client: bool = False,
+    ) -> None:
+        """Wake the SDK's blocking notification worker before loop shutdown."""
+        if task is None:
+            return
+        if not task.done():
+            try:
+                # An interrupt normally produces turn/completed, which
+                # releases the SDK's thread-backed queue wait.
+                await asyncio.wait_for(asyncio.shield(task), timeout=3)
+            except TimeoutError:
+                # The transport itself may be gone, so no completion can
+                # arrive. Closing the official client terminates app-server
+                # and makes its router wake every blocked waiter.
+                if isinstance(client, AsyncCodexClient):
+                    if image_client:
+                        if self._image_client is client:
+                            self._image_client = None
+                            self._image_client_loop = None
+                    elif self._client is client:
+                        self._client = None
+                        self._client_loop = None
+                    try:
+                        await client.close()
+                    except Exception:
+                        logger.debug(
+                            "Failed to retire a stalled Codex %s client",
+                            "image" if image_client else "SDK",
+                            exc_info=True,
+                        )
+                else:
+                    task.cancel()
+            except BaseException:
+                pass
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except BaseException:
+            pass
 
     async def close(self) -> None:
         await self._close_image_client()

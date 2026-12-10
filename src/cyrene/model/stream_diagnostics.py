@@ -16,6 +16,7 @@ def new_stream_diagnostics(adapter: str) -> dict:
         "terminal_event_seen": False,
         "stream_completed": False,
         "termination_reason": "",
+        "tool_calls": [],
     }
 
 

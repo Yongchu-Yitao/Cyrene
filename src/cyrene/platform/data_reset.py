@@ -16,18 +16,6 @@ from cyrene.config import (
 )
 
 
-def remove_path(path: Path) -> None:
-    if not path.exists():
-        return
-    if path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
-        return
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-
-
 def remove_path_checked(path: Path) -> None:
     if path.is_symlink() or path.is_file():
         path.unlink(missing_ok=True)

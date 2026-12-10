@@ -34,6 +34,7 @@ import secrets
 import shutil
 import socket
 import tempfile
+import threading
 import time
 from html.parser import HTMLParser
 from pathlib import Path
@@ -624,6 +625,20 @@ def _electron_browser_failure(exc: Exception | str, **extra: Any) -> dict[str, A
     }
 
 
+_ACTIVE_NATIVE_ROUNDS_LOCK = threading.Lock()
+_ACTIVE_NATIVE_ROUNDS: set[tuple[str, str]] = set()
+_NON_TRACKING_NATIVE_METHODS = frozenset({"finishRound", "closeSession", "clearStorage", "state"})
+
+
+def has_active_native_round(session_id: str, round_id: str) -> bool:
+    sid = str(session_id or "").strip()
+    rid = str(round_id or "").strip()
+    if not sid or not rid:
+        return False
+    with _ACTIVE_NATIVE_ROUNDS_LOCK:
+        return (sid, rid) in _ACTIVE_NATIVE_ROUNDS
+
+
 async def _electron_browser_rpc(
     method: str,
     args: dict[str, Any] | None = None,
@@ -638,6 +653,9 @@ async def _electron_browser_rpc(
     current_session_id, current_round_id = _active_plugin_run_identity()
     rpc_session_id = current_session_id if session_id is None else str(session_id or "").strip()
     rpc_round_id = current_round_id if round_id is None else str(round_id or "").strip()
+    if rpc_session_id and rpc_round_id and method not in _NON_TRACKING_NATIVE_METHODS:
+        with _ACTIVE_NATIVE_ROUNDS_LOCK:
+            _ACTIVE_NATIVE_ROUNDS.add((rpc_session_id, rpc_round_id))
     payload = {
         "method": method,
         "sessionId": rpc_session_id,
@@ -665,14 +683,20 @@ async def _electron_browser_rpc(
 
 async def close_electron_browser_session(session_id: str) -> dict[str, Any]:
     """Close the Electron tabs owned by one conversation without clearing login data."""
+    normalized_session_id = str(session_id or "").strip()
+    if normalized_session_id:
+        with _ACTIVE_NATIVE_ROUNDS_LOCK:
+            _ACTIVE_NATIVE_ROUNDS.difference_update(
+                {item for item in _ACTIVE_NATIVE_ROUNDS if item[0] == normalized_session_id}
+            )
     if not electron_browser_available():
-        return {"ok": True, "sessionId": str(session_id or "").strip(), "closed": False}
+        return {"ok": True, "sessionId": normalized_session_id, "closed": False}
     return _sanitize_browser_result(
         await _electron_browser_rpc(
             "closeSession",
             {},
             timeout=10.0,
-            session_id=str(session_id or "").strip(),
+            session_id=normalized_session_id,
             round_id="",
         ),
         "The browser session could not be closed.",
@@ -682,6 +706,8 @@ async def close_electron_browser_session(session_id: str) -> dict[str, Any]:
 
 async def clear_browser_data(profile_directory: str | Path) -> dict[str, Any]:
     """Close both browser implementations and erase their shared login state."""
+    with _ACTIVE_NATIVE_ROUNDS_LOCK:
+        _ACTIVE_NATIVE_ROUNDS.clear()
     electron_cleared = False
     if electron_browser_available():
         result = await _electron_browser_rpc(
@@ -714,6 +740,9 @@ async def finish_electron_browser_round(session_id: str, round_id: str) -> dict[
     """Finalize tabs created by one agent run while preserving one reusable tab."""
     normalized_session_id = str(session_id or "").strip()
     normalized_round_id = str(round_id or "").strip()
+    if normalized_session_id and normalized_round_id:
+        with _ACTIVE_NATIVE_ROUNDS_LOCK:
+            _ACTIVE_NATIVE_ROUNDS.discard((normalized_session_id, normalized_round_id))
     if not electron_browser_available() or not normalized_round_id:
         return {
             "ok": True,
@@ -2958,38 +2987,6 @@ async def close_session() -> None:
     if _session is not None:
         await _session.close()
         _session = None
-
-
-async def end_browser_takeover(url: str = "") -> None:
-    """Return the shared session to headless after a login takeover (M3 resume hook)."""
-    if electron_browser_available():
-        try:
-            from cyrene.observability import debug
-            event = {"type": "browser_takeover_cancelled"}
-            session_id = _active_plugin_run_identity()[0]
-            if session_id:
-                event["session_id"] = session_id
-            await debug.publish_event(event)
-        except Exception:
-            logger.warning("Failed to publish takeover-cancelled event; panel may stay stuck", exc_info=True)
-        return
-    session = _get_session()
-    if session._context is not None:
-        await session.end_takeover(url)
-    # Clear the panel's "waiting for login" placeholder so the live view returns.
-    try:
-        from cyrene.observability import debug
-        event = {"type": "browser_takeover_cancelled"}
-        session_id = str(
-            _active_plugin_run_identity()[0]
-            or getattr(session, "_takeover_session_id", "")
-            or ""
-        ).strip()
-        if session_id:
-            event["session_id"] = session_id
-        await debug.publish_event(event)
-    except Exception:
-        logger.warning("Failed to publish takeover-cancelled event; panel may stay stuck", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

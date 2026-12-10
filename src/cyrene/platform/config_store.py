@@ -258,7 +258,9 @@ def _persist(config: dict) -> None:
     # remains responsive. Serialize the shared temp-file/replace sequence.
     with _PERSIST_LOCK:
         _ENCRYPTED_PATH.parent.mkdir(parents=True, exist_ok=True)
-        plain = json.dumps(config, ensure_ascii=False, indent=2).encode("utf-8")
+        plain = json.dumps(
+            config, ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")
         encrypted = _cipher().encrypt(plain)
         tmp = _ENCRYPTED_PATH.with_suffix(".enc.tmp")
         try:
@@ -329,6 +331,9 @@ def _sanitize_loaded_config(config: dict) -> dict:
 
 def _ensure_loaded() -> dict:
     global _cache
+    cached = _cache
+    if cached is not None:
+        return cached
     with _PERSIST_LOCK:
         if _cache is None:
             _cache = _read_config()
@@ -440,7 +445,9 @@ def prepare_restored_snapshot(snapshot: dict) -> tuple[dict, bytes]:
     """Validate *snapshot* and encrypt it with this installation's key."""
     normalized = _normalize_restored_snapshot(snapshot)
 
-    plain = json.dumps(normalized, ensure_ascii=False, indent=2).encode("utf-8")
+    plain = json.dumps(
+        normalized, ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
     return normalized, _cipher().encrypt(plain)
 
 
@@ -472,18 +479,6 @@ def get_env(key: str, default: str = "") -> str:
         raise ValueError(f"Environment setting `{key}` has been removed.")
     config = _ensure_loaded()
     return config.get("env", {}).get(key, _DEFAULT_ENV.get(key, default))
-
-
-def set_env(key: str, value: str) -> None:
-    if key in _REMOVED_ENV_KEYS:
-        raise ValueError(f"Environment setting `{key}` has been removed.")
-    with _PERSIST_LOCK:
-        config = deepcopy(_ensure_loaded())
-        config.setdefault("env", {})[key] = str(value)
-        _persist(config)
-        global _cache
-        _cache = config
-    os.environ[key] = str(value)
 
 
 def set_env_many(updates: dict[str, str]) -> None:
@@ -535,9 +530,8 @@ class SettingsRevisionConflict(ValueError):
 
 def get_settings_revision() -> int:
     """Return the monotonic revision of the persisted settings namespace."""
-    with _PERSIST_LOCK:
-        value = _ensure_loaded().get("settings_revision", 0)
-        return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
+    value = _ensure_loaded().get("settings_revision", 0)
+    return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def update_settings_atomic(
@@ -588,10 +582,12 @@ def mutate_setting_atomic(
     with _PERSIST_LOCK:
         current = _ensure_loaded()
         actual_revision = int(current.get("settings_revision", 0) or 0)
-        candidate = deepcopy(current)
-        candidate_settings = candidate.setdefault("settings", {})
-        before = deepcopy(candidate_settings.get(key, _DEFAULT_SETTINGS.get(key)))
-        next_value = deepcopy(mutator(deepcopy(before)))
+        current_settings = current.get("settings")
+        if not isinstance(current_settings, dict):
+            current_settings = {}
+        raw_before = current_settings.get(key, _DEFAULT_SETTINGS.get(key))
+        before = deepcopy(raw_before)
+        next_value = deepcopy(mutator(deepcopy(raw_before)))
         companions = (
             companion_updates(deepcopy(next_value))
             if companion_updates is not None
@@ -607,17 +603,22 @@ def mutate_setting_atomic(
             if companion_key in _REMOVED_SETTING_KEYS:
                 raise ValueError(f"Setting has been removed: {companion_key}")
         companions_changed = any(
-            candidate_settings.get(companion_key, _DEFAULT_SETTINGS.get(companion_key))
+            current_settings.get(companion_key, _DEFAULT_SETTINGS.get(companion_key))
             != companion_value
             for companion_key, companion_value in companions.items()
         )
         if next_value == before and not companions_changed:
             return actual_revision, before, deepcopy(before)
+        candidate_settings = dict(current_settings)
         candidate_settings[key] = next_value
         for companion_key, companion_value in companions.items():
             candidate_settings[companion_key] = deepcopy(companion_value)
         next_revision = actual_revision + 1
-        candidate["settings_revision"] = next_revision
+        candidate = {
+            **current,
+            "settings": candidate_settings,
+            "settings_revision": next_revision,
+        }
         _persist(candidate)
         global _cache
         _cache = candidate
@@ -702,8 +703,8 @@ def patch_settings_atomic(
         actual_revision = int(current.get("settings_revision", 0) or 0)
         if expected_revision is not None and expected_revision != actual_revision:
             raise SettingsRevisionConflict(expected_revision, actual_revision)
-        candidate = deepcopy(current)
-        candidate_settings = candidate.setdefault("settings", {})
+        current_settings = current.get("settings")
+        candidate_settings = dict(current_settings) if isinstance(current_settings, dict) else {}
         before: dict[str, object] = {}
         for key, value in updates.items():
             if not isinstance(key, str) or not key:
@@ -725,7 +726,11 @@ def patch_settings_atomic(
         for key in remove_setting_keys:
             candidate_settings.pop(key, None)
         next_revision = actual_revision + 1
-        candidate["settings_revision"] = next_revision
+        candidate = {
+            **current,
+            "settings": candidate_settings,
+            "settings_revision": next_revision,
+        }
         _persist(candidate)
         global _cache
         _cache = candidate
@@ -855,36 +860,6 @@ def _configured_model_profiles() -> list[dict]:
     return result
 
 
-def ctx_limit_for_model(model_name: str) -> int:
-    """Context-window size (in tokens) for a specific model name. 0 if unknown.
-
-    Resolves a configured ``ctx`` first, then falls back to a family heuristic.
-    Used per-conversation so each chat's context gauge reflects its OWN model,
-    not just the globally-active one.
-    """
-    model_name = str(model_name or "").strip()
-    if not model_name:
-        return 0
-    for model in _configured_model_profiles():
-        if model_name in {
-            str(model.get("model") or ""),
-            str(model.get("name") or ""),
-            str(model.get("id") or ""),
-            str(model.get("profile_id") or ""),
-        }:
-            limit = int(model.get("context_limit") or model.get("ctx_limit") or 0)
-            if not limit:
-                limit = _parse_ctx_str(model.get("ctx", ""))
-            if limit:
-                return limit
-    # Profiles outside automatic routes remain addressable by explicit profile
-    # bindings and chat selectors.
-    profile_limit = _profile_ctx_limit(model_name)
-    if profile_limit > 0:
-        return profile_limit
-    return _known_ctx_limit_for_model(model_name)
-
-
 def _known_ctx_limit_for_model(model_name: str) -> int:
     """Return only the built-in family window, without reading user config."""
     ml = model_name.lower()
@@ -974,22 +949,6 @@ def effective_ctx_limit_for_model(
     if limits:
         return min(limits)
     return 0
-
-
-def get_current_ctx_limit() -> int:
-    """Context window for the first profile in the primary route."""
-    from cyrene.core.plugin import application_plugin_service
-
-    service = application_plugin_service("model_configuration")
-    if service is None:
-        return 0
-    models = service.candidates_for_route("primary")
-    if not models:
-        return 0
-    return effective_ctx_limit_for_model(
-        str(models[0].get("profile_id") or models[0].get("model") or ""),
-        models,
-    )
 
 
 def get_enabled_plugins() -> dict[str, bool]:

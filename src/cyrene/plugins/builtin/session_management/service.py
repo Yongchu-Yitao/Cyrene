@@ -59,6 +59,26 @@ class SessionManagementService:
         self.lock = None
         self.notification_lock = None
         self.worker = None
+        self._notification_failures = {}
+
+    _NOTIFICATION_RETRY_BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0)
+
+    def _host_is_shutting_down(self):
+        try:
+            port_fn = getattr(self.host, "port", None)
+            port = port_fn() if callable(port_fn) else None
+            run_manager = getattr(port, "run_manager", None) if port is not None else None
+            runtime = getattr(run_manager, "conversation_runtime", None) if run_manager is not None else None
+            return bool(
+                runtime is not None
+                and (
+                    getattr(runtime, "is_shutting_down", False)
+                    or getattr(runtime, "_stopping", False)
+                    or getattr(runtime, "_shutting_down", False)
+                )
+            )
+        except Exception:
+            return False
 
     def initialize_assistant(self):
         """Create the one application-wide assistant if it does not exist."""
@@ -387,6 +407,8 @@ class SessionManagementService:
 
     async def capture_notification(self, target, node_id):
         # Called by the tree's ContextChange Hook after a committed mutation.
+        if not self.store.is_managed_session(target):
+            return
         record = self.store.session(target)
         if record is None:
             return
@@ -414,15 +436,55 @@ class SessionManagementService:
         # Notifications only serialize with each other; host.notify checks owner
         # versions and dispatches with the durable event ID for replay safety.
         async with self.notification_lock:
-            await self._notify_tasks()
+            return await self._notify_tasks()
+
+    @staticmethod
+    def _notification_clock():
+        monotonic = getattr(time, "monotonic", None)
+        return monotonic() if callable(monotonic) else time.time()
 
     async def _notify_tasks(self):
-        for row in self.store.notifications():
+        if self._host_is_shutting_down():
+            return False
+        rows = self.store.notifications()
+        active_ids = {row["id"] for row in rows}
+        for stale_id in list(self._notification_failures):
+            if stale_id not in active_ids:
+                self._notification_failures.pop(stale_id, None)
+        now = self._notification_clock()
+        remaining = False
+        for row in rows:
+            if self._host_is_shutting_down():
+                return False
+            failure = self._notification_failures.get(row["id"])
+            if failure is not None and now < failure[1]:
+                remaining = True
+                continue
             try:
                 if await self.host.notify(row["owner"], row["target"], row["id"], json.loads(row["payload"])):
                     self.store.acknowledge(row["id"])
-            except Exception:
-                logger.exception("Managed session notification will retry")
+                    self._notification_failures.pop(row["id"], None)
+                else:
+                    self._notification_failures.pop(row["id"], None)
+                    remaining = True
+            except Exception as exc:
+                if getattr(exc, "retryable", None) is False or self._host_is_shutting_down():
+                    logger.warning(
+                        "Managed session notification deferred because runtime is shutting down: %s",
+                        row["id"],
+                    )
+                    return False
+                attempts = (failure[0] if failure is not None else 0) + 1
+                delays = self._NOTIFICATION_RETRY_BACKOFF_SECONDS
+                delay = delays[min(attempts - 1, len(delays) - 1)]
+                self._notification_failures[row["id"]] = (attempts, self._notification_clock() + delay)
+                remaining = True
+                logger.exception(
+                    "Managed session notification will retry after %.0fs (attempt %d)",
+                    delay,
+                    attempts,
+                )
+        return remaining
 
     def delivery_failed(self, row, error, *, finish_update=False):
         owner = self.host.chat(row["owner"])
@@ -458,12 +520,14 @@ class SessionManagementService:
         refresh = getattr(self.host, "refresh_remote", None)
         self._remote_pending = await refresh(self) if refresh else False
         await self.notify_tasks()
-        for row in self.store.pending():
+        pending_rows = self.store.pending()
+        for row in pending_rows:
             async with self.lock:
                 if self.store.message(row["id"]) != row:
                     continue
                 await self._deliver_message(row)
-        await self.notify_tasks()
+        if pending_rows:
+            await self.notify_tasks()
         await followup.deliver_due(self)
 
     async def _deliver_message(self, row):
@@ -503,19 +567,34 @@ class SessionManagementService:
             workers.create_task(self._notification_worker(), name="session-management-notifications")
             workers.create_task(self._delivery_worker(), name="session-management-inputs")
 
+    def _next_notification_wait(self, pending):
+        if not pending:
+            return 60
+        rows = self.store.notifications()
+        if not rows:
+            return 60
+        now = self._notification_clock()
+        # Any pending row without an error backoff is a normal busy deferral -> 1s cadence.
+        if any(row["id"] not in self._notification_failures for row in rows):
+            return 1
+        earliest = min(self._notification_failures[row["id"]][1] for row in rows)
+        return min(60.0, max(1.0, earliest - now))
+
     async def _notification_worker(self):
         with database_changes(self.store.path) as changed:
             while True:
                 changed.clear()
                 pending = True
                 try:
-                    await self.notify_tasks()
-                    pending = bool(self.store.notifications())
+                    result = await self.notify_tasks()
+                    if self._host_is_shutting_down():
+                        return
+                    pending = result if isinstance(result, bool) else bool(self.store.notifications())
                 except Exception:
                     logger.exception("Managed session notification queue failed")
                 # Retry deferred notices (e.g. an owner awaiting a user answer),
                 # while commits wake newly completed work even during that wait.
-                await wait_for_database_change(changed, timeout=1 if pending else 60)
+                await wait_for_database_change(changed, timeout=self._next_notification_wait(pending))
 
     async def _delivery_worker(self):
         # Subscribe before replaying durable state: no enqueue can fall between

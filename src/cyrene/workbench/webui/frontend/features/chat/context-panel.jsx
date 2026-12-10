@@ -1176,6 +1176,11 @@ function WbcContextTab({ chat, contextBlocks, inboxView }) {
     return unsubscribe;
   }, []);
   var usedPluginPacks = wbcUsedPluginPacks(contextBlocks);
+  useWbcEffect(function () {
+    if (usedPluginPacks.length > 0 && typeof PluginFrontendService.ensureFull === "function") {
+      PluginFrontendService.ensureFull();
+    }
+  }, [usedPluginPacks.length]);
   var messageCount = contextBlocks && contextBlocks.messageCount != null
     ? Number(contextBlocks.messageCount) || 0
     : 0;

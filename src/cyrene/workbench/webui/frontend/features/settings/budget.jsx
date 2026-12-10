@@ -11,6 +11,7 @@ import {
   FieldRow,
   Toggle,
 } from "./shared.jsx"
+import { ensureEcharts } from "../../shared/runtime/lazy-assets.jsx"
 
 function UsageTrendChart(p) {
   var { t } = p;
@@ -39,141 +40,157 @@ function UsageTrendChart(p) {
 
   useEffectSt(function () {
     var node = chartRef.current;
-    if (!node || items.length < 2 || !window.echarts || typeof window.echarts.init !== "function") return undefined;
-    var byDay = {};
-    items.forEach(function (item) { byDay[String(item.day || "")] = item; });
-    var now = new Date();
-    var year = now.getFullYear();
-    var month = now.getMonth() + 1;
-    var prefix = String(year) + "-" + String(month).padStart(2, "0") + "-";
-    var days = [];
-    var tokenValues = [];
-    var requestValues = [];
-    var costValues = [];
-    for (var day = 1; day <= now.getDate(); day += 1) {
-      var key = prefix + String(day).padStart(2, "0");
-      var row = byDay[key] || {};
-      days.push(String(month).padStart(2, "0") + "/" + String(day).padStart(2, "0"));
-      tokenValues.push(Number(row.total_tokens || 0));
-      requestValues.push(Number(row.requests || 0));
-      costValues.push(Number(row.cost || 0));
-    }
+    if (!node || items.length < 2) return undefined;
+    var cancelled = false;
+    var cleanup = null;
 
-    var chart = window.echarts.init(node);
-    function renderChart() {
-      var style = getComputedStyle(node);
-      var textColor = style.getPropertyValue("--wb-chart-legend").trim() || "#3f4a57";
-      var mutedColor = style.getPropertyValue("--wb-chart-axis").trim() || "#687584";
-      var gridColor = style.getPropertyValue("--wb-chart-grid").trim() || "rgba(23, 28, 34, 0.12)";
-      var axisLineColor = style.getPropertyValue("--wb-chart-axis-line").trim() || "rgba(23, 28, 34, 0.22)";
-      var tokenColor = style.getPropertyValue("--wb-chart-token").trim() || "#2f6fec";
-      var requestColor = style.getPropertyValue("--wb-chart-request").trim() || "#9d6100";
-      var costColor = style.getPropertyValue("--wb-chart-cost").trim() || "#a3448f";
-      var tooltipBackground = style.getPropertyValue("--wb-chart-tooltip-bg").trim() || "#ffffff";
-      var tooltipBorder = style.getPropertyValue("--wb-chart-tooltip-border").trim() || "#d2dae2";
-      var tooltipText = style.getPropertyValue("--wb-chart-tooltip-text").trim() || "#171c22";
-      function combinedYAxis(position, offset, formatter, color, showSplitLine) {
-        return {
-          type: "value",
-          position: position,
-          offset: offset || 0,
-          min: 0,
-          axisLine: { show: true, lineStyle: { color: axisLineColor } },
-          axisTick: { show: false },
-          axisLabel: { color: color, fontSize: 10, formatter: formatter },
-          splitLine: showSplitLine
-            ? { show: true, lineStyle: { color: gridColor, type: "dashed" } }
-            : { show: false },
-        };
+    function mountChart() {
+      if (cancelled || !node || !window.echarts || typeof window.echarts.init !== "function") return;
+      var byDay = {};
+      items.forEach(function (item) { byDay[String(item.day || "")] = item; });
+      var now = new Date();
+      var year = now.getFullYear();
+      var month = now.getMonth() + 1;
+      var prefix = String(year) + "-" + String(month).padStart(2, "0") + "-";
+      var days = [];
+      var tokenValues = [];
+      var requestValues = [];
+      var costValues = [];
+      for (var day = 1; day <= now.getDate(); day += 1) {
+        var key = prefix + String(day).padStart(2, "0");
+        var row = byDay[key] || {};
+        days.push(String(month).padStart(2, "0") + "/" + String(day).padStart(2, "0"));
+        tokenValues.push(Number(row.total_tokens || 0));
+        requestValues.push(Number(row.requests || 0));
+        costValues.push(Number(row.cost || 0));
       }
-      chart.setOption({
-        animation: false,
-        backgroundColor: "transparent",
-        color: [tokenColor, requestColor, costColor],
-        grid: { left: 58, right: 112, top: 44, bottom: 32 },
-        legend: {
-          type: "scroll",
-          top: 0,
-          left: "center",
-          itemWidth: 24,
-          itemHeight: 8,
-          textStyle: { color: textColor, fontSize: 11, fontWeight: 500 },
-          inactiveColor: mutedColor,
-        },
-        tooltip: {
-          trigger: "axis",
-          confine: true,
-          backgroundColor: tooltipBackground,
-          borderColor: tooltipBorder,
-          borderWidth: 1,
-          textStyle: { color: tooltipText },
-          axisPointer: { lineStyle: { color: axisLineColor, type: "dashed" } },
-          extraCssText: "box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24); border-radius: 8px;",
-        },
-        xAxis: {
-          type: "category",
-          boundaryGap: false,
-          data: days,
-          axisLine: { lineStyle: { color: axisLineColor } },
-          axisTick: { show: false },
-          axisLabel: { color: mutedColor, fontSize: 10, hideOverlap: true },
-          splitLine: { show: false },
-        },
-        yAxis: [
-          combinedYAxis("left", 0, compactAxisValue, tokenColor, true),
-          combinedYAxis("right", 0, compactAxisValue, requestColor, false),
-          combinedYAxis("right", 56, compactCostAxisValue, costColor, false),
-        ],
-        series: [{
-          name: t("settings.usageTrendTokens"),
-          type: "line",
-          yAxisIndex: 0,
-          data: tokenValues,
-          symbol: "circle",
-          showSymbol: days.length <= 16,
-          symbolSize: 6,
-          lineStyle: { width: 2, type: "solid" },
-          itemStyle: { color: tokenColor },
-          emphasis: { focus: "series" },
-          tooltip: { valueFormatter: function (value) { return i18n.formatNumber(value || 0); } },
-        }, {
-          name: t("settings.usageTrendRequests"),
-          type: "line",
-          yAxisIndex: 1,
-          data: requestValues,
-          symbol: "diamond",
-          showSymbol: days.length <= 16,
-          symbolSize: 7,
-          lineStyle: { width: 2, type: "dashed" },
-          itemStyle: { color: requestColor },
-          emphasis: { focus: "series" },
-          tooltip: { valueFormatter: function (value) { return i18n.formatNumber(value || 0); } },
-        }, {
-          name: t("settings.usageTrendCost"),
-          type: "line",
-          yAxisIndex: 2,
-          data: costValues,
-          symbol: "triangle",
-          showSymbol: days.length <= 16,
-          symbolSize: 7,
-          lineStyle: { width: 2, type: "dotted" },
-          itemStyle: { color: costColor },
-          emphasis: { focus: "series" },
-          tooltip: { valueFormatter: function (value) { return currencySymbol + Number(value || 0).toFixed(2); } },
-        }],
-      }, true);
-    }
-    renderChart();
 
-    function resizeChart() { chart.resize(); }
-    var resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(resizeChart) : null;
-    if (resizeObserver) resizeObserver.observe(node);
-    var themeObserver = typeof MutationObserver === "function" ? new MutationObserver(renderChart) : null;
-    if (themeObserver) themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      var chart = window.echarts.init(node);
+      function renderChart() {
+        var style = getComputedStyle(node);
+        var textColor = style.getPropertyValue("--wb-chart-legend").trim() || "#3f4a57";
+        var mutedColor = style.getPropertyValue("--wb-chart-axis").trim() || "#687584";
+        var gridColor = style.getPropertyValue("--wb-chart-grid").trim() || "rgba(23, 28, 34, 0.12)";
+        var axisLineColor = style.getPropertyValue("--wb-chart-axis-line").trim() || "rgba(23, 28, 34, 0.22)";
+        var tokenColor = style.getPropertyValue("--wb-chart-token").trim() || "#2f6fec";
+        var requestColor = style.getPropertyValue("--wb-chart-request").trim() || "#9d6100";
+        var costColor = style.getPropertyValue("--wb-chart-cost").trim() || "#a3448f";
+        var tooltipBackground = style.getPropertyValue("--wb-chart-tooltip-bg").trim() || "#ffffff";
+        var tooltipBorder = style.getPropertyValue("--wb-chart-tooltip-border").trim() || "#d2dae2";
+        var tooltipText = style.getPropertyValue("--wb-chart-tooltip-text").trim() || "#171c22";
+        function combinedYAxis(position, offset, formatter, color, showSplitLine) {
+          return {
+            type: "value",
+            position: position,
+            offset: offset || 0,
+            min: 0,
+            axisLine: { show: true, lineStyle: { color: axisLineColor } },
+            axisTick: { show: false },
+            axisLabel: { color: color, fontSize: 10, formatter: formatter },
+            splitLine: showSplitLine
+              ? { show: true, lineStyle: { color: gridColor, type: "dashed" } }
+              : { show: false },
+          };
+        }
+        chart.setOption({
+          animation: false,
+          backgroundColor: "transparent",
+          color: [tokenColor, requestColor, costColor],
+          grid: { left: 58, right: 112, top: 44, bottom: 32 },
+          legend: {
+            type: "scroll",
+            top: 0,
+            left: "center",
+            itemWidth: 24,
+            itemHeight: 8,
+            textStyle: { color: textColor, fontSize: 11, fontWeight: 500 },
+            inactiveColor: mutedColor,
+          },
+          tooltip: {
+            trigger: "axis",
+            confine: true,
+            backgroundColor: tooltipBackground,
+            borderColor: tooltipBorder,
+            borderWidth: 1,
+            textStyle: { color: tooltipText },
+            axisPointer: { lineStyle: { color: axisLineColor, type: "dashed" } },
+            extraCssText: "box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24); border-radius: 8px;",
+          },
+          xAxis: {
+            type: "category",
+            boundaryGap: false,
+            data: days,
+            axisLine: { lineStyle: { color: axisLineColor } },
+            axisTick: { show: false },
+            axisLabel: { color: mutedColor, fontSize: 10, hideOverlap: true },
+            splitLine: { show: false },
+          },
+          yAxis: [
+            combinedYAxis("left", 0, compactAxisValue, tokenColor, true),
+            combinedYAxis("right", 0, compactAxisValue, requestColor, false),
+            combinedYAxis("right", 56, compactCostAxisValue, costColor, false),
+          ],
+          series: [{
+            name: t("settings.usageTrendTokens"),
+            type: "line",
+            yAxisIndex: 0,
+            data: tokenValues,
+            symbol: "circle",
+            showSymbol: days.length <= 16,
+            symbolSize: 6,
+            lineStyle: { width: 2, type: "solid" },
+            itemStyle: { color: tokenColor },
+            emphasis: { focus: "series" },
+            tooltip: { valueFormatter: function (value) { return i18n.formatNumber(value || 0); } },
+          }, {
+            name: t("settings.usageTrendRequests"),
+            type: "line",
+            yAxisIndex: 1,
+            data: requestValues,
+            symbol: "diamond",
+            showSymbol: days.length <= 16,
+            symbolSize: 7,
+            lineStyle: { width: 2, type: "dashed" },
+            itemStyle: { color: requestColor },
+            emphasis: { focus: "series" },
+            tooltip: { valueFormatter: function (value) { return i18n.formatNumber(value || 0); } },
+          }, {
+            name: t("settings.usageTrendCost"),
+            type: "line",
+            yAxisIndex: 2,
+            data: costValues,
+            symbol: "triangle",
+            showSymbol: days.length <= 16,
+            symbolSize: 7,
+            lineStyle: { width: 2, type: "dotted" },
+            itemStyle: { color: costColor },
+            emphasis: { focus: "series" },
+            tooltip: { valueFormatter: function (value) { return currencySymbol + Number(value || 0).toFixed(2); } },
+          }],
+        }, true);
+      }
+      renderChart();
+
+      function resizeChart() { chart.resize(); }
+      var resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(resizeChart) : null;
+      if (resizeObserver) resizeObserver.observe(node);
+      var themeObserver = typeof MutationObserver === "function" ? new MutationObserver(renderChart) : null;
+      if (themeObserver) themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      cleanup = function () {
+        if (resizeObserver) resizeObserver.disconnect();
+        if (themeObserver) themeObserver.disconnect();
+        chart.dispose();
+      };
+    }
+
+    if (window.echarts && typeof window.echarts.init === "function") {
+      mountChart();
+    } else {
+      ensureEcharts().then(mountChart).catch(function () {});
+    }
     return function () {
-      if (resizeObserver) resizeObserver.disconnect();
-      if (themeObserver) themeObserver.disconnect();
-      chart.dispose();
+      cancelled = true;
+      if (cleanup) cleanup();
     };
   }, [signature]);
 

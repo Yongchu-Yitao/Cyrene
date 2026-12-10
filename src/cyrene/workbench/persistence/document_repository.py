@@ -15,8 +15,9 @@ from cyrene.workbench.persistence.document_merge import (
     plain as _plain,
     three_way_merge as _three_way_merge,
     tracked as _tracked,
+    tracked_fresh as _tracked_fresh,
 )
-from cyrene.workbench.persistence.schema import connect as _connect
+from cyrene.workbench.persistence.schema import connect as _connect, sqlite_write_lock
 
 T = TypeVar("T")
 
@@ -47,6 +48,27 @@ class DocumentRepository:
         now = datetime.now(timezone.utc).isoformat()
         conn.execute('\n        INSERT INTO workbench_state (key, payload_json, updated_at)\n        VALUES (?, ?, ?)\n        ON CONFLICT(key) DO UPDATE SET\n            payload_json = excluded.payload_json,\n            updated_at = excluded.updated_at\n        ', (key, json.dumps(_plain(value), ensure_ascii=False), now))
 
+    def read_document_readonly(self, db_path: str | Path, key: str, default_factory: Callable[[], T]) -> T:
+        """Read a plain decoded document without allocating a three-way merge baseline."""
+        if key == 'chats':
+            return self.ports.read_chat_bundle(db_path, default_factory)
+        conn = _connect(db_path)
+        try:
+            value = self._load_row(conn, key)
+            if value is None:
+                conn.execute('BEGIN IMMEDIATE')
+                value = self._load_row(conn, key)
+                if value is None:
+                    value = self._initial_value(default_factory)
+                    self._write_row(conn, key, value)
+                conn.commit()
+            return value
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def read_document(self, db_path: str | Path, key: str, default_factory: Callable[[], T]) -> T:
         """Read one document from SQLite, creating its current default once."""
         if key == 'chats':
@@ -61,7 +83,7 @@ class DocumentRepository:
                     value = self._initial_value(default_factory)
                     self._write_row(conn, key, value)
                 conn.commit()
-            return _tracked(value, key)
+            return _tracked_fresh(value, key)
         except Exception:
             conn.rollback()
             raise
@@ -92,7 +114,7 @@ class DocumentRepository:
         """Merge and commit one document without racing another local writer."""
         if key == 'chats':
             return self.ports.write_chat_bundle(db_path, value, default_factory, base_value=base_value)
-        with self.ports.document_write_lock:
+        with self.ports.document_write_lock, sqlite_write_lock(db_path):
             result = self._write_document_locked(db_path, key, value, default_factory, base_value=base_value)
         return result
 
@@ -111,7 +133,7 @@ class DocumentRepository:
             updated = self.ports.write_chat_bundle(db_path, current, default_factory)
             return {name: _plain(updated.get(name)) for name in fields}
         updates = _plain(fields)
-        with self.ports.document_write_lock:
+        with self.ports.document_write_lock, sqlite_write_lock(db_path):
             conn = _connect(db_path)
             try:
                 conn.execute('BEGIN IMMEDIATE')

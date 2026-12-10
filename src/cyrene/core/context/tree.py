@@ -26,6 +26,8 @@ class ContextNode:
     value: Any
     created_at: datetime
     updated_at: datetime
+    _store_readonly: bool = field(default=False, init=False, repr=False, compare=False)
+    _proj_cache: list[Any] = field(default_factory=list, init=False, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

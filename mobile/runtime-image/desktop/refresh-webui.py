@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +23,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--signing-key', type=Path, required=True)
     parser.add_argument('--debugfs', default='debugfs')
+    parser.add_argument('--android-assets', type=Path, default=None)
     args = parser.parse_args()
     if args.output.exists():
         parser.error('output must be a new directory')
@@ -81,6 +83,16 @@ def main():
         (output/'manifest.json').write_text(json.dumps(manifest, sort_keys=True)+'\n')
         subprocess.run(['openssl','dgst','-sha256','-sign',str(args.signing_key),'-out',str(output/'manifest.sig'),str(output/'manifest.json')],check=True)
         subprocess.run(['openssl','pkey','-in',str(args.signing_key),'-pubout','-out',str(output/'runtime-public-key.pem')],check=True)
+        if args.android_assets is not None:
+            workbench_root = args.android_assets.resolve() / 'workbench'
+            app_target = workbench_root / 'app'
+            if app_target.exists():
+                shutil.rmtree(app_target)
+            shutil.copytree(args.webui.resolve(), app_target)
+            index_text = (args.webui.resolve() / 'index.html').read_text(encoding='utf-8')
+            match = re.search(r'compiled/app\.js\?v=([A-Za-z0-9.+-]+)', index_text)
+            asset_version = match.group(1) if match else manifest['version']
+            (workbench_root / 'version.txt').write_text(asset_version + '\n', encoding='utf-8')
         print(output, flush=True)
 
 if __name__ == '__main__':

@@ -24,6 +24,22 @@ _PENDING = f"""{_ROLE}='tool_results' AND json_type(value_json,'$.trigger_model'
     AND json_type(value_json,'$.pending_question')='object'"""
 
 
+_TASK_BODY_UPDATE_TRIGGER = """CREATE TRIGGER IF NOT EXISTS task_body_position_update
+    AFTER UPDATE OF node_id, parent_id, value_json, created_at, updated_at ON context_nodes
+    WHEN OLD.parent_id IS NOT NEW.parent_id
+      OR OLD.node_id IS NOT NEW.node_id
+      OR OLD.rowid <= COALESCE(
+          (SELECT c.rowid FROM task_body_position p
+           JOIN context_nodes c ON c.node_id = p.leaf
+           WHERE p.singleton = 1),
+          OLD.rowid
+      )
+    BEGIN DELETE FROM task_body_position; END"""
+
+_TASK_BODY_DELETE_TRIGGER = """CREATE TRIGGER IF NOT EXISTS task_body_position_delete
+    AFTER DELETE ON context_nodes BEGIN DELETE FROM task_body_position; END"""
+
+
 def ensure_turn_indexes(db):
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='task_body_position'").fetchone():
         with transaction(db):
@@ -39,10 +55,17 @@ def ensure_turn_indexes(db):
                     db.execute("DROP TRIGGER IF EXISTS " + trigger)
                 db.execute("DROP TABLE context_graph_revision")
             db.execute("DROP TABLE IF EXISTS task_body_sync")
-            for name, event in (("update", "UPDATE OF node_id, parent_id, value_json, created_at, updated_at"),
-                                ("delete", "DELETE")):
-                db.execute(f"""CREATE TRIGGER IF NOT EXISTS task_body_position_{name}
-                    AFTER {event} ON context_nodes BEGIN DELETE FROM task_body_position; END""")
+            db.execute(_TASK_BODY_UPDATE_TRIGGER)
+            db.execute(_TASK_BODY_DELETE_TRIGGER)
+    else:
+        trigger_row = db.execute(
+            "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='task_body_position_update'"
+        ).fetchone()
+        if trigger_row is None or "WHEN" not in str(trigger_row[0] or ""):
+            with transaction(db):
+                db.execute("DROP TRIGGER IF EXISTS task_body_position_update")
+                db.execute(_TASK_BODY_UPDATE_TRIGGER)
+                db.execute(_TASK_BODY_DELETE_TRIGGER)
     db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_client ON context_nodes({_CLIENT}) WHERE {_HAS_CLIENT}")
     db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_pending ON context_checkpoint_nodes(updated_at,node_id) WHERE {_PENDING}")
     db.execute(f"CREATE INDEX IF NOT EXISTS idx_turn_activity ON context_nodes(created_at) WHERE {_ACTIVITY}")
@@ -128,14 +151,67 @@ def stopped_run(router, tree_id, run_id):
 def checkpoint_inputs(router, tree_id):
     """Recover the active turn and committed retry target within the same read view."""
     with read_view(router, tree_id) as (store, db):
-        latest = db.execute(f"""SELECT * FROM context_checkpoint_nodes WHERE {_DIALOGUE}
+        latest = db.execute(f"""SELECT node_id FROM context_checkpoint_nodes WHERE {_DIALOGUE}
             ORDER BY created_at DESC,node_id DESC LIMIT 1""").fetchone()
         committed = db.execute("SELECT committed_leaf_id FROM context_tree_metadata WHERE singleton=1").fetchone()[0]
         nodes = {}
-        def read_branch(row):
+
+        def read_branch(start_id):
+            if not start_id or start_id in nodes:
+                return
+            rows = db.execute(
+                """
+                WITH RECURSIVE branch(
+                    node_id, parent_id, value_json, created_at, updated_at,
+                    depth, owner, saw_request, stop
+                ) AS (
+                    SELECT
+                        node_id, parent_id, value_json, created_at, updated_at, 0,
+                        CASE WHEN json_type(value_json, '$.run_id') = 'text'
+                                  AND json_extract(value_json, '$.run_id') != ''
+                             THEN json_extract(value_json, '$.run_id') ELSE '' END,
+                        CASE WHEN json_extract(value_json, '$.role') = 'user'
+                                  AND COALESCE(json_type(value_json, '$.runtime_guidance'), 'null') IN ('null', 'false')
+                                  AND json_type(value_json, '$.run_id') = 'text'
+                             THEN 1 ELSE 0 END,
+                        0
+                    FROM context_checkpoint_nodes WHERE node_id = ?
+                    UNION ALL
+                    SELECT
+                        p.node_id, p.parent_id, p.value_json, p.created_at, p.updated_at, b.depth + 1,
+                        CASE WHEN b.owner != '' THEN b.owner
+                             WHEN json_type(p.value_json, '$.run_id') = 'text'
+                                  AND json_extract(p.value_json, '$.run_id') != ''
+                             THEN json_extract(p.value_json, '$.run_id') ELSE '' END,
+                        CASE WHEN b.saw_request = 1 THEN 1
+                             WHEN json_extract(p.value_json, '$.role') = 'user'
+                                  AND COALESCE(json_type(p.value_json, '$.runtime_guidance'), 'null') IN ('null', 'false')
+                                  AND (
+                                      (b.owner = '' AND json_type(p.value_json, '$.run_id') = 'text')
+                                      OR (b.owner != '' AND json_type(p.value_json, '$.run_id') = 'text'
+                                          AND json_extract(p.value_json, '$.run_id') = b.owner)
+                                  )
+                             THEN 1 ELSE 0 END,
+                        CASE WHEN b.saw_request = 1 AND b.owner != ''
+                                  AND json_type(p.value_json, '$.run_id') = 'text'
+                                  AND json_extract(p.value_json, '$.run_id') != ''
+                                  AND json_extract(p.value_json, '$.run_id') != b.owner
+                             THEN 1 ELSE 0 END
+                    FROM branch b
+                    JOIN context_checkpoint_nodes p ON p.node_id = b.parent_id
+                    WHERE b.stop = 0 AND b.parent_id IS NOT NULL
+                )
+                SELECT node_id, parent_id, value_json, created_at, updated_at
+                FROM branch ORDER BY depth ASC
+                """,
+                (start_id,),
+            ).fetchall()
             owner = ""
             saw_request = False
-            while row is not None and row["node_id"] not in nodes:
+            for row in rows:
+                node_id = row["node_id"]
+                if node_id in nodes:
+                    break
                 node = store._node_from_row(row)
                 value = node.value
                 current = str(value.get("run_id") or "")
@@ -144,10 +220,10 @@ def checkpoint_inputs(router, tree_id):
                 owner = owner or current
                 saw_request |= value.get("role") == "user" and not value.get("runtime_guidance") and current == owner
                 nodes[node.id] = node
-                row = db.execute("SELECT * FROM context_checkpoint_nodes WHERE node_id=?", (node.parent_id,)).fetchone()
-        read_branch(latest)
+
+        read_branch(latest["node_id"] if latest is not None else None)
         if committed and committed not in nodes:
-            read_branch(db.execute("SELECT * FROM context_checkpoint_nodes WHERE node_id=?", (committed,)).fetchone())
+            read_branch(committed)
         return list(nodes.values()), committed or ""
 
 
@@ -171,13 +247,75 @@ def has_tool_activity(db):
 
 def request_path(router, tree_id, leaf_id, *, owner=None):
     """Fetch the current request's ancestry up to its original user message."""
+    if not leaf_id:
+        return []
     with read_view(router, tree_id) as (store, db):
+        if owner is None:
+            rows = db.execute(
+                """
+                WITH RECURSIVE branch(
+                    node_id, parent_id, value_json, created_at, updated_at, depth, stop
+                ) AS (
+                    SELECT
+                        node_id, parent_id, value_json, created_at, updated_at, 0,
+                        CASE WHEN json_extract(value_json, '$.role') = 'user'
+                                  AND COALESCE(json_type(value_json, '$.runtime_guidance'), 'null') IN ('null', 'false')
+                             THEN 1 ELSE 0 END
+                    FROM context_nodes WHERE node_id = ?
+                    UNION ALL
+                    SELECT
+                        n.node_id, n.parent_id, n.value_json, n.created_at, n.updated_at, b.depth + 1,
+                        CASE WHEN json_extract(n.value_json, '$.role') = 'user'
+                                  AND COALESCE(json_type(n.value_json, '$.runtime_guidance'), 'null') IN ('null', 'false')
+                             THEN 1 ELSE 0 END
+                    FROM branch b JOIN context_nodes n ON n.node_id = b.parent_id
+                    WHERE b.stop = 0 AND b.parent_id IS NOT NULL
+                )
+                SELECT node_id, parent_id, value_json, created_at, updated_at
+                FROM branch ORDER BY depth ASC
+                """,
+                (leaf_id,),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """
+                WITH RECURSIVE branch(
+                    node_id, parent_id, value_json, created_at, updated_at, depth, found_user, stop
+                ) AS (
+                    SELECT
+                        node_id, parent_id, value_json, created_at, updated_at, 0,
+                        CASE WHEN json_extract(value_json, '$.role') = 'user'
+                                  AND COALESCE(json_type(value_json, '$.runtime_guidance'), 'null') IN ('null', 'false')
+                                  AND json_type(value_json, '$.run_id') = 'text'
+                                  AND json_extract(value_json, '$.run_id') = ?
+                             THEN 1 ELSE 0 END,
+                        0
+                    FROM context_nodes WHERE node_id = ?
+                    UNION ALL
+                    SELECT
+                        n.node_id, n.parent_id, n.value_json, n.created_at, n.updated_at, b.depth + 1,
+                        CASE WHEN b.found_user = 1 THEN 1
+                             WHEN json_extract(n.value_json, '$.role') = 'user'
+                                  AND COALESCE(json_type(n.value_json, '$.runtime_guidance'), 'null') IN ('null', 'false')
+                                  AND json_type(n.value_json, '$.run_id') = 'text'
+                                  AND json_extract(n.value_json, '$.run_id') = ?
+                             THEN 1 ELSE 0 END,
+                        CASE WHEN b.found_user = 1
+                                  AND json_type(n.value_json, '$.run_id') = 'text'
+                                  AND json_extract(n.value_json, '$.run_id') != ''
+                                  AND json_extract(n.value_json, '$.run_id') != ?
+                             THEN 1 ELSE 0 END
+                    FROM branch b JOIN context_nodes n ON n.node_id = b.parent_id
+                    WHERE b.stop = 0 AND b.parent_id IS NOT NULL
+                )
+                SELECT node_id, parent_id, value_json, created_at, updated_at
+                FROM branch ORDER BY depth ASC
+                """,
+                (owner, leaf_id, owner, owner),
+            ).fetchall()
         result = []
         found_user = False
-        while leaf_id:
-            row = db.execute("SELECT * FROM context_nodes WHERE node_id=?", (leaf_id,)).fetchone()
-            if row is None:
-                break
+        for row in rows:
             node = store._node_from_row(row)
             value = node.value if isinstance(node.value, dict) else {}
             explicit = str(value.get("run_id") or "")
@@ -188,5 +326,4 @@ def request_path(router, tree_id, leaf_id, *, owner=None):
                 found_user |= owner is None or explicit == owner
                 if owner is None:
                     break
-            leaf_id = node.parent_id
         return list(reversed(result))

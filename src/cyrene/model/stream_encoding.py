@@ -9,7 +9,8 @@ import httpx
 from .stream_buffer import TextBuffer
 
 
-_LINE_ENDINGS = re.compile(r"\r\n|\r|\n")
+_DEFAULT_LINE_ENDINGS = re.compile(r"\r\n|\r|\n")
+_LINE_ENDINGS = _DEFAULT_LINE_ENDINGS
 
 
 class ModelStreamError(RuntimeError):
@@ -58,7 +59,7 @@ async def strict_utf8_lines(
     """
 
     decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
-    pending = TextBuffer()
+    pending: TextBuffer | None = None
     pending_cr = False
 
     try:
@@ -70,25 +71,66 @@ async def strict_utf8_lines(
                 continue
             cursor = 0
             if pending_cr:
-                yield str(pending)
-                pending = TextBuffer()
+                yield str(pending) if pending is not None else ""
+                pending = None
                 pending_cr = False
                 if text.startswith("\n"):
                     cursor = 1
+                    if cursor == len(text):
+                        continue
+            # Fast path: LF-only chunks (99%+ of SSE) use C-level str.split
+            # without regex or per-line TextBuffer allocations.
+            if _LINE_ENDINGS is _DEFAULT_LINE_ENDINGS and "\r" not in text:
+                rest = text if cursor == 0 else text[cursor:]
+                if "\n" not in rest:
+                    if pending is None:
+                        pending = TextBuffer(rest)
+                    else:
+                        pending.append(rest)
+                    continue
+                lines = rest.split("\n")
+                first = lines[0]
+                if pending is None:
+                    yield first
+                else:
+                    pending.append(first)
+                    yield str(pending)
+                    pending = None
+                last_index = len(lines) - 1
+                for i in range(1, last_index):
+                    yield lines[i]
+                tail = lines[last_index]
+                if tail:
+                    pending = TextBuffer(tail)
+                continue
             for match in _LINE_ENDINGS.finditer(text, cursor):
-                pending.append(text[cursor:match.start()])
+                segment = text[cursor:match.start()]
                 cursor = match.end()
                 if match.group() == "\r" and cursor == len(text):
+                    if pending is None:
+                        if segment:
+                            pending = TextBuffer(segment)
+                    else:
+                        pending.append(segment)
                     pending_cr = True
                     break
-                yield str(pending)
-                pending = TextBuffer()
-            pending.append(text[cursor:])
+                if pending is None:
+                    yield segment
+                else:
+                    pending.append(segment)
+                    yield str(pending)
+                    pending = None
+            if cursor < len(text):
+                tail = text[cursor:]
+                if pending is None:
+                    pending = TextBuffer(tail)
+                else:
+                    pending.append(tail)
         # UTF-8 produces no residual text on successful finalization. An
         # incomplete sequence must fail before a pending CR/last line is sent.
         decoder.decode(b"", final=True)
     except UnicodeDecodeError as exc:
         _raise_invalid_stream_encoding(diagnostics, exc)
 
-    if pending_cr or pending:
-        yield str(pending)
+    if pending_cr or (pending is not None and bool(pending)):
+        yield str(pending) if pending is not None else ""

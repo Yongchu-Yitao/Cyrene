@@ -28,7 +28,13 @@ from cyrene.config import DATA_DIR
 from cyrene.localization import localized
 from cyrene.plugins.builtin.cyrene_extensions.extension_service import agent_process_environment
 from cyrene.platform.secret_redaction import redact_text
-from cyrene.platform.settings_store import get as get_setting, set_ as set_setting
+from cyrene.platform.settings_store import (
+    get as get_setting,
+    get_revision as get_settings_revision,
+    set_ as set_setting,
+)
+
+_DEFAULT_GET_SETTING = get_setting
 
 logger = logging.getLogger(__name__)
 
@@ -328,6 +334,31 @@ def _parse_output(event: str, stdout: bytes) -> dict[str, Any]:
 class CliHookService:
     """Configuration store and subprocess dispatcher for CLI Plugin Hooks."""
 
+    def __init__(self) -> None:
+        self._enabled_cache_rev: int = -1
+        self._enabled_by_event: dict[str, tuple[dict[str, Any], ...]] = {}
+
+    def _enabled_hooks_for_event(self, event_name: str) -> tuple[dict[str, Any], ...]:
+        raw = get_setting(_HOOKS_KEY, [])
+        if not isinstance(raw, list) or not raw:
+            return ()
+        if get_setting is _DEFAULT_GET_SETTING:
+            rev = get_settings_revision()
+            if self._enabled_cache_rev == rev:
+                return self._enabled_by_event.get(event_name, ())
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for hook in self.list():
+                if hook.get("enabled") is True:
+                    grouped.setdefault(str(hook.get("event") or ""), []).append(hook)
+            self._enabled_by_event = {k: tuple(v) for k, v in grouped.items()}
+            self._enabled_cache_rev = rev
+            return self._enabled_by_event.get(event_name, ())
+        return tuple(
+            hook
+            for hook in self.list()
+            if hook.get("enabled") is True and hook.get("event") == event_name
+        )
+
     def list(self) -> list[dict[str, Any]]:
         raw = get_setting(_HOOKS_KEY, [])
         hooks = [dict(item) for item in raw if isinstance(item, Mapping)] if isinstance(raw, list) else []
@@ -602,15 +633,21 @@ class CliHookService:
         records[str(extension_key)] = _copy(result)
         set_setting(_RESULTS_KEY, records)
 
+    def has_enabled_event(self, event_name: str) -> bool:
+        return bool(self._enabled_hooks_for_event(str(event_name or "")))
+
     def matching(self, event: HookEvent) -> list[dict[str, Any]]:
+        candidates = self._enabled_hooks_for_event(event.name)
+        if not candidates:
+            return []
+        if event.name not in {PRE_TOOL_USE, POST_TOOL_USE}:
+            return list(candidates)
         payload = event.payload if isinstance(event.payload, Mapping) else {}
         tool = payload.get("tool") if isinstance(payload, Mapping) else {}
         tool_name = str(tool.get("name") or "") if isinstance(tool, Mapping) else ""
         return [
-            hook for hook in self.list()
-            if hook.get("enabled") is True
-            and hook.get("event") == event.name
-            and (event.name not in {PRE_TOOL_USE, POST_TOOL_USE} or fnmatch.fnmatchcase(tool_name, str(hook.get("matcher") or "*")))
+            hook for hook in candidates
+            if fnmatch.fnmatchcase(tool_name, str(hook.get("matcher") or "*"))
         ]
 
     async def execute(self, hook: Mapping[str, Any], payload: Mapping[str, Any], *, test: bool = False) -> dict[str, Any]:
@@ -693,14 +730,24 @@ class CliHookService:
         self, event: HookEvent, hooks: list[dict[str, Any]], *, session=None,
         test_errors: list[str] | None = None,
     ) -> dict[str, Any]:
-        testing = test_errors is not None
         target = {PRE_TOOL_USE: "tool", POST_TOOL_USE: "result"}.get(event.name)
+        if not hooks and not target:
+            return {}
+        testing = test_errors is not None
         payload = event.payload if isinstance(event.payload, Mapping) else {}
         tool = payload.get("tool") or {}
         initial = tool.get("arguments") or {}
-        decisions = []
-        if target and session is not None:
-            decisions.extend(session.pending_hook_actions(target, event))
+        decisions = (
+            list(session.pending_hook_actions(target, event))
+            if target and session is not None
+            else []
+        )
+        if not hooks and not decisions:
+            return (
+                {"decision": "allow", "arguments": initial}
+                if target == "tool"
+                else {}
+            )
         contexts = []
         messages = []
         deferred = []

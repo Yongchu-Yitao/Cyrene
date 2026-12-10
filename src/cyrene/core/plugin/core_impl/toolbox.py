@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from ..context import context_agent_id
 from ..execution import PluginInvocationError, invoke_plugin, require_plugin_execution
 from ..plugin import (
     Plugin,
@@ -75,17 +76,7 @@ class _ToolboxHandler:
             for failure in failures
         ]
 
-    @staticmethod
-    def _agent_id(context: PluginContext) -> str:
-        direct = str(context.data.get("agent_id") or "").strip()
-        if direct:
-            return direct
-        run_context = context.data.get("run_context")
-        if isinstance(run_context, Mapping):
-            nested = str(run_context.get("agent_id") or "").strip()
-            if nested:
-                return nested
-        return "main"
+    _agent_id = staticmethod(context_agent_id)
 
     def _deferred(
         self,
@@ -251,15 +242,15 @@ class _ToolboxHandler:
         *,
         agent_id: str,
     ) -> tuple[RegisteredPlugin, dict[str, Any], tuple[dict[str, str], ...]]:
-        direct = next(
-            (
-                item
-                for item in self._registry.list_plugins()
-                if item.plugin.name == requested_name
-            ),
-            None,
-        )
-        if direct is not None:
+        from ..registry import PluginNotFoundError
+
+        try:
+            self._registry.registered(requested_name)
+        except PluginNotFoundError:
+            direct = False
+        else:
+            direct = True
+        if direct:
             return (
                 self._deferred(requested_name, failures, agent_id=agent_id),
                 dict(nested_arguments),

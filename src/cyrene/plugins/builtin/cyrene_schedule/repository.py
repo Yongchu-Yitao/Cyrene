@@ -3,17 +3,137 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
+from concurrent.futures import Future
 import sqlite3
+import threading
 from contextlib import closing
+from pathlib import Path
 
 from cyrene.platform.persistence.transactions import transaction_outcome
 
 import uuid
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
-import aiosqlite
+
+class _ScheduleDBBatcher:
+    """Coalesce concurrent SQLite writes into one short-lived transaction."""
+
+    def __init__(self, db_path: str) -> None:
+        self._db_path = db_path
+        self._lock = threading.Lock()
+        self._pending: deque[tuple[Callable[[sqlite3.Connection], Any], Future[Any]]] = deque()
+        self._draining = False
+
+    def submit(self, operation: Callable[[sqlite3.Connection], Any]) -> Future[Any]:
+        future: Future[Any] = Future()
+        start_worker = False
+        with self._lock:
+            self._pending.append((operation, future))
+            if not self._draining:
+                self._draining = True
+                start_worker = True
+        if start_worker:
+            loop = asyncio.get_running_loop()
+            loop.run_in_executor(None, self._drain)
+        return future
+
+    def _take_batch(self) -> list[tuple[Callable[[sqlite3.Connection], Any], Future[Any]]]:
+        with self._lock:
+            if not self._pending:
+                self._draining = False
+                return []
+            batch = list(self._pending)
+            self._pending.clear()
+            return batch
+
+    def _drain(self) -> None:
+        batch = self._take_batch()
+        while batch:
+            try:
+                with closing(sqlite3.connect(self._db_path, timeout=30, isolation_level=None)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    conn.execute("PRAGMA busy_timeout = 5000")
+                    conn.execute("PRAGMA synchronous = NORMAL")
+                    conn.execute("PRAGMA temp_store = MEMORY")
+                    while batch:
+                        self._run_batch(conn, batch)
+                        batch = self._take_batch()
+                return
+            except BaseException as exc:
+                for _op, fut in batch:
+                    if not fut.done():
+                        fut.set_exception(exc)
+                batch = self._take_batch()
+
+    @staticmethod
+    def _run_batch(
+        conn: sqlite3.Connection,
+        batch: list[tuple[Callable[[sqlite3.Connection], Any], Future[Any]]],
+    ) -> None:
+        conn.execute("BEGIN IMMEDIATE")
+        outcomes: list[tuple[Future[Any], Any, BaseException | None]] = []
+        single = len(batch) == 1
+        try:
+            for index, (operation, fut) in enumerate(batch):
+                if not single:
+                    conn.execute(f"SAVEPOINT sp_{index}")
+                try:
+                    value = operation(conn)
+                    if not single:
+                        conn.execute(f"RELEASE sp_{index}")
+                    outcomes.append((fut, value, None))
+                except BaseException as exc:
+                    if not single:
+                        conn.execute(f"ROLLBACK TO sp_{index}")
+                        conn.execute(f"RELEASE sp_{index}")
+                    else:
+                        raise
+                    outcomes.append((fut, None, exc))
+            conn.execute("COMMIT")
+        except BaseException as exc:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+            for _op, fut in batch:
+                if not fut.done():
+                    fut.set_exception(exc)
+            return
+        for fut, value, err in outcomes:
+            if fut.done():
+                continue
+            if err is not None:
+                fut.set_exception(err)
+            else:
+                fut.set_result(value)
+
+
+_BATCHERS_LOCK = threading.Lock()
+_BATCHERS: dict[str, _ScheduleDBBatcher] = {}
+
+
+def _batcher_for(db_path: str) -> _ScheduleDBBatcher:
+    key = str(Path(db_path).expanduser().resolve())
+    with _BATCHERS_LOCK:
+        batcher = _BATCHERS.get(key)
+        if batcher is None:
+            if len(_BATCHERS) >= 128:
+                _BATCHERS.clear()
+            batcher = _ScheduleDBBatcher(key)
+            _BATCHERS[key] = batcher
+        return batcher
+
+
+def _read_connection(db_path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    return conn
 
 
 def _utc_now() -> datetime:
@@ -61,7 +181,7 @@ class ScheduledTask:
     last_error: str | None
 
     @classmethod
-    def from_row(cls, row: aiosqlite.Row) -> "ScheduledTask":
+    def from_row(cls, row: Any) -> "ScheduledTask":
         values = dict(row)
         return cls(
             id=str(values["id"]),
@@ -141,6 +261,22 @@ class ScheduleRepository:
     def __init__(self, db_path: str):
         self.db_path = str(db_path)
 
+    async def _write(self, operation: Callable[[sqlite3.Connection], Any]) -> Any:
+        return await asyncio.wrap_future(_batcher_for(self.db_path).submit(operation))
+
+    async def _read(self, operation: Callable[[sqlite3.Connection], Any]) -> Any:
+        def _run() -> Any:
+            from cyrene.platform.persistence.sqlite_pool import pooled_connection
+
+            with pooled_connection(
+                self.db_path,
+                timeout=30.0,
+                busy_timeout_ms=5000,
+                row_factory=sqlite3.Row,
+            ) as database:
+                return operation(database)
+        return await asyncio.to_thread(_run)
+
     async def create(
         self,
         *,
@@ -157,48 +293,41 @@ class ScheduleRepository:
     ) -> str:
         task_id = uuid.uuid4().hex[:12]
         now = _iso()
-        async with aiosqlite.connect(self.db_path) as database:
-            await database.execute(
+        params = (
+            task_id, int(chat_id), str(origin_session_id or "").strip(),
+            str(project_id or "default"), str(prompt), str(action_type),
+            str(schedule_type), str(schedule_value),
+            str(schedule_timezone or "UTC"), str(next_run), now, now,
+            str(permission_mode),
+        )
+        await self._write(
+            lambda db: db.execute(
                 "INSERT INTO scheduled_tasks "
                 "(id, chat_id, origin_session_id, project_id, prompt, action_type, "
                 "schedule_type, schedule_value, schedule_timezone, next_run, status, "
                 "created_at, updated_at, permission_mode, definition_revision, "
                 "schedule_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', "
                 "?, ?, ?, 1, 1)",
-                (
-                    task_id,
-                    int(chat_id),
-                    str(origin_session_id or "").strip(),
-                    str(project_id or "default"),
-                    str(prompt),
-                    str(action_type),
-                    str(schedule_type),
-                    str(schedule_value),
-                    str(schedule_timezone or "UTC"),
-                    str(next_run),
-                    now,
-                    now,
-                    str(permission_mode),
-                ),
+                params,
             )
-            await database.commit()
+        )
         return task_id
 
     async def list(self, project_id: str | None = None) -> list[ScheduledTask]:
-        async with aiosqlite.connect(self.db_path) as database:
-            database.row_factory = aiosqlite.Row
+        def _query(db: sqlite3.Connection) -> list[ScheduledTask]:
             if project_id is None:
-                cursor = await database.execute(
+                rows = db.execute(
                     "SELECT * FROM scheduled_tasks ORDER BY created_at DESC, id DESC"
-                )
+                ).fetchall()
             else:
-                cursor = await database.execute(
+                rows = db.execute(
                     "SELECT * FROM scheduled_tasks "
                     "WHERE COALESCE(project_id, 'default') = ? "
                     "ORDER BY created_at DESC, id DESC",
                     (str(project_id or "default"),),
-                )
-            return [ScheduledTask.from_row(row) for row in await cursor.fetchall()]
+                ).fetchall()
+            return [ScheduledTask.from_row(row) for row in rows]
+        return await self._read(_query)
 
     async def get(
         self,
@@ -210,10 +339,7 @@ class ScheduleRepository:
         if project_id is not None:
             query += " AND COALESCE(project_id, 'default') = ?"
             values += (str(project_id or "default"),)
-        async with aiosqlite.connect(self.db_path) as database:
-            database.row_factory = aiosqlite.Row
-            cursor = await database.execute(query, values)
-            row = await cursor.fetchone()
+        row = await self._read(lambda db: db.execute(query, values).fetchone())
         return ScheduledTask.from_row(row) if row is not None else None
 
     async def edit(
@@ -227,12 +353,7 @@ class ScheduleRepository:
             return False
         assignments = [f"{field} = ?" for field in fields]
         values: list[Any] = [updates[field] for field in fields]
-        assignments.extend(
-            [
-                "updated_at = ?",
-                "definition_revision = definition_revision + 1",
-            ]
-        )
+        assignments.extend(["updated_at = ?", "definition_revision = definition_revision + 1"])
         values.append(_iso())
         if any(field in self._SCHEDULE_FIELDS for field in fields):
             assignments.append("schedule_revision = schedule_revision + 1")
@@ -241,10 +362,7 @@ class ScheduleRepository:
         if project_id is not None:
             query += " AND COALESCE(project_id, 'default') = ?"
             values.append(str(project_id or "default"))
-        async with aiosqlite.connect(self.db_path) as database:
-            cursor = await database.execute(query, values)
-            await database.commit()
-            return cursor.rowcount > 0
+        return bool(await self._write(lambda db: db.execute(query, values).rowcount > 0))
 
     async def update_status(
         self,
@@ -265,41 +383,28 @@ class ScheduleRepository:
         if project_id is not None:
             query += " AND COALESCE(project_id, 'default') = ?"
             values.append(str(project_id or "default"))
-        async with aiosqlite.connect(self.db_path) as database:
-            await database.execute("BEGIN IMMEDIATE")
-            cursor = await database.execute(query, values)
-            exists = await cursor.fetchone() is not None
+
+        def _op(db: sqlite3.Connection) -> bool:
+            exists = db.execute(query, values).fetchone() is not None
             if exists:
-                await database.execute(
-                    "DELETE FROM task_run_logs WHERE task_id = ?", (str(task_id),)
-                )
-                await database.execute(
-                    "DELETE FROM scheduled_tasks WHERE id = ?", (str(task_id),)
-                )
-            await database.commit()
+                db.execute("DELETE FROM task_run_logs WHERE task_id = ?", (str(task_id),))
+                db.execute("DELETE FROM scheduled_tasks WHERE id = ?", (str(task_id),))
             return exists
+        return bool(await self._write(_op))
 
     async def delete_project(self, project_id: str) -> int:
-        async with aiosqlite.connect(self.db_path) as database:
-            await database.execute("BEGIN IMMEDIATE")
-            cursor = await database.execute(
-                "SELECT id FROM scheduled_tasks "
-                "WHERE COALESCE(project_id, 'default') = ?",
+        def _op(db: sqlite3.Connection) -> int:
+            rows = db.execute(
+                "SELECT id FROM scheduled_tasks WHERE COALESCE(project_id, 'default') = ?",
                 (str(project_id or "default"),),
-            )
-            task_ids = [str(row[0]) for row in await cursor.fetchall()]
+            ).fetchall()
+            task_ids = [str(row[0]) for row in rows]
             if task_ids:
                 placeholders = ",".join("?" for _ in task_ids)
-                await database.execute(
-                    f"DELETE FROM task_run_logs WHERE task_id IN ({placeholders})",
-                    task_ids,
-                )
-                await database.execute(
-                    f"DELETE FROM scheduled_tasks WHERE id IN ({placeholders})",
-                    task_ids,
-                )
-            await database.commit()
-        return len(task_ids)
+                db.execute(f"DELETE FROM task_run_logs WHERE task_id IN ({placeholders})", task_ids)
+                db.execute(f"DELETE FROM scheduled_tasks WHERE id IN ({placeholders})", task_ids)
+            return len(task_ids)
+        return int(await self._write(_op))
 
     async def claim_due(
         self,
@@ -329,8 +434,10 @@ class ScheduleRepository:
         now_iso = _iso(instant)
         lease_until = _iso(instant + timedelta(seconds=max(15, int(lease_seconds))))
         claims: list[ClaimedTask] = []
-        with closing(sqlite3.connect(self.db_path)) as database, database:
+        with closing(sqlite3.connect(self.db_path, timeout=30)) as database, database:
             database.row_factory = sqlite3.Row
+            database.execute("PRAGMA busy_timeout = 5000")
+            database.execute("PRAGMA synchronous = NORMAL")
             # Close the read cursor before starting a fresh write transaction.
             # A positive precheck is only a hint: the query below revalidates
             # the complete eligibility condition under the write lock.
@@ -416,15 +523,14 @@ class ScheduleRepository:
         lease_seconds: int = 120,
     ) -> bool:
         until = _iso(_utc_now() + timedelta(seconds=max(15, int(lease_seconds))))
-        async with aiosqlite.connect(self.db_path) as database:
-            cursor = await database.execute(
+        return bool(await self._write(
+            lambda db: db.execute(
                 "UPDATE scheduled_tasks SET lease_until = ? "
                 "WHERE id = ? AND lease_token = ? AND current_run_id = ? "
                 "AND status = 'active'",
                 (until, claim.task.id, claim.lease_token, claim.run_id),
-            )
-            await database.commit()
-            return cursor.rowcount > 0
+            ).rowcount > 0
+        ))
 
     async def finalize_claim(
         self,
@@ -438,9 +544,9 @@ class ScheduleRepository:
         task_status: str,
     ) -> bool:
         completed = _iso()
-        async with aiosqlite.connect(self.db_path) as database:
-            await database.execute("BEGIN IMMEDIATE")
-            cursor = await database.execute(
+
+        def _op(db: sqlite3.Connection) -> bool:
+            cursor = db.execute(
                 "UPDATE scheduled_tasks SET last_run = ?, last_result = ?, "
                 "last_error = ?, next_run = CASE WHEN schedule_revision = ? THEN ? "
                 "ELSE next_run END, status = CASE WHEN schedule_revision = ? THEN ? "
@@ -448,37 +554,23 @@ class ScheduleRepository:
                 "current_run_id = NULL, scheduled_for = NULL, updated_at = ? "
                 "WHERE id = ? AND lease_token = ? AND current_run_id = ?",
                 (
-                    completed,
-                    result,
-                    error,
-                    claim.task.schedule_revision,
-                    next_run,
-                    claim.task.schedule_revision,
-                    task_status,
-                    completed,
-                    claim.task.id,
-                    claim.lease_token,
-                    claim.run_id,
+                    completed, result, error, claim.task.schedule_revision,
+                    next_run, claim.task.schedule_revision, task_status,
+                    completed, claim.task.id, claim.lease_token, claim.run_id,
                 ),
             )
             if cursor.rowcount <= 0:
-                await database.rollback()
                 return False
-            await database.execute(
+            db.execute(
                 "UPDATE task_run_logs SET duration_ms = ?, status = ?, result = ?, "
                 "error = ?, completed_at = ? WHERE task_id = ? AND run_id = ?",
                 (
-                    max(0, int(duration_ms)),
-                    str(run_status),
-                    result,
-                    error,
-                    completed,
-                    claim.task.id,
-                    claim.run_id,
+                    max(0, int(duration_ms)), str(run_status), result,
+                    error, completed, claim.task.id, claim.run_id,
                 ),
             )
-            await database.commit()
-        return True
+            return True
+        return bool(await self._write(_op))
 
     async def release_claim(
         self,
@@ -487,22 +579,22 @@ class ScheduleRepository:
         reason: str = "execution interrupted",
     ) -> bool:
         completed = _iso()
-        async with aiosqlite.connect(self.db_path) as database:
-            await database.execute("BEGIN IMMEDIATE")
-            cursor = await database.execute(
+
+        def _op(db: sqlite3.Connection) -> bool:
+            cursor = db.execute(
                 "UPDATE scheduled_tasks SET lease_token = NULL, lease_until = NULL, "
                 "current_run_id = NULL, scheduled_for = NULL, updated_at = ? "
                 "WHERE id = ? AND lease_token = ? AND current_run_id = ?",
                 (completed, claim.task.id, claim.lease_token, claim.run_id),
             )
             if cursor.rowcount > 0:
-                await database.execute(
+                db.execute(
                     "UPDATE task_run_logs SET status = 'interrupted', error = ?, "
                     "completed_at = ? WHERE task_id = ? AND run_id = ?",
                     (reason, completed, claim.task.id, claim.run_id),
                 )
-            await database.commit()
             return cursor.rowcount > 0
+        return bool(await self._write(_op))
 
     async def list_runs(
         self,
@@ -523,10 +615,9 @@ class ScheduleRepository:
             values.append(str(project_id or "default"))
         query += " ORDER BY l.id DESC LIMIT ?"
         values.append(max(1, min(int(limit), 100)))
-        async with aiosqlite.connect(self.db_path) as database:
-            database.row_factory = aiosqlite.Row
-            cursor = await database.execute(query, values)
-            return [dict(row) for row in await cursor.fetchall()]
+        return await self._read(
+            lambda db: [dict(row) for row in db.execute(query, values).fetchall()]
+        )
 
     async def log_run(
         self,
@@ -537,22 +628,22 @@ class ScheduleRepository:
         error: str | None = None,
     ) -> None:
         now = _iso()
-        async with aiosqlite.connect(self.db_path) as database:
-            await database.execute(
+        await self._write(
+            lambda db: db.execute(
                 "INSERT INTO task_run_logs "
                 "(task_id, run_at, duration_ms, status, result, error, completed_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (task_id, now, max(0, int(duration_ms)), status, result, error, now),
             )
-            await database.commit()
+        )
 
     async def time_totals(self) -> TaskTimeTotals:
-        async with aiosqlite.connect(self.db_path) as database:
-            cursor = await database.execute(
+        task_total, task_longest, task_runs = await self._read(
+            lambda db: db.execute(
                 "SELECT COALESCE(SUM(duration_ms), 0), "
                 "COALESCE(MAX(duration_ms), 0), COUNT(*) FROM task_run_logs"
-            )
-            task_total, task_longest, task_runs = await cursor.fetchone()
+            ).fetchone()
+        )
         return TaskTimeTotals(
             total_ms=int(task_total or 0),
             longest_ms=int(task_longest or 0),

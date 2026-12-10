@@ -78,6 +78,8 @@ def test_search_startup_failure_keeps_content_pack_operational(tmp_path, monkeyp
     assert host.pack_operational("cyrene_content")
     assert host.service("web_search") is service
     assert host.service("tool_results") is not None
+    assert service.startup_error == ""
+    assert asyncio.run(service.ensure_started()) == ""
     assert service.startup_error == "RuntimeError: sidecar unavailable"
 
 
@@ -120,7 +122,7 @@ def test_content_pack_toolbox_search_and_result_read_chain(tmp_path, monkeypatch
         )
     )
     assert {item["name"] for item in described.value["plugins"]} == {
-        "AnalyzeAttachment",
+        "analyze_attachment",
         "WebFetch",
         "read_tool_result",
     }

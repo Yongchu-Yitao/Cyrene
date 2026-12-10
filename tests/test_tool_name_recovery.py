@@ -14,8 +14,9 @@ from test_task_contexts import make_session
 
 @pytest.mark.parametrize('persistent', [False, True])
 def test_malformed_name_retries_entire_batch_without_fallback(tmp_path, monkeypatch, persistent):
+    from cyrene.model.tool_names import ToolNames
     requests, executions, providers = [], [], []
-    bad_name = 'cyrene_fn_243ec6bc1ea637b812e71044136c663d875445aa2ddf1a0f\n</parameter'
+    bad_name = ToolNames().encode('card.list') + '\n</parameter'
 
     async def wire(arguments, context, provider):
         requests.append(arguments)

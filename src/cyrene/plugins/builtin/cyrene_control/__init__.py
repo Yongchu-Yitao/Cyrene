@@ -9,7 +9,7 @@ from cyrene.core.plugin import Plugin, PluginPack, PluginSetupContext
 
 from . import deep_reflect, enter_plan_mode, update_plan_progress
 
-_MAIN_ONLY = {"enter_plan_mode", "update_plan_progress", "DeepReflect"}
+_MAIN_ONLY = {"enter_plan_mode", "update_plan_progress", "deep_reflect"}
 
 
 def _setup(context: PluginSetupContext) -> None:

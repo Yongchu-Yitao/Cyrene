@@ -1,4 +1,4 @@
-"""Tool implementation for AnalyzeAttachment."""
+"""Tool implementation for analyze_attachment."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from .definitions import get_native_tool_def
 from cyrene.plugins.native_runtime import json_result, plugin_localized, resolve_tool_path
 from cyrene.platform.attachments import analyze_attachment
 
-TOOL_NAME = 'AnalyzeAttachment'
+TOOL_NAME = 'analyze_attachment'
 TOOL_DEF = get_native_tool_def(TOOL_NAME)
 
 

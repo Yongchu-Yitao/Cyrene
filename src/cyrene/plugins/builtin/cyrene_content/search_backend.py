@@ -237,6 +237,11 @@ async def _search_simplexng(query: str, *, max_results: int = 5) -> list[dict]:
     """Search via the built-in SimpleXNG SearXNG-compatible API."""
     base_url = _get_simplexng_url()
     if not base_url:
+        from .search_service import get_search_service
+
+        await get_search_service().ensure_started()
+        base_url = _get_simplexng_url()
+    if not base_url:
         raise SearchBackendUnavailable(
             "Web search backend is not running or configured.",
             error_code="provider_not_running",

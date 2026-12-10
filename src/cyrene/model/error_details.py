@@ -16,6 +16,21 @@ from typing import Any, Literal, TypeAlias
 
 
 _STATUS_RE = re.compile(r"(?:http(?:statuserror)?[^\d]{0,20}|status(?:_code)?[^\d]{0,8})\b([1-5]\d\d)\b", re.I)
+_DIGITS_RE = re.compile(r"[0-9]+")
+_NOT_CONFIGURED_RE = re.compile(r"no model is configured|model is not configured|model configuration is missing")
+_CREDENTIALS_MISSING_RE = re.compile(r"api[-_ ]?key (?:is )?not configured|missing api[-_ ]?key|credentials? (?:are |is )?not configured")
+_AUTH_FAILED_RE = re.compile(r"invalid api key|authentication|unauthori[sz]ed|forbidden|credential")
+_QUOTA_EXHAUSTED_RE = re.compile(r"insufficient (?:credit|fund)|billing|quota (?:exhausted|exceeded)|out of credit")
+_RATE_LIMITED_RE = re.compile(r"rate.?limit|too many requests")
+_MODEL_UNAVAILABLE_RE = re.compile(r"model .*(?:not found|does not exist|unavailable)|unknown model")
+_REQUEST_TOO_LARGE_RE = re.compile(r"context length|context window|too many tokens|request (?:is )?too large|maximum context")
+_REQUEST_INVALID_RE = re.compile(r"invalid request|unsupported (?:parameter|request)|malformed request")
+_TIMEOUT_RE = re.compile(r"timed?\s*out|timeout")
+_TLS_FAILED_RE = re.compile(r"certificate|certificate_verify_failed|tls|ssl")
+_CONNECTION_FAILED_RE = re.compile(r"connection refused|connection reset|connecterror|network is unreachable|name or service not known|dns|transporterror")
+_SERVICE_UNAVAILABLE_RE = re.compile(r"overloaded|service unavailable|bad gateway|upstream unavailable")
+_INVALID_PROVIDER_RESULT_RE = re.compile(r"invalid provider plugin result")
+_RESPONSE_INVALID_RE = re.compile(r"invalid (?:json|response)|no (?:assistant )?(?:message|response|result)|empty response|decode")
 
 
 ModelRetryScope: TypeAlias = Literal[
@@ -255,7 +270,7 @@ def _provider_retry_at(exc: BaseException) -> float | None:
     if not value:
         return None
     try:
-        if re.fullmatch(r"[0-9]+", value):
+        if _DIGITS_RE.fullmatch(value):
             return (datetime.now(timezone.utc) + timedelta(seconds=int(value))).timestamp()
         date = parsedate_to_datetime(value)
         return (date if date.tzinfo else date.replace(tzinfo=timezone.utc)).timestamp()
@@ -343,45 +358,42 @@ def classify_model_error(error: BaseException | str) -> ModelErrorDetails:
             retry_scope="different_arguments",
         )
 
-    if re.search(r"no model is configured|model is not configured|model configuration is missing", signature):
+    if _NOT_CONFIGURED_RE.search(signature):
         return _details("model_not_configured", False, status)
 
-    if re.search(
-        r"api[-_ ]?key (?:is )?not configured|missing api[-_ ]?key|credentials? (?:are |is )?not configured",
-        signature,
-    ):
+    if _CREDENTIALS_MISSING_RE.search(signature):
         return _details("model_credentials_missing", False, status)
 
-    if status in {401, 403} or re.search(r"invalid api key|authentication|unauthori[sz]ed|forbidden|credential", signature):
+    if status in {401, 403} or _AUTH_FAILED_RE.search(signature):
         return _details("model_authentication_failed", False, status)
-    if status == 402 or re.search(r"insufficient (?:credit|fund)|billing|quota (?:exhausted|exceeded)|out of credit", signature):
+    if status == 402 or _QUOTA_EXHAUSTED_RE.search(signature):
         return _details("model_quota_exhausted", False, status)
-    if status == 429 or re.search(r"rate.?limit|too many requests", signature):
+    if status == 429 or _RATE_LIMITED_RE.search(signature):
         if isinstance(diagnostics, Mapping) and diagnostics.get("provider_error_code") == "insufficient_quota":
             return _details("model_quota_exhausted", False, status)
         return _details("model_rate_limited", True, status, retry_at=_provider_retry_at(exc))
-    if status == 404 or re.search(r"model .*(?:not found|does not exist|unavailable)|unknown model", signature):
+    if status == 404 or _MODEL_UNAVAILABLE_RE.search(signature):
         return _details("model_unavailable", False, status)
-    if status == 413 or re.search(r"context length|context window|too many tokens|request (?:is )?too large|maximum context", signature):
+    if status == 413 or _REQUEST_TOO_LARGE_RE.search(signature):
         return _details("model_request_too_large", False, status)
-    if status in {400, 409, 415, 422} or re.search(r"invalid request|unsupported (?:parameter|request)|malformed request", signature):
+    if status in {400, 409, 415, 422} or _REQUEST_INVALID_RE.search(signature):
         return _details("model_request_invalid", False, status)
-    if status in {408, 504} or re.search(r"timed?\s*out|timeout", signature):
+    if status in {408, 504} or _TIMEOUT_RE.search(signature):
         return _details("model_timeout", True, status)
-    if re.search(r"certificate|certificate_verify_failed|tls|ssl", signature):
+    if _TLS_FAILED_RE.search(signature):
         return _details("model_tls_failed", False, status)
-    if re.search(r"connection refused|connection reset|connecterror|network is unreachable|name or service not known|dns|transporterror", signature):
+    if _CONNECTION_FAILED_RE.search(signature):
         return _details("model_connection_failed", True, status)
-    if status >= 500 or re.search(r"overloaded|service unavailable|bad gateway|upstream unavailable", signature):
+    if status >= 500 or _SERVICE_UNAVAILABLE_RE.search(signature):
         return _details("model_service_unavailable", True, status)
-    if re.search(r"invalid provider plugin result", signature):
+    if _INVALID_PROVIDER_RESULT_RE.search(signature):
         return _details(
             "model_response_invalid",
             True,
             status,
             retry_scope="different_arguments",
         )
-    if re.search(r"invalid (?:json|response)|no (?:assistant )?(?:message|response|result)|empty response|decode", signature):
+    if _RESPONSE_INVALID_RE.search(signature):
         return _details("model_response_invalid", True, status)
     return _details("model_call_failed", True, status)
 

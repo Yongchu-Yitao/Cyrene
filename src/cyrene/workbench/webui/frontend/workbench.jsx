@@ -47,10 +47,6 @@ function wbApplyPerformanceMode(enabled) {
   var cached = false;
   try { cached = localStorage.getItem("cyrene-performance-mode") === "1"; } catch (e) {}
   wbApplyPerformanceMode(cached);
-  fetch("/api/settings/config", { credentials: "same-origin" })
-    .then(function (response) { return response.ok ? response.json() : Promise.reject(new Error("HTTP " + response.status)); })
-    .then(function (payload) { wbApplyPerformanceMode(payload.performance_mode === true); })
-    .catch(function () {});
 })();
 
 window.CyreneUI.performanceMode = {

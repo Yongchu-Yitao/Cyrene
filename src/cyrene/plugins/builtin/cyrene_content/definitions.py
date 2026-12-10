@@ -6,12 +6,12 @@ from copy import deepcopy
 from typing import Any
 
 _TOOL_DEFS: tuple[dict[str, Any], ...] = ({'type': 'function',
-  'function': {'name': 'AnalyzeAttachment',
+  'function': {'name': 'analyze_attachment',
                'description': 'Analyze an uploaded attachment or workspace file. PDFs and Office '
                               'documents (DOCX/PPTX/XLSX, including extensionless uploads) are '
-                              'parsed to text locally. Images run downloaded local PP-OCRv6 first, '
-                              'then fall back to vision when text is insufficient or the prompt '
-                              'needs visual understanding. Use the exact path returned by '
+                              'parsed to text locally. Images attach directly to the active '
+                              'vision-capable model when supported, or run local PP-OCRv6 and '
+                              'fall back to vision when needed. Use the exact path returned by '
                               'ListKnowledgeDocuments for knowledge-base files.',
                'parameters': {'type': 'object',
                               'properties': {'path': {'type': 'string',

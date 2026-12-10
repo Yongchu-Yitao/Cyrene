@@ -74,7 +74,26 @@ class TerminalWakeBridge:
                 if self._dispatcher is None:
                     await self._configured.wait()
                     continue
-                response = await client.claim_wake(self._consumer_id, lease_seconds=45, wait_seconds=30)
+                if hasattr(client, "has_connection_file"):
+                    if not client.has_connection_file() and not client.has_pending_wake_storage():
+                        await client.wait_for_daemon_activity()
+                        continue
+                    try:
+                        response = await client.claim_wake(
+                            self._consumer_id, lease_seconds=45, wait_seconds=30, start=False
+                        )
+                    except ConnectionError:
+                        if client.has_pending_wake_storage():
+                            response = await client.claim_wake(
+                                self._consumer_id, lease_seconds=45, wait_seconds=30, start=True
+                            )
+                        else:
+                            await asyncio.sleep(0.5)
+                            continue
+                else:
+                    response = await client.claim_wake(
+                        self._consumer_id, lease_seconds=45, wait_seconds=30
+                    )
                 wake = response.get("wake")
                 if not await _wake_ready(response, wake):
                     continue

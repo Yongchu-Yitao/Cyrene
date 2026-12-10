@@ -153,7 +153,7 @@ def register_routes(app: FastAPI, bot: Any, db_path: str) -> None:
     configure_notifications_store(db_path)
     configure_workbench_context(db_path)
     install_api_exception_handlers(app)
-    router = APIRouter()
+    router = app.router
     plugin_application_host = getattr(
         app.state,
         "plugin_application_host",
@@ -222,7 +222,5 @@ def register_routes(app: FastAPI, bot: Any, db_path: str) -> None:
         request_shutdown=lambda: app.state.request_shutdown(),
     )
     _register_remaining_routes(router, bot, db_path, queries)
-
-    app.include_router(router)
 
 __all__ = ["register_routes"]

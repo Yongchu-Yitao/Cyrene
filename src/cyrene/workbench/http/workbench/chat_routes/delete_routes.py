@@ -8,6 +8,7 @@ from fastapi import APIRouter
 
 from cyrene.workbench.chat import chat_groups
 from cyrene.workbench.chat.chat_events import publish_chat_changed
+from cyrene.workbench.chat.chat_repository import ChatRepository
 from cyrene.workbench.workspaces.workspace_changes import delete_chat_change_sets
 from cyrene.workbench.http.errors import localized_error_response
 from cyrene.workbench.http.workbench.chat_routes.context import ChatRouteContext
@@ -72,7 +73,11 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
 
     @router.delete("/api/workbench/chats/{chat_id}")
     async def api_workbench_delete_chat(chat_id: str):
-        payload = await asyncio.to_thread(_read_chats_store)
+        use_fast_delete = isinstance(service.repository, ChatRepository)
+        if use_fast_delete:
+            payload = await asyncio.to_thread(service.repository.read_summaries)
+        else:
+            payload = await asyncio.to_thread(_read_chats_store)
         chats = payload.get("chats", [])
         removed_root = next(
             (chat for chat in chats if str(chat.get("id") or "") == chat_id),
@@ -97,10 +102,6 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
                 503,
                 "chat_agents_termination_failed",
             )
-        next_chats = [chat for chat in chats if str(chat.get("id") or "") not in removed_chat_ids]
-        for chat in next_chats:
-            if str(chat.get("forkedFromChatId") or "") == chat_id:
-                _clear_fork_metadata(chat)
         try:
             # Revoke group authority before deleting the chat record. If this
             # fails, leave the chat intact rather than persisting a stale group.
@@ -113,8 +114,19 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
                 503,
                 "chat_group_membership_revoke_failed",
             )
-        payload["chats"] = next_chats
-        await asyncio.to_thread(_write_chats_store, payload)
+        if use_fast_delete:
+            await asyncio.to_thread(
+                service.repository.delete_many,
+                removed_chat_ids,
+                clear_fork_parent_id=chat_id,
+            )
+        else:
+            next_chats = [chat for chat in chats if str(chat.get("id") or "") not in removed_chat_ids]
+            for chat in next_chats:
+                if str(chat.get("forkedFromChatId") or "") == chat_id:
+                    _clear_fork_metadata(chat)
+            payload["chats"] = next_chats
+            await asyncio.to_thread(_write_chats_store, payload)
         await publish_chat_changed(chat_id, removed_project_id, "deleted")
         for removed_chat_id in removed_chat_ids:
             await _cleanup_deleted_chat(service, removed_chat_id, context.memory)

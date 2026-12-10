@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import atexit
+from collections import OrderedDict
+import os
 import sqlite3
 import threading
 import time
+import weakref
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS workbench_state (
@@ -150,8 +155,244 @@ _RUN_EVENT_COLUMNS = (
 _INBOX_DURABLE_RETENTION_DAYS = 30
 
 _SCHEMA_LOCK = threading.Lock()
+_WRITE_LOCKS_GUARD = threading.Lock()
+_WRITE_LOCKS: dict[str, threading.RLock] = {}
 
 _SCHEMA_READY: set[str] = set()
+_SCHEMA_RAW_PATHS: dict[str, str] = {}
+
+_REAL_SQLITE_CONNECT = sqlite3.connect
+_POOL_MAX_PER_THREAD = 8
+_POOL_LOCAL = threading.local()
+_ALL_POOLS_LOCK = threading.Lock()
+
+
+class _PoolSlot:
+    __slots__ = ("conn", "identity", "busy_timeout_ms")
+
+    def __init__(self, conn: sqlite3.Connection, identity: tuple[int, int], busy_timeout_ms: int) -> None:
+        self.conn = conn
+        self.identity = identity
+        self.busy_timeout_ms = busy_timeout_ms
+
+
+def _drain_pool_dict(
+    pool_lock: threading.Lock,
+    pool: OrderedDict[str, _PoolSlot],
+    target: str = "",
+) -> None:
+    to_close: list[sqlite3.Connection] = []
+    with pool_lock:
+        if target:
+            slot = pool.pop(target, None)
+            if slot is not None:
+                to_close.append(slot.conn)
+        else:
+            while pool:
+                _k, slot = pool.popitem(last=False)
+                to_close.append(slot.conn)
+    for conn in to_close:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+class _ThreadPoolHolder:
+    """Per-thread SQLite pool state; auto-closes connections when the owning thread exits."""
+
+    __slots__ = ("lock", "pool", "checked_out", "_finalizer", "__weakref__")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.pool: OrderedDict[str, _PoolSlot] = OrderedDict()
+        self.checked_out: set[str] = set()
+        # Capture only (lock, pool), never self, so GC collects this holder on thread exit.
+        self._finalizer = weakref.finalize(self, _drain_pool_dict, self.lock, self.pool)
+
+
+_ALL_POOLS: weakref.WeakSet[_ThreadPoolHolder] = weakref.WeakSet()
+
+
+class _PooledSQLiteConnection:
+    """Thin proxy returning a thread-local WAL connection to its pool on close()."""
+
+    __slots__ = (
+        "_conn",
+        "_key",
+        "_slot",
+        "_pool_lock",
+        "_pool",
+        "_checked_out",
+        "_pooled",
+        "_closed",
+        "_dirty_authorizer",
+        "_dirty_trace",
+    )
+
+    def __init__(
+        self,
+        slot: _PoolSlot,
+        key: str,
+        pool_lock: threading.Lock,
+        pool: OrderedDict[str, _PoolSlot],
+        checked_out: set[str],
+        *,
+        pooled: bool,
+    ) -> None:
+        self._conn = slot.conn
+        self._slot = slot
+        self._key = key
+        self._pool_lock = pool_lock
+        self._pool = pool
+        self._checked_out = checked_out
+        self._pooled = pooled
+        self._closed = False
+        self._dirty_authorizer = False
+        self._dirty_trace = False
+
+    def __enter__(self) -> "_PooledSQLiteConnection":
+        self._conn.__enter__()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        return self._conn.__exit__(exc_type, exc, tb)
+
+    @property
+    def row_factory(self) -> Any:
+        return self._conn.row_factory
+
+    @row_factory.setter
+    def row_factory(self, value: Any) -> None:
+        self._conn.row_factory = value
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._conn.in_transaction
+
+    def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return self._conn.execute(*args, **kwargs)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return self._conn.executemany(*args, **kwargs)
+
+    def executescript(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return self._conn.executescript(*args, **kwargs)
+
+    def cursor(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return self._conn.cursor(*args, **kwargs)
+
+    def commit(self) -> None:
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        self._conn.rollback()
+
+    def set_authorizer(self, callback: Any) -> None:
+        self._dirty_authorizer = callback is not None
+        self._conn.set_authorizer(callback)
+
+    def set_trace_callback(self, callback: Any) -> None:
+        self._dirty_trace = callback is not None
+        self._conn.set_trace_callback(callback)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        conn = self._conn
+        if not self._pooled:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        self._checked_out.discard(self._key)
+        try:
+            if conn.in_transaction:
+                conn.rollback()
+            if self._dirty_authorizer:
+                conn.set_authorizer(None)
+            if self._dirty_trace:
+                conn.set_trace_callback(None)
+            if conn.row_factory is not None:
+                conn.row_factory = None
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        evicted: sqlite3.Connection | None = None
+        with self._pool_lock:
+            existing = self._pool.pop(self._key, None)
+            if existing is not None and existing.conn is not conn:
+                try:
+                    existing.conn.close()
+                except Exception:
+                    pass
+            self._pool[self._key] = self._slot
+            if len(self._pool) > _POOL_MAX_PER_THREAD:
+                _old_key, old_slot = self._pool.popitem(last=False)
+                evicted = old_slot.conn
+        if evicted is not None:
+            try:
+                evicted.close()
+            except Exception:
+                pass
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+def _thread_pool() -> tuple[threading.Lock, OrderedDict[str, _PoolSlot], set[str]]:
+    holder = getattr(_POOL_LOCAL, "holder", None)
+    if holder is None:
+        holder = _ThreadPoolHolder()
+        _POOL_LOCAL.holder = holder
+        with _ALL_POOLS_LOCK:
+            _ALL_POOLS.add(holder)
+    return holder.lock, holder.pool, holder.checked_out
+
+
+def close_pooled_connections(db_path: str | Path | None = None) -> None:
+    target = str(Path(db_path).expanduser().resolve()) if db_path else ""
+    with _ALL_POOLS_LOCK:
+        holders = list(_ALL_POOLS)
+    for holder in holders:
+        _drain_pool_dict(holder.lock, holder.pool, target)
+
+
+close_all_pools = close_pooled_connections
+atexit.register(close_pooled_connections)
+
+
+def sqlite_write_lock(db_path: str | Path) -> threading.RLock:
+    """Return one process-local RLock per SQLite database file to prevent BUSY retries."""
+    raw = str(db_path)
+    key = _SCHEMA_RAW_PATHS.get(raw)
+    if key is None:
+        key = str(Path(db_path).expanduser().resolve())
+    with _WRITE_LOCKS_GUARD:
+        lock = _WRITE_LOCKS.get(key)
+        if lock is None:
+            if len(_WRITE_LOCKS) >= 256:
+                _WRITE_LOCKS.clear()
+            lock = threading.RLock()
+            _WRITE_LOCKS[key] = lock
+        return lock
 
 
 def _add_missing_columns(
@@ -197,15 +438,38 @@ def _ensure_inbox_schema(conn: sqlite3.Connection) -> None:
     )
 
 
-def ensure_schema(db_path: str | Path) -> None:
+_SCHEMA_IDENTITIES: dict[str, tuple[int, int]] = {}
+
+
+def _stat_identity(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _ensure_schema_key(db_path: str | Path) -> tuple[str, tuple[int, int] | None]:
+    raw_key = str(db_path)
+    cached_path = _SCHEMA_RAW_PATHS.get(raw_key)
+    if cached_path is not None and cached_path in _SCHEMA_READY:
+        identity = _stat_identity(cached_path)
+        if identity is not None and _SCHEMA_IDENTITIES.get(cached_path) == identity:
+            return cached_path, identity
     path = Path(db_path).expanduser().resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
     cache_key = str(path)
-    if cache_key in _SCHEMA_READY and path.exists():
-        return
+    if cache_key in _SCHEMA_READY:
+        identity = _stat_identity(cache_key)
+        if identity is not None and _SCHEMA_IDENTITIES.get(cache_key) == identity:
+            _SCHEMA_RAW_PATHS[raw_key] = cache_key
+            return cache_key, identity
+    path.parent.mkdir(parents=True, exist_ok=True)
     with _SCHEMA_LOCK:
-        if cache_key in _SCHEMA_READY and path.exists():
-            return
+        if cache_key in _SCHEMA_READY:
+            identity = _stat_identity(cache_key)
+            if identity is not None and _SCHEMA_IDENTITIES.get(cache_key) == identity:
+                _SCHEMA_RAW_PATHS[raw_key] = cache_key
+                return cache_key, identity
         for attempt, delay in enumerate((0.0, 0.05, 0.1, 0.2, 0.4, 0.8)):
             if delay:
                 time.sleep(delay)
@@ -247,15 +511,75 @@ def ensure_schema(db_path: str | Path) -> None:
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower() or attempt == 5:
                     raise
+        identity = _stat_identity(cache_key)
         _SCHEMA_READY.add(cache_key)
+        _SCHEMA_RAW_PATHS[raw_key] = cache_key
+        if identity is not None:
+            _SCHEMA_IDENTITIES[cache_key] = identity
+        return cache_key, identity
 
 
-def _connect(db_path: str | Path) -> sqlite3.Connection:
-    ensure_schema(db_path)
-    conn = sqlite3.connect(str(db_path), timeout=30)
-    conn.execute("PRAGMA busy_timeout = 30000")
+def ensure_schema(db_path: str | Path) -> None:
+    _ensure_schema_key(db_path)
+
+
+def _open_raw_connection(path: str, busy_timeout_ms: int) -> sqlite3.Connection:
+    conn = sqlite3.connect(
+        path,
+        timeout=max(1.0, busy_timeout_ms / 1000.0),
+        check_same_thread=False,
+    )
+    conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("PRAGMA cache_size = -16000")
     return conn
 
 
+def _connect(db_path: str | Path, *, busy_timeout_ms: int = 30000) -> Any:
+    cache_key, identity = _ensure_schema_key(db_path)
+    if sqlite3.connect is not _REAL_SQLITE_CONNECT or identity is None:
+        conn = sqlite3.connect(str(db_path), timeout=max(1.0, busy_timeout_ms / 1000.0))
+        conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        return conn
+    pool_lock, pool, checked_out = _thread_pool()
+    if cache_key not in checked_out:
+        stale: sqlite3.Connection | None = None
+        slot: _PoolSlot | None = None
+        with pool_lock:
+            existing = pool.pop(cache_key, None)
+            if existing is not None:
+                if existing.identity == identity:
+                    slot = existing
+                else:
+                    stale = existing.conn
+        if stale is not None:
+            try:
+                stale.close()
+            except Exception:
+                pass
+        if slot is None:
+            slot = _PoolSlot(_open_raw_connection(cache_key, busy_timeout_ms), identity, busy_timeout_ms)
+        elif slot.busy_timeout_ms != busy_timeout_ms:
+            slot.conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+            slot.busy_timeout_ms = busy_timeout_ms
+        checked_out.add(cache_key)
+        return _PooledSQLiteConnection(
+            slot, cache_key, pool_lock, pool, checked_out, pooled=True,
+        )
+    slot = _PoolSlot(_open_raw_connection(cache_key, busy_timeout_ms), identity, busy_timeout_ms)
+    return _PooledSQLiteConnection(
+        slot, cache_key, pool_lock, pool, checked_out, pooled=False,
+    )
+
+
+REAL_SQLITE_CONNECT = _REAL_SQLITE_CONNECT
 SCHEMA_READY = _SCHEMA_READY
 connect = _connect
+
+
+def is_default_sqlite_connect() -> bool:
+    """Return True when sqlite3.connect has not been monkeypatched."""
+    return sqlite3.connect is _REAL_SQLITE_CONNECT

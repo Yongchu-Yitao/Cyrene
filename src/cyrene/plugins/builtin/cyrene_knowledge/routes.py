@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Awaitable
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.datastructures import DefaultPlaceholder
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.routing import APIRoute
 from cyrene.localization import localized
 
 from .service import (
@@ -14,6 +17,10 @@ from .service import (
     WorkspaceRequiredError,
 )
 from .zotero import ZoteroError
+
+_ROUTER_SUPPORTS_STRICT_CONTENT_TYPE = (
+    "strict_content_type" in inspect.signature(APIRouter.__init__).parameters
+)
 
 
 def _bool(value: str | bool | None) -> bool | None:
@@ -70,6 +77,43 @@ async def _call(awaitable: Awaitable[Any]) -> Any:
         }, status_code=403)
 
 
+def _build_workspace_router(parent: APIRouter, require_workspace: Any) -> tuple[APIRouter, bool]:
+    fast_extend = (
+        not parent.prefix
+        and not parent.tags
+        and not parent.responses
+        and not parent.callbacks
+        and parent.deprecated is None
+        and parent.include_in_schema
+        and isinstance(parent.default_response_class, DefaultPlaceholder)
+        and isinstance(parent.generate_unique_id_function, DefaultPlaceholder)
+    )
+    pack_guard = getattr(parent.route_class, "_cyrene_pack_guard", None)
+    base_route_class = APIRoute if pack_guard is not None else parent.route_class
+
+    class _WorkspaceGuardedRoute(base_route_class):
+        _cyrene_pack_guard = staticmethod(pack_guard) if pack_guard is not None else None
+
+        def get_route_handler(self):
+            original = super().get_route_handler()
+
+            async def guarded(request: Request):
+                if pack_guard is not None:
+                    pack_guard()
+                require_workspace(request.query_params.get("workspace", ""))
+                return await original(request)
+
+            return guarded
+
+    router_kwargs: dict[str, Any] = {
+        "dependencies": list(parent.dependencies) if fast_extend and parent.dependencies else None,
+        "route_class": _WorkspaceGuardedRoute,
+    }
+    if _ROUTER_SUPPORTS_STRICT_CONTENT_TYPE and hasattr(parent, "strict_content_type"):
+        router_kwargs["strict_content_type"] = parent.strict_content_type
+    return APIRouter(**router_kwargs), fast_extend
+
+
 def register_routes(parent: APIRouter, service: KnowledgeService) -> None:
     def require_workspace(workspace: str = "") -> None:
         try:
@@ -85,7 +129,7 @@ def register_routes(parent: APIRouter, service: KnowledgeService) -> None:
                 detail=localized("The workspace was not found.", "未找到工作区。"),
             ) from exc
 
-    router = APIRouter(dependencies=[Depends(require_workspace)])
+    router, fast_extend = _build_workspace_router(parent, require_workspace)
 
     @router.get("/api/workbench/library/items")
     async def list_items(
@@ -333,7 +377,7 @@ def register_routes(parent: APIRouter, service: KnowledgeService) -> None:
                 "code": "zotero_unavailable",
             }, status_code=503)
 
-    parent.include_router(router)
+    parent.routes.extend(router.routes) if fast_extend else parent.include_router(router)
 
 
 __all__ = ["register_routes"]

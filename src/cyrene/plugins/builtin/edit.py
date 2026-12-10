@@ -99,6 +99,7 @@ plugin = Plugin(
     },
     handler=edit,
     metadata={
+        "agent_exposure": "direct",
         "argument_aliases": {
             "old_text": "old_string",
             "new_text": "new_string",

@@ -2,53 +2,113 @@
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import sqlite3
+import threading
 
-from cyrene.platform.database_notifications import notify_database_commit
+from cyrene.platform.database_notifications import database_revision, notify_database_commit
 import time
+
+_INITIALIZED_SM_DBS_LOCK = threading.Lock()
+_INITIALIZED_SM_DBS: set[tuple[str, int, int]] = set()
+_REQUIRED_SM_TABLES = frozenset({
+    "remote_task_snapshots",
+    "sessions",
+    "task_presentation",
+    "effects",
+    "messages",
+    "assistant_wakes",
+    "notifications",
+})
+
+
+def _sm_db_identity(path: Path) -> tuple[str, int, int] | None:
+    try:
+        resolved = os.path.abspath(str(path))
+        st = os.stat(resolved)
+        return (resolved, st.st_dev, st.st_ino)
+    except OSError:
+        return None
 
 
 class Store:
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._cache_lock = threading.Lock()
+        self._session_ids_rev = -1
+        self._session_ids = frozenset()
+        identity = _sm_db_identity(self.path)
+        if identity is not None and identity in _INITIALIZED_SM_DBS:
+            return
         with self.connect() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS remote_task_snapshots (
-                    target TEXT NOT NULL, node TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(target,node));
-                CREATE TABLE IF NOT EXISTS sessions (
-                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS task_presentation (
-                    task_id TEXT PRIMARY KEY, document TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS effects (
-                    key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS messages (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
-                    owner TEXT NOT NULL, target TEXT NOT NULL, payload TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'queued', error TEXT NOT NULL DEFAULT '',
-                    attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS assistant_wakes (
-                    id TEXT PRIMARY KEY, context TEXT NOT NULL, kind TEXT NOT NULL, due REAL NOT NULL,
-                    prompt TEXT NOT NULL, version TEXT NOT NULL, state TEXT NOT NULL);
-                CREATE INDEX IF NOT EXISTS assistant_wakes_due ON assistant_wakes(state,due);
-                CREATE TABLE IF NOT EXISTS notifications (
-                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, target TEXT NOT NULL,
-                    payload TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
-                CREATE INDEX IF NOT EXISTS messages_target_status ON messages(target,status,seq);
-            """)
+            existing = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if not _REQUIRED_SM_TABLES.issubset(existing):
+                mode = db.execute("PRAGMA journal_mode").fetchone()
+                if not mode or str(mode[0]).lower() != "wal":
+                    db.execute("PRAGMA journal_mode = WAL")
+                db.executescript("""
+                    CREATE TABLE IF NOT EXISTS remote_task_snapshots (
+                        target TEXT NOT NULL, node TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(target,node));
+                    CREATE TABLE IF NOT EXISTS sessions (
+                        id TEXT PRIMARY KEY, owner TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0);
+                    CREATE TABLE IF NOT EXISTS task_presentation (
+                        task_id TEXT PRIMARY KEY, document TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS effects (
+                        key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS messages (
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+                        owner TEXT NOT NULL, target TEXT NOT NULL, payload TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'queued', error TEXT NOT NULL DEFAULT '',
+                        attempts INTEGER NOT NULL DEFAULT 0, next_attempt REAL NOT NULL DEFAULT 0);
+                    CREATE TABLE IF NOT EXISTS assistant_wakes (
+                        id TEXT PRIMARY KEY, context TEXT NOT NULL, kind TEXT NOT NULL, due REAL NOT NULL,
+                        prompt TEXT NOT NULL, version TEXT NOT NULL, state TEXT NOT NULL);
+                    CREATE INDEX IF NOT EXISTS assistant_wakes_due ON assistant_wakes(state,due);
+                    CREATE TABLE IF NOT EXISTS notifications (
+                        id TEXT PRIMARY KEY, owner TEXT NOT NULL, target TEXT NOT NULL,
+                        payload TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
+                    CREATE INDEX IF NOT EXISTS messages_target_status ON messages(target,status,seq);
+                """)
+                notify_database_commit(self.path)
+        identity = _sm_db_identity(self.path)
+        if identity is not None:
+            with _INITIALIZED_SM_DBS_LOCK:
+                _INITIALIZED_SM_DBS.add(identity)
 
     @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA busy_timeout = 5000")
+            db.execute("PRAGMA synchronous = NORMAL")
+            db.execute("PRAGMA temp_store = MEMORY")
             with db:
                 yield db
             if db.total_changes:
                 notify_database_commit(self.path)
         finally:
             db.close()
+
+    def is_managed_session(self, target):
+        rev = database_revision(self.path)
+        with self._cache_lock:
+            if self._session_ids_rev == rev:
+                return target in self._session_ids
+        with self.connect() as db:
+            ids = frozenset(row[0] for row in db.execute("SELECT id FROM sessions"))
+        with self._cache_lock:
+            if database_revision(self.path) == rev:
+                self._session_ids = ids
+                self._session_ids_rev = rev
+        return target in ids
 
     def all_sessions(self):
         with self.connect() as db:

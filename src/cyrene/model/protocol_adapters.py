@@ -13,8 +13,8 @@ import json
 import time
 import uuid
 from contextlib import asynccontextmanager
-from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
@@ -22,7 +22,6 @@ import httpx
 
 from .http_errors import raise_for_model_status
 from .stream_encoding import ModelStreamError, strict_utf8_lines
-from .stream_buffer import append_argument
 from .stream_diagnostics import enrich_stream_errors, new_stream_diagnostics
 
 from cyrene.model.stream_decoder import StreamDecoder
@@ -408,7 +407,7 @@ def _tool_definitions(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]
     return result
 
 
-def _schema_accepts_null(schema: Mapping[str, Any]) -> bool:
+def schema_accepts_null(schema: Mapping[str, Any]) -> bool:
     expected = schema.get("type")
     if expected == "null":
         return True
@@ -420,11 +419,14 @@ def _schema_accepts_null(schema: Mapping[str, Any]) -> bool:
     for keyword in ("anyOf", "oneOf"):
         branches = schema.get(keyword)
         if isinstance(branches, list) and any(
-            isinstance(branch, Mapping) and _schema_accepts_null(branch)
+            isinstance(branch, Mapping) and schema_accepts_null(branch)
             for branch in branches
         ):
             return True
     return False
+
+
+_schema_accepts_null = schema_accepts_null
 
 
 _OPENAI_STRICT_UNSUPPORTED_KEYWORDS = frozenset({
@@ -444,6 +446,36 @@ _OPENAI_STRICT_UNSUPPORTED_KEYWORDS = frozenset({
     "unevaluatedProperties",
     "uniqueItems",
 })
+_STRICT_RECURSIVE_KEYS = frozenset({
+    "default",
+    "anyOf",
+    "oneOf",
+    "allOf",
+    "$defs",
+    "definitions",
+    "items",
+    "properties",
+})
+_LENGTH_FINISH_REASONS = frozenset({
+    "max_tokens",
+    "max_tokens_reached",
+    "max_output_tokens",
+})
+
+
+def _normalize_finish_reason(finish: str) -> str:
+    lowered = finish.lower()
+    return "length" if lowered in _LENGTH_FINISH_REASONS else lowered
+
+
+def _clone_json_schema(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _clone_json_schema(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_clone_json_schema(item) for item in value]
+    if isinstance(value, Mapping):
+        return {str(key): _clone_json_schema(item) for key, item in value.items()}
+    return value
 
 
 def _supports_openai_strict_schema(value: Any) -> bool:
@@ -477,70 +509,95 @@ def _openai_strict_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
     """
 
     result = {
-        str(key): deepcopy(value)
+        str(key): _clone_json_schema(value)
         for key, value in schema.items()
-        if key != "default"
+        if key not in _STRICT_RECURSIVE_KEYS
     }
     for keyword in ("anyOf", "oneOf", "allOf"):
-        branches = result.get(keyword)
-        if isinstance(branches, list):
-            result[keyword] = [
-                _openai_strict_schema(branch)
-                if isinstance(branch, Mapping)
-                else deepcopy(branch)
-                for branch in branches
-            ]
+        if keyword in schema:
+            branches = schema[keyword]
+            if isinstance(branches, list):
+                result[keyword] = [
+                    _openai_strict_schema(branch)
+                    if isinstance(branch, Mapping)
+                    else _clone_json_schema(branch)
+                    for branch in branches
+                ]
+            else:
+                result[keyword] = _clone_json_schema(branches)
     for keyword in ("$defs", "definitions"):
-        definitions = result.get(keyword)
-        if isinstance(definitions, Mapping):
-            result[keyword] = {
-                str(name): _openai_strict_schema(value)
-                if isinstance(value, Mapping)
-                else deepcopy(value)
-                for name, value in definitions.items()
-            }
-    items = result.get("items")
-    if isinstance(items, Mapping):
-        result["items"] = _openai_strict_schema(items)
+        if keyword in schema:
+            definitions = schema[keyword]
+            if isinstance(definitions, Mapping):
+                result[keyword] = {
+                    str(name): _openai_strict_schema(value)
+                    if isinstance(value, Mapping)
+                    else _clone_json_schema(value)
+                    for name, value in definitions.items()
+                }
+            else:
+                result[keyword] = _clone_json_schema(definitions)
+    if "items" in schema:
+        items = schema["items"]
+        result["items"] = (
+            _openai_strict_schema(items)
+            if isinstance(items, Mapping)
+            else _clone_json_schema(items)
+        )
 
-    properties = result.get("properties")
-    if isinstance(properties, Mapping):
-        raw_required = result.get("required")
-        originally_required = {
-            str(name)
-            for name in (raw_required if isinstance(raw_required, list) else ())
-            if isinstance(name, str)
-        }
-        strict_properties: dict[str, Any] = {}
-        for raw_name, raw_schema in properties.items():
-            name = str(raw_name)
-            child = (
-                _openai_strict_schema(raw_schema)
-                if isinstance(raw_schema, Mapping)
-                else {}
-            )
-            if name not in originally_required and not _schema_accepts_null(child):
-                child = {"anyOf": [child, {"type": "null"}]}
-            strict_properties[name] = child
-        result["properties"] = strict_properties
-        result["required"] = list(strict_properties)
-        result["additionalProperties"] = False
+    if "properties" in schema:
+        properties = schema["properties"]
+        if isinstance(properties, Mapping):
+            raw_required = schema.get("required")
+            originally_required = {
+                str(name)
+                for name in (raw_required if isinstance(raw_required, list) else ())
+                if isinstance(name, str)
+            }
+            strict_properties: dict[str, Any] = {}
+            for raw_name, raw_schema in properties.items():
+                name = str(raw_name)
+                child = (
+                    _openai_strict_schema(raw_schema)
+                    if isinstance(raw_schema, Mapping)
+                    else {}
+                )
+                if name not in originally_required and not schema_accepts_null(child):
+                    child = {"anyOf": [child, {"type": "null"}]}
+                strict_properties[name] = child
+            result["properties"] = strict_properties
+            result["required"] = list(strict_properties)
+            result["additionalProperties"] = False
+        else:
+            result["properties"] = _clone_json_schema(properties)
     return result
+
+
+@lru_cache(maxsize=256)
+def _cached_openai_tool_schema(schema_json: str) -> tuple[bool, dict[str, Any]]:
+    parsed = json.loads(schema_json)
+    strict = _supports_openai_strict_schema(parsed)
+    return strict, (_openai_strict_schema(parsed) if strict else parsed)
 
 
 def _openai_response_tool(item: Mapping[str, Any]) -> dict[str, Any]:
     parameters = item.get("parameters")
     schema = parameters if isinstance(parameters, Mapping) else {}
-    result = {
+    try:
+        schema_json = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        strict = _supports_openai_strict_schema(schema)
+        resolved = _openai_strict_schema(schema) if strict else _clone_json_schema(schema)
+    else:
+        strict, cached = _cached_openai_tool_schema(schema_json)
+        resolved = _clone_json_schema(cached)
+    return {
         "type": "function",
         "name": str(item.get("name") or ""),
         "description": str(item.get("description") or ""),
-        "parameters": deepcopy(schema),
+        "parameters": resolved,
+        "strict": strict,
     }
-    result["strict"] = _supports_openai_strict_schema(schema)
-    if result["strict"]:
-        result["parameters"] = _openai_strict_schema(schema)
-    return result
 
 
 def _anthropic_content(content: Any) -> list[dict[str, Any]]:
@@ -626,9 +683,10 @@ def _anthropic_cached_prompt(
 ) -> tuple[str | list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Place cache breakpoints on protocol content blocks, never at request root."""
 
-    cached_tools = [dict(tool) for tool in tools]
-    if cached_tools:
-        cached_tools[-1] = _with_anthropic_cache_breakpoint(cached_tools[-1])
+    if tools:
+        cached_tools = [*tools[:-1], _with_anthropic_cache_breakpoint(tools[-1])]
+    else:
+        cached_tools = []
 
     cached_system: str | list[dict[str, Any]] = system
     if system:
@@ -636,14 +694,21 @@ def _anthropic_cached_prompt(
             _with_anthropic_cache_breakpoint({"type": "text", "text": system})
         ]
 
-    cached_messages = [
-        {**message, "content": [dict(block) for block in message.get("content") or []]}
-        for message in messages
-    ]
-    if cached_messages and cached_messages[-1]["content"]:
-        cached_messages[-1]["content"][-1] = _with_anthropic_cache_breakpoint(
-            cached_messages[-1]["content"][-1]
-        )
+    if messages and messages[-1].get("content"):
+        last_message = messages[-1]
+        last_content = last_message["content"]
+        cached_messages = [
+            *messages[:-1],
+            {
+                **last_message,
+                "content": [
+                    *last_content[:-1],
+                    _with_anthropic_cache_breakpoint(last_content[-1]),
+                ],
+            },
+        ]
+    else:
+        cached_messages = list(messages)
     return cached_system, cached_messages, cached_tools
 
 
@@ -1033,7 +1098,7 @@ def parse_response(adapter_id: str, data: dict[str, Any]) -> dict[str, Any]:
     if reasoning:
         message["reasoning_content"] = "".join(reasoning)
     if finish:
-        message["finish_reason"] = "length" if finish.lower() in {"max_tokens", "max_tokens_reached"} else finish.lower()
+        message["finish_reason"] = _normalize_finish_reason(finish)
     message["usage"] = _usage(adapter, data)
     return message
 
@@ -1182,68 +1247,17 @@ def _update_tool_stream_diagnostics(
     diagnostics["tool_calls"] = _tool_stream_diagnostics(tool_calls) if tool_calls else []
 
 
-def _append_openai_tool_call(tool_calls, raw_call):
-    key = str(raw_call.get("index") or 0)
-    function = raw_call.get("function") if isinstance(raw_call.get("function"), dict) else {}
-    if key not in tool_calls:
-        tool_calls[key] = {
-            "id": str(raw_call.get("id") or f"call_{uuid.uuid4().hex}"),
-            "name": "",
-            "arguments": "",
-        }
-    call = tool_calls[key]
-    if raw_call.get("id"):
-        call["id"] = str(raw_call["id"])
-    if function.get("name"):
-        call["name"] += str(function["name"])
-    if function.get("arguments"):
-        append_argument(call, str(function["arguments"]))
-
-
-async def _openai_chat_stream_event(
-    adapter: str,
-    data: dict[str, Any],
-    emit_text: Callable[[str], Awaitable[None]],
-    callback: Callable[[dict[str, Any]], Awaitable[None]] | None,
-    reasoning_parts: list[str],
-    tool_calls: dict[str, dict[str, Any]],
-    usage: dict[str, int],
-    reasoning_started: bool,
-) -> tuple[str, bool]:
-    choices = data.get("choices") if isinstance(data.get("choices"), list) else []
-    choice = choices[0] if choices and isinstance(choices[0], dict) else {}
-    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
-    if not delta and isinstance(choice.get("message"), dict):
-        delta = choice["message"]
-    await emit_text(str(delta.get("content") or ""))
-    reasoning = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
-    if not reasoning:
-        details = delta.get("reasoning_details")
-        reasoning = "".join(
-            str(detail.get("text") or "")
-            for detail in details
-            if isinstance(detail, dict)
-        ) if isinstance(details, list) else ""
-    if reasoning:
-        if callback and not reasoning_started:
-            await callback({"type": "reasoning_start"})
-            reasoning_started = True
-        reasoning_parts.append(reasoning)
-        if callback:
-            await callback({"type": "reasoning_delta", "delta": reasoning})
-    raw_calls = delta.get("tool_calls")
-    for raw_call in raw_calls if isinstance(raw_calls, list) else ():
-        if not isinstance(raw_call, dict):
-            continue
-        _append_openai_tool_call(tool_calls, raw_call)
-    if isinstance(data.get("usage"), dict):
-        usage.update(_usage(adapter, data))
-    return str(choice.get("finish_reason") or ""), reasoning_started
+def _copy_stream_diagnostics(diagnostics: Mapping[str, Any]) -> dict[str, Any]:
+    copied = dict(diagnostics)
+    tool_calls = copied.get("tool_calls")
+    if isinstance(tool_calls, list):
+        copied["tool_calls"] = [dict(item) if isinstance(item, Mapping) else item for item in tool_calls]
+    return copied
 
 
 def _completed_stream_message(
-    text_parts: list[str],
-    reasoning_parts: list[str],
+    content: str,
+    reasoning_content: str,
     tool_calls: dict[str, dict[str, Any]],
     usage: dict[str, int],
     finish: str,
@@ -1253,29 +1267,34 @@ def _completed_stream_message(
 ) -> dict[str, Any]:
     message: dict[str, Any] = {
         "role": "assistant",
-        "content": "".join(text_parts),
+        "content": content,
         "usage": usage,
     }
-    if reasoning_parts:
-        message["reasoning_content"] = "".join(reasoning_parts)
+    if reasoning_content:
+        message["reasoning_content"] = reasoning_content
     if tool_calls:
+        items = (
+            sorted(tool_calls.items(), key=lambda item: item[0])
+            if len(tool_calls) > 1
+            else tool_calls.items()
+        )
         message["tool_calls"] = [
             {
                 "id": value["id"],
                 "type": "function",
                 "function": {"name": value["name"], "arguments": str(value["arguments"] or "{}")},
             }
-            for _key, value in sorted(tool_calls.items(), key=lambda item: item[0])
+            for _key, value in items
         ]
     if finish:
-        message["finish_reason"] = "length" if finish.lower() in {"max_tokens", "max_tokens_reached"} else finish.lower()
+        message["finish_reason"] = _normalize_finish_reason(finish)
     if response_id:
         message["response_id"] = response_id
     if returned_model:
         message["model"] = returned_model
     if stream_diagnostics is not None:
         message["stream_diagnostics"] = {
-            **deepcopy(dict(stream_diagnostics)),
+            **_copy_stream_diagnostics(stream_diagnostics),
             "finish_reason": str(message.get("finish_reason") or ""),
             "stream_completed": True,
         }
@@ -1332,7 +1351,7 @@ async def handle_stream(
     decoder = StreamDecoder(
         adapter, callback, stream_diagnostics, usage_for=_usage,
         parse_response=parse_response, update_diagnostics=_update_tool_stream_diagnostics,
-        stream_error=ModelStreamError, openai_event=_openai_chat_stream_event,
+        stream_error=ModelStreamError, openai_event=None,
         openai_adapters=OPENAI_CHAT_ADAPTERS,
     )
     text_parts, reasoning_parts = decoder.text_parts, decoder.reasoning_parts
@@ -1362,14 +1381,17 @@ async def handle_stream(
             ):
                 if timing is not None and "ttft_ms" not in timing:
                     timing["ttft_ms"] = (time.monotonic() - request_started) * 1000
-                response_id = str(data.get("id") or response_id)
-                returned_model = str(data.get("model") or returned_model)
+                data_id = data.get("id")
+                if data_id:
+                    response_id = str(data_id)
+                data_model = data.get("model")
+                if data_model:
+                    returned_model = str(data_model)
                 await decoder.consume(data)
                 finish = decoder.finish
 
                 # Keep the text-only diagnostic shape without repeatedly
                 # parsing and hashing the growing tool argument strings.
-                stream_diagnostics.setdefault("tool_calls", [])
                 stream_diagnostics["finish_reason"] = finish
                 if stream_diagnostics.get("terminal_event_seen"):
                     break
@@ -1386,11 +1408,7 @@ async def handle_stream(
                 pass
 
         _update_tool_stream_diagnostics(stream_diagnostics, tool_calls)
-        normalized_finish = (
-            "length"
-            if finish.lower() in {"max_tokens", "max_tokens_reached", "max_output_tokens"}
-            else finish.lower()
-        )
+        normalized_finish = _normalize_finish_reason(finish)
         stream_diagnostics["finish_reason"] = normalized_finish
         terminal_seen = bool(
             normalized_finish
@@ -1440,22 +1458,24 @@ async def handle_stream(
                 await protocol_trace({
                     "type": "response_end",
                     "status": "completed",
-                    "diagnostics": deepcopy(stream_diagnostics),
+                    "diagnostics": _copy_stream_diagnostics(stream_diagnostics),
                 })
             except Exception:
                 pass
 
+        content = "".join(text_parts)
+        reasoning_content = "".join(reasoning_parts) if reasoning_parts else ""
         if not decoder.started and callback:
             await callback({"type": "reply_start"})
         if decoder.reasoning_started and callback:
-            await callback({"type": "reasoning_done", "response": "".join(reasoning_parts)})
+            await callback({"type": "reasoning_done", "response": reasoning_content})
         if callback:
-            reply_done: dict[str, Any] = {"type": "reply_done", "response": "".join(text_parts)}
-            if tool_calls and reply_done["response"]:
+            reply_done: dict[str, Any] = {"type": "reply_done", "response": content}
+            if tool_calls and content:
                 reply_done["intermediate"] = True
             await callback(reply_done)
         return _completed_stream_message(
-            text_parts, reasoning_parts, tool_calls, usage, finish,
+            content, reasoning_content, tool_calls, usage, finish,
             response_id, returned_model, stream_diagnostics,
         )
 
@@ -1473,4 +1493,5 @@ __all__ = [
     "prepare_request",
     "protocol_endpoints",
     "runtime_adapter_for_provider",
+    "schema_accepts_null",
 ]

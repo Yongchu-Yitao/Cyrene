@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import codecs
 import re
 from collections.abc import Callable
@@ -13,7 +14,7 @@ from .shell_integration import OscMetadataParser
 _OSC_RE = re.compile(rb"\x1b\].*?(?:\x07|\x1b\\)", re.DOTALL)
 _CSI_RE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 _ESC_RE = re.compile(rb"\x1b[ -/]*[@-~]")
-_PLAIN_ASCII_RUN = re.compile(rb"[ -~]{16,}")
+_PLAIN_ASCII_RUN = re.compile(rb"[ -~]+\r?\n|[ -~]{16,}")
 _UTF8_BYTES = tuple(bytes((value,)) for value in range(256))
 
 
@@ -62,14 +63,34 @@ class IncrementalPlainTextParser:
         # keep the original byte loop without per-byte fast-path probes.
         for plain in _PLAIN_ASCII_RUN.finditer(payload):
             begin, end = plain.span()
-            self._feed_bytes(payload[offset:begin], absolute_start + offset, lines)
+            if begin > offset:
+                self._feed_bytes(payload[offset:begin], absolute_start + offset, lines)
+            chunk = plain[0]
             if (self._mode == "normal" and not self._pending_cr
                     and not self._decoder.getstate()[0]):
-                self._line.extend(plain[0].decode("ascii"))
+                if chunk[-1] == 0x0A:
+                    body = chunk[:-2] if len(chunk) >= 2 and chunk[-2] == 0x0D else chunk[:-1]
+                    text = body.decode("ascii")
+                    if self._line:
+                        text = "".join(self._line) + text
+                        self._line.clear()
+                    end_seq = absolute_start + end
+                    lines.append({
+                        "line": self._line_number,
+                        "startSeq": self._line_start_seq,
+                        "endSeq": end_seq,
+                        "text": text,
+                        "complete": True,
+                    })
+                    self._line_number += 1
+                    self._line_start_seq = end_seq
+                else:
+                    self._line.extend(chunk.decode("ascii"))
             else:
-                self._feed_bytes(plain[0], absolute_start + begin, lines)
+                self._feed_bytes(chunk, absolute_start + begin, lines)
             offset = end
-        self._feed_bytes(payload[offset:], absolute_start + offset, lines)
+        if offset < len(payload):
+            self._feed_bytes(payload[offset:], absolute_start + offset, lines)
         self._next_seq = absolute_start + len(payload)
         return lines
 
@@ -244,6 +265,63 @@ def osc133_commands(
     return commands
 
 
+def build_search_chunk_rows(
+    terminal_id: str,
+    lines: list[dict[str, Any]],
+    event_seqs: list[int],
+    event_times: list[str],
+    *,
+    created_at: str,
+    segment_size: int,
+) -> list[tuple[Any, ...]]:
+    """Pack consecutive complete lines within one segment/timestamp into chunk rows."""
+    starts = [max(0, int(line["startSeq"])) for line in lines]
+    seg_size = max(1, int(segment_size))
+    params: list[tuple[Any, ...]] = []
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        line = lines[idx]
+        line_start = starts[idx]
+        pos = bisect_right(event_seqs, line_start) - 1 if event_seqs else -1
+        timestamp = event_times[pos] if pos >= 0 else created_at
+        complete = bool(line["complete"])
+        if not complete or idx == 0:
+            text = str(line["text"])
+            params.append((
+                terminal_id, int(line["line"]), line_start,
+                int(line["endSeq"]), text, text.casefold(),
+                int(complete), timestamp,
+            ))
+            idx += 1
+            continue
+        first_num = int(line["line"])
+        bucket = line_start // seg_size
+        end_seq = int(line["endSeq"])
+        texts = [str(line["text"])]
+        idx += 1
+        while idx < total and len(texts) < 64:
+            nxt = lines[idx]
+            if not nxt["complete"] or int(nxt["line"]) != first_num + len(texts):
+                break
+            nxt_start = starts[idx]
+            if nxt_start // seg_size != bucket:
+                break
+            nxt_pos = bisect_right(event_seqs, nxt_start) - 1 if event_seqs else -1
+            if (event_times[nxt_pos] if nxt_pos >= 0 else created_at) != timestamp:
+                break
+            texts.append(str(nxt["text"]))
+            end_seq = int(nxt["endSeq"])
+            idx += 1
+        joined = "\n".join(texts)
+        params.append((
+            terminal_id, first_num, line_start, end_seq,
+            joined, joined.casefold(), 1, timestamp,
+        ))
+    return params
+
+
 __all__ = [
-    "IncrementalPlainTextParser", "osc133_commands", "plain_terminal_text",
+    "IncrementalPlainTextParser", "build_search_chunk_rows",
+    "osc133_commands", "plain_terminal_text",
 ]

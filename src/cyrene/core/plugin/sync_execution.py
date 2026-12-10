@@ -8,11 +8,16 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import queue
 import threading
 from concurrent.futures import Future
 from dataclasses import dataclass, field
+from typing import Any
 
 from .plugin import PluginExecutionError, PluginFailure
+
+_MAX_IDLE_WORKERS = 16
+_IDLE_WORKER_TIMEOUT_SECONDS = 30.0
 
 
 @dataclass(eq=False)
@@ -21,8 +26,66 @@ class _Execution:
     abandoned: bool = False
 
 
+class _PooledWorker:
+    """Reusable daemon worker thread that self-retires if a call is abandoned."""
+
+    __slots__ = ("_inbox", "_thread")
+
+    def __init__(self) -> None:
+        self._inbox: queue.SimpleQueue[tuple[Any, ...] | None] = queue.SimpleQueue()
+        self._thread = threading.Thread(
+            target=self._loop,
+            name="plugin-sync-worker",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def submit(self, job: tuple[Any, ...]) -> None:
+        self._inbox.put(job)
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                job = self._inbox.get(timeout=_IDLE_WORKER_TIMEOUT_SECONDS)
+            except queue.Empty:
+                with _pool_lock:
+                    try:
+                        _idle_workers.remove(self)
+                    except ValueError:
+                        # A concurrent dispatcher popped us and is about to put a job.
+                        continue
+                return
+            if job is None:
+                return
+            copied_context, handler, arguments, context, execution = job
+            try:
+                value = copied_context.run(handler, arguments, context)
+            except BaseException as exc:
+                execution.future.set_exception(exc)
+            else:
+                execution.future.set_result(value)
+            with _lock:
+                abandoned = execution.abandoned
+            if abandoned:
+                # Never return a thread that timed out or was cancelled to the pool.
+                return
+            with _pool_lock:
+                if len(_idle_workers) >= _MAX_IDLE_WORKERS:
+                    return
+                _idle_workers.append(self)
+
+
 _lock = threading.RLock()
 _active: dict[tuple[str, str], list[_Execution]] = {}
+_pool_lock = threading.Lock()
+_idle_workers: list[_PooledWorker] = []
+
+
+def _acquire_worker() -> _PooledWorker:
+    with _pool_lock:
+        if _idle_workers:
+            return _idle_workers.pop()
+    return _PooledWorker()
 
 
 def _abandon(execution):
@@ -68,17 +131,10 @@ async def invoke_sync(plugin, arguments, context):
             if inspect.iscoroutine(value):
                 value.close()
 
-    def run():
-        try:
-            value = copied_context.run(plugin.handler, arguments, context)
-        except BaseException as exc:
-            execution.future.set_exception(exc)
-        else:
-            execution.future.set_result(value)
-
     execution.future.add_done_callback(retire)
     try:
-        threading.Thread(target=run, name=f"plugin-{plugin.name}", daemon=True).start()
+        worker = _acquire_worker()
+        worker.submit((copied_context, plugin.handler, arguments, context, execution))
     except BaseException:
         with _lock:
             _active[key].remove(execution)

@@ -9,7 +9,7 @@ from collections.abc import (
     Mapping,
     MutableMapping,
 )
-from copy import deepcopy
+from ..context.serialization import clone_json_value
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -139,6 +139,26 @@ class Plugin:
         repr=False,
         compare=False,
     )
+    _resource_effects: tuple[PluginResourceEffect, ...] = field(
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _argument_aliases: dict[str, str] = field(
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _reveal_input_schema: Mapping[str, Any] = field(
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _validator_cache: list[Any] = field(
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     def __post_init__(self) -> None:
         name = str(self.name).strip()
@@ -159,10 +179,10 @@ class Plugin:
                 raise ValueError("Plugin timeout_seconds must be greater than zero")
         if self.permission_boundary is not None and not callable(self.permission_boundary):
             raise TypeError("Plugin permission_boundary must be callable or None")
-        schema = deepcopy(dict(self.input_schema))
+        schema = clone_json_value(dict(self.input_schema))
         if not isinstance(self.metadata, Mapping):
             raise TypeError("Plugin metadata must be a mapping")
-        metadata = deepcopy(dict(self.metadata))
+        metadata = clone_json_value(dict(self.metadata))
         model_visible = metadata.get("model_visible", True)
         if not isinstance(model_visible, bool) and model_visible != "assistant":
             raise TypeError("Plugin metadata.model_visible must be a boolean or assistant")
@@ -215,11 +235,13 @@ class Plugin:
                 "Plugin metadata.argument_aliases targets unknown input fields: "
                 + ", ".join(sorted(unknown_alias_targets))
             )
+        normalized_aliases: dict[str, str] = {}
         if argument_aliases:
-            metadata["argument_aliases"] = {
+            normalized_aliases = {
                 str(alias).strip(): str(target).strip()
                 for alias, target in argument_aliases.items()
             }
+            metadata["argument_aliases"] = normalized_aliases
         translations = metadata.get("i18n", {})
         if not isinstance(translations, Mapping) or any(
             not isinstance(value, Mapping) for value in translations.values()
@@ -234,7 +256,7 @@ class Plugin:
             )
         if schema.get("type", "object") != "object":
             raise ValueError("Plugin input_schema must describe an object")
-        resource_effect_input_schema(
+        reveal_schema = resource_effect_input_schema(
             schema,
             effects=resource_effects,
             allow_reveal=True,
@@ -244,8 +266,61 @@ class Plugin:
         object.__setattr__(self, "description", str(self.description).strip())
         object.__setattr__(self, "input_schema", schema)
         object.__setattr__(self, "metadata", metadata)
+        object.__setattr__(self, "_resource_effects", resource_effects)
+        object.__setattr__(self, "_argument_aliases", normalized_aliases)
+        object.__setattr__(
+            self,
+            "_reveal_input_schema",
+            reveal_schema if resource_effects else schema,
+        )
+        object.__setattr__(self, "_validator_cache", [None])
         if self.timeout_seconds is not None:
             object.__setattr__(self, "timeout_seconds", float(self.timeout_seconds))
+
+    def _with_registry_updates(
+        self,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        metadata: dict[str, Any],
+    ) -> Plugin:
+        """Fast copy for registry localization/customization without revalidating schema."""
+
+        new_name = self.name if name is None else str(name).strip()
+        if new_name != self.name and not _IDENTIFIER.fullmatch(new_name):
+            raise ValueError(f"invalid Plugin name: {name!r}")
+        new_description = (
+            self.description if description is None else str(description).strip()
+        )
+        model_visible = metadata.get("model_visible", True)
+        if not isinstance(model_visible, bool) and model_visible != "assistant":
+            raise TypeError(
+                "Plugin metadata.model_visible must be a boolean or assistant"
+            )
+        exposure = metadata.get("agent_exposure")
+        if exposure is not None and exposure not in {
+            "direct",
+            "discoverable",
+            "hidden",
+        }:
+            raise ValueError(
+                "Plugin metadata.agent_exposure must be direct, discoverable, or hidden"
+            )
+        instance = object.__new__(Plugin)
+        object.__setattr__(instance, "name", new_name)
+        object.__setattr__(instance, "description", new_description)
+        object.__setattr__(instance, "input_schema", self.input_schema)
+        object.__setattr__(instance, "handler", self.handler)
+        object.__setattr__(instance, "kind", self.kind)
+        object.__setattr__(instance, "allow_parallel", self.allow_parallel)
+        object.__setattr__(instance, "timeout_seconds", self.timeout_seconds)
+        object.__setattr__(instance, "metadata", metadata)
+        object.__setattr__(instance, "permission_boundary", self.permission_boundary)
+        object.__setattr__(instance, "_resource_effects", self._resource_effects)
+        object.__setattr__(instance, "_argument_aliases", self._argument_aliases)
+        object.__setattr__(instance, "_reveal_input_schema", self._reveal_input_schema)
+        object.__setattr__(instance, "_validator_cache", [None])
+        return instance
 
     @property
     def model_visible(self) -> bool:
@@ -289,16 +364,13 @@ class Plugin:
     def argument_aliases(self) -> dict[str, str]:
         """Declared top-level input aliases normalized before validation."""
 
-        aliases = self.metadata.get("argument_aliases", {})
-        if not isinstance(aliases, Mapping):
-            return {}
-        return {str(alias): str(target) for alias, target in aliases.items()}
+        return dict(self._argument_aliases)
 
     @property
     def resource_effects(self) -> tuple[PluginResourceEffect, ...]:
         """Return validated, host-neutral resource presentation hints."""
 
-        return normalize_resource_effects(self.metadata.get("resource_effects", ()))
+        return self._resource_effects
 
     def permits_read_only(self, arguments: Mapping[str, Any] | None = None) -> bool:
         """Return whether this invocation is safe in a read-only Agent context."""
@@ -335,11 +407,12 @@ class Plugin:
     def model_input_schema(self, *, allow_resource_reveal: bool = False) -> dict[str, Any]:
         """Return a model schema, optionally decorated with host presentation hints."""
 
-        return resource_effect_input_schema(
-            deepcopy(dict(self.input_schema)),
-            effects=self.resource_effects,
-            allow_reveal=allow_resource_reveal,
+        source = (
+            self._reveal_input_schema
+            if allow_resource_reveal and self._resource_effects
+            else self.input_schema
         )
+        return clone_json_value(dict(source))
 
     def tool_definition(self, *, allow_resource_reveal: bool = False) -> dict[str, Any]:
         """Return a fresh function definition suitable for a model call."""
@@ -374,6 +447,13 @@ class PluginPack:
     )
     contributions: tuple[ExtensionContribution[Any], ...] = field(default_factory=tuple)
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    _extensions: ExtensionRegistry = field(init=False, repr=False, compare=False)
+    _session_setups: tuple[PluginSetupHandler, ...] = field(
+        init=False, repr=False, compare=False
+    )
+    _application_setups: tuple[PluginApplicationSetupHandler, ...] = field(
+        init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         pack_id = str(self.id).strip()
@@ -383,12 +463,17 @@ class PluginPack:
         names = [plugin.name for plugin in plugins]
         if len(names) != len(set(names)):
             raise ValueError(f"Plugin pack contains duplicate names: {pack_id}")
-        if self.setup is not None:
-            SESSION_SETUP.validate(self.setup)
-        if self.application_setup is not None:
-            APPLICATION_SETUP.validate(self.application_setup)
         contributions = tuple(self.contributions)
-        ExtensionRegistry(contributions)
+        all_contributions = list(contributions)
+        if self.setup is not None:
+            all_contributions.append(ExtensionContribution(SESSION_SETUP, self.setup))
+        if self.application_setup is not None:
+            all_contributions.append(
+                ExtensionContribution(APPLICATION_SETUP, self.application_setup)
+            )
+        extensions = ExtensionRegistry(all_contributions)
+        session_setups = extensions.values(SESSION_SETUP)
+        application_setups = extensions.values(APPLICATION_SETUP)
         if not isinstance(self.metadata, Mapping):
             raise TypeError("Plugin pack metadata must be a mapping")
         translations = self.metadata.get("i18n", {})
@@ -396,12 +481,46 @@ class PluginPack:
             not isinstance(value, Mapping) for value in translations.values()
         ):
             raise TypeError("Plugin pack metadata.i18n must map locales to objects")
-        metadata = deepcopy(dict(self.metadata))
+        metadata = clone_json_value(dict(self.metadata))
         object.__setattr__(self, "id", pack_id)
         object.__setattr__(self, "description", str(self.description).strip())
         object.__setattr__(self, "plugins", plugins)
         object.__setattr__(self, "contributions", contributions)
         object.__setattr__(self, "metadata", metadata)
+        object.__setattr__(self, "_extensions", extensions)
+        object.__setattr__(self, "_session_setups", session_setups)
+        object.__setattr__(self, "_application_setups", application_setups)
+
+    def _with_registry_updates(
+        self,
+        *,
+        plugins: tuple[Plugin, ...],
+        metadata: dict[str, Any] | None = None,
+    ) -> PluginPack:
+        """Fast copy for registry localization/customization preserving extensions."""
+
+        if len(plugins) > 1:
+            seen: set[str] = set()
+            for plugin in plugins:
+                if plugin.name in seen:
+                    raise ValueError(f"Plugin pack contains duplicate names: {self.id}")
+                seen.add(plugin.name)
+        instance = object.__new__(PluginPack)
+        object.__setattr__(instance, "id", self.id)
+        object.__setattr__(instance, "description", self.description)
+        object.__setattr__(instance, "plugins", plugins)
+        object.__setattr__(instance, "setup", self.setup)
+        object.__setattr__(instance, "application_setup", self.application_setup)
+        object.__setattr__(instance, "contributions", self.contributions)
+        object.__setattr__(
+            instance,
+            "metadata",
+            self.metadata if metadata is None else metadata,
+        )
+        object.__setattr__(instance, "_extensions", self._extensions)
+        object.__setattr__(instance, "_session_setups", self._session_setups)
+        object.__setattr__(instance, "_application_setups", self._application_setups)
+        return instance
 
     def localized(self, locale: str) -> tuple[str, str]:
         translations = self.metadata.get("i18n", {})
@@ -419,30 +538,23 @@ class PluginPack:
         are normalized here, so every host consumes one extension mechanism.
         """
 
-        contributions = list(self.contributions)
-        if self.setup is not None:
-            contributions.append(ExtensionContribution(SESSION_SETUP, self.setup))
-        if self.application_setup is not None:
-            contributions.append(
-                ExtensionContribution(APPLICATION_SETUP, self.application_setup)
-            )
-        return ExtensionRegistry(contributions)
+        return self._extensions
 
     @property
     def session_setups(self) -> tuple[PluginSetupHandler, ...]:
-        return self.extensions.values(SESSION_SETUP)
+        return self._session_setups
 
     @property
     def application_setups(self) -> tuple[PluginApplicationSetupHandler, ...]:
-        return self.extensions.values(APPLICATION_SETUP)
+        return self._application_setups
 
     @property
     def has_session_contributions(self) -> bool:
-        return bool(self.session_setups)
+        return bool(self._session_setups)
 
     @property
     def has_application_contributions(self) -> bool:
-        return bool(self.application_setups)
+        return bool(self._application_setups)
 
 
 def merge_plugin_pack_metadata(
@@ -498,7 +610,7 @@ class PluginCall:
             raise ValueError("PluginCall id cannot be empty")
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "id", call_id)
-        object.__setattr__(self, "arguments", deepcopy(dict(self.arguments)))
+        object.__setattr__(self, "arguments", clone_json_value(dict(self.arguments)))
         object.__setattr__(self, "arguments_normalized", bool(self.arguments_normalized))
         object.__setattr__(
             self,
@@ -509,11 +621,35 @@ class PluginCall:
             self,
             "argument_repairs",
             tuple(
-                deepcopy(dict(repair))
+                clone_json_value(dict(repair))
                 for repair in self.argument_repairs
                 if isinstance(repair, Mapping)
             ),
         )
+
+    @classmethod
+    def _from_owned(
+        cls,
+        *,
+        name: str,
+        arguments: dict[str, Any],
+        id: str,
+        arguments_normalized: bool,
+        nested_arguments_normalized: bool,
+        argument_repairs: tuple[dict[str, str], ...],
+    ) -> PluginCall:
+        """Internal constructor for already-isolated arguments/repairs."""
+
+        instance = object.__new__(cls)
+        object.__setattr__(instance, "name", name)
+        object.__setattr__(instance, "arguments", arguments)
+        object.__setattr__(instance, "id", id)
+        object.__setattr__(instance, "arguments_normalized", arguments_normalized)
+        object.__setattr__(
+            instance, "nested_arguments_normalized", nested_arguments_normalized
+        )
+        object.__setattr__(instance, "argument_repairs", argument_repairs)
+        return instance
 
 
 PluginRetryScope: TypeAlias = Literal[
@@ -563,7 +699,7 @@ class PluginFailure:
         object.__setattr__(self, "error_code", error_code)
         object.__setattr__(self, "message", str(self.message or ""))
         object.__setattr__(self, "retryable", bool(self.retryable))
-        object.__setattr__(self, "details", deepcopy(dict(self.details)))
+        object.__setattr__(self, "details", clone_json_value(dict(self.details)))
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -573,7 +709,7 @@ class PluginFailure:
             "retry_scope": self.retry_scope,
             "retry_after_ms": self.retry_after_ms,
             "circuit_scope": self.circuit_scope,
-            "details": deepcopy(dict(self.details)),
+            "details": clone_json_value(dict(self.details)),
         }
 
     @classmethod

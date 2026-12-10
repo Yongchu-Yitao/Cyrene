@@ -610,23 +610,17 @@ class WorkbenchSessionPresentation:
         self._ensure_mutable(chat, state)
         deleted_archives = self._delete_memory_archive(chat)
         self._delete_context_tree(str(chat_id))
-        payload = store.read_chat_bundle(self.db_path, _empty_chat_store)
-        before = len(payload.get("chats") or [])
-        payload["chats"] = [
-            item
-            for item in payload.get("chats") or []
-            if not (
-                isinstance(item, Mapping)
-                and str(item.get("id") or "") == str(chat_id)
-            )
-        ]
-        if len(payload["chats"]) == before:
+        deleted = store.delete_chats(
+            self.db_path,
+            [str(chat_id)],
+            clear_fork_parent_id=str(chat_id),
+        )
+        if deleted == 0:
             raise WorkbenchSessionError(
                 localized("Conversation not found.", "未找到对话。"),
                 404,
                 "conversation_not_found",
             )
-        store.write_chat_bundle(self.db_path, payload, _empty_chat_store)
         return deleted_archives
 
     def export(self, chat_id: str, output_format: str) -> WorkbenchSessionExport:

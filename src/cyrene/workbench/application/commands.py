@@ -27,7 +27,7 @@ _COMMAND_PROMPTS = {
         "claims against available sources, then synthesize an evidence-backed result."
     ),
     "deep-reflect": (
-        "Deep-reflection mode: call DeepReflect immediately as the only tool in "
+        "Deep-reflection mode: call deep_reflect immediately as the only tool in "
         "this tool-call turn. Let it rewrite the working conversation context, "
         "then continue automatically with the next useful action; do not merely "
         "announce reflection."

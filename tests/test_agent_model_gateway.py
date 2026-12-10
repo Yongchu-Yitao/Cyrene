@@ -399,3 +399,185 @@ def test_non_pi_agents_do_not_receive_pi_config_dir(monkeypatch, tmp_path):
     )
     assert "PI_CODING_AGENT_DIR" not in env
     assert "OPENAI_API_KEY" in env
+
+
+@pytest.mark.asyncio
+async def test_gateway_routes_stream_tokens_incrementally_before_completion(monkeypatch):
+    import asyncio
+    import json
+
+    from fastapi import APIRouter, FastAPI
+
+    from cyrene.plugins.builtin.cyrene_extensions import agent_model_gateway_routes as routes
+
+    app = FastAPI()
+    router = APIRouter()
+    routes.register_agent_model_gateway_routes(router)
+    app.include_router(router)
+
+    monkeypatch.setattr(
+        routes,
+        "authorize_model_gateway",
+        lambda _auth: {
+            "chatId": "chat_stream",
+            "modelIdentity": {"candidateId": "c1", "model": "configured-model"},
+        },
+    )
+
+    async def _run_asgi_post(path: str, payload: dict, on_body_chunk=None):
+        raw_body = json.dumps(payload).encode("utf-8")
+        sent_request = False
+        status_code = 0
+        chunks: list[str] = []
+
+        async def receive():
+            nonlocal sent_request
+            if not sent_request:
+                sent_request = True
+                return {"type": "http.request", "body": raw_body, "more_body": False}
+            await asyncio.Future()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+            elif message["type"] == "http.response.body":
+                text = message.get("body", b"").decode("utf-8")
+                if text:
+                    chunks.append(text)
+                    if on_body_chunk is not None:
+                        on_body_chunk(text)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode("ascii"),
+            "query_string": b"",
+            "headers": [
+                (b"authorization", b"Bearer tok"),
+                (b"content-type", b"application/json"),
+            ],
+        }
+        await app(scope, receive, send)
+        return status_code, chunks
+
+    allow_finish = asyncio.Event()
+
+    async def streaming_call(body, scope, *, model_stream=None):
+        assert callable(model_stream)
+        await model_stream({"type": "reply_start"})
+        await model_stream({"type": "reply_delta", "delta": "hel"})
+        await allow_finish.wait()
+        await model_stream({"type": "reply_delta", "delta": "lo"})
+        await model_stream({"type": "reply_done", "response": "hello"})
+        return {
+            "role": "assistant",
+            "content": "hello",
+            "model": "configured-model",
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        }
+
+    monkeypatch.setattr(routes, "call_model_gateway", streaming_call)
+
+    # 1. /chat/completions live SSE streaming: first delta arrives before allow_finish is set.
+    allow_finish.clear()
+
+    def _release_on_first_chat_delta(text: str) -> None:
+        if '"hel"' in text:
+            allow_finish.set()
+
+    status, chat_chunks = await asyncio.wait_for(
+        _run_asgi_post(
+            "/api/agent-model-gateway/v1/chat/completions",
+            {
+                "model": "configured-model",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+            },
+            on_body_chunk=_release_on_first_chat_delta,
+        ),
+        timeout=5.0,
+    )
+    assert status == 200
+    assert allow_finish.is_set()
+    chat_deltas: list[str] = []
+    saw_done = False
+    for line in "".join(chat_chunks).splitlines():
+        if not line.startswith("data: "):
+            continue
+        raw = line.removeprefix("data: ")
+        if raw == "[DONE]":
+            saw_done = True
+            break
+        delta = json.loads(raw)["choices"][0]["delta"]
+        if "content" in delta:
+            chat_deltas.append(delta["content"])
+    assert chat_deltas == ["hel", "lo"]
+    assert saw_done
+
+    # 2. /responses live SSE streaming: full lifecycle + incremental delta before completion.
+    allow_finish.clear()
+
+    def _release_on_first_resp_delta(text: str) -> None:
+        if '"response.output_text.delta"' in text and '"hel"' in text:
+            allow_finish.set()
+
+    status, resp_chunks = await asyncio.wait_for(
+        _run_asgi_post(
+            "/api/agent-model-gateway/v1/responses",
+            {
+                "model": "configured-model",
+                "input": "hi",
+                "stream": True,
+            },
+            on_body_chunk=_release_on_first_resp_delta,
+        ),
+        timeout=5.0,
+    )
+    assert status == 200
+    assert allow_finish.is_set()
+    resp_event_types: list[str] = []
+    resp_deltas: list[str] = []
+    for line in "".join(resp_chunks).splitlines():
+        if line.startswith("event: "):
+            resp_event_types.append(line.removeprefix("event: "))
+        elif line.startswith("data: {"):
+            data = json.loads(line.removeprefix("data: "))
+            if data.get("type") == "response.output_text.delta":
+                resp_deltas.append(data["delta"])
+    assert resp_deltas == ["hel", "lo"]
+    assert resp_event_types == [
+        "response.created",
+        "response.output_item.added",
+        "response.content_part.added",
+        "response.output_text.delta",
+        "response.output_text.delta",
+        "response.output_text.done",
+        "response.content_part.done",
+        "response.output_item.done",
+        "response.completed",
+    ]
+
+    # 3. Pre-stream failure still returns HTTP 502 JSON error (not a 200 SSE stream).
+    async def failing_call(body, scope, *, model_stream=None):
+        raise RuntimeError("upstream unavailable")
+
+    monkeypatch.setattr(routes, "call_model_gateway", failing_call)
+    status, err_chunks = await asyncio.wait_for(
+        _run_asgi_post(
+            "/api/agent-model-gateway/v1/chat/completions",
+            {
+                "model": "configured-model",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+            },
+        ),
+        timeout=5.0,
+    )
+    assert status == 502
+    assert json.loads("".join(err_chunks))["error"]["code"] == "model_request_failed"

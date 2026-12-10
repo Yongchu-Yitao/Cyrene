@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from contextvars import ContextVar
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 from cyrene.platform.paths import user_data_dir
+
+_AUTO_START_DAEMON: ContextVar[bool] = ContextVar("_AUTO_START_DAEMON", default=True)
+
 
 PROTOCOL_VERSION = 9
 # Version 2 restarts persistent daemons created before coding-agent hook
@@ -125,10 +131,65 @@ class TerminalDaemonClient:
     def __init__(self, *, state_dir: Path | None = None) -> None:
         self.state_dir = Path(state_dir or terminal_state_dir()).resolve()
         self._lifecycle_lock = asyncio.Lock()
+        self._spawned_daemons: list[subprocess.Popen[Any]] = []
+        self._daemon_available_events: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+        self._daemon_events_lock = threading.Lock()
 
     @property
     def connection_path(self) -> Path:
         return self.state_dir / "connection.json"
+
+    def has_connection_file(self) -> bool:
+        return self.connection_path.is_file()
+
+    def has_pending_wake_storage(self) -> bool:
+        db_path = self.state_dir / "terminals.sqlite3"
+        if not db_path.is_file():
+            return False
+        try:
+            with contextlib.closing(
+                sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+            ) as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM terminal_wakes "
+                    "WHERE status IN ('ready', 'claimed', 'watching') LIMIT 1"
+                ).fetchone()
+                return row is not None
+        except sqlite3.Error:
+            return False
+
+    def _reap_spawned_daemons(self) -> None:
+        if not self._spawned_daemons:
+            return
+        self._spawned_daemons = [
+            proc for proc in self._spawned_daemons if proc.poll() is None
+        ]
+
+    def _notify_daemon_available(self) -> None:
+        with self._daemon_events_lock:
+            waiters = tuple(self._daemon_available_events)
+        for loop, event in waiters:
+            if loop.is_closed():
+                continue
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(event.set)
+
+    async def wait_for_daemon_activity(self) -> None:
+        if self.has_connection_file() or self.has_pending_wake_storage():
+            return
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        waiter = (loop, event)
+        with self._daemon_events_lock:
+            self._daemon_available_events.add(waiter)
+        try:
+            if self.has_connection_file() or self.has_pending_wake_storage():
+                return
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(event.wait(), timeout=5.0)
+        finally:
+            with self._daemon_events_lock:
+                self._daemon_available_events.discard(waiter)
 
     def _connection_info(self) -> dict[str, Any] | None:
         try:
@@ -237,7 +298,8 @@ class TerminalDaemonClient:
         self._unlink_recorded_connection(pid)
         return True
 
-    async def _open(self, *, start: bool = True) -> TerminalDaemonConnection:
+    async def _open(self, *, start: bool | None = None) -> TerminalDaemonConnection:
+        allow_start = _AUTO_START_DAEMON.get() if start is None else bool(start)
         async with self._lifecycle_lock:
             upgrading = await self._retire_incompatible_daemon()
             info = self._connection_info()
@@ -251,25 +313,29 @@ class TerminalDaemonClient:
                     ))
                 except (OSError, TimeoutError, ValueError, KeyError):
                     pass
-            if not start:
+            if not allow_start:
                 raise ConnectionError("terminal daemon is unavailable")
-            self._start_daemon("app_upgrade" if upgrading else "daemon_restart")
+            proc = self._start_daemon("app_upgrade" if upgrading else "daemon_restart")
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 await asyncio.sleep(0.08)
+                self._reap_spawned_daemons()
                 info = self._connection_info()
-                if not info:
-                    continue
-                try:
-                    reader, writer = await asyncio.open_connection(
-                        "127.0.0.1", int(info["port"]), limit=MAX_MESSAGE_BYTES
-                    )
-                    return TerminalDaemonConnection(reader, writer)
-                except (OSError, ValueError, KeyError):
-                    continue
+                if info:
+                    try:
+                        reader, writer = await asyncio.open_connection(
+                            "127.0.0.1", int(info["port"]), limit=MAX_MESSAGE_BYTES
+                        )
+                        self._notify_daemon_available()
+                        return TerminalDaemonConnection(reader, writer)
+                    except (OSError, ValueError, KeyError):
+                        pass
+                if proc is not None and proc.poll() is not None:
+                    break
         raise ConnectionError("terminal daemon did not start")
 
-    def _start_daemon(self, start_reason: str = "daemon_restart") -> None:
+    def _start_daemon(self, start_reason: str = "daemon_restart") -> subprocess.Popen[Any] | None:
+        self._reap_spawned_daemons()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
         env["CYRENE_TERMINAL_STATE_DIR"] = str(self.state_dir)
@@ -298,7 +364,7 @@ class TerminalDaemonClient:
         if sys.platform == "win32":  # pragma: no cover - Windows only
             flags = _windows_daemon_creation_flags()
         try:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 command,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -309,6 +375,9 @@ class TerminalDaemonClient:
                 creationflags=flags,
                 close_fds=True,
             )
+            self._spawned_daemons.append(proc)
+            self._notify_daemon_available()
+            return proc
         finally:
             log.close()
 
@@ -337,8 +406,9 @@ class TerminalDaemonClient:
         return response
 
     async def _request(
-        self, action: str, *, request_timeout: float = 12.0, **payload: Any,
+        self, action: str, *, request_timeout: float = 12.0, start: bool = True, **payload: Any,
     ) -> dict[str, Any]:
+        token = _AUTO_START_DAEMON.set(bool(start))
         try:
             return await asyncio.wait_for(
                 self._request_once(action, payload),
@@ -349,6 +419,8 @@ class TerminalDaemonClient:
                 f"Terminal Daemon timed out while handling {action}.",
                 code="daemon_timeout",
             ) from exc
+        finally:
+            _AUTO_START_DAEMON.reset(token)
 
     async def list(
         self, project_id: str = "", *, owner_chat_id: str | None = None,
@@ -575,12 +647,17 @@ class TerminalDaemonClient:
         return await self._request("wakeInfo", terminalId=terminal_id)
 
     async def claim_wake(
-        self, consumer_id: str, *, lease_seconds: float = 30.0, wait_seconds: float = 0,
+        self,
+        consumer_id: str,
+        *,
+        lease_seconds: float = 30.0,
+        wait_seconds: float = 0,
+        start: bool = True,
     ) -> dict[str, Any]:
         wait_seconds = max(0, min(float(wait_seconds), 30))
         return await self._request(
             "claimWake", consumerId=consumer_id, leaseSeconds=lease_seconds,
-            waitSeconds=wait_seconds, request_timeout=wait_seconds + 12,
+            waitSeconds=wait_seconds, request_timeout=wait_seconds + 12, start=start,
         )
 
     async def settle_wake(

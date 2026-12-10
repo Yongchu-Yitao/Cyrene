@@ -22,6 +22,7 @@ Message format::
 import heapq
 import json
 import logging
+import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,8 +34,11 @@ logger = logging.getLogger(__name__)
 
 INBOX_DIR = DATA_DIR / "inbox"
 _INBOX_LOCK = threading.RLock()
-_MAX_CONTEXT_MESSAGE_CHARS = 4000
-_MAX_CONTEXT_TOTAL_CHARS = 12000
+# Stat-validated caches keyed by str(inbox_dir):
+# _UNREAD_CACHE: path_str -> (dir_mtime_ns, unread_mtime_ns, unread_size, count)
+# _NO_MSG_CACHE: path_str -> dir_mtime_ns (dir exists with zero msg_*.json files)
+_UNREAD_CACHE: dict[str, tuple[int, int, int, int]] = {}
+_NO_MSG_CACHE: dict[str, int] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -108,11 +112,73 @@ def _message_file_sort_key(path: Path) -> tuple[int, str]:
     return sequence, path.name
 
 
-def _iter_message_files(agent_name: str, session_id: str = "") -> Iterable[Path]:
-    return sorted(
-        _inbox_path(agent_name, session_id).glob("msg_*.json"),
-        key=_message_file_sort_key,
+def _invalidate_cache(inbox_dir: Path | None = None) -> None:
+    if inbox_dir is None:
+        _UNREAD_CACHE.clear()
+        _NO_MSG_CACHE.clear()
+        return
+    key = str(inbox_dir)
+    _UNREAD_CACHE.pop(key, None)
+    _NO_MSG_CACHE.pop(key, None)
+
+
+def _record_unread_cache(inbox_dir: Path, count: int) -> None:
+    key = str(inbox_dir)
+    try:
+        dir_st = os.stat(key)
+        unread_st = os.stat(os.path.join(key, ".unread"))
+    except OSError:
+        _UNREAD_CACHE.pop(key, None)
+        return
+    if len(_UNREAD_CACHE) >= 512:
+        _UNREAD_CACHE.clear()
+    _UNREAD_CACHE[key] = (
+        dir_st.st_mtime_ns,
+        unread_st.st_mtime_ns,
+        unread_st.st_size,
+        count,
     )
+
+
+def _cached_unread_count(inbox_dir: Path) -> int | None:
+    key = str(inbox_dir)
+    cached = _UNREAD_CACHE.get(key)
+    if cached is None:
+        return None
+    try:
+        dir_st = os.stat(key)
+        unread_st = os.stat(os.path.join(key, ".unread"))
+    except OSError:
+        _UNREAD_CACHE.pop(key, None)
+        return None
+    if (
+        cached[0] == dir_st.st_mtime_ns
+        and cached[1] == unread_st.st_mtime_ns
+        and cached[2] == unread_st.st_size
+    ):
+        return cached[3]
+    _UNREAD_CACHE.pop(key, None)
+    return None
+
+
+def _scan_msg_paths(inbox_dir: Path) -> list[Path]:
+    """Fast os.scandir listing of msg_*.json sorted by numeric sequence."""
+    key = str(inbox_dir)
+    entries: list[Path] = []
+    try:
+        with os.scandir(key) as it:
+            for entry in it:
+                name = entry.name
+                if name.startswith("msg_") and name.endswith(".json"):
+                    entries.append(Path(entry.path))
+    except OSError:
+        return []
+    entries.sort(key=_message_file_sort_key)
+    return entries
+
+
+def _iter_message_files(agent_name: str, session_id: str = "") -> Iterable[Path]:
+    return _scan_msg_paths(_inbox_path(agent_name, session_id))
 
 
 def _load_messages_from_files(msg_files: Iterable[Path]) -> list[dict]:
@@ -170,14 +236,27 @@ def _sync_unread_counter(
     agent_name: str,
     records: Iterable[tuple[Path, dict]],
     session_id: str = "",
-) -> None:
+) -> int:
     count = sum(1 for _path, message in records if message.get("read") is not True)
+    inbox_dir = _inbox_path(agent_name, session_id)
+    unread_file = inbox_dir / ".unread"
+    count_text = str(count)
+    already_synced = False
     try:
-        _write_unread(agent_name, count, session_id)
-    except Exception:
-        # The counter is now only a compatibility cache. Per-message state is
-        # authoritative, so a failed cache write cannot hide a durable message.
-        pass
+        if unread_file.is_file() and unread_file.read_text(encoding="utf-8").strip() == count_text:
+            already_synced = True
+    except OSError:
+        already_synced = False
+    if not already_synced:
+        try:
+            _write_unread(agent_name, count, session_id)
+        except Exception:
+            # The counter is now only a compatibility cache. Per-message state is
+            # authoritative, so a failed cache write cannot hide a durable message.
+            pass
+    _NO_MSG_CACHE.pop(str(inbox_dir), None)
+    _record_unread_cache(inbox_dir, count)
+    return count
 
 
 def _read_unread_messages(agent_name: str, session_id: str = "") -> list[dict]:
@@ -188,6 +267,42 @@ def _read_unread_messages(agent_name: str, session_id: str = "") -> list[dict]:
         for _path, message in records
         if message.get("read") is not True
     ]
+
+
+def _read_unread_messages_readonly(agent_name: str, session_id: str = "") -> list[dict]:
+    """Read unread messages without creating directories or rewriting .unread."""
+    inbox_dir = _inbox_path(agent_name, session_id)
+    msg_paths = _scan_msg_paths(inbox_dir)
+    if not msg_paths:
+        return []
+    records: list[tuple[Path, dict]] = []
+    needs_legacy = False
+    for path in msg_paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                records.append((path, data))
+                if "read" not in data:
+                    needs_legacy = True
+        except Exception:
+            logger.exception("Failed to read inbox message %s", path.name)
+    if not needs_legacy:
+        return [message for _path, message in records if message.get("read") is not True]
+    legacy_unread = max(0, _read_unread(agent_name, session_id))
+    legacy_unread_paths = (
+        {path for path, _message in records[-legacy_unread:]}
+        if legacy_unread
+        else set()
+    )
+    unread: list[dict] = []
+    for path, message in records:
+        is_read = message.get("read")
+        if is_read is None:
+            if path in legacy_unread_paths:
+                unread.append(message)
+        elif is_read is not True:
+            unread.append(message)
+    return unread
 
 
 def _message_for_dedup_key(
@@ -203,12 +318,6 @@ def _message_for_dedup_key(
         if str(message.get("dedup_key") or "") == dedup_key:
             return message
     return None
-
-
-def _truncate_for_context(text: str, limit: int = _MAX_CONTEXT_MESSAGE_CHARS) -> str:
-    if len(text) <= limit:
-        return text
-    return text[:limit] + "\n...[truncated]..."
 
 
 # ---------------------------------------------------------------------------
@@ -313,9 +422,38 @@ async def send_message(
     return msg_id
 
 
+def has_unread_messages(agent_name: str, session_id: str = "") -> bool:
+    """Fast read-only unread check that never creates dirs or writes .unread."""
+    inbox_dir = _inbox_path(agent_name, session_id)
+    key = str(inbox_dir)
+    try:
+        dir_st = os.stat(key)
+    except OSError:
+        return False
+    with _INBOX_LOCK:
+        if _NO_MSG_CACHE.get(key) == dir_st.st_mtime_ns:
+            return False
+        cached = _cached_unread_count(inbox_dir)
+        if cached is not None:
+            return cached > 0
+        msg_paths = _scan_msg_paths(inbox_dir)
+        if not msg_paths:
+            if len(_NO_MSG_CACHE) >= 512:
+                _NO_MSG_CACHE.clear()
+            _NO_MSG_CACHE[key] = dir_st.st_mtime_ns
+            return False
+        unread = _read_unread_messages_readonly(agent_name, session_id)
+        _record_unread_cache(inbox_dir, len(unread))
+        return bool(unread)
+
+
 def get_unread_count(agent_name: str, session_id: str = "") -> int:
     """Return the number of unread messages for *agent_name*."""
+    inbox_dir = _inbox_path(agent_name, session_id)
     with _INBOX_LOCK:
+        cached = _cached_unread_count(inbox_dir)
+        if cached is not None:
+            return cached
         return len(_read_unread_messages(agent_name, session_id))
 
 
@@ -372,6 +510,7 @@ async def clear_inbox(agent_name: str, session_id: str = "") -> None:
                 unread_path.unlink()
             except FileNotFoundError:
                 pass
+        _invalidate_cache(_inbox_path(agent_name, session_id))
 
 
 async def clear_all_inboxes(session_id: str = "") -> None:
@@ -383,6 +522,7 @@ async def clear_all_inboxes(session_id: str = "") -> None:
     import shutil
 
     with _INBOX_LOCK:
+        _invalidate_cache(None)
         if session_id:
             session_dir = INBOX_DIR / session_id
             if session_dir.exists():
@@ -495,127 +635,7 @@ def get_unread_messages(agent_name: str, session_id: str = "") -> list[dict]:
     """Return unread messages in FIFO order without mutating inbox state."""
     try:
         with _INBOX_LOCK:
-            ensure_inbox(agent_name, session_id)
-            return _read_unread_messages(agent_name, session_id)
+            return _read_unread_messages_readonly(agent_name, session_id)
     except Exception:
         logger.exception("Failed to read unread inbox messages for %s", agent_name)
         return []
-
-
-def get_inbox_context(agent_name: str, session_id: str = "") -> str:
-    """Return a formatted summary of unread messages suitable for injecting
-    into an agent's system prompt.
-
-    Returns an empty string when there are no unread messages.
-    """
-    unread_messages = get_unread_messages(agent_name, session_id=session_id)
-    count = len(unread_messages)
-    if count == 0:
-        return ""
-
-    summaries: list[str] = []
-    total_chars = 0
-    try:
-        for data in unread_messages:
-            from_ = data.get("from", "unknown")
-            typ = data.get("type", "message")
-            content = _truncate_for_context(str(data.get("content", "")))
-            rendered = f"[from {from_}] ({typ}) {content}"
-            if total_chars + len(rendered) > _MAX_CONTEXT_TOTAL_CHARS:
-                remaining = _MAX_CONTEXT_TOTAL_CHARS - total_chars
-                if remaining <= 0:
-                    summaries.append("[older unread content omitted]")
-                    break
-                rendered = _truncate_for_context(rendered, remaining)
-                summaries.append(rendered)
-                summaries.append("[older unread content omitted]")
-                break
-            summaries.append(rendered)
-            total_chars += len(rendered)
-    except Exception:
-        pass
-
-    header = (
-        f"You have {count} unread message{'s' if count > 1 else ''}:\n"
-    )
-    return header + "\n".join(summaries)
-
-
-# ---------------------------------------------------------------------------
-# Multi-agent communication helpers
-# ---------------------------------------------------------------------------
-
-async def spawn_agent(parent_name: str, task: str, session_id: str = "") -> str:
-    """Spawn a child agent to execute a task, and send it the task message.
-
-    1. Generates a unique child agent name (``agent_<timestamp>``).
-    2. Creates the child's inbox directory.
-    3. Sends the task message to the child's inbox.
-
-    Args:
-        parent_name: Name of the spawning agent.
-        task: Description of the task for the child agent.
-
-    Returns:
-        The generated child agent name.
-    """
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-    agent_name = f"agent_{timestamp}"
-    try:
-        ensure_inbox(agent_name, session_id)
-        await send_task(agent_name, task, parent_name, session_id=session_id)
-        logger.info(
-            "Spawned agent '%s' from '%s' with task: %s",
-            agent_name, parent_name, task[:120],
-        )
-    except Exception:
-        logger.exception(
-            "Failed to spawn agent from '%s'", parent_name,
-        )
-    return agent_name
-
-
-async def send_task(agent_name: str, task: str, parent_name: str = "system", session_id: str = "") -> str:
-    """Send a task message to *agent_name*.
-
-    Convenience wrapper around :func:`send_message` with ``msg_type="task"``.
-
-    Returns the generated ``message_id``.
-    """
-    return await send_message(parent_name, agent_name, "task", task, session_id=session_id)
-
-
-async def send_result(agent_name: str, result: str, parent_name: str = "system", session_id: str = "") -> str:
-    """Send a result message to *agent_name*.
-
-    Convenience wrapper around :func:`send_message` with ``msg_type="result"``.
-
-    Returns the generated ``message_id``.
-    """
-    return await send_message(parent_name, agent_name, "result", result, session_id=session_id)
-
-
-async def check_completed_tasks(agent_name: str, session_id: str = "") -> list[dict]:
-    """Check for completed tasks from child agents.
-
-    Reads and marks as read all messages in *agent_name*'s inbox, then
-    filters for messages of type ``"result"``.
-
-    Returns:
-        A list of result message dicts, each containing at minimum
-        ``from``, ``content``, and ``timestamp`` keys.
-    """
-    messages = await read_messages(agent_name, mark_read=True, session_id=session_id)
-    return [m for m in messages if m.get("type") == "result"]
-
-
-async def get_pending_tasks(agent_name: str, session_id: str = "") -> list[dict]:
-    """Get pending task messages for *agent_name* (does NOT mark as read).
-
-    Use this when an agent starts up to discover what it has been asked to do.
-
-    Returns:
-        A list of task message dicts of type ``"task"``.
-    """
-    messages = await read_messages(agent_name, mark_read=False, session_id=session_id)
-    return [m for m in messages if m.get("type") == "task"]

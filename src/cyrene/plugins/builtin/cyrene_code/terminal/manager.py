@@ -41,7 +41,12 @@ from .agent_status import (
     command_title,
     normalize_agent_event,
 )
-from .history import IncrementalPlainTextParser, osc133_commands, plain_terminal_text
+from .history import (
+    IncrementalPlainTextParser,
+    build_search_chunk_rows,
+    osc133_commands,
+    plain_terminal_text,
+)
 from .wakes import terminal_wake_prompt
 from .remote import build_managed_ssh_launch
 from .shell_integration import OscMetadataParser, prepare_shell_integration
@@ -669,30 +674,42 @@ class _TerminalPersistenceWriter:
         self, connection: sqlite3.Connection, terminal_id: str,
         lines: list[dict[str, Any]], *, created_at: str = "",
     ) -> None:
-        for line in lines:
-            line_start = int(line["startSeq"])
-            timestamp = self._history_timestamp(
-                connection, terminal_id, line_start, created_at
-            )
-            text = str(line["text"])
-            connection.execute(
-                """INSERT INTO terminal_text_chunks (
-                       terminal_id, line_number, start_seq, end_seq, text,
-                       search_text, complete, created_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(terminal_id, line_number) DO UPDATE SET
-                       start_seq=excluded.start_seq,
-                       end_seq=excluded.end_seq,
-                       text=excluded.text,
-                       search_text=excluded.search_text,
-                       complete=excluded.complete,
-                       created_at=excluded.created_at""",
-                (
-                    terminal_id, int(line["line"]), line_start,
-                    int(line["endSeq"]), text, text.casefold(),
-                    int(bool(line["complete"])), timestamp,
-                ),
-            )
+        if not lines:
+            return
+        starts = [max(0, int(line["startSeq"])) for line in lines]
+        min_start, max_start = min(starts), max(starts)
+        first_row = connection.execute(
+            """SELECT start_seq, created_at FROM terminal_output_events
+               WHERE terminal_id = ? AND start_seq <= ?
+               ORDER BY start_seq DESC LIMIT 1""",
+            (terminal_id, min_start),
+        ).fetchone()
+        event_rows = connection.execute(
+            """SELECT start_seq, created_at FROM terminal_output_events
+               WHERE terminal_id = ? AND start_seq > ? AND start_seq <= ?
+               ORDER BY start_seq ASC""",
+            (terminal_id, min_start, max_start),
+        ).fetchall()
+        event_seqs = ([int(first_row[0])] if first_row is not None else []) + [int(r[0]) for r in event_rows]
+        event_times = ([str(first_row[1])] if first_row is not None else []) + [str(r[1]) for r in event_rows]
+        params = build_search_chunk_rows(
+            terminal_id, lines, event_seqs, event_times,
+            created_at=created_at, segment_size=self._scrollback._segment_size,
+        )
+        connection.executemany(
+            """INSERT INTO terminal_text_chunks (
+                   terminal_id, line_number, start_seq, end_seq, text,
+                   search_text, complete, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(terminal_id, line_number) DO UPDATE SET
+                   start_seq=excluded.start_seq,
+                   end_seq=excluded.end_seq,
+                   text=excluded.text,
+                   search_text=excluded.search_text,
+                   complete=excluded.complete,
+                   created_at=excluded.created_at""",
+            params,
+        )
 
     def _rebuild_index(
         self, connection: sqlite3.Connection, terminal_id: str,
@@ -976,6 +993,8 @@ class _TerminalPersistenceWriter:
             connection = sqlite3.connect(self._db_path)
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA synchronous=NORMAL")
+            connection.execute("PRAGMA temp_store=MEMORY")
+            connection.execute("PRAGMA cache_size=-16000")
             connection.execute("PRAGMA busy_timeout=5000")
         except BaseException as exc:
             self._record_failure(exc)
@@ -1024,6 +1043,8 @@ class _TerminalPersistenceWriter:
             connection = sqlite3.connect(self._db_path)
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA synchronous=NORMAL")
+            connection.execute("PRAGMA temp_store=MEMORY")
+            connection.execute("PRAGMA cache_size=-16000")
             connection.execute("PRAGMA busy_timeout=5000")
         except BaseException as exc:
             self._record_failure(exc)
@@ -1446,10 +1467,6 @@ class TerminalManager:
         columns = {str(row[1]) for row in self._db.execute(f"PRAGMA table_info({table})")}
         if name not in columns:
             self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
-
-    def _scroll_path(self, terminal_id: str) -> Path:
-        assert self.state_dir is not None
-        return self.state_dir / "scrollback" / f"{terminal_id}.bin"
 
     def _scroll_segment_dir(self, terminal_id: str) -> Path:
         assert self.state_dir is not None

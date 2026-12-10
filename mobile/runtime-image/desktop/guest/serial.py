@@ -19,11 +19,19 @@ def main():
     tty = termios.tcgetattr(0)
     tty[3] &= ~(termios.ECHO | termios.ICANON)
     termios.tcsetattr(0, termios.TCSANOW, tty)
+    subprocess.run(["ip", "addr", "replace", "10.0.2.15/24", "dev", "eth0"], check=False)
     subprocess.run(["ip", "link", "set", "eth0", "up"], check=False)
+    subprocess.run(["ip", "route", "replace", "default", "via", "10.0.2.2", "dev", "eth0"], check=False)
     try:
-        network = "ready" if subprocess.run(["dhclient", "-1", "eth0"], timeout=45, check=False).returncode == 0 else "unavailable"
-    except subprocess.TimeoutExpired:
-        network = "unavailable"
+        with open("/etc/resolv.conf", "w", encoding="utf-8") as stream:
+            stream.write("nameserver 10.0.2.3\n")
+    except OSError:
+        pass
+    try:
+        subprocess.Popen(["dhclient", "-1", "eth0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+    network = "ready"
     print(f"CYRENE_VM_READY {VERSION} {network} ready", flush=True)
     for line in sys.stdin:
         fields = line.strip().split(" ", 2)
@@ -44,7 +52,6 @@ def main():
                     raise ValueError("command too large")
                 with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
                     result = subprocess.run(["/bin/sh"], input=command, stdout=stdout, stderr=stderr, cwd="/workspace")
-                    os.sync()
                     stdout.seek(0)
                     stderr.seek(0)
                     output, errors = stdout.read(393216), stderr.read(393216)

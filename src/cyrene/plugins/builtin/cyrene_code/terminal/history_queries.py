@@ -59,7 +59,7 @@ class TerminalHistoryQueries:
             ).fetchone()
             first_line = int(first_line_row[0] or 1)
             rows = connection.execute(
-                """SELECT line_number, text, created_at
+                """SELECT line_number, text, search_text, created_at
                      FROM terminal_text_chunks
                     WHERE terminal_id = ? AND end_seq > ? AND start_seq < ?
                       AND instr(search_text, ?) > 0
@@ -67,15 +67,35 @@ class TerminalHistoryQueries:
                 (terminal_id, oldest, next_seq, needle),
             ).fetchall()
             for row in rows:
-                matches.append({
-                    "terminalId": terminal_id,
-                    "title": session["title"],
-                    "line": int(row["line_number"]) - first_line + 1,
-                    "text": str(row["text"]),
-                    "createdAt": str(row["created_at"] or ""),
-                })
-                if len(matches) >= limit:
-                    return matches
+                raw_text = str(row["text"])
+                base_line = int(row["line_number"]) - first_line + 1
+                created_at = str(row["created_at"] or "")
+                if "\n" not in raw_text:
+                    matches.append({
+                        "terminalId": terminal_id,
+                        "title": session["title"],
+                        "line": base_line,
+                        "text": raw_text,
+                        "createdAt": created_at,
+                    })
+                    if len(matches) >= limit:
+                        return matches
+                    continue
+                if "\n" in needle:
+                    continue
+                for offset, (line_text, search_line) in enumerate(
+                    zip(raw_text.split("\n"), str(row["search_text"]).split("\n"))
+                ):
+                    if needle in search_line:
+                        matches.append({
+                            "terminalId": terminal_id,
+                            "title": session["title"],
+                            "line": base_line + offset,
+                            "text": line_text,
+                            "createdAt": created_at,
+                        })
+                        if len(matches) >= limit:
+                            return matches
         return matches
 
     def execute(self, connection, operation, arguments):

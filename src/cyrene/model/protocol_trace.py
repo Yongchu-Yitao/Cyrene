@@ -85,6 +85,48 @@ class ModelProtocolTraceWriter:
         self.max_bytes = max(1024, int(max_bytes))
         self._lock = threading.Lock()
         self._full = False
+        self._fd: int | None = None
+        self._current_size: int = 0
+
+    def _ensure_open_locked(self) -> int:
+        if self._fd is not None:
+            return self._fd
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor = os.open(
+            self.path,
+            os.O_APPEND | os.O_CREAT | os.O_WRONLY,
+            0o600,
+        )
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, 0o600)
+            else:
+                os.chmod(self.path, 0o600)
+            self._current_size = os.fstat(descriptor).st_size
+        except BaseException:
+            os.close(descriptor)
+            raise
+        self._fd = descriptor
+        return descriptor
+
+    def close(self) -> None:
+        with self._lock:
+            fd = self._fd
+            self._fd = None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def __del__(self) -> None:
+        fd = getattr(self, "_fd", None)
+        if fd is not None:
+            self._fd = None
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     async def __call__(self, event: Mapping[str, Any]) -> None:
         if self._full or not isinstance(event, Mapping):
@@ -93,24 +135,19 @@ class ModelProtocolTraceWriter:
         with self._lock:
             if self._full:
                 return
-            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            try:
-                current_size = self.path.stat().st_size
-            except FileNotFoundError:
-                current_size = 0
-            if current_size + len(payload) > self.max_bytes:
+            descriptor = self._ensure_open_locked()
+            if self._current_size + len(payload) > self.max_bytes:
                 self._full = True
+                fd = self._fd
+                self._fd = None
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
                 return
-            descriptor = os.open(
-                self.path,
-                os.O_APPEND | os.O_CREAT | os.O_WRONLY,
-                0o600,
-            )
-            try:
-                os.chmod(self.path, 0o600)
-                os.write(descriptor, payload)
-            finally:
-                os.close(descriptor)
+            os.write(descriptor, payload)
+            self._current_size += len(payload)
 
 
 def create_model_protocol_trace(

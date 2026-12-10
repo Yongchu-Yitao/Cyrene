@@ -21,28 +21,85 @@ def graph_snapshot(router, tree_id: str):
             store._connection.execute("ROLLBACK")
 
 
-def path_nodes(store, leaf, *, cached_root=None):
+def path_nodes(store, leaf, *, cached_root=None, clone_values=True):
     """Materialize a linear ancestry in depth order, sorting no payloads in SQLite."""
     from .errors import NodeNotFoundError
+    from .serialization import clone_json_value, decode_value, parse_stored_timestamp
+    from .task_storage import expand, read_transaction
+    from .tree import ContextNode
+
     with store._lock:
         store._ensure_available()
-        rows = store._connection.execute("""
-            WITH RECURSIVE ancestors(node_id, depth) AS (
-                SELECT node_id, 0 FROM context_nodes WHERE node_id = ?
-                UNION ALL
-                SELECT node.parent_id, ancestors.depth + 1
+        store._sync_node_cache_locked()
+        stop_id = cached_root.id if cached_root is not None else None
+        cache = store._node_cache
+        chain = []
+        cur = leaf
+        hit = True
+        while cur is not None and cur != stop_id:
+            cached = cache.get(cur)
+            if cached is None:
+                hit = False
+                break
+            chain.append(cached)
+            cur = cached.parent_id
+        if hit and chain:
+            chain.reverse()
+            if cached_root is not None and chain[0].parent_id == stop_id:
+                chain.insert(0, cached_root)
+            if clone_values:
+                tree_id = store.tree.id
+                return [
+                    ContextNode(
+                        n.id,
+                        tree_id,
+                        n.parent_id,
+                        clone_json_value(n.value),
+                        n.created_at,
+                        n.updated_at,
+                    )
+                    for n in chain
+                ]
+            return chain
+        with read_transaction(store._connection):
+            cursor = store._connection.cursor()
+            cursor.row_factory = None
+            rows = cursor.execute("""
+                WITH RECURSIVE ancestors(node_id, depth) AS (
+                    SELECT node_id, 0 FROM context_nodes WHERE node_id = ?
+                    UNION ALL
+                    SELECT node.parent_id, ancestors.depth + 1
+                    FROM ancestors JOIN context_nodes AS node USING (node_id)
+                    WHERE node.parent_id IS NOT NULL AND node.parent_id IS NOT ?
+                )
+                SELECT node.node_id, node.parent_id, node.value_json, node.created_at, node.updated_at, ancestors.depth
                 FROM ancestors JOIN context_nodes AS node USING (node_id)
-                WHERE node.parent_id IS NOT NULL AND node.parent_id IS NOT ?
-            )
-            SELECT node.node_id, node.parent_id, node.value_json, node.created_at, node.updated_at, ancestors.depth
-            FROM ancestors JOIN context_nodes AS node USING (node_id)
-        """, (leaf, cached_root.id if cached_root is not None else None)).fetchall()
-    if not rows:
-        raise NodeNotFoundError(f"context node not found in tree {store.tree.id}: {leaf}")
-    nodes = [None] * len(rows)
-    for row in rows:
-        nodes[-1 - row["depth"]] = store._node_from_row(row)
-    if cached_root is not None and nodes[0].parent_id == cached_root.id:
+            """, (leaf, stop_id)).fetchall()
+            if not rows:
+                raise NodeNotFoundError(f"context node not found in tree {store.tree.id}: {leaf}")
+            tree_id = store.tree.id
+            nodes = [None] * len(rows)
+            conn = store._connection
+            cache_eligible = len(rows) <= 512
+            for node_id, parent_id, value_json, created_at, updated_at, depth in rows:
+                value = decode_value(value_json)
+                if parent_id is None:
+                    value = expand(conn, value)
+                readonly_node = ContextNode(
+                    node_id,
+                    tree_id,
+                    parent_id,
+                    value,
+                    parse_stored_timestamp(created_at),
+                    parse_stored_timestamp(updated_at),
+                )
+                object.__setattr__(readonly_node, "_store_readonly", True)
+                if cache_eligible:
+                    store._put_cached_node_locked(readonly_node)
+                nodes[-1 - depth] = (
+                    store._clone_node(readonly_node) if clone_values else readonly_node
+                )
+    if cached_root is not None and nodes[0].parent_id == stop_id:
         nodes.insert(0, cached_root)
     return nodes
 
@@ -57,12 +114,14 @@ class ModelPath:
         self.positions = {}
         self.changed = {}
         self.working_snapshot = None
+        self.working_tail = None
 
     def release_nodes(self):
         self.nodes = ()
         self.positions.clear()
         self.changed.clear()
         self.working_snapshot = None
+        self.working_tail = None
 
     def refresh(self, store):
         # SQLite reports commits by other connections. Local graph mutations
@@ -72,8 +131,23 @@ class ModelPath:
             self.release_nodes()
             self.external_commits = external
 
-    def record(self, node_id, parent_id):
-        self.working_snapshot = None
+    def record(self, node_id, parent_id, *, is_mount=False):
+        if is_mount and self.users:
+            if self.working_snapshot is not None and self.working_snapshot[0] == parent_id:
+                self.working_tail = (self.working_snapshot[0], self.working_snapshot[1], [node_id])
+                self.working_snapshot = None
+            elif (
+                self.working_tail is not None
+                and len(self.working_tail[2]) < 16
+                and self.working_tail[2][-1] == parent_id
+            ):
+                self.working_tail[2].append(node_id)
+            else:
+                self.working_snapshot = None
+                self.working_tail = None
+        else:
+            self.working_snapshot = None
+            self.working_tail = None
         if len(self.changed) >= 256:
             self.release_nodes()
         if self.nodes:
@@ -82,14 +156,14 @@ class ModelPath:
     def read(self, store, leaf):
         self.refresh(store)
         if not self.users:
-            return tuple(store.get_path(leaf))
+            return tuple(path_nodes(store, leaf, clone_values=False))
         if self.nodes and not self.changed and self.nodes[-1].id == leaf:
             return self.nodes
         parent = self.changed.get(leaf)
         if leaf in self.positions:
             nodes = list(self.nodes[:self.positions[leaf] + 1])
         elif parent in self.positions:
-            nodes = [*self.nodes[:self.positions[parent] + 1], store.get_node(leaf)]
+            nodes = [*self.nodes[:self.positions[parent] + 1], store._get_node_readonly_locked(leaf)]
         elif self.nodes and self.nodes[0].id not in self.changed:
             nodes = path_nodes(store, leaf, cached_root=self.nodes[0])
             self.changed.clear()
@@ -99,7 +173,7 @@ class ModelPath:
         for node_id in self.changed.keys() & self.positions.keys():
             index = self.positions[node_id]
             if index < len(nodes) and nodes[index].id == node_id:
-                nodes[index] = store.get_node(node_id)
+                nodes[index] = store._get_node_readonly_locked(node_id)
         self.nodes = tuple(nodes)
         self.positions = {node.id: index for index, node in enumerate(nodes)}
         self.changed.clear()
@@ -127,26 +201,13 @@ def model_read_scope(router, tree_id):
 
 def model_path(router, tree_id, leaf):
     from .router import ContextStoreRouter
-    from .task_storage import read_transaction
     if not isinstance(router, ContextStoreRouter):
         return router.get_path(tree_id, leaf)
-    with router._lease(tree_id) as store, store._lock, read_transaction(store._connection):
+    with router._lease(tree_id) as store, store._lock:
         store._ensure_available()
         if store._model_path is None:
             store._model_path = ModelPath()
         return store._model_path.read(store, leaf)
-
-
-def model_root_value(router, tree_id):
-    """Read task metadata without walking a branch or shortening the hot path."""
-    with router._lease(tree_id) as store, store._lock:
-        root_id = store.tree.root_id
-        cache = store._model_path
-        if cache:
-            cache.refresh(store)
-        if cache and cache.nodes and root_id not in cache.changed:
-            return cache.nodes[0].value
-        return store.get_node(root_id).value
 
 
 @contextmanager
@@ -176,9 +237,9 @@ def latest_context_mount(router, tree_id, leaf, *, kind=None, source=None, newes
     A missing leaf is used only for the pinned shelf's tree-wide preview.
     """
     from collections.abc import Mapping
-    from copy import deepcopy
     from datetime import datetime
     from .router import ContextStoreRouter
+    from .serialization import clone_json_value
     from .turn_reads import read_view
 
     if not leaf and not (root_id and newest_created):
@@ -191,7 +252,7 @@ def latest_context_mount(router, tree_id, leaf, *, kind=None, source=None, newes
                    and (source is None or node.value.get("context_source") == source))
         node = (max(matches, key=lambda n: (n.created_at, n.id), default=None)
                 if newest_created else next(matches, None))
-        return deepcopy(node.value) if node else None
+        return clone_json_value(node.value) if node else None
 
     with read_view(router, tree_id) as (store, db):
         # Walk the compact checkpoint rows. Only examine full JSON on context
@@ -219,7 +280,7 @@ def latest_context_mount(router, tree_id, leaf, *, kind=None, source=None, newes
 
 def latest_path_value(router, tree_id, leaf, **fields):
     """Return an isolated matching mount to a hook without exporting a cached node."""
-    from copy import deepcopy
+    from .serialization import clone_json_value
     if (leaf and fields.get("role") == "context"
             and fields.keys() <= {"role", "context_kind", "context_source"}
             and all(isinstance(value, str) for value in fields.values())):
@@ -229,5 +290,5 @@ def latest_path_value(router, tree_id, leaf, **fields):
         path = model_path(router, tree_id, leaf)
         for node in reversed(path):
             if all(node.value.get(key) == value for key, value in fields.items()):
-                return deepcopy(node.value)
+                return clone_json_value(node.value)
     return None

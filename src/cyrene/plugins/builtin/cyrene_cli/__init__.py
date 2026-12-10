@@ -9,6 +9,7 @@ from cyrene.core.hook import (
     SESSION_START,
     STOP,
     TURN_START,
+    with_hook_prefilter,
     with_session_start_cache_fingerprint,
 )
 from cyrene.plugins.context import PluginApplicationContext
@@ -55,6 +56,12 @@ def setup(context: PluginSetupContext) -> None:
             if session is None:
                 return await _hooks.dispatch(hook_event)
             return await _hooks.dispatch(hook_event, session=session)
+
+        if event not in {PRE_TOOL_USE, POST_TOOL_USE}:
+            dispatch = with_hook_prefilter(
+                dispatch,
+                lambda _hook_event, *, _hooks=hooks_service, _event=event: _hooks.has_enabled_event(_event),
+            )
 
         if event == SESSION_START:
             def cache_fingerprint(_event, *, _hooks=hooks_service):

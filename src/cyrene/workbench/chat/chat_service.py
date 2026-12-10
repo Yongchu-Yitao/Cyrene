@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from cyrene.localization import app_language, localized
+from cyrene.workbench.persistence.document_merge import plain as _clone_json
 from cyrene.workbench.chat.chat_application import (
     ContextTreeTranscript,
     WorkspaceChangeService,
@@ -90,6 +91,9 @@ async def shutdown_chat_services() -> None:
     _WORKSPACE_SERVICES.clear()
     for service in services:
         await service.shutdown()
+    from cyrene.workbench.chat.conversation_context_service import close_cached_routers
+
+    close_cached_routers()
 
 def settle_chat_running_status(chat_id: str) -> None:
     get_chat_run_manager().settle_chat_running_status(str(chat_id or ""))
@@ -222,17 +226,18 @@ class ChatService:
             )
             if required.issubset(stored_snapshot):
                 return
-            stored["projectMemorySnapshot"] = copy.deepcopy(candidate)
+            stored["projectMemorySnapshot"] = _clone_json(candidate)
 
         chat_id = str(chat.get("id") or "")
-        updated = self.repository.mutate_one(chat_id, persist) if chat_id else None
+        mutate = getattr(self.repository, "mutate_metadata", self.repository.mutate_one)
+        updated = mutate(chat_id, persist) if chat_id else None
         final_raw = (
             updated.get("projectMemorySnapshot")
             if isinstance(updated, Mapping)
             else candidate
         )
         final = dict(final_raw) if isinstance(final_raw, Mapping) else candidate
-        chat["projectMemorySnapshot"] = copy.deepcopy(final)
+        chat["projectMemorySnapshot"] = _clone_json(final)
         return final
 
     def public_chat_light(self, chat: dict[str, Any]) -> ChatSummaryDTO:
@@ -407,7 +412,8 @@ class ChatService:
             chat["agent"] = agent
             chat["updatedAt"] = utc_now_iso()
 
-        return self.repository.mutate_one(chat_id, persist)
+        mutate = getattr(self.repository, "mutate_metadata", self.repository.mutate_one)
+        return mutate(chat_id, persist)
 
     def update_chat_agent_context_report(
         self,
@@ -445,13 +451,15 @@ class ChatService:
         if not normalized["used"] and segments:
             normalized["used"] = sum(item["tokens"] for item in segments)
         if not normalized["used"] and not normalized["size"] and not segments:
-            return self.repository.get(chat_id)
+            getter = getattr(self.repository, "get_metadata", self.repository.get)
+            return getter(chat_id)
 
         def persist(chat: dict[str, Any]) -> None:
             chat["agentContextReport"] = normalized
             chat["updatedAt"] = utc_now_iso()
 
-        return self.repository.mutate_one(chat_id, persist)
+        mutate = getattr(self.repository, "mutate_metadata", self.repository.mutate_one)
+        return mutate(chat_id, persist)
 
     async def _secondary_json(
         self,

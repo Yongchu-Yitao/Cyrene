@@ -131,9 +131,6 @@ def _ctx_limit_for_model(model_name: str) -> int:
             ctx_limit = 1000000
     return ctx_limit
 
-def _get_current_model_ctx_limit() -> int:
-    """Look up the canonical primary model's context window limit."""
-    return _ctx_limit_for_model(_get_model())
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()

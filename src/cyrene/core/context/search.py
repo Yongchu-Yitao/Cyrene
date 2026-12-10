@@ -1,11 +1,11 @@
 """Read-only keyword search over the current branch's task contexts."""
 from __future__ import annotations
 
-from copy import deepcopy
 import hashlib
 import json
 from bisect import bisect_left
 
+from .serialization import clone_json_value
 from .tasks import SHARED_ID, user_owners
 from .body import normalize_document
 
@@ -29,7 +29,7 @@ def _snippets(text, query):
 
 
 def _body_sources(doc, key, path_ids):
-    body = normalize_document(deepcopy(doc), shared=key == SHARED_ID)
+    body = normalize_document(clone_json_value(doc), shared=key == SHARED_ID)
     notes, messages = [], []
     for entry in body:
         if entry.get('after_node_id') and entry['after_node_id'] not in path_ids:

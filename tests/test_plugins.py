@@ -1821,11 +1821,31 @@ def test_filesystem_plugins_follow_toolbox_list_describe_invoke_chain(tmp_path):
         plugin_directory.mkdir()
         for name in ("edit.py", "glob.py", "grep.py"):
             shutil.copy2(CANONICAL_PLUGIN_DIRECTORY / name, plugin_directory / name)
+        (plugin_directory / "sample_discoverable.py").write_text(
+            "from cyrene.core.plugin import Plugin\n"
+            "plugin = Plugin(\n"
+            "    name='SampleDiscoverable',\n"
+            "    description='Discoverable standalone tool.',\n"
+            "    input_schema={'type': 'object', 'properties': {'label': {'type': 'string'}}, 'required': ['label']},\n"
+            "    handler=lambda args, ctx: f\"seen:{args['label']}\",\n"
+            ")\n",
+            encoding="utf-8",
+        )
         assert registry.load_directory(plugin_directory) == ()
         assert {
             definition["function"]["name"]
             for definition in registry.direct_tool_definitions()
-        } == {"Bash", "Read", "Write", "toolbox", "load_context", "unload_context", "append_context", "replace_context", "switch_context", "edit_context_catalog", "search_context"}
+        } == {
+            "Bash", "Read", "Write", "Edit", "Glob", "Grep",
+            "toolbox", "load_context", "unload_context", "append_context",
+            "replace_context", "switch_context", "edit_context_catalog", "search_context",
+        }
+        read_only_direct = {
+            definition["function"]["name"]
+            for definition in registry.direct_tool_definitions(read_only=True)
+        }
+        assert {"Read", "Glob", "Grep"} <= read_only_direct
+        assert "Edit" not in read_only_direct
         runtime = PluginRuntime(registry)
         context = PluginContext(workspace=workspace)
 
@@ -1836,70 +1856,64 @@ def test_filesystem_plugins_follow_toolbox_list_describe_invoke_chain(tmp_path):
         )
         assert listing.success is True
         assert listing.value["packs"] == []
-        assert listing.value["standalone_tools"] == ["Edit", "Glob", "Grep"]
+        assert listing.value["standalone_tools"] == ["SampleDiscoverable"]
 
         described = await runtime.call(
             "toolbox",
-            {"operation": "describe", "names": ["Glob", "Grep", "Edit"]},
+            {"operation": "describe", "names": ["SampleDiscoverable"]},
             context,
         )
         assert described.success is True
         descriptions = {
             item["name"]: item for item in described.value["plugins"]
         }
-        assert set(descriptions) == {"Edit", "Glob", "Grep"}
-        assert all(item["pack"] is None for item in descriptions.values())
-        assert descriptions["Glob"]["input_schema"]["required"] == ["pattern"]
-        assert descriptions["Grep"]["input_schema"]["required"] == ["pattern"]
-        assert descriptions["Edit"]["input_schema"]["required"] == [
-            "path",
-            "old_string",
-            "new_string",
-        ]
+        assert set(descriptions) == {"SampleDiscoverable"}
+        assert descriptions["SampleDiscoverable"]["pack"] is None
+        assert descriptions["SampleDiscoverable"]["input_schema"]["required"] == ["label"]
 
-        globbed = await runtime.call(
+        invoked = await runtime.call(
             "toolbox",
             {
                 "operation": "invoke",
-                "name": "Glob",
-                "arguments": {"pattern": "**/*.py"},
+                "name": "SampleDiscoverable",
+                "arguments": {"label": "ok"},
             },
             context,
         )
+        assert invoked.success is True
+        assert invoked.value["result"] == "seen:ok"
+
+        globbed = await runtime.call(
+            "Glob",
+            {"pattern": "**/*.py"},
+            context,
+        )
         assert globbed.success is True
-        assert globbed.value["result"] == "src/example.py"
+        assert globbed.value == "src/example.py"
 
         grepped = await runtime.call(
-            "toolbox",
+            "Grep",
             {
-                "operation": "invoke",
-                "name": "Grep",
-                "arguments": {
-                    "pattern": "return 'hello'",
-                    "path": "src",
-                    "glob": "*.py",
-                },
+                "pattern": "return 'hello'",
+                "path": "src",
+                "glob": "*.py",
             },
             context,
         )
         assert grepped.success is True
-        assert grepped.value["result"] == "src/example.py:2:    return 'hello'"
+        assert grepped.value == "src/example.py:2:    return 'hello'"
 
         edited = await runtime.call(
-            "toolbox",
+            "Edit",
             {
-                "operation": "invoke",
-                "name": "Edit",
-                "arguments": {
-                    "path": "src/example.py",
-                    "old_string": "return 'hello'",
-                    "new_string": "return 'hello plugin'",
-                },
+                "path": "src/example.py",
+                "old_string": "return 'hello'",
+                "new_string": "return 'hello plugin'",
             },
             context,
         )
         assert edited.success is True
-        assert edited.value["result"] == f"Edited {target}. Replacements: 1"
+        assert edited.value == f"Edited {target}. Replacements: 1"
         assert "return 'hello plugin'" in target.read_text(encoding="utf-8")
 
     run(scenario())
@@ -2286,3 +2300,44 @@ def test_target_failure_does_not_close_toolbox_discovery():
         assert (await runtime.call('toolbox', {'operation': 'list'}, context)).success
         assert (await runtime.call('toolbox', {'operation': 'describe', 'name': 'AuditFailure'}, context)).success
     run(scenario())
+
+
+def test_plugin_source_and_registry_skip_symlink_cycles(tmp_path):
+    from cyrene.core.plugin.source import has_python_source, python_source_signature
+
+    plugins_dir = tmp_path / "plugins"
+    pack_dir = plugins_dir / "cyclic_pack"
+    sub_dir = pack_dir / "sub"
+    sub_dir.mkdir(parents=True)
+    external_dir = tmp_path / "external_shared"
+    external_dir.mkdir()
+    (external_dir / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (pack_dir / "__init__.py").write_text(
+        "from cyrene.core.plugin import PluginPack\n"
+        "plugin_pack = PluginPack(\n"
+        "    id='cyclic_pack',\n"
+        "    description='Pack with symlink cycles',\n"
+        "    plugins=(),\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    (pack_dir / "self_loop").symlink_to(pack_dir)
+    (sub_dir / "ancestor_loop").symlink_to(pack_dir)
+    (sub_dir / "sub_loop").symlink_to(sub_dir)
+    (sub_dir / "broken_link").symlink_to(pack_dir / "nonexistent_target")
+    (sub_dir / "valid_link").symlink_to(external_dir)
+
+    assert has_python_source(pack_dir) is True
+    sig = python_source_signature(pack_dir)
+    assert isinstance(sig, str) and len(sig) == 64
+
+    empty_cyclic = tmp_path / "empty_cyclic"
+    empty_cyclic.mkdir()
+    (empty_cyclic / "loop").symlink_to(empty_cyclic)
+    assert has_python_source(empty_cyclic) is False
+    assert python_source_signature(empty_cyclic) is None
+
+    registry = PluginRegistry()
+    failures = registry.load_directory(plugins_dir)
+    assert failures == ()
+    assert any(pack.id == "cyclic_pack" for pack in registry.list_packs())

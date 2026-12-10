@@ -11,7 +11,6 @@ import tempfile
 from typing import Any
 
 import httpx
-from PIL import Image
 
 from .delivery import MediaDelivery
 from .manager import MediaJobManager
@@ -450,6 +449,8 @@ class MediaWorker:
     @staticmethod
     def _verify_image_path(path: Path) -> None:
         try:
+            from PIL import Image
+
             with Image.open(path) as image:
                 width, height = int(image.width), int(image.height)
                 if width <= 0 or height <= 0 or width * height > 80_000_000:

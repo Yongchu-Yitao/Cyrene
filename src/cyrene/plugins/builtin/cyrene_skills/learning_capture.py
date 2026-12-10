@@ -22,6 +22,7 @@ from cyrene.core.hook import (
     STOP,
     TURN_START,
     HookEvent,
+    with_hook_prefilter,
 )
 from cyrene.core.plugin import PluginSetupContext
 
@@ -301,11 +302,12 @@ def _bind(
     handler: Any,
     *,
     root_only: bool = False,
+    existing: set[str] | None = None,
 ) -> None:
     hook_id = f"cyrene-skills-learning-{suffix}"
     plugin_id = f"cyrene_skills.learning.{suffix}"
-    existing = {hook.id for hook in context.hooks.list()}
-    if hook_id in existing:
+    hook_ids = existing if existing is not None else {hook.id for hook in context.hooks.list()}
+    if hook_id in hook_ids:
         context.hooks.bind_plugin(plugin_id, handler, replace=True)
         return
     context.hooks.register(
@@ -323,11 +325,21 @@ def setup_learning_capture(context: PluginSetupContext) -> None:
     if str(context.agent_id or "main") != "main":
         return
     hooks = LearningCaptureHooks(context)
-    _bind(context, SESSION_START, "session-start", hooks.on_session_start, root_only=True)
-    _bind(context, TURN_START, "turn-start", hooks.on_turn_start, root_only=True)
-    _bind(context, POST_TOOL_USE, "post-tool-use", hooks.on_post_tool_use)
-    _bind(context, SESSION_END, "session-end", hooks.on_session_end, root_only=True)
-    _bind(context, STOP, "stop", hooks.on_stop, root_only=True)
+    on_turn_start = with_hook_prefilter(hooks.on_turn_start, lambda _event: background_learning_enabled())
+    on_session_end = with_hook_prefilter(
+        hooks.on_session_end,
+        lambda _event: background_learning_enabled() or bool(hooks._turns),
+    )
+    on_stop = with_hook_prefilter(
+        hooks.on_stop,
+        lambda _event: background_learning_enabled() or bool(hooks._turns),
+    )
+    existing = {hook.id for hook in context.hooks.list()}
+    _bind(context, SESSION_START, "session-start", hooks.on_session_start, root_only=True, existing=existing)
+    _bind(context, TURN_START, "turn-start", on_turn_start, root_only=True, existing=existing)
+    _bind(context, POST_TOOL_USE, "post-tool-use", hooks.on_post_tool_use, existing=existing)
+    _bind(context, SESSION_END, "session-end", on_session_end, root_only=True, existing=existing)
+    _bind(context, STOP, "stop", on_stop, root_only=True, existing=existing)
 
 
 __all__ = ["LearningCaptureHooks", "setup_learning_capture"]

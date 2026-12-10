@@ -393,30 +393,6 @@ body.wb-col-resizing .wb-col-resizer.track-gutter:not(.is-resizing)::after {
     inset 0 0 0 1px color-mix(in srgb, var(--wb-accent) 18%, transparent) !important;
 }
 
-.wbc-changes-run-picker-chevron {
-  position: absolute;
-  right: 12px;
-  top: 12px;
-  width: 16px;
-  height: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--wb-muted);
-  pointer-events: none;
-  transition: color 160ms ease;
-}
-
-.wbc-changes-run-picker-chevron svg {
-  width: 16px;
-  height: 16px;
-}
-
-.wbc-changes-run-picker:has(select:hover) .wbc-changes-run-picker-chevron,
-.wbc-changes-run-picker:has(select:focus-visible) .wbc-changes-run-picker-chevron {
-  color: var(--wb-text);
-}
-
 .wbc-change-file-lines i,
 .wbc-change-file-lines em { font-style: normal; }
 .wbc-change-file-lines i { color: var(--wb-green); }
@@ -3358,6 +3334,7 @@ html[data-theme="dark"] .wbc-overview-token-grid {
 
 
   .wbc-pane-layout.single {
+    padding-right: var(--wbc-card-gutter);
     grid-column: 2 / 3;
   }
 

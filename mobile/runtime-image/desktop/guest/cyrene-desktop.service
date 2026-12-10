@@ -1,0 +1,14 @@
+[Unit]
+Description=Full Cyrene Python backend
+After=network-online.target
+
+[Service]
+EnvironmentFile=/run/cyrene/backend.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=CYRENE_STARTUP_PROGRESS_PATH=/run/cyrene/startup-progress.json
+Environment=CYRENE_BROWSER_HOST=android
+Environment=CYRENE_WEB_HOST=0.0.0.0
+WorkingDirectory=/workspace
+ExecStart=/usr/local/bin/python -m cyrene --port 4243
+KillMode=control-group
+TimeoutStopSec=5

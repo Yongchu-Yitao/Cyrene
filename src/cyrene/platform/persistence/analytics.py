@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import closing
+import math
+import os
 import re
 import sqlite3
 import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-import aiosqlite
-
+from cyrene.platform.persistence.schema import PERMISSION_DECISIONS_DDL
+from cyrene.platform.persistence.sqlite_pool import pooled_connection
 from cyrene.platform.persistence.telemetry import TelemetryRepository, TokenUsageEvent
 
 _TOPIC_RE = re.compile(r"[\u4e00-\u9fff]{2,}|[a-z][a-z0-9_-]{2,}")
@@ -79,14 +81,12 @@ def bump_activity_sync(db_path: str, timestamp: str | None = None) -> None:
     except Exception:
         hour = 0
     activity_col = activity_column(hour)
-    with sqlite3.connect(db_path, timeout=30) as db:
-        db.execute("PRAGMA busy_timeout = 30000")
+    with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=30000, write=True) as db:
         db.execute("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", (day,))
         db.execute(
             f"UPDATE daily_stats SET {activity_col} = {activity_col} + 1 WHERE day = ?",
             (day,),
         )
-        db.commit()
 
 
 def _extract_topic_terms(text: str, limit: int = 12) -> list[str]:
@@ -120,7 +120,7 @@ def _ensure_day_row_sync(db: sqlite3.Connection, day: str) -> None:
 
 def record_memory_touch_sync(db_path: str, *, day: str | None = None, is_new: bool = False) -> None:
     target_day = _normalize_day(day=day)
-    with sqlite3.connect(db_path) as db:
+    with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, write=True) as db:
         _ensure_day_row_sync(db, target_day)
         db.execute(
             """
@@ -131,7 +131,6 @@ def record_memory_touch_sync(db_path: str, *, day: str | None = None, is_new: bo
             """,
             (1 if is_new else 0, target_day),
         )
-        db.commit()
 
 
 _EMPTY_DAY_STATS: dict[str, int] = {
@@ -140,26 +139,30 @@ _EMPTY_DAY_STATS: dict[str, int] = {
     "tool_calls": 0,
 }
 
-_PERMISSION_DECISIONS_DDL = """
-CREATE TABLE IF NOT EXISTS permission_decisions (
-    id TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL,
-    session_id TEXT NOT NULL DEFAULT '',
-    round_id TEXT NOT NULL DEFAULT '',
-    event_type TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT '',
-    tool_name TEXT NOT NULL DEFAULT '',
-    operation TEXT NOT NULL DEFAULT '',
-    permission_kind TEXT NOT NULL DEFAULT '',
-    path_hint TEXT NOT NULL DEFAULT '',
-    approved INTEGER NOT NULL,
-    rationale TEXT NOT NULL DEFAULT '',
-    fingerprint TEXT NOT NULL DEFAULT ''
-)
-"""
+_ENSURED_PERMISSION_DBS: set[tuple[str, int, int]] = set()
+_ENSURED_PERMISSION_LOCK = threading.Lock()
 
-_permission_ddl_ensured: set[str] = set()
-_permission_ddl_lock = threading.Lock()
+
+def _db_identity(db_path: str) -> tuple[str, int, int] | None:
+    if not db_path or db_path == ":memory:":
+        return None
+    try:
+        resolved = os.path.abspath(db_path)
+        info = os.stat(resolved)
+        return (resolved, info.st_dev, info.st_ino)
+    except OSError:
+        return None
+
+
+def _ensure_permission_table_sync(db: sqlite3.Connection, db_path: str) -> None:
+    identity = _db_identity(db_path)
+    if identity is not None and identity in _ENSURED_PERMISSION_DBS:
+        return
+    db.executescript(PERMISSION_DECISIONS_DDL)
+    identity = _db_identity(db_path)
+    if identity is not None:
+        with _ENSURED_PERMISSION_LOCK:
+            _ENSURED_PERMISSION_DBS.add(identity)
 
 
 @dataclass(slots=True)
@@ -167,6 +170,32 @@ class UsageStatsBatch:
     daily: dict[str, dict[str, int]] = field(default_factory=dict)
     models: dict[tuple[str, str], list[int]] = field(default_factory=dict)
     tools: dict[tuple[str, str], int] = field(default_factory=dict)
+
+
+def _safe_int(value: Any) -> int:
+    """Coerce numeric/numeric-string counts to int, defaulting invalid values to 0."""
+    if value is None or isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) else 0
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 0
+        try:
+            return int(text)
+        except ValueError:
+            try:
+                parsed = float(text)
+                return int(parsed) if math.isfinite(parsed) else 0
+            except ValueError:
+                return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def _aggregate_usage_events(
@@ -181,11 +210,11 @@ def _aggregate_usage_events(
             _normalize_day(timestamp=timestamp), dict(_EMPTY_DAY_STATS)
         )
         stats["llm_requests"] += 1
-        stats["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
-        stats["completion_tokens"] += int(usage.get("completion_tokens") or 0)
-        stats["total_tokens"] += int(usage.get("total_tokens") or 0)
-        stats["cache_hit_tokens"] += int(usage.get("prompt_cache_hit_tokens") or 0)
-        stats["cache_miss_tokens"] += int(usage.get("prompt_cache_miss_tokens") or 0)
+        stats["prompt_tokens"] += _safe_int(usage.get("prompt_tokens"))
+        stats["completion_tokens"] += _safe_int(usage.get("completion_tokens"))
+        stats["total_tokens"] += _safe_int(usage.get("total_tokens"))
+        stats["cache_hit_tokens"] += _safe_int(usage.get("prompt_cache_hit_tokens"))
+        stats["cache_miss_tokens"] += _safe_int(usage.get("prompt_cache_miss_tokens"))
     for timestamp, model, raw_usage in model_events:
         if not model:
             continue
@@ -193,8 +222,8 @@ def _aggregate_usage_events(
         key = (_normalize_day(timestamp=timestamp), str(model).strip())
         counts = batch.models.setdefault(key, [0, 0, 0])
         counts[0] += 1
-        counts[1] += int(usage.get("prompt_tokens") or 0)
-        counts[2] += int(usage.get("completion_tokens") or 0)
+        counts[1] += _safe_int(usage.get("prompt_tokens"))
+        counts[2] += _safe_int(usage.get("completion_tokens"))
     for timestamp, tool in tool_events:
         day = _normalize_day(timestamp=timestamp)
         batch.daily.setdefault(day, dict(_EMPTY_DAY_STATS))["tool_calls"] += 1
@@ -263,11 +292,9 @@ def _record_usage_stats_batch(
     now = datetime.now(timezone.utc).isoformat()
     token_rows = [TokenUsageEvent.from_mapping(event, now).as_row() for event in token_events]
     permission_rows = _permission_rows(permission_events)
-    with closing(sqlite3.connect(db_path)) as db, db:
+    with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, write=True) as db:
         if permission_events:
-            # Idempotent DDL avoids a process cache outliving rollback or a
-            # replaced database, and never holds a threading lock across await.
-            db.execute(_PERMISSION_DECISIONS_DDL)
+            _ensure_permission_table_sync(db, db_path)
         for day, stats in batch.daily.items():
             db.execute("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", (day,))
             db.execute(
@@ -335,76 +362,59 @@ def _record_usage_stats_batch(
 
 
 async def get_model_stats_range(db_path: str, day_from: str, day_to: str) -> list[dict]:
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute(
-            "SELECT day, model, requests, prompt_tokens, completion_tokens FROM daily_model_stats WHERE day >= ? AND day <= ? ORDER BY day ASC, model ASC",
-            (day_from, day_to),
-        )
-        rows = await cursor.fetchall()
-        return [dict(row) for row in rows]
+    def _read() -> list[dict]:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, row_factory=sqlite3.Row) as db:
+            rows = db.execute(
+                "SELECT day, model, requests, prompt_tokens, completion_tokens FROM daily_model_stats WHERE day >= ? AND day <= ? ORDER BY day ASC, model ASC",
+                (day_from, day_to),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    return await asyncio.to_thread(_read)
 
 
 async def record_tool_call(db_path: str, timestamp: str, tool_name: str = "") -> None:
     day = _normalize_day(timestamp=timestamp)
     tool = str(tool_name or "").strip()
-    async with aiosqlite.connect(db_path) as db:
-        await db.execute("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", (day,))
-        await db.execute(
-            "UPDATE daily_stats SET tool_calls = tool_calls + 1 WHERE day = ?",
-            (day,),
-        )
-        if tool:
-            await db.execute(
-                """
-                INSERT INTO daily_tool_stats (day, tool, count) VALUES (?, ?, 1)
-                ON CONFLICT(day, tool) DO UPDATE SET count = count + 1
-                """,
-                (day, tool),
+
+    def _write() -> None:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, write=True) as db:
+            db.execute("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", (day,))
+            db.execute(
+                "UPDATE daily_stats SET tool_calls = tool_calls + 1 WHERE day = ?",
+                (day,),
             )
-        await db.commit()
+            if tool:
+                db.execute(
+                    """
+                    INSERT INTO daily_tool_stats (day, tool, count) VALUES (?, ?, 1)
+                    ON CONFLICT(day, tool) DO UPDATE SET count = count + 1
+                    """,
+                    (day, tool),
+                )
+
+    await asyncio.to_thread(_write)
 
 
 async def record_permission_decision(db_path: str, event: dict) -> None:
     """Persist one auditable permission decision with its exact scope."""
-    event_type = str(event.get("type") or "permission_decision")
-    raw_decision = str(event.get("decision") or "").strip().lower()
-    approved = (
-        event.get("approved") is True
-        or raw_decision == "approved"
-    )
-    async with aiosqlite.connect(db_path) as db:
-        # Keep this writer safe during a rolling upgrade where the process may
-        # publish a decision before the next full ``init_db`` pass.
-        with _permission_ddl_lock:
-            if db_path not in _permission_ddl_ensured:
-                await db.execute(_PERMISSION_DECISIONS_DDL)
-                _permission_ddl_ensured.add(db_path)
-        await db.execute(
-            """
-            INSERT OR REPLACE INTO permission_decisions (
-                id, created_at, session_id, round_id, event_type, source,
-                tool_name, operation, permission_kind, path_hint, approved,
-                rationale, fingerprint
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(event.get("event_id") or uuid.uuid4().hex),
-                str(event.get("timestamp") or datetime.now(timezone.utc).isoformat()),
-                str(event.get("session_id") or ""),
-                str(event.get("round_id") or ""),
-                event_type,
-                str(event.get("source") or ("auto_reviewer" if event_type == "auto_review" else "user")),
-                str(event.get("tool_name") or event.get("tool") or ""),
-                str(event.get("operation") or ""),
-                str(event.get("permission_kind") or ""),
-                str(event.get("path_hint") or ""),
-                1 if approved else 0,
-                str(event.get("rationale") or ""),
-                str(event.get("fingerprint") or ""),
-            ),
-        )
-        await db.commit()
+    rows = _permission_rows([event])
+
+    def _write() -> None:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, write=True) as db:
+            _ensure_permission_table_sync(db, db_path)
+            db.executemany(
+                """
+                INSERT OR REPLACE INTO permission_decisions (
+                    id, created_at, session_id, round_id, event_type, source,
+                    tool_name, operation, permission_kind, path_hint, approved,
+                    rationale, fingerprint
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+
+    await asyncio.to_thread(_write)
 
 
 def _canonical_tool_for_stats(tool_name: str) -> str:
@@ -467,18 +477,17 @@ def _canonical_tool_for_stats(tool_name: str) -> str:
 
 
 async def get_tool_counts_range(db_path: str, day_from: str, day_to: str, limit: int = 5) -> list[dict]:
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute(
-            """
-            SELECT tool, SUM(count) AS count
-            FROM daily_tool_stats
-            WHERE day >= ? AND day <= ?
-            GROUP BY tool
-            """,
-            (day_from, day_to),
-        )
-        rows = await cursor.fetchall()
+    def _read() -> list[dict]:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, row_factory=sqlite3.Row) as db:
+            rows = db.execute(
+                """
+                SELECT tool, SUM(count) AS count
+                FROM daily_tool_stats
+                WHERE day >= ? AND day <= ?
+                GROUP BY tool
+                """,
+                (day_from, day_to),
+            ).fetchall()
         merged: dict[str, int] = {}
         for row in rows:
             tool = _canonical_tool_for_stats(str(row["tool"] or ""))
@@ -487,6 +496,8 @@ async def get_tool_counts_range(db_path: str, day_from: str, day_to: str, limit:
             merged[tool] = merged.get(tool, 0) + int(row["count"] or 0)
         top = sorted(merged.items(), key=lambda item: (-item[1], item[0]))[: int(limit)]
         return [{"tool": tool, "count": count} for tool, count in top]
+
+    return await asyncio.to_thread(_read)
 
 
 async def record_archive_exchange(
@@ -506,63 +517,70 @@ async def record_archive_exchange(
         hour = 0
     activity_col = activity_column(hour)
     topic_terms = _extract_topic_terms(" ".join([user_message or "", assistant_response or ""]))
-    async with aiosqlite.connect(db_path) as db:
-        await db.execute("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", (day,))
-        await db.execute(
-            f"""
-            UPDATE daily_stats
-            SET archive_entries = archive_entries + 1,
-                {activity_col} = {activity_col} + 1
-            WHERE day = ?
-            """,
-            (day,),
-        )
-        for term in topic_terms:
-            await db.execute(
-                """
-                INSERT INTO daily_topic_terms (day, term, count)
-                VALUES (?, ?, 1)
-                ON CONFLICT(day, term) DO UPDATE SET count = count + 1
+
+    def _write() -> None:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, write=True) as db:
+            db.execute("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", (day,))
+            db.execute(
+                f"""
+                UPDATE daily_stats
+                SET archive_entries = archive_entries + 1,
+                    {activity_col} = {activity_col} + 1
+                WHERE day = ?
                 """,
-                (day, term),
+                (day,),
             )
-        await db.commit()
+            if topic_terms:
+                db.executemany(
+                    """
+                    INSERT INTO daily_topic_terms (day, term, count)
+                    VALUES (?, ?, 1)
+                    ON CONFLICT(day, term) DO UPDATE SET count = count + 1
+                    """,
+                    [(day, term) for term in topic_terms],
+                )
+
+    await asyncio.to_thread(_write)
 
 
 async def get_daily_stats_range(db_path: str, day_from: str, day_to: str) -> list[dict]:
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute(
-            "SELECT * FROM daily_stats WHERE day >= ? AND day <= ? ORDER BY day ASC",
-            (day_from, day_to),
-        )
-        rows = await cursor.fetchall()
-        return [dict(r) for r in rows]
+    def _read() -> list[dict]:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, row_factory=sqlite3.Row) as db:
+            rows = db.execute(
+                "SELECT * FROM daily_stats WHERE day >= ? AND day <= ? ORDER BY day ASC",
+                (day_from, day_to),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    return await asyncio.to_thread(_read)
 
 
 async def get_topic_counts_range(db_path: str, day_from: str, day_to: str, limit: int = 18) -> list[dict]:
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute(
-            """
-            SELECT term, SUM(count) AS count
-            FROM daily_topic_terms
-            WHERE day >= ? AND day <= ?
-            GROUP BY term
-            ORDER BY count DESC, term ASC
-            LIMIT ?
-            """,
-            (day_from, day_to, int(limit)),
-        )
-        rows = await cursor.fetchall()
-        return [dict(r) for r in rows]
+    def _read() -> list[dict]:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, row_factory=sqlite3.Row) as db:
+            rows = db.execute(
+                """
+                SELECT term, SUM(count) AS count
+                FROM daily_topic_terms
+                WHERE day >= ? AND day <= ?
+                GROUP BY term
+                ORDER BY count DESC, term ASC
+                LIMIT ?
+                """,
+                (day_from, day_to, int(limit)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    return await asyncio.to_thread(_read)
 
 
 async def count_stat_days(db_path: str) -> int:
-    async with aiosqlite.connect(db_path) as db:
-        cursor = await db.execute("SELECT COUNT(*) FROM daily_stats WHERE archive_entries > 0")
-        row = await cursor.fetchone()
-        return int(row[0] or 0) if row else 0
+    def _read() -> int:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000) as db:
+            row = db.execute("SELECT COUNT(*) FROM daily_stats WHERE archive_entries > 0").fetchone()
+            return int(row[0] or 0) if row else 0
+
+    return await asyncio.to_thread(_read)
 
 
 # ---------------------------------------------------------------------------
@@ -699,121 +717,160 @@ async def get_token_usage_stats(
     )
 
 
-async def _backfill_runtime_logs(db_path: str) -> None:
+def _accumulate_runtime_log_file(log_path: Path, totals: dict[str, dict[str, int]]) -> None:
+    try:
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        timestamp = str(entry.get("timestamp") or "").strip()
+        if not timestamp:
+            continue
+        bucket = totals.setdefault(_normalize_day(timestamp=timestamp), dict(_EMPTY_DAY_STATS))
+        kind = entry.get("type")
+        if kind == "llm_call":
+            usage = entry.get("usage")
+            if not isinstance(usage, dict):
+                response = entry.get("response")
+                usage = response.get("usage") if isinstance(response, dict) else {}
+            usage = usage if isinstance(usage, dict) else {}
+            bucket["llm_requests"] += 1
+            bucket["prompt_tokens"] += _safe_int(usage.get("prompt_tokens"))
+            bucket["completion_tokens"] += _safe_int(usage.get("completion_tokens"))
+            bucket["total_tokens"] += _safe_int(usage.get("total_tokens"))
+            bucket["cache_hit_tokens"] += _safe_int(usage.get("prompt_cache_hit_tokens"))
+            bucket["cache_miss_tokens"] += _safe_int(usage.get("prompt_cache_miss_tokens"))
+        elif kind == "tool_call":
+            bucket["tool_calls"] += 1
+
+
+def _collect_runtime_log_totals() -> dict[str, dict[str, int]] | None:
     from cyrene.platform.paths import DATA_DIR
 
     if not DATA_DIR.exists():
+        return None
+    totals: dict[str, dict[str, int]] = {}
+    for log_path in sorted(DATA_DIR.glob("debug_*.jsonl")):
+        _accumulate_runtime_log_file(log_path, totals)
+    return totals
+
+
+def _backfill_runtime_logs_sync(db: sqlite3.Connection) -> None:
+    totals = _collect_runtime_log_totals()
+    if totals is None:
         return
-    async with aiosqlite.connect(db_path) as db:
-        for log_path in sorted(DATA_DIR.glob("debug_*.jsonl")):
-            try:
-                for line in log_path.read_text(encoding="utf-8").splitlines():
-                    if not line.strip():
-                        continue
-                    entry = json.loads(line)
-                    timestamp = str(entry.get("timestamp") or "").strip()
-                    if not timestamp:
-                        continue
-                    day = _normalize_day(timestamp=timestamp)
-                    await db.execute("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", (day,))
-                    if entry.get("type") == "llm_call":
-                        usage = entry.get("usage")
-                        if not isinstance(usage, dict):
-                            response = entry.get("response")
-                            usage = response.get("usage") if isinstance(response, dict) else {}
-                        usage = usage if isinstance(usage, dict) else {}
-                        await db.execute(
-                            """
-                            UPDATE daily_stats
-                            SET llm_requests = llm_requests + 1,
-                                prompt_tokens = prompt_tokens + ?,
-                                completion_tokens = completion_tokens + ?,
-                                total_tokens = total_tokens + ?,
-                                cache_hit_tokens = cache_hit_tokens + ?,
-                                cache_miss_tokens = cache_miss_tokens + ?
-                            WHERE day = ?
-                            """,
-                            (
-                                int(usage.get("prompt_tokens") or 0),
-                                int(usage.get("completion_tokens") or 0),
-                                int(usage.get("total_tokens") or 0),
-                                int(usage.get("prompt_cache_hit_tokens") or 0),
-                                int(usage.get("prompt_cache_miss_tokens") or 0),
-                                day,
-                            ),
-                        )
-                    elif entry.get("type") == "tool_call":
-                        await db.execute(
-                            "UPDATE daily_stats SET tool_calls = tool_calls + 1 WHERE day = ?",
-                            (day,),
-                        )
-            except Exception:
-                continue
-        await db.execute(
-            "INSERT OR REPLACE INTO analytics_backfills (source, completed_at) VALUES (?, ?)",
-            ("runtime_logs_v1", datetime.now(timezone.utc).isoformat()),
+    if totals:
+        db.executemany("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", [(d,) for d in totals])
+        db.executemany(
+            """
+            UPDATE daily_stats
+            SET llm_requests = llm_requests + ?, prompt_tokens = prompt_tokens + ?,
+                completion_tokens = completion_tokens + ?, total_tokens = total_tokens + ?,
+                cache_hit_tokens = cache_hit_tokens + ?, cache_miss_tokens = cache_miss_tokens + ?,
+                tool_calls = tool_calls + ?
+            WHERE day = ?
+            """,
+            [
+                (
+                    s["llm_requests"], s["prompt_tokens"], s["completion_tokens"],
+                    s["total_tokens"], s["cache_hit_tokens"], s["cache_miss_tokens"],
+                    s["tool_calls"], day,
+                )
+                for day, s in totals.items()
+            ],
         )
-        await db.commit()
+    db.execute(
+        "INSERT OR REPLACE INTO analytics_backfills (source, completed_at) VALUES (?, ?)",
+        ("runtime_logs_v1", datetime.now(timezone.utc).isoformat()),
+    )
 
 
-async def _backfill_conversation_archives(db_path: str) -> None:
+async def _backfill_runtime_logs(db_path: str) -> None:
+    def _run() -> None:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, write=True) as db:
+            _backfill_runtime_logs_sync(db)
+    await asyncio.to_thread(_run)
+
+
+def _backfill_conversation_archives_sync(db: sqlite3.Connection) -> None:
     from cyrene.core.plugin import application_plugin_service
 
     memory_service = application_plugin_service("memory")
     if memory_service is None:
         return
-    async with aiosqlite.connect(db_path) as db:
-        for document in reversed(memory_service.list_archive_documents()):
-            date_str = str(document.get("date") or "")
-            sections = document.get("sections") or []
-            for section in sections:
-                day = str(section.get("date") or date_str).strip()[:10]
-                await db.execute("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", (day,))
-                stamp = str(section.get("timestamp") or "").strip()
-                try:
-                    hour = int(stamp[:2])
-                except Exception:
-                    hour = 0
-                activity_col = activity_column(hour)
-                await db.execute(
-                    f"""
-                    UPDATE daily_stats
-                    SET archive_entries = archive_entries + 1,
-                        {activity_col} = {activity_col} + 1
-                    WHERE day = ?
-                    """,
-                    (day,),
-                )
-                topic_terms = _extract_topic_terms(" ".join([
-                    str(section.get("user_body") or ""),
-                    str(section.get("assistant_body") or ""),
-                ]))
-                for term in topic_terms:
-                    await db.execute(
-                        """
-                        INSERT INTO daily_topic_terms (day, term, count)
-                        VALUES (?, ?, 1)
-                        ON CONFLICT(day, term) DO UPDATE SET count = count + 1
-                        """,
-                        (day, term),
-                    )
-        await db.execute(
-            "INSERT OR REPLACE INTO analytics_backfills (source, completed_at) VALUES (?, ?)",
-            ("conversation_archives_v1", datetime.now(timezone.utc).isoformat()),
+    day_activity: dict[tuple[str, str], int] = {}
+    day_entries: dict[str, int] = {}
+    term_counts: dict[tuple[str, str], int] = {}
+    for document in reversed(memory_service.list_archive_documents()):
+        date_str = str(document.get("date") or "")
+        for section in document.get("sections") or []:
+            day = str(section.get("date") or date_str).strip()[:10]
+            day_entries[day] = day_entries.get(day, 0) + 1
+            stamp = str(section.get("timestamp") or "").strip()
+            try:
+                hour = int(stamp[:2])
+            except Exception:
+                hour = 0
+            col = activity_column(hour)
+            day_activity[(day, col)] = day_activity.get((day, col), 0) + 1
+            for term in _extract_topic_terms(" ".join([
+                str(section.get("user_body") or ""),
+                str(section.get("assistant_body") or ""),
+            ])):
+                key = (day, term)
+                term_counts[key] = term_counts.get(key, 0) + 1
+    if day_entries:
+        db.executemany("INSERT OR IGNORE INTO daily_stats (day) VALUES (?)", [(d,) for d in day_entries])
+        db.executemany(
+            "UPDATE daily_stats SET archive_entries = archive_entries + ? WHERE day = ?",
+            [(count, day) for day, count in day_entries.items()],
         )
-        await db.commit()
+        for (day, col), count in day_activity.items():
+            db.execute(f"UPDATE daily_stats SET {col} = {col} + ? WHERE day = ?", (count, day))
+    if term_counts:
+        db.executemany(
+            """
+            INSERT INTO daily_topic_terms (day, term, count) VALUES (?, ?, ?)
+            ON CONFLICT(day, term) DO UPDATE SET count = count + excluded.count
+            """,
+            [(day, term, count) for (day, term), count in term_counts.items()],
+        )
+    db.execute(
+        "INSERT OR REPLACE INTO analytics_backfills (source, completed_at) VALUES (?, ?)",
+        ("conversation_archives_v1", datetime.now(timezone.utc).isoformat()),
+    )
+
+
+async def _backfill_conversation_archives(db_path: str) -> None:
+    def _run() -> None:
+        with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, write=True) as db:
+            _backfill_conversation_archives_sync(db)
+    await asyncio.to_thread(_run)
+
+
+def _backfill_analytics_on_connection(db: sqlite3.Connection) -> None:
+    completed = {str(row[0]) for row in db.execute("SELECT source FROM analytics_backfills").fetchall()}
+    if "runtime_logs_v1" not in completed:
+        _backfill_runtime_logs_sync(db)
+    if "conversation_archives_v1" not in completed:
+        _backfill_conversation_archives_sync(db)
+
+
+def _backfill_analytics_sync(db_path: str) -> None:
+    with pooled_connection(db_path, timeout=30.0, busy_timeout_ms=5000, write=True) as db:
+        _backfill_analytics_on_connection(db)
 
 
 async def backfill_analytics(db_path: str) -> None:
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute("SELECT source FROM analytics_backfills")
-        rows = await cursor.fetchall()
-        completed = {str(row["source"]) for row in rows}
-    if "runtime_logs_v1" not in completed:
-        await _backfill_runtime_logs(db_path)
-    if "conversation_archives_v1" not in completed:
-        await _backfill_conversation_archives(db_path)
+    await asyncio.to_thread(_backfill_analytics_sync, db_path)
 
 
 class AnalyticsRepository:

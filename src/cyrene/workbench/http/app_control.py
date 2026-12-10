@@ -22,8 +22,13 @@ def register_app_control_routes(router: APIRouter) -> None:
         try:
             while True:
                 payload = await websocket.receive_json()
-                if isinstance(payload, dict) and payload.get("type") == "response":
+                if not isinstance(payload, dict):
+                    continue
+                msg_type = payload.get("type")
+                if msg_type == "response":
                     ui_surface.receive(connection, payload)
+                elif msg_type == "split_snapshot":
+                    ui_surface.update_split_snapshot(connection, payload.get("snapshot"))
         except WebSocketDisconnect:
             pass
         finally:

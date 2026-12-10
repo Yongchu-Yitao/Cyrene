@@ -25,10 +25,27 @@ def pack_status(registry: Any, pack: Any, host: Any = None) -> dict[str, Any]:
     }
 
 
-def plugin_status(registry: Any, registered: Any, host: Any = None) -> dict[str, Any]:
+def plugin_status(
+    registry: Any,
+    registered: Any,
+    host: Any = None,
+    *,
+    pack_statuses: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     enabled = registry.plugin_enabled(registered.plugin.name)
-    pack = next((p for p in registry.list_packs() if p.id == registered.pack_id), None)
-    parent = pack_status(registry, pack, host) if pack is not None else {}
+    if registered.pack_id is not None:
+        if pack_statuses is not None and registered.pack_id in pack_statuses:
+            parent = pack_statuses[registered.pack_id]
+        else:
+            get_pack = getattr(registry, "get_pack", None)
+            pack = (
+                get_pack(registered.pack_id)
+                if callable(get_pack)
+                else next((p for p in registry.list_packs() if p.id == registered.pack_id), None)
+            )
+            parent = pack_status(registry, pack, host) if pack is not None else {}
+    else:
+        parent = {}
     return {
         "configured_enabled": registry.plugin_configured_enabled(registered.plugin.name),
         "effective_enabled": enabled,

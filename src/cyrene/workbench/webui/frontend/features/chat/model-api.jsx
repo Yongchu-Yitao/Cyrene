@@ -12,9 +12,11 @@ import { wbcErrorText } from "./errors.jsx"
     return workbenchServices.api().json(url, { toast: false, ...(options || {}) });
   }
 
-  function listChats(projectId) {
-    return apiJson("/api/workbench/chats?project=" + encodeURIComponent(projectId || ""))
-      .then(function (payload) { return Array.isArray(payload.chats) ? payload.chats : []; });
+  function listChats(projectId, options) {
+    return apiJson(
+      "/api/workbench/chats?project=" + encodeURIComponent(projectId || ""),
+      Object.assign({ coalesceTtlMs: 1500 }, options || {})
+    ).then(function (payload) { return Array.isArray(payload.chats) ? payload.chats : []; });
   }
 
   function createChat(projectId, title) {
@@ -199,6 +201,7 @@ import { wbcErrorText } from "./errors.jsx"
     }
     return apiJson("/api/workbench/chat-groups?project=" + encodeURIComponent(projectId || ""), {
       toast: false,
+      coalesceTtlMs: 1500,
     });
   }
 

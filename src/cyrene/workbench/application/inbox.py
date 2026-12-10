@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import Future
+from contextlib import closing
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,8 +29,20 @@ from uuid import uuid4
 
 from cyrene.observability.trace import trace_span
 from cyrene.localization import localized
-from cyrene.workbench.persistence.schema import ensure_schema
-from .guidance_payloads import inbox_payload, interrupting_guidance as _interrupting_guidance, guidance_interrupt
+from cyrene.workbench.persistence.schema import (
+    connect as _pooled_connect,
+    ensure_schema,
+    sqlite_write_lock,
+)
+from .guidance_payloads import (
+    acquire_shared_inbox_writer as _acquire_inbox_writer,
+    guidance_interrupt,
+    inbox_payload,
+    interrupting_guidance as _interrupting_guidance,
+    persist_inbox_event_async as _persist_inbox_event_async,
+    release_shared_inbox_writer as _release_inbox_writer,
+    update_inbox_status_async as _update_inbox_status_async,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +51,7 @@ _MAX_PARALLEL_TOOL_CALLS = 8
 _TELEMETRY_FLUSH_INTERVAL_SECONDS = 0.05
 _TELEMETRY_BATCH_MAX = 64
 _SQLITE_WRITE_BATCH_MAX = 128
-_SQLITE_WRITE_BATCH_WAIT_SECONDS = 0.002
+_SQLITE_WRITE_BATCH_WAIT_SECONDS = 0.0002
 _TELEMETRY_INSERT = """
     INSERT OR IGNORE INTO workbench_agent_run_events
     (event_id, session_id, run_id, round_id, batch_id, event_type,
@@ -82,6 +95,8 @@ class _InboxSQLiteWriter:
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self._db_path, timeout=5)
         connection.execute("PRAGMA busy_timeout = 5000")
+        connection.execute("PRAGMA synchronous = NORMAL")
+        connection.execute("PRAGMA temp_store = MEMORY")
         return connection
 
     @staticmethod
@@ -95,8 +110,11 @@ class _InboxSQLiteWriter:
 
     def _execute(self, connection: sqlite3.Connection, batch: list[_SQLiteRequest]) -> None:
         results: list[Any] = []
+        write = any(request.write for request in batch)
+        lock = sqlite_write_lock(self._db_path) if write else None
+        if lock is not None:
+            lock.acquire()
         try:
-            write = any(request.write for request in batch)
             if write:
                 connection.execute("BEGIN IMMEDIATE")
             for request in batch:
@@ -104,7 +122,7 @@ class _InboxSQLiteWriter:
             if write:
                 connection.execute("COMMIT")
         except BaseException as exc:
-            if any(request.write for request in batch):
+            if write:
                 try:
                     connection.execute("ROLLBACK")
                 except sqlite3.OperationalError:
@@ -112,6 +130,9 @@ class _InboxSQLiteWriter:
             for request in batch:
                 self._settle(request, error=exc)
             return
+        finally:
+            if lock is not None:
+                lock.release()
         for request, value in zip(batch, results):
             self._settle(request, value=value)
 
@@ -167,19 +188,16 @@ class _InboxSQLiteWriter:
             if connection is not None:
                 connection.close()
 
-    def call(
-        self,
-        operation: Callable[[sqlite3.Connection], Any],
-        *,
-        write: bool = False,
-        batchable: bool = False,
-    ) -> Any:
+    def submit(self, operation: Callable[[sqlite3.Connection], Any], *, write: bool = False, batchable: bool = False) -> Future[Any]:
         with self._lock:
             if self._closed:
                 raise RuntimeError("Workbench inbox SQLite writer is closed")
             future: Future[Any] = Future()
             self._queue.put(_SQLiteRequest(operation, future, write, batchable))
-        return future.result()
+        return future
+
+    def call(self, operation: Callable[[sqlite3.Connection], Any], *, write: bool = False, batchable: bool = False) -> Any:
+        return self.submit(operation, write=write, batchable=batchable).result()
 
     def close(self) -> None:
         with self._lock:
@@ -265,6 +283,7 @@ class WorkbenchAgentInbox:
         self._result_queued_at: dict[str, float] = {}
         self._tool_submitted_at: dict[str, float] = {}
         self._live_tool_states: dict[str, dict[str, Any]] = {}
+        self._has_inbox_rows = False
         self._closed = False
         self._closing = False
         if self.db_path:
@@ -289,7 +308,7 @@ class WorkbenchAgentInbox:
 
     def _start_db_writer(self) -> None:
         if self.db_path and self._db_writer is None:
-            self._db_writer = _InboxSQLiteWriter(self.db_path, self.session_id)
+            _, self._db_writer = _acquire_inbox_writer(self.db_path, self.session_id, _InboxSQLiteWriter)
 
     def _db_call(
         self,
@@ -449,7 +468,7 @@ class WorkbenchAgentInbox:
             tool_queue_wait_ms, tool_execution_ms, agent_wait_ms,
             result_wait_ms, result_queue_delay_ms,
             str(termination_reason),
-            json.dumps(payload or {}, ensure_ascii=False), _now(),
+            "{}" if not payload else json.dumps(payload, ensure_ascii=False), _now(),
         )
 
     def _record_events(self, rows: list[tuple[Any, ...]]) -> None:
@@ -462,30 +481,26 @@ class WorkbenchAgentInbox:
             batchable=True,
         )
 
-    def _persist(self, event: dict[str, Any]) -> bool | None:
+    def _persist(self, event: dict[str, Any], *, initial_status: str = "queued") -> bool | None:
         if not self.db_path:
             return True
+        self._has_inbox_rows = True
+        params = (
+            event["event_id"], self.session_id, self.run_id, event.get("round_id", ""),
+            event.get("batch_id", ""), event["type"], initial_status, int(event.get("priority", 0)),
+            event.get("dedupe_key", ""), json.dumps(event.get("payload") or {}, ensure_ascii=False),
+            event["created_at"], _now() if initial_status == "completed" else "",
+        )
         try:
-            def insert(conn: sqlite3.Connection) -> bool:
-                cursor = conn.execute(
-                    """
-                    INSERT OR IGNORE INTO workbench_agent_inbox
-                    (event_id, session_id, run_id, round_id, batch_id, event_type,
-                     status, priority, dedupe_key, payload_json, created_at,
-                     completed_at, termination_reason)
-                    VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, '', '')
-                    """,
-                    (
-                        event["event_id"], self.session_id, self.run_id,
-                        event.get("round_id", ""), event.get("batch_id", ""),
-                        event["type"], int(event.get("priority", 0)),
-                        event.get("dedupe_key", ""),
-                        json.dumps(event.get("payload") or {}, ensure_ascii=False),
-                        event["created_at"],
-                    ),
-                )
-                return cursor.rowcount > 0
-            return bool(self._db_call(insert, write=True, batchable=True))
+            return bool(self._db_call(
+                lambda conn: conn.execute(
+                    "INSERT OR IGNORE INTO workbench_agent_inbox "
+                    "(event_id, session_id, run_id, round_id, batch_id, event_type, "
+                    "status, priority, dedupe_key, payload_json, created_at, completed_at, termination_reason) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')", params,
+                ).rowcount > 0,
+                write=True, batchable=True,
+            ))
         except Exception:
             logger.exception("Failed to persist Workbench inbox event")
             return None
@@ -589,6 +604,17 @@ class WorkbenchAgentInbox:
         next resumed.
         """
         try:
+            has_pending = self._db_call(
+                lambda conn: conn.execute(
+                    "SELECT 1 FROM workbench_agent_inbox WHERE session_id=? AND status IN ('queued','claimed') LIMIT 1",
+                    (self.session_id,),
+                ).fetchone() is not None,
+                write=False,
+            )
+            if not has_pending:
+                return
+            self._has_inbox_rows = True
+
             def recover(conn: sqlite3.Connection) -> list[sqlite3.Row]:
                 conn.execute(
                     "UPDATE workbench_agent_inbox SET status='failed', completed_at=?, "
@@ -660,18 +686,19 @@ class WorkbenchAgentInbox:
             return
         self._claim(event_id)
 
-    def _schedule_live_event_persistence(
-        self, event: dict[str, Any]
-    ) -> asyncio.Task[Any]:
+    def _schedule_live_event_persistence(self, event: dict[str, Any]) -> asyncio.Task[Any]:
         """Persist a live inbox event without putting SQLite in its wakeup path."""
-        event_id = str(event["event_id"])
-        event_type = str(event.get("type") or "event")
+        event_id, event_type = str(event["event_id"]), str(event.get("type") or "event")
         self._live_events_persisting.add(event_id)
 
         async def persist() -> None:
             durable_event_id = event_id
             try:
-                persisted = await asyncio.to_thread(self._persist, event)
+                completed_before = event_id in self._live_events_completed_early
+                persisted = await _persist_inbox_event_async(
+                    self, event, initial_status="completed" if completed_before else "queued",
+                    now_fn=_now, logger=logger,
+                )
                 if persisted is False:
                     durable_event_id = await asyncio.to_thread(
                         self._existing_event_id, str(event.get("dedupe_key") or "")
@@ -679,38 +706,26 @@ class WorkbenchAgentInbox:
                     logger.info(
                         "Workbench inbox event already persisted; live event was still delivered "
                         "[session_id=%s event_type=%s event_id=%s durable_event_id=%s]",
-                        self.session_id,
-                        event_type,
-                        event_id,
-                        durable_event_id,
+                        self.session_id, event_type, event_id, durable_event_id,
                     )
                 elif persisted is None:
                     logger.warning(
                         "Workbench inbox persistence failed after live delivery "
                         "[session_id=%s event_type=%s event_id=%s]",
-                        self.session_id,
-                        event_type,
-                        event_id,
+                        self.session_id, event_type, event_id,
                     )
-                if event_id in self._live_events_completed_early and persisted is not None:
-                    await asyncio.to_thread(self._complete, durable_event_id)
-                elif self._closed and persisted is not None:
-                    await asyncio.to_thread(
-                        self._cancel_event,
-                        durable_event_id,
-                        self._termination_reason or "completed",
-                    )
-                elif event_id in self._live_events_claimed_early and persisted is not None:
-                    await asyncio.to_thread(self._claim, durable_event_id)
+                if event_id in self._live_events_completed_early and persisted is not None and not (completed_before and persisted is True):
+                    await _update_inbox_status_async(self, durable_event_id, "completed", "", _now)
+                elif self._closed and persisted is not None and not completed_before:
+                    await _update_inbox_status_async(self, durable_event_id, "cancelled", self._termination_reason or "completed", _now)
+                elif event_id in self._live_events_claimed_early and persisted is not None and not completed_before:
+                    await _update_inbox_status_async(self, durable_event_id, "claimed", "", _now)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception(
-                    "Workbench inbox persistence failed after live delivery "
-                    "[session_id=%s event_type=%s event_id=%s]",
-                    self.session_id,
-                    event_type,
-                    event_id,
+                    "Workbench inbox persistence failed after live delivery [session_id=%s event_type=%s event_id=%s]",
+                    self.session_id, event_type, event_id,
                 )
             finally:
                 self._live_events_persisting.discard(event_id)
@@ -1448,7 +1463,8 @@ class WorkbenchAgentInbox:
         self._tasks.clear()
         self._closed = True
         self._closing = False
-        self._run_persistence_background(self._cancel_pending, self._termination_reason)
+        if self._has_inbox_rows:
+            self._run_persistence_background(self._cancel_pending, self._termination_reason)
         while True:
             try:
                 self._queue.get_nowait()
@@ -1481,7 +1497,7 @@ class WorkbenchAgentInbox:
                 await asyncio.gather(*pending, return_exceptions=True)
         writer, self._db_writer = self._db_writer, None
         if writer is not None:
-            await asyncio.to_thread(writer.close)
+            await asyncio.to_thread(_release_inbox_writer, writer)
 
 
 class WorkbenchGuidanceChannel:
@@ -1698,8 +1714,7 @@ def read_workbench_inbox_snapshot(
     if not path.exists():
         return empty
     try:
-        with sqlite3.connect(str(path), timeout=5) as conn:
-            conn.execute("PRAGMA busy_timeout = 5000")
+        with closing(_pooled_connect(str(path), busy_timeout_ms=5000)) as conn:
             if not selected_run_id:
                 row = conn.execute(
                     """
@@ -1835,8 +1850,7 @@ def read_workbench_guidance_records(db_path: str) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     try:
-        with sqlite3.connect(str(path), timeout=5) as conn:
-            conn.execute("PRAGMA busy_timeout = 5000")
+        with closing(_pooled_connect(str(path), busy_timeout_ms=5000)) as conn:
             rows = conn.execute(
                 """
                 SELECT session_id, event_id, run_id, payload_json, created_at

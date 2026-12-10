@@ -41,6 +41,9 @@ CYRENE_TOP_LEVEL_FILES = {
 # Existing late-bound configuration reads are isolated migration debt. Keep the
 # boundary closed to every other platform import.
 CORE_PLATFORM_IMPORT_ALLOWLIST = {
+    # 0.9.3.0: native vision reads and permission reasoning configuration.
+    "src/cyrene/core/plugin/core_impl/read.py: cyrene.platform.attachments",
+    "src/cyrene/core/session.py: cyrene.plugins.model_router",
     "src/cyrene/core/session.py: cyrene.platform.settings_store",
     "src/cyrene/core/plugin/core_impl/bash.py: cyrene.platform.subprocess_environment",
     "src/cyrene/core/plugin/core_impl/permission_boundaries.py: cyrene.platform.paths",

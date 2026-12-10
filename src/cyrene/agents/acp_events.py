@@ -48,6 +48,10 @@ _SECRET_KEY_PATTERNS = (
     "private_key",
     "privatekey",
 )
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_NORMALIZED_SECRET_KEY_PATTERNS = tuple(
+    dict.fromkeys(_NON_ALNUM_RE.sub("", marker) for marker in _SECRET_KEY_PATTERNS)
+)
 _VALUE_SECRET_PATTERN = re.compile(
     r"(?i)(bearer\s+|authorization\s*[:=]\s*|api[_-]?key\s*[:=]\s*|"
     r"secret\s*[:=]\s*|token\s*[:=]\s*|password\s*[:=]\s*)\S+"
@@ -65,6 +69,11 @@ _PROMPT_TERMINAL_STATUS = {
     "cancelled": "run.cancelled",
     "canceled": "run.cancelled",
 }
+_RUN_TERMINAL_TYPES = {
+    ACP_NOTIFY_RUN_COMPLETED: "run.completed",
+    ACP_NOTIFY_RUN_FAILED: "run.failed",
+    ACP_NOTIFY_RUN_CANCELLED: "run.cancelled",
+}
 
 
 def redact_secrets(value: Any) -> Any:
@@ -76,10 +85,13 @@ def redact_secrets(value: Any) -> Any:
     if isinstance(value, dict):
         result: dict[str, Any] = {}
         for key, item in value.items():
-            normalized = re.sub(r"[^a-z0-9]+", "", str(key).casefold())
+            if isinstance(key, str) and key.isascii() and key.isalnum():
+                normalized = key.lower()
+            else:
+                normalized = _NON_ALNUM_RE.sub("", str(key).casefold())
             if (
                 not normalized.endswith("tokens")
-                and any(re.sub(r"[^a-z0-9]+", "", marker) in normalized for marker in _SECRET_KEY_PATTERNS)
+                and any(marker in normalized for marker in _NORMALIZED_SECRET_KEY_PATTERNS)
             ):
                 continue
             result[str(key)] = redact_secrets(item)
@@ -218,25 +230,10 @@ class AcpEventMapper:
             "run_id": run_id,
             "session_id": session_id,
         }
-        handler = {
-            ACP_NOTIFY_SESSION_UPDATED: self._session_updated,
-            ACP_NOTIFY_SESSION_UPDATE: self._session_update,
-            ACP_NOTIFY_SESSION_PROMPT_UPDATED: self._session_prompt_updated,
-            ACP_NOTIFY_MESSAGE_UPDATED: self._message_updated,
-            ACP_NOTIFY_TOOL_UPDATED: self._tool_updated,
-            ACP_NOTIFY_PERMISSION_REQUESTED: self._permission_requested,
-            ACP_NOTIFY_ELICITATION_REQUESTED: self._elicitation_requested,
-            ACP_NOTIFY_PERMISSION_RESOLVED: self._permission_resolved,
-            ACP_NOTIFY_ARTIFACT_UPDATED: self._artifact_updated,
-            ACP_NOTIFY_USAGE_UPDATED: self._usage_updated,
-            ACP_NOTIFY_RUN_STARTED: self._run_started_notification,
-            ACP_NOTIFY_RUN_COMPLETED: lambda p, **c: self._run_terminal_notification(p, method=ACP_NOTIFY_RUN_COMPLETED, **c),
-            ACP_NOTIFY_RUN_FAILED: lambda p, **c: self._run_terminal_notification(p, method=ACP_NOTIFY_RUN_FAILED, **c),
-            ACP_NOTIFY_RUN_CANCELLED: lambda p, **c: self._run_terminal_notification(p, method=ACP_NOTIFY_RUN_CANCELLED, **c),
-        }.get(method)
+        handler = self._HANDLERS.get(method)
         if handler is None:
             return []
-        events = handler(params, **context)
+        events = handler(self, params, **context)
         if method in {ACP_NOTIFY_RUN_STARTED, ACP_NOTIFY_SESSION_PROMPT_UPDATED}:
             self._run_id = run_id or self._run_id
         return events
@@ -260,10 +257,24 @@ class AcpEventMapper:
         update = params.get("update") if isinstance(params.get("update"), dict) else {}
         kind = _as_str(update.get("sessionUpdate"))
         if kind == "agent_message_chunk":
-            text = _text_of([update.get("content")])
+            item = update.get("content")
+            text = (
+                item["text"]
+                if isinstance(item, dict)
+                and item.get("type") in {"text", "output_text"}
+                and isinstance(item.get("text"), str)
+                else ""
+            )
             return [self._envelope("message.delta", {"delta": text}, **ctx)] if text else []
         if kind == "agent_thought_chunk":
-            text = _text_of([update.get("content")])
+            item = update.get("content")
+            text = (
+                item["text"]
+                if isinstance(item, dict)
+                and item.get("type") in {"text", "output_text"}
+                and isinstance(item.get("text"), str)
+                else ""
+            )
             return [self._envelope("reasoning.delta", {"delta": text}, **ctx)] if text else []
         if kind in {"tool_call", "tool_call_update"}:
             return self._tool_update(
@@ -588,15 +599,19 @@ class AcpEventMapper:
         self._run_started = True
         return [self._envelope("run.started", {"runId": ctx["run_id"]}, **ctx)]
 
+    def _run_completed_notification(self, params: dict[str, Any], **ctx: Any) -> list[dict[str, Any]]:
+        return self._run_terminal_notification(params, method=ACP_NOTIFY_RUN_COMPLETED, **ctx)
+
+    def _run_failed_notification(self, params: dict[str, Any], **ctx: Any) -> list[dict[str, Any]]:
+        return self._run_terminal_notification(params, method=ACP_NOTIFY_RUN_FAILED, **ctx)
+
+    def _run_cancelled_notification(self, params: dict[str, Any], **ctx: Any) -> list[dict[str, Any]]:
+        return self._run_terminal_notification(params, method=ACP_NOTIFY_RUN_CANCELLED, **ctx)
+
     def _run_terminal_notification(self, params: dict[str, Any], *, method: str, **ctx: Any) -> list[dict[str, Any]]:
         if self._run_terminal:
             return []
-        type_map = {
-            ACP_NOTIFY_RUN_COMPLETED: "run.completed",
-            ACP_NOTIFY_RUN_FAILED: "run.failed",
-            ACP_NOTIFY_RUN_CANCELLED: "run.cancelled",
-        }
-        event_type = type_map.get(method, "run.completed")
+        event_type = _RUN_TERMINAL_TYPES.get(method, "run.completed")
         self._run_terminal = True
         payload: dict[str, Any] = {"runId": ctx["run_id"]}
         error = _pick(params.get("error"), params.get("message"))
@@ -640,12 +655,30 @@ class AcpEventMapper:
             run_id=run_id,
             session_id=session_id,
             extensions={"acp": {}},
+            already_sanitized=True,
         )
 
     @property
     def run_terminal(self) -> bool:
         """True once a terminal ``run.*`` event has been emitted."""
         return self._run_terminal
+
+    _HANDLERS: dict[str, Any] = {
+        ACP_NOTIFY_SESSION_UPDATED: _session_updated,
+        ACP_NOTIFY_SESSION_UPDATE: _session_update,
+        ACP_NOTIFY_SESSION_PROMPT_UPDATED: _session_prompt_updated,
+        ACP_NOTIFY_MESSAGE_UPDATED: _message_updated,
+        ACP_NOTIFY_TOOL_UPDATED: _tool_updated,
+        ACP_NOTIFY_PERMISSION_REQUESTED: _permission_requested,
+        ACP_NOTIFY_ELICITATION_REQUESTED: _elicitation_requested,
+        ACP_NOTIFY_PERMISSION_RESOLVED: _permission_resolved,
+        ACP_NOTIFY_ARTIFACT_UPDATED: _artifact_updated,
+        ACP_NOTIFY_USAGE_UPDATED: _usage_updated,
+        ACP_NOTIFY_RUN_STARTED: _run_started_notification,
+        ACP_NOTIFY_RUN_COMPLETED: _run_completed_notification,
+        ACP_NOTIFY_RUN_FAILED: _run_failed_notification,
+        ACP_NOTIFY_RUN_CANCELLED: _run_cancelled_notification,
+    }
 
 
 def is_terminal_run_event(event_type: str) -> bool:

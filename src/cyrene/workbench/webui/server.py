@@ -1,7 +1,12 @@
 """FastAPI app factory and WebBot adapter for the scheduler."""
 
+import asyncio
+import gzip
 import logging
+import os
+import re
 import time
+import zlib
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -10,17 +15,22 @@ from typing import Any
 import uvicorn
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import Response
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from cyrene.config import DATA_DIR, WEB_PORT
+
+
+_HASHED_QUERY_VERSION_RE = re.compile(rb"(?:^|&)v=[^&]*-[0-9a-f]{8,}(?:&|$)")
 
 
 class NoCacheStaticFiles(StaticFiles):
     """Static assets without explicit cache headers fall back to Chromium's
     heuristic caching, which made Electron renderers keep stale JSX builds
     after `npm run build` (the index.html ?v= query never changes). Force
-    revalidation so dev reloads always see the newest frontend."""
+    revalidation on unhashed assets while allowing immutable caching on
+    content-hashed build chunks and version-hashed asset queries."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         await super().__call__(scope, receive, send)
@@ -33,7 +43,12 @@ class NoCacheStaticFiles(StaticFiles):
         status_code: int = 200,
     ) -> Response:
         response = super().file_response(full_path, stat_result, scope, status_code)
-        response.headers["Cache-Control"] = "no-cache"
+        normalized_path = str(full_path).replace("\\", "/")
+        query = scope.get("query_string") or b""
+        if "/compiled/chunks/" in normalized_path or _HASHED_QUERY_VERSION_RE.search(query):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
 
@@ -41,9 +56,117 @@ logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).parent / "static"
 
+_GZIP_MIN_BYTES = 512
+_GZIP_SKIP_CONTENT_TYPES = (
+    "text/event-stream",
+    "application/x-ndjson",
+    "image/",
+    "audio/",
+    "video/",
+    "font/",
+    "application/zip",
+    "application/gzip",
+)
+
+
+class _SelectiveGZipMiddleware:
+    """Compress eligible HTTP bodies >= 512 B without buffering SSE/NDJSON streams."""
+
+    def __init__(self, app: ASGIApp, minimum_size: int = _GZIP_MIN_BYTES) -> None:
+        self.app = app
+        self.minimum_size = minimum_size
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        if "gzip" not in headers.get("accept-encoding", "").lower():
+            await self.app(scope, receive, send)
+            return
+
+        start_message: Message | None = None
+        passthrough = False
+        compressor: Any = None
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal start_message, passthrough, compressor
+            msg_type = message["type"]
+            if msg_type == "http.response.start":
+                status = int(message.get("status", 200))
+                resp_headers = Headers(raw=message.get("headers") or [])
+                content_type = resp_headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                content_encoding = resp_headers.get("content-encoding", "").strip()
+                content_length = resp_headers.get("content-length", "").strip()
+                known_small = content_length.isdigit() and int(content_length) < self.minimum_size
+                if (
+                    status < 200
+                    or status in (204, 304)
+                    or content_encoding
+                    or known_small
+                    or any(content_type.startswith(prefix) for prefix in _GZIP_SKIP_CONTENT_TYPES)
+                ):
+                    passthrough = True
+                    await send(message)
+                    return
+                start_message = message
+                return
+
+            if msg_type != "http.response.body" or passthrough:
+                await send(message)
+                return
+
+            body = message.get("body") or b""
+            more_body = bool(message.get("more_body", False))
+
+            if start_message is not None:
+                pending_start = start_message
+                start_message = None
+                if not more_body:
+                    if len(body) < self.minimum_size:
+                        await send(pending_start)
+                        await send(message)
+                        return
+                    compressed = gzip.compress(body, compresslevel=5)
+                    if len(compressed) >= len(body):
+                        await send(pending_start)
+                        await send(message)
+                        return
+                    out_headers = MutableHeaders(raw=list(pending_start.get("headers") or []))
+                    out_headers["content-encoding"] = "gzip"
+                    out_headers["content-length"] = str(len(compressed))
+                    out_headers.add_vary_header("Accept-Encoding")
+                    pending_start = {**pending_start, "headers": out_headers.raw}
+                    await send(pending_start)
+                    await send({"type": "http.response.body", "body": compressed, "more_body": False})
+                    return
+
+                compressor = zlib.compressobj(5, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+                out_headers = MutableHeaders(raw=list(pending_start.get("headers") or []))
+                if "content-length" in out_headers:
+                    del out_headers["content-length"]
+                out_headers["content-encoding"] = "gzip"
+                out_headers.add_vary_header("Accept-Encoding")
+                pending_start = {**pending_start, "headers": out_headers.raw}
+                await send(pending_start)
+                chunk = compressor.compress(body) + compressor.flush(zlib.Z_SYNC_FLUSH)
+                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                return
+
+            chunk = compressor.compress(body) if body else b""
+            if more_body:
+                if chunk:
+                    await send({"type": "http.response.body", "body": chunk, "more_body": True})
+            else:
+                chunk += compressor.flush(zlib.Z_FINISH)
+                await send({"type": "http.response.body", "body": chunk, "more_body": False})
+
+        await self.app(scope, receive, send_wrapper)
+
 
 def _configure_app(app: FastAPI, middleware: Any, register_routes: Any, bot: Any, db_path: str, instance_id: str) -> None:
     app.add_middleware(middleware)
+    app.add_middleware(_SelectiveGZipMiddleware)
     app.state.instance_id = instance_id
     app.state.ui_mode = "workbench"
     app.state.web_port = WEB_PORT
@@ -100,6 +223,15 @@ def create_app(
             doctor = getattr(_app.state, "doctor_service", None)
             if doctor is not None:
                 await doctor.close()
+            # Stop background task dispatchers before marking ConversationRuntime
+            # shutting down so cancelled runs cannot trigger a notification retry storm.
+            session_management = plugin_application_host.service("session_management")
+            if session_management is not None and callable(getattr(session_management, "stop", None)):
+                try:
+                    async with asyncio.timeout(5.0):
+                        await session_management.stop()
+                except Exception:
+                    logger.exception("Failed to stop session_management before draining native runs")
             # Drain native Agent/Chat work while Plugin services and their
             # model/provider ports are still available.
             await _shutdown_native_runs()
@@ -194,8 +326,17 @@ async def run_web(bot: Any, db_path: str, port: int = WEB_PORT, instance_id: str
     app.state.web_port = int(port)
     from cyrene.agents.model_gateway import configure_model_gateway
     configure_model_gateway(port)
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info", loop="asyncio")
+    requested_host = os.environ.get("CYRENE_WEB_HOST", "").strip() or "127.0.0.1"
+    if requested_host not in {"127.0.0.1", "localhost", "::1"} and not os.environ.get("CYRENE_AUTH_TOKEN", "").strip():
+        logger.warning(
+            "Ignoring non-loopback CYRENE_WEB_HOST=%r because CYRENE_AUTH_TOKEN is unset; binding 127.0.0.1",
+            requested_host,
+        )
+        host = "127.0.0.1"
+    else:
+        host = requested_host
+    config = uvicorn.Config(app, host=host, port=port, log_level="info", loop="asyncio")
     server = uvicorn.Server(config)
     app.state.request_shutdown = lambda: setattr(server, "should_exit", True)
-    logger.info("Web UI at http://0.0.0.0:%d", port)
+    logger.info("Web UI at http://%s:%d", host, port)
     await server.serve()

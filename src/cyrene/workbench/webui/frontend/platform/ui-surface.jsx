@@ -463,6 +463,17 @@ async function waitForCursorAnimations(root, state, cursorElement, pressMs, resu
     return { effect: "declared_component_action", inspect_after: true };
   }
 
+  function isSplitSnapshotNode(nodeId, parentId) {
+    return (
+      nodeId === "pane_workspace"
+      || parentId === "pane_workspace"
+      || nodeId.indexOf("pane_card_") === 0
+      || parentId.indexOf("pane_card_") === 0
+      || nodeId === "chat_composer_input"
+      || nodeId === "chat_composer_submit"
+    );
+  }
+
   function register(spec) {
     if (!spec || !spec.node_id || typeof spec.get_node !== "function") {
       throw new Error("UI surface registrations require node_id and get_node");
@@ -491,9 +502,15 @@ async function waitForCursorAnimations(root, state, cursorElement, pressMs, resu
       handlers: handlers,
     };
     nodes.set(nodeId, token);
+    if (isSplitSnapshotNode(nodeId, token.parent_id)) {
+      scheduleSplitSnapshot();
+    }
     return function unregister() {
       if (nodes.get(nodeId) === token) {
         nodes.delete(nodeId);
+        if (isSplitSnapshotNode(nodeId, token.parent_id)) {
+          scheduleSplitSnapshot();
+        }
       }
     };
   }
@@ -1026,6 +1043,7 @@ async function waitForCursorAnimations(root, state, cursorElement, pressMs, resu
     if (next !== activeScope) {
       hideAgentCursor();
       activeScope = next;
+      scheduleSplitSnapshot();
     }
   }
 
@@ -1637,10 +1655,42 @@ async function waitForCursorAnimations(root, state, cursorElement, pressMs, resu
   var surfaceDisposed = false;
   var surfaceSocket = null;
   var electronSurfaceRegistered = false;
+  var splitSnapshotTimer = null;
+  var lastSplitSnapshotWire = "";
+
+  function pushSplitSnapshotNow() {
+    splitSnapshotTimer = null;
+    if (surfaceDisposed || !surfaceSocket || surfaceSocket.readyState !== root.WebSocket.OPEN) {
+      return;
+    }
+    var snap = snapshot({
+      parent_node_id: "pane_workspace",
+      include: ["interactive", "text"],
+      max_depth: 2,
+      page_size: 12,
+    });
+    var wire = JSON.stringify({ type: "split_snapshot", snapshot: snap });
+    if (wire === lastSplitSnapshotWire) return;
+    lastSplitSnapshotWire = wire;
+    try {
+      surfaceSocket.send(wire);
+    } catch (error) {}
+  }
+
+  function scheduleSplitSnapshot() {
+    if (surfaceDisposed || splitSnapshotTimer !== null) return;
+    if (typeof root.setTimeout === "function") {
+      splitSnapshotTimer = root.setTimeout(pushSplitSnapshotNow, 0);
+    }
+  }
 
   function disposeSurface() {
     if (surfaceDisposed) return;
     surfaceDisposed = true;
+    if (splitSnapshotTimer !== null && typeof root.clearTimeout === "function") {
+      root.clearTimeout(splitSnapshotTimer);
+      splitSnapshotTimer = null;
+    }
     hideAgentCursor();
     hideAgentControlHighlight(null, true);
     if (cursorTargetObserver) cursorTargetObserver.disconnect();
@@ -1695,6 +1745,10 @@ async function waitForCursorAnimations(root, state, cursorElement, pressMs, resu
     var protocol = root.location.protocol === "https:" ? "wss:" : "ws:";
     var socket = new root.WebSocket(protocol + "//" + root.location.host + "/api/app-control/ui-surface/" + encodeURIComponent(instanceId));
     surfaceSocket = socket;
+    socket.addEventListener("open", function () {
+      lastSplitSnapshotWire = "";
+      scheduleSplitSnapshot();
+    });
     socket.addEventListener("message", function (event) {
       if (surfaceDisposed) return;
       var payload;

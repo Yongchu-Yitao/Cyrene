@@ -12,6 +12,8 @@ from typing import Any, cast
 from cyrene.workbench.chat.chat_dto import ChatDetailDTO, ChatStoreDTO
 from cyrene.workbench.persistence.store import (
     chat_has_messages,
+    delete_chats,
+    insert_chat,
     mutate_chat,
     mutate_chat_metadata,
     read_chat,
@@ -20,7 +22,6 @@ from cyrene.workbench.persistence.store import (
     read_chat_summaries,
     read_document,
     write_chat,
-    write_chat_bundle,
     write_chat_metadata,
     write_document,
 )
@@ -181,17 +182,32 @@ class ChatRepository:
     ) -> dict[str, Any] | None:
         return write_chat_metadata(self._database(), metadata, base_metadata=base_metadata)
 
-    def insert(self, chat: dict[str, Any]) -> dict[str, Any]:
-        """Merge a new conversation without replacing concurrent siblings."""
+    def insert(self, chat: dict[str, Any], *, prepend: bool = True) -> dict[str, Any]:
+        """Insert a new conversation without hydrating or rewriting sibling chats."""
         with self._lock:
-            existing = self.get(str(chat.get("id") or ""))
-            if existing is not None:
-                return dict(existing)
-            merged = write_chat_bundle(
-                self._database(), {"chats": [chat]}, _empty_store,
-                base_value={"chats": []},
+            return insert_chat(self._database(), chat, prepend=prepend)
+
+    def delete_many(
+        self,
+        chat_ids: list[str] | set[str] | tuple[str, ...],
+        *,
+        clear_fork_parent_id: str = "",
+    ) -> int:
+        """Delete one or more chats without loading sibling transcripts."""
+        with self._lock:
+            return delete_chats(
+                self._database(),
+                chat_ids,
+                clear_fork_parent_id=clear_fork_parent_id,
             )
-        return next(item for item in merged["chats"] if item["id"] == chat["id"])
+
+    def upsert_live_message(self, chat_id: str, entry: dict[str, Any]) -> bool:
+        from cyrene.workbench.persistence.chat_append import upsert_live_message
+        return upsert_live_message(self._database(), chat_id, entry)
+
+    def remove_live_message(self, chat_id: str, message_id: str) -> bool:
+        from cyrene.workbench.persistence.chat_append import remove_live_message
+        return remove_live_message(self._database(), chat_id, message_id)
 
     def write_one(
         self,

@@ -13,7 +13,7 @@ from .schemas import validate
 
 from .home_publication import ensure_pending_table, publish_due
 from .home_preparation import HomeModelUnavailable, prepare_home, source_snapshot
-from .home_freshness import RETRY_SECONDS, evidence, weather_expired, display_slot, preparation_target
+from .home_freshness import retry_delay_seconds, evidence, display_slot, preparation_target
 logger = logging.getLogger(__name__)
 HOME_CHECK_INTERVAL_SECONDS = 60
 
@@ -147,28 +147,27 @@ class HomeCards:
             local = datetime.fromtimestamp(now, zone)
             # Old foreground admission receipts cannot establish background freshness.
             state.pop("pending", None)
+            target = preparation_target(local)
+            target_key = target.isoformat()
+            if state.get("failed_slot") and state.get("failed_slot") != target_key:
+                state.pop("failed_slot", None)
+                state["failure_count"] = 0
+                state["retry_after"] = 0
             if now < state.get("retry_after", 0):
                 return {"status": "retry_pending"}
+            scheduled_due = state.get("prepared_slot") != target_key
+            if not scheduled_due:
+                with self.service.store.connect(write=True) as db:
+                    self._save_state(db, owner, state)
+                return {"status": "current"}
             cards = (await self.saved(owner))["cards"]
             snapshot = source_snapshot(chat)
             source = evidence(snapshot)
-            target = preparation_target(local)
-            target_key = target.isoformat()
-            scheduled_due = state.get("prepared_slot") != target_key
-            reasons = []
-            if scheduled_due:
-                reasons.append("display period due: prepare the full headline and supporting copy for the target time")
+            reasons = ["display period due: prepare the full headline and supporting copy for the target time"]
             if source != state.get("source"):
                 reasons.append("recent dialogue changed: reconcile confirmations, progress and delivered artifacts")
             if local.date().isoformat() != state.get("day"):
                 reasons.append("new local day: reconcile today's completed items")
-            weather_due = weather_expired(cards, now) and now - state.get("weather_checked", 0) >= 600
-            if weather_due:
-                reasons.append("weather expired (60 minute validity)")
-            if not reasons:
-                with self.service.store.connect(write=True) as db:
-                    self._save_state(db, owner, state)
-                return {"status": "current"}
             prompt = (
                 "[Welcome cards refresh]\n"
                 f"Refresh reasons: {'; '.join(reasons)}\n"
@@ -188,19 +187,23 @@ class HomeCards:
                 # error-log loop. Recheck on the next maintenance tick so a
                 # newly configured model can recover without an app restart.
                 state["retry_after"] = 0
+                state["failure_count"] = 0
+                state.pop("failed_slot", None)
                 with self.service.store.connect(write=True) as db:
                     self._save_state(db, owner, state)
                 return {"status": "model_unavailable"}
             except Exception:
-                state["retry_after"] = time.time() + RETRY_SECONDS
+                failures = int(state.get("failure_count", 0)) + 1
+                state["failure_count"] = failures
+                state["failed_slot"] = target_key
+                state["retry_after"] = time.time() + retry_delay_seconds(failures)
                 with self.service.store.connect(write=True) as db:
                     self._save_state(db, owner, state)
                 logger.exception("Background home preparation failed; retaining published cards")
                 return {"status": "retry_pending"}
             state.update(source=source, day=local.date().isoformat(), prepared_slot=target_key,
-                         checked=time.time(), retry_after=0)
-            if weather_due:
-                state["weather_checked"] = time.time()
+                         checked=time.time(), retry_after=0, failure_count=0)
+            state.pop("failed_slot", None)
             with self.service.store.connect(write=True) as db:
                 self._save_state(db, owner, state)
             return {"status": "updated", "reasons": reasons}

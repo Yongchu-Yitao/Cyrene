@@ -1,7 +1,43 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx";
-import { useWbcState, useWbcRef, useWbcMemo, useWbcLayoutEffect, wbcT } from "../../workbench-chat.jsx";
+import { useWbcState, useWbcRef, useWbcMemo, useWbcLayoutEffect, useWbcEffect, wbcT } from "../../workbench-chat.jsx";
 
 const EMPTY = [];
+
+function mergeHistoryPages(pages, fallback) {
+  if (!pages) return fallback || EMPTY;
+  const known = new Set();
+  return pages
+    .flatMap(page => (page.messages || EMPTY).filter(message => message.id !== page.historyAnchorId || !message.id))
+    .filter(message => {
+      if (!message.id) return true;
+      if (known.has(message.id)) return false;
+      known.add(message.id);
+      return true;
+    });
+}
+
+function captureAnchor(thread, key) {
+  if (!thread) return null;
+  const top = thread.getBoundingClientRect().top;
+  const anchor = [...thread.querySelectorAll("[data-wbc-thread-item]")].find(
+    node => node.getBoundingClientRect().bottom > top);
+  return {key, anchor, y:anchor?.getBoundingClientRect().top};
+}
+
+function renderHistoryControl(hasEarlier, busy, error, onLoadEarlier) {
+  if (!hasEarlier && !error) return null;
+  const label = wbcT("workbenchChat.earlierMessages", "Load earlier messages");
+  const errorNode = error ? <span className="wbc-history-error" role="status">{error}</span> : null;
+  if (!hasEarlier) return <div className="wbc-history-control">{errorNode}</div>;
+  return (
+    <nav className="wbc-history-control" aria-label={label}>
+      <button type="button" className="wbc-history-load-btn" disabled={busy} onClick={onLoadEarlier}>
+        {label}
+      </button>
+      {errorNode}
+    </nav>
+  );
+}
 
 // Keep a neighbouring page on each side of the reader. A fresh live page may
 // move while history is open, so keep the cursors with their original rows.
@@ -11,20 +47,27 @@ export function useHistoryWindow(chat, scrollRef) {
   const request = useWbcRef(null);
   const adjustedTop = useWbcRef(null);
   const restore = useWbcRef(null);
+  const prefetched = useWbcRef(null);
   const current = state?.key === key ? state : null;
   const pages = current?.pages;
   const first = pages?.[0] || chat;
   const last = pages?.[pages.length - 1] || chat;
-  const messages = useWbcMemo(() => {
-    if (!pages) return chat?.messages || EMPTY;
-    const known = new Set();
-    return pages.flatMap(page => (page.messages || EMPTY).filter(message => message.id !== page.historyAnchorId || !message.id)).filter(message => {
-      if (!message.id) return true;
-      if (known.has(message.id)) return false;
-      known.add(message.id);
-      return true;
+  const messages = useWbcMemo(() => mergeHistoryPages(pages, chat?.messages), [pages, chat?.messages]);
+
+  function olderPage(cursor) {
+    const cached = prefetched.current;
+    if (cached?.key === key && cached.cursor === cursor) return cached.promise;
+    const promise = workbenchServices.chat().Model.getChatPage(chat.id, cursor);
+    prefetched.current = {key, cursor, promise};
+    promise.catch(() => {
+      if (prefetched.current?.promise === promise) prefetched.current = null;
     });
-  }, [pages, chat?.messages]);
+    return promise;
+  }
+  useWbcEffect(() => {
+    if (first?.historyBefore != null) olderPage(first.historyBefore);
+    else prefetched.current = null;
+  }, [key, first?.historyBefore]);
 
   function latest() {
     request.current = null;
@@ -36,27 +79,21 @@ export function useHistoryWindow(chat, scrollRef) {
     if (cursor == null || request.current?.key === key) return;
     const ticket = {key};
     request.current = ticket;
-    setState({...current, key, busy:true});
+    setState({...current, key, busy:true, error:null});
     try {
-      const page = await workbenchServices.chat().Model.getChatPage(chat.id,
-        older ? cursor : null, undefined, older ? null : cursor);
+      const page = await (older ? olderPage(cursor) :
+        workbenchServices.chat().Model.getChatPage(chat.id, null, undefined, cursor));
       if (request.current !== ticket) return;
       if ((page.messageGeneration || 0) !== (chat.messageGeneration || 0)) {
         latest();
         return;
       }
-      const thread = scrollRef?.current;
-      if (thread) {
-        const top = thread.getBoundingClientRect().top;
-        const anchor = [...thread.querySelectorAll("[data-wbc-thread-item]")].find(
-          node => node.getBoundingClientRect().bottom > top);
-        restore.current = {key, anchor, y:anchor?.getBoundingClientRect().top};
-      }
+      restore.current = captureAnchor(scrollRef?.current, key);
       const previous = pages || [chat];
       const next = older ? [page, ...previous.slice(0, 2)] : [...previous.slice(-2), page];
       setState({key, pages:next});
     } catch (error) {
-      if (request.current === ticket) setState({...current, key, error:error.message});
+      if (request.current === ticket) setState({...current, key, busy:false, error:error.message});
     } finally {
       if (request.current === ticket) request.current = null;
     }
@@ -72,8 +109,9 @@ export function useHistoryWindow(chat, scrollRef) {
   }, [pages, key]);
   const handlers = useWbcRef(null);
   handlers.current = (thread, direction) => {
-    if (direction < 0 && thread.scrollTop <= 120) load(true);
-    if (direction > 0 && pages && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 120) {
+    const threshold = Math.max(320, (thread.clientHeight || 0) * 1.5);
+    if (direction < 0 && thread.scrollTop <= threshold) load(true);
+    if (direction > 0 && pages && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= threshold) {
       if (last.historyAfter != null) load(false);
       else latest();
     }
@@ -99,11 +137,6 @@ export function useHistoryWindow(chat, scrollRef) {
       thread.removeEventListener("wheel", wheel);
     };
   }, [key, scrollRef, canBrowse]);
-  const control = first?.historyBefore == null && !pages && !current?.error ? null : <nav>
-    {first?.historyBefore != null && <button type="button" disabled={current?.busy} onClick={() => load(true)}>{wbcT("workbenchChat.earlierMessages", "Earlier messages")}</button>}
-    {pages && last.historyAfter != null && <button type="button" disabled={current?.busy} onClick={() => load(false)}>{wbcT("workbenchChat.newerMessages", "Newer messages")}</button>}
-    {pages && <button type="button" onClick={latest}>{wbcT("workbenchChat.latestMessages", "Latest messages")}</button>}
-    {current?.error && <span role="status">{current.error}</span>}
-  </nav>;
+  const control = renderHistoryControl(first?.historyBefore != null, Boolean(current?.busy), current?.error, () => load(true));
   return {messages, control, browsing:!!pages, latest};
 }

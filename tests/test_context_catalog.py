@@ -19,6 +19,7 @@ def test_archive_search_restore_preserves_task_and_survives_reopen(tmp_path):
         command(s, "append_context", {"context_id": a, "content": "original evidence"}, "body")
         command(s, "switch_context", {"context_id": None, "title": "Current task", "summary": "A paused"}, "b")
         before = deepcopy(s.task_contexts.read())
+        before_messages = s._messages(s._leaf_id)
         edit(s, "update", "metadata", context_id=a, title="旧研究", summary="已交付，来源 report.md")
         receipt = edit(s, "archive", "archive", context_id=a)
         assert edit(s, "archive", "archive", context_id=a) == receipt
@@ -26,21 +27,32 @@ def test_archive_search_restore_preserves_task_and_survives_reopen(tmp_path):
         assert state["active"] == before["active"]
         assert body_content(state["documents"][a]["body"]) == "original evidence"
         assert state["documents"][a]["last_active_at"] == before["documents"][a]["last_active_at"]
-        assert a not in str(s._messages(s._leaf_id))
-        assert "1 archived task contexts" in str(s._messages(s._leaf_id))
+        # Staying on the same active context preserves the head catalog prefix for KV cache.
+        assert s._messages(s._leaf_id) == before_messages
         assert a in {entry["id"] for entry in context_catalog(state)}
+        assert a not in {entry["id"] for entry in context_catalog(state, include_archived=False)}
         result = edit(s, "search", "search", query="研究", status="archived")
         assert [entry["id"] for entry in result["entries"]] == [a]
         assert "body" not in result["entries"][0]
         assert s.task_contexts.read() == state
+        # Switching/unloading refreshes the mounted head catalog to reflect archived entries.
+        command(s, "unload_context", {"summary": "Current paused"}, "unload-b")
+        assert a not in str(s._messages(s._leaf_id))
+        assert "1 archived task contexts" in str(s._messages(s._leaf_id))
+        command(s, "load_context", {"context_id": before["active"]}, "reload-b")
+        assert a not in str(s._messages(s._leaf_id))
+        assert "1 archived task contexts" in str(s._messages(s._leaf_id))
     finally:
         s.close()
     s = make_session(tmp_path)
     try:
         assert s.task_contexts.read()["documents"][a]["archived"]
+        before_restore = s._messages(s._leaf_id)
         edit(s, "restore", "restore", context_id=a)
-        assert a in str(s._messages(s._leaf_id))
+        assert s._messages(s._leaf_id) == before_restore
         assert s.task_contexts.read()["active"] == before["active"]
+        command(s, "unload_context", {"summary": "Current paused again"}, "unload-b2")
+        assert a in str(s._messages(s._leaf_id))
         assert "original evidence" not in str(s._messages(s._leaf_id))
     finally:
         s.close()

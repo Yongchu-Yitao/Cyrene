@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import queue
 import re
 import shutil
@@ -13,12 +12,13 @@ import threading
 from array import array
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from operator import mul
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import quote
 from uuid import uuid4
 
-from .content import split_text
+from .content import KnowledgeSearchCache, fast_vectorize, prepare_chunk_rows, split_text
 
 
 _ITEM_FIELDS = (
@@ -58,7 +58,9 @@ _HASH_EMBEDDING_MODEL = "cyrene-hash-v1"
 _FTS_CANDIDATE_MULTIPLIER = 8
 _FTS_MIN_CANDIDATES = 64
 _FTS_MAX_CANDIDATES = 1000
-_READ_CONNECTIONS = 4
+_READ_CONNECTIONS = 8
+_FLOAT_ITEMSIZE = array("f").itemsize
+_TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u3400-\u9fff]")
 _SCHEMA = """
 PRAGMA foreign_keys=ON;
 PRAGMA journal_mode=WAL;
@@ -183,8 +185,8 @@ CREATE TABLE IF NOT EXISTS chunk_vector_index (
     weight REAL NOT NULL,
     PRIMARY KEY(chunk_id, dimension)
 );
-CREATE INDEX IF NOT EXISTS chunk_vector_dimension
-    ON chunk_vector_index(workspace, dimension);
+CREATE INDEX IF NOT EXISTS chunk_vector_dimension_cover
+    ON chunk_vector_index(workspace, dimension, chunk_id, weight);
 
 CREATE TABLE IF NOT EXISTS notes (
     id TEXT PRIMARY KEY,
@@ -329,35 +331,24 @@ def file_type(filename: str, content_type: str) -> str:
 
 
 def vectorize(text: str, dimensions: int = _HASH_VECTOR_DIMENSIONS) -> list[float]:
-    tokens = re.findall(r"[a-z0-9_]+|[\u3400-\u9fff]", str(text or "").casefold())
-    values = [0.0] * dimensions
-    for token in tokens:
-        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
-        index = int.from_bytes(digest[:4], "big") % dimensions
-        values[index] += -1.0 if digest[4] & 1 else 1.0
-    norm = math.sqrt(sum(value * value for value in values))
-    return [value / norm for value in values] if norm else values
+    return fast_vectorize(text, dimensions)
 
 
 def cosine(left: Sequence[float], right: Sequence[float]) -> float:
-    return sum(a * b for a, b in zip(left, right)) if left and right else 0.0
+    return sum(map(mul, left, right)) if left and right else 0.0
 
 
 def _pack_vector(values: Sequence[float]) -> bytes:
-    return array("f", (float(value) for value in values)).tobytes()
+    return array("f", values).tobytes()
 
 
 def _unpack_vector(value: Any) -> tuple[float, ...]:
     if isinstance(value, memoryview):
         value = value.tobytes()
-    if (
-        not isinstance(value, (bytes, bytearray))
-        or not value
-        or len(value) % array("f").itemsize
-    ):
+    if not isinstance(value, (bytes, bytearray)) or not value or len(value) % _FLOAT_ITEMSIZE:
         return ()
     result = array("f")
-    result.frombytes(bytes(value))
+    result.frombytes(value)
     return tuple(result)
 
 
@@ -427,6 +418,7 @@ class KnowledgeStore:
         self._read_pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(
             maxsize=_READ_CONNECTIONS
         )
+        self._search_cache = KnowledgeSearchCache()
         if initialize:
             self.initialize()
 
@@ -435,23 +427,26 @@ class KnowledgeStore:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=30000")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA temp_store=MEMORY")
+        connection.execute("PRAGMA cache_size=-16000")
+        return connection
+
+    def _create_read_connection(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.db_path, timeout=30, check_same_thread=False)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=30000")
+        connection.execute("PRAGMA query_only=ON")
+        connection.execute("PRAGMA temp_store=MEMORY")
+        connection.execute("PRAGMA cache_size=-16000")
         return connection
 
     def _open_read_pool(self) -> None:
         with self._read_pool_lifecycle:
             if self._read_pool_open:
                 return
-            for _index in range(_READ_CONNECTIONS):
-                connection = sqlite3.connect(
-                    self.db_path,
-                    timeout=30,
-                    check_same_thread=False,
-                )
-                connection.row_factory = sqlite3.Row
-                connection.execute("PRAGMA foreign_keys=ON")
-                connection.execute("PRAGMA busy_timeout=30000")
-                connection.execute("PRAGMA query_only=ON")
-                self._read_pool.put(connection)
+            self._search_cache.open(self.db_path)
             self._read_pool_open = True
 
     @contextmanager
@@ -460,7 +455,14 @@ class KnowledgeStore:
             if not self._read_pool_open:
                 raise RuntimeError("KnowledgeStore read pool is closed")
             self._read_slots.acquire()
-        connection = self._read_pool.get()
+        try:
+            try:
+                connection = self._read_pool.get_nowait()
+            except queue.Empty:
+                connection = self._create_read_connection()
+        except Exception:
+            self._read_slots.release()
+            raise
         try:
             yield connection
         finally:
@@ -479,6 +481,7 @@ class KnowledgeStore:
                     connections.append(self._read_pool.get_nowait())
                 for connection in connections:
                     connection.close()
+                self._search_cache.close()
                 self._read_pool_open = False
             finally:
                 for _index in range(_READ_CONNECTIONS):
@@ -488,8 +491,24 @@ class KnowledgeStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.files_root.mkdir(parents=True, exist_ok=True)
         with self._lock, self._connect() as connection:
-            connection.executescript(_SCHEMA)
-            self._ensure_search_schema(connection)
+            schema_ready = False
+            try:
+                meta = {
+                    str(row[0]): str(row[1])
+                    for row in connection.execute(
+                        "SELECT key, value FROM knowledge_schema_meta "
+                        "WHERE key IN ('chunk_vector_index_version', 'chunks_fts_version')"
+                    ).fetchall()
+                }
+                schema_ready = (
+                    meta.get("chunk_vector_index_version") == "2"
+                    and meta.get("chunks_fts_version") == "1"
+                )
+            except sqlite3.OperationalError:
+                schema_ready = False
+            if not schema_ready:
+                connection.executescript(_SCHEMA)
+                self._ensure_search_schema(connection)
         # Application-owned stores are constructed before Plugin startup, so
         # initialize() is also the single transition that makes reads ready.
         # Keeping this here prevents an initialized store from having a schema
@@ -519,6 +538,10 @@ class KnowledgeStore:
                 "NOT NULL DEFAULT 128"
             )
 
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS chunk_vector_dimension_cover "
+            "ON chunk_vector_index(workspace, dimension, chunk_id, weight)"
+        )
         connection.execute(
             "CREATE TABLE IF NOT EXISTS knowledge_schema_meta "
             "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
@@ -780,21 +803,27 @@ class KnowledgeStore:
         )
 
     def _replace_item_chunks(
-        self,
-        connection: sqlite3.Connection,
-        workspace: str,
-        item_id: str,
-        text: str,
+        self, connection: sqlite3.Connection, workspace: str, item_id: str, text: str,
+        *, prepared: tuple[list[tuple[Any, ...]], list[tuple[str, str, int, float]]] | None = None,
+        skip_delete: bool = False,
     ) -> None:
-        connection.execute("DELETE FROM chunks WHERE item_id=? AND attachment_id IS NULL", (item_id,))
-        for ordinal, chunk in enumerate(split_text(text)):
-            self._insert_chunk(
-                connection,
-                workspace=workspace,
-                item_id=item_id,
-                attachment_id=None,
-                ordinal=ordinal,
-                content=chunk,
+        if not skip_delete:
+            connection.execute("DELETE FROM chunks WHERE workspace=? AND item_id=? AND attachment_id IS NULL", (workspace, item_id))
+        chunk_rows, index_rows = prepared if prepared is not None else prepare_chunk_rows(
+            workspace, item_id, None, text,
+            new_id_fn=new_id, vectorize_fn=vectorize, pack_fn=_pack_vector,
+            index_rows_fn=_vector_index_rows, model=_HASH_EMBEDDING_MODEL, dimensions=_HASH_VECTOR_DIMENSIONS,
+        )
+        if chunk_rows:
+            connection.executemany(
+                "INSERT INTO chunks(id,workspace,item_id,attachment_id,ordinal,content,"
+                "vector_json,vector_blob,embedding_model,embedding_dimensions) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                chunk_rows,
+            )
+        if index_rows:
+            connection.executemany(
+                "INSERT INTO chunk_vector_index(chunk_id,workspace,dimension,weight) VALUES(?,?,?,?)",
+                index_rows,
             )
 
     @staticmethod
@@ -961,20 +990,24 @@ class KnowledgeStore:
             "provider_version": int(payload.get("provider_version") or 0),
             "content": str(payload.get("content") or ""),
         }
+        chunk_text = "\n\n".join(v for v in (values["title"], values["abstract"], values["content"]) if v)
+        prepared = prepare_chunk_rows(
+            workspace, item_id, None, chunk_text,
+            new_id_fn=new_id, vectorize_fn=vectorize, pack_fn=_pack_vector,
+            index_rows_fn=_vector_index_rows, model=_HASH_EMBEDDING_MODEL, dimensions=_HASH_VECTOR_DIMENSIONS,
+        )
         with self._lock, self._connect() as connection:
             connection.execute(
                 "INSERT INTO items(id,workspace," + ",".join(_ITEM_FIELDS) + ",created_at,updated_at) VALUES(" + ",".join("?" for _ in range(len(_ITEM_FIELDS) + 4)) + ")",
                 (item_id, workspace, *(values[field] for field in _ITEM_FIELDS), now, now),
             )
-            self._replace_creators(connection, item_id, payload.get("creators") or payload.get("authors"))
-            self._replace_tags(connection, item_id, payload.get("tags"))
-            self._replace_collections(connection, workspace, item_id, payload.get("collection_ids"))
-            self._replace_item_chunks(
-                connection,
-                workspace,
-                item_id,
-                "\n\n".join(value for value in (values["title"], values["abstract"], values["content"]) if value),
-            )
+            if payload.get("creators") or payload.get("authors"):
+                self._replace_creators(connection, item_id, payload.get("creators") or payload.get("authors"))
+            if payload.get("tags"):
+                self._replace_tags(connection, item_id, payload.get("tags"))
+            if payload.get("collection_ids"):
+                self._replace_collections(connection, workspace, item_id, payload.get("collection_ids"))
+            self._replace_item_chunks(connection, workspace, item_id, chunk_text, prepared=prepared, skip_delete=True)
             row = connection.execute("SELECT * FROM items WHERE workspace=? AND id=?", (workspace, item_id)).fetchone()
             return self._hydrate(connection, row, detail=True)
 
@@ -1603,60 +1636,57 @@ class KnowledgeStore:
 
     @staticmethod
     def _candidate_chunk_ids(
-        connection: sqlite3.Connection,
-        *,
-        workspace: str | None,
-        fts_query: str,
-        query_vector: Sequence[float],
-        embedding_model: str,
-        embedding_dimensions: int,
-        limit: int,
+        connection: sqlite3.Connection, *, workspace: str | None, fts_query: str,
+        query_vector: Sequence[float], embedding_model: str, embedding_dimensions: int,
+        limit: int, has_fts: bool | None = None, has_deleted: bool = True,
     ) -> set[str]:
         candidate_ids: set[str] = set()
-        if fts_query and connection.execute(
+        fts_ok = has_fts if has_fts is not None else bool(connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_fts'"
-        ).fetchone():
-            sql = (
-                "SELECT c.id FROM chunks_fts "
-                "JOIN chunks c ON c.rowid=chunks_fts.rowid "
-                "JOIN items i ON i.id=c.item_id "
-                "WHERE chunks_fts MATCH ? AND i.deleted_at IS NULL"
-            )
+        ).fetchone())
+        if fts_query and fts_ok:
+            sql = "SELECT c.id FROM chunks_fts JOIN chunks c ON c.rowid=chunks_fts.rowid"
+            if has_deleted:
+                sql += " JOIN items i ON i.id=c.item_id WHERE chunks_fts MATCH ? AND i.deleted_at IS NULL"
+            else:
+                sql += " WHERE chunks_fts MATCH ?"
             values: list[Any] = [fts_query]
             if workspace is not None:
                 sql += " AND c.workspace=?"
                 values.append(workspace)
             sql += " ORDER BY bm25(chunks_fts) LIMIT ?"
             values.append(limit)
-            candidate_ids.update(
-                str(row[0]) for row in connection.execute(sql, values).fetchall()
-            )
+            candidate_ids.update(str(row[0]) for row in connection.execute(sql, values).fetchall())
         dimensions = _indexed_dimensions(query_vector)
         if not dimensions:
             return candidate_ids
         query_values = ",".join("(?,?)" for _ in dimensions)
-        sql = (
-            f"WITH query_vector(dimension,weight) AS (VALUES {query_values}) "
-            "SELECT v.chunk_id,SUM(v.weight*q.weight) AS similarity "
-            "FROM chunk_vector_index v JOIN query_vector q ON q.dimension=v.dimension "
-            "JOIN chunks c ON c.id=v.chunk_id JOIN items i ON i.id=c.item_id "
-            "WHERE i.deleted_at IS NULL"
-        )
         values = [value for pair in dimensions for value in pair]
-        if workspace is not None:
-            sql += " AND v.workspace=?"
-            values.append(workspace)
-        if embedding_model and embedding_dimensions:
-            sql += " AND c.embedding_model=? AND c.embedding_dimensions=?"
-            values.extend([embedding_model, int(embedding_dimensions)])
-        sql += (
-            " GROUP BY v.chunk_id HAVING SUM(v.weight*q.weight)>0 "
-            "ORDER BY similarity DESC LIMIT ?"
-        )
+        if not has_deleted and not (embedding_model and embedding_dimensions):
+            sql = (
+                f"WITH query_vector(dimension,weight) AS (VALUES {query_values}) "
+                "SELECT v.chunk_id,SUM(v.weight*q.weight) AS similarity "
+                "FROM chunk_vector_index v JOIN query_vector q ON q.dimension=v.dimension"
+            )
+            if workspace is not None:
+                sql += " WHERE v.workspace=?"
+                values.append(workspace)
+        else:
+            sql = (
+                f"WITH query_vector(dimension,weight) AS (VALUES {query_values}) "
+                "SELECT v.chunk_id,SUM(v.weight*q.weight) AS similarity "
+                "FROM chunk_vector_index v JOIN query_vector q ON q.dimension=v.dimension "
+                "JOIN chunks c ON c.id=v.chunk_id JOIN items i ON i.id=c.item_id WHERE i.deleted_at IS NULL"
+            )
+            if workspace is not None:
+                sql += " AND v.workspace=?"
+                values.append(workspace)
+            if embedding_model and embedding_dimensions:
+                sql += " AND c.embedding_model=? AND c.embedding_dimensions=?"
+                values.extend([embedding_model, int(embedding_dimensions)])
+        sql += " GROUP BY v.chunk_id HAVING SUM(v.weight*q.weight)>0 ORDER BY similarity DESC LIMIT ?"
         values.append(limit)
-        candidate_ids.update(
-            str(row[0]) for row in connection.execute(sql, values).fetchall()
-        )
+        candidate_ids.update(str(row[0]) for row in connection.execute(sql, values).fetchall())
         return candidate_ids
 
     @staticmethod
@@ -1717,45 +1747,39 @@ class KnowledgeStore:
         needle = _clean_string(query)
         if not needle:
             return []
-        tokens = re.findall(r"[a-z0-9_]+|[\u3400-\u9fff]", needle.casefold())
-        resolved_vector = (
-            [float(value) for value in query_vector]
-            if query_vector is not None else vectorize(needle)
-        )
         result_limit = max(1, min(int(limit or 20), 200))
-        candidate_limit = min(
-            _FTS_MAX_CANDIDATES,
-            max(_FTS_MIN_CANDIDATES, result_limit * _FTS_CANDIDATE_MULTIPLIER),
+        resolved_vec_tuple = (
+            tuple(float(value) for value in query_vector)
+            if query_vector is not None else None
         )
-        fts_query = " OR ".join(
-            f'"{token.replace(chr(34), chr(34) * 2)}"'
-            for token in list(dict.fromkeys(tokens))[:64]
+        cache_key = (
+            workspace, needle, result_limit, resolved_vec_tuple,
+            embedding_model, int(embedding_dimensions or 0),
         )
-        with self._read_connection() as connection:
-            candidate_ids = self._candidate_chunk_ids(
-                connection,
-                workspace=workspace,
-                fts_query=fts_query,
-                query_vector=resolved_vector,
-                embedding_model=embedding_model,
-                embedding_dimensions=embedding_dimensions,
-                limit=candidate_limit,
-            )
-            rows = self._candidate_chunk_rows(connection, candidate_ids)
-        scored = self._score_chunk_rows(rows, tokens, resolved_vector, embedding_model)
-        return [{
-            "chunk_id": str(row["id"]),
-            "document_id": str(row["attachment_id"] or row["item_id"]),
-            "attachment_id": str(row["attachment_id"] or ""),
-            "content_type": str(row["content_type"] or ""),
-            "item_id": str(row["item_id"]),
-            "workspace": str(row["workspace"]),
-            "document_name": str(row["filename"] or row["title"]),
-            "content": str(row["content"]),
-            "score": score,
-            "cosine_similarity": similarity,
-            "mode": "hybrid",
-        } for score, similarity, row in scored[:result_limit]]
+
+        def _compute() -> list[dict[str, Any]]:
+            tokens = _TOKEN_RE.findall(needle.casefold())
+            resolved_vector = list(resolved_vec_tuple) if resolved_vec_tuple is not None else vectorize(needle)
+            candidate_limit = min(_FTS_MAX_CANDIDATES, max(_FTS_MIN_CANDIDATES, result_limit * _FTS_CANDIDATE_MULTIPLIER))
+            fts_query = " OR ".join(f'"{t.replace(chr(34), chr(34) * 2)}"' for t in list(dict.fromkeys(tokens))[:64])
+            with self._read_connection() as connection:
+                candidate_ids = self._candidate_chunk_ids(
+                    connection, workspace=workspace, fts_query=fts_query, query_vector=resolved_vector,
+                    embedding_model=embedding_model, embedding_dimensions=embedding_dimensions,
+                    limit=candidate_limit, has_fts=self._search_cache.has_fts(connection),
+                    has_deleted=self._search_cache.has_deleted_items(connection),
+                )
+                rows = self._candidate_chunk_rows(connection, candidate_ids)
+            scored = self._score_chunk_rows(rows, tokens, resolved_vector, embedding_model)
+            return [{
+                "chunk_id": str(row["id"]), "document_id": str(row["attachment_id"] or row["item_id"]),
+                "attachment_id": str(row["attachment_id"] or ""), "content_type": str(row["content_type"] or ""),
+                "item_id": str(row["item_id"]), "workspace": str(row["workspace"]),
+                "document_name": str(row["filename"] or row["title"]), "content": str(row["content"]),
+                "score": score, "cosine_similarity": similarity, "mode": "hybrid",
+            } for score, similarity, row in scored[:result_limit]]
+
+        return self._search_cache.get_or_compute(cache_key, _compute)
 
     def search_library(
         self,
@@ -1997,11 +2021,4 @@ class KnowledgeStore:
         self._close_read_pool()
 
 
-__all__ = [
-    "KnowledgeStore",
-    "cosine",
-    "file_type",
-    "new_id",
-    "utc_now",
-    "vectorize",
-]
+__all__ = ["KnowledgeStore", "cosine", "file_type", "new_id", "utc_now", "vectorize"]

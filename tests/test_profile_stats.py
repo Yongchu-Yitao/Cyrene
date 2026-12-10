@@ -264,3 +264,67 @@ def test_bump_activity_sync_increments_correct_bucket(tmp_path):
     ):
         if col != expected_col:
             assert row[col] == 0
+
+
+@pytest.mark.asyncio
+async def test_backfill_and_usage_batch_coerce_non_numeric_token_counts(tmp_path, monkeypatch):
+    import json
+    from cyrene.platform import paths as app_paths
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setattr(app_paths, "DATA_DIR", data_dir)
+
+    log_lines = [
+        "null",
+        "[1, 2, 3]",
+        json.dumps({
+            "type": "llm_call",
+            "timestamp": "2026-08-29T10:00:00+00:00",
+            "usage": {
+                "prompt_tokens": "invalid",
+                "completion_tokens": {"bad": 1},
+                "total_tokens": ["bad"],
+                "prompt_cache_hit_tokens": "NaN",
+                "prompt_cache_miss_tokens": True,
+            },
+        }),
+        json.dumps({
+            "type": "llm_call",
+            "timestamp": "2026-08-29T11:00:00+00:00",
+            "usage": {
+                "prompt_tokens": "12",
+                "completion_tokens": 8,
+                "total_tokens": 20.0,
+                "prompt_cache_hit_tokens": "3",
+                "prompt_cache_miss_tokens": 9,
+            },
+        }),
+    ]
+    (data_dir / "debug_2026-08-29.jsonl").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+
+    db_path = str(tmp_path / "backfill-malformed.db")
+    await cy_db.init_db(db_path)
+
+    daily = await cy_db.get_daily_stats_range(db_path, "2026-08-29", "2026-08-29")
+    assert len(daily) == 1
+    assert daily[0]["llm_requests"] == 2
+    assert daily[0]["prompt_tokens"] == 12
+    assert daily[0]["completion_tokens"] == 8
+    assert daily[0]["total_tokens"] == 20
+    assert daily[0]["cache_hit_tokens"] == 3
+    assert daily[0]["cache_miss_tokens"] == 9
+
+    await cy_db.record_usage_stats_batch(
+        db_path,
+        runtime_events=[("2026-08-29T12:00:00+00:00", {"prompt_tokens": "oops", "completion_tokens": "5", "total_tokens": None})],
+        model_events=[("2026-08-29T12:00:00+00:00", "m1", {"prompt_tokens": {}, "completion_tokens": "7"})],
+    )
+    daily_after = await cy_db.get_daily_stats_range(db_path, "2026-08-29", "2026-08-29")
+    assert daily_after[0]["llm_requests"] == 3
+    assert daily_after[0]["prompt_tokens"] == 12
+    assert daily_after[0]["completion_tokens"] == 13
+    models = await cy_db.get_model_stats_range(db_path, "2026-08-29", "2026-08-29")
+    assert models[0]["model"] == "m1"
+    assert models[0]["prompt_tokens"] == 0
+    assert models[0]["completion_tokens"] == 7

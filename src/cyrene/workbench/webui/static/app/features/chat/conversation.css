@@ -349,9 +349,8 @@ html[data-theme="dark"] .wbc-selection-menu {
 
 .wbc-conversation-marker-text {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-size: calc(12px * var(--wb-ui-font-scale, 1));
   line-height: 1.35;
 }
@@ -404,6 +403,65 @@ html[data-theme="dark"] .wbc-selection-menu {
   outline-offset: 2px;
 }
 
+.wbc-history-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+}
+
+.wbc-history-load-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 5px 14px;
+  border: 1px solid var(--wb-line);
+  border-radius: 999px;
+  background: var(--wb-control-bg);
+  color: var(--wb-muted);
+  font: 500 calc(12px * var(--wb-ui-font-scale, 1))/1.35 var(--sans);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 120ms ease;
+}
+
+.wbc-history-load-btn:hover:not(:disabled) {
+  background: var(--wb-control-hover-bg);
+  border-color: var(--wb-line-2);
+  color: var(--wb-text);
+}
+
+.wbc-history-load-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.wbc-history-load-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--wb-accent) 42%, transparent);
+  outline-offset: 2px;
+}
+
+.wbc-history-load-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.wbc-history-error {
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  line-height: 1.4;
+  color: var(--wb-error-text);
+}
+
+@media (pointer: coarse) {
+  .wbc-history-load-btn {
+    min-height: 36px;
+    padding: 7px 16px;
+  }
+}
+
 html[data-theme="dark"] .wbc-conversation-nav-panel {
   box-shadow: 0 9px 24px rgba(0, 0, 0, 0.34);
 }
@@ -412,7 +470,8 @@ html[data-theme="dark"] .wbc-conversation-nav-panel {
   .wbc-conversation-nav-trigger,
   .wbc-conversation-nav-panel,
   .wbc-conversation-marker,
-  .wbc-scroll-to-bottom {
+  .wbc-scroll-to-bottom,
+  .wbc-history-load-btn {
     transition: none;
     animation: none;
   }

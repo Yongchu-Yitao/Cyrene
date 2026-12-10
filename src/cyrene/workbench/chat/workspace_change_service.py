@@ -58,7 +58,8 @@ class WorkspaceChangeService:
         self._index_users: dict[str, int] = {}
         self._idle_indexes: dict[str, asyncio.TimerHandle] = {}
         self._closing_indexes: set[asyncio.Task] = set()
-        self._idle_seconds = 30.0
+        self._idle_seconds = 300.0
+        self._max_idle_indexes = 8
 
     def _retain_index(self, key: str) -> WorkspaceSnapshotIndex:
         timer = self._idle_indexes.pop(key, None)
@@ -94,6 +95,18 @@ class WorkspaceChangeService:
             task.add_done_callback(self._closing_indexes.discard)
 
         self._idle_indexes[key] = asyncio.get_running_loop().call_later(self._idle_seconds, expire)
+        while len(self._idle_indexes) > self._max_idle_indexes:
+            oldest_key = next(iter(self._idle_indexes))
+            if oldest_key == key:
+                break
+            oldest_timer = self._idle_indexes.pop(oldest_key, None)
+            if oldest_timer is not None:
+                oldest_timer.cancel()
+            oldest_index = self._indexes.pop(oldest_key, None)
+            if oldest_index is not None:
+                task = asyncio.create_task(oldest_index.close())
+                self._closing_indexes.add(task)
+                task.add_done_callback(self._closing_indexes.discard)
 
     def _index(self, workspace_key: str) -> WorkspaceSnapshotIndex:
         index = self._indexes.get(workspace_key)
@@ -127,7 +140,7 @@ class WorkspaceChangeService:
         normalized_run_id = str(run_id or f"snapshot_{uuid.uuid4().hex}")
         index = self._retain_index(key)
         try:
-            snapshot = await index.snapshot()
+            snapshot = await index.snapshot(settle=False)
             baseline = WorkspaceChangesBaseline(snapshot, key, normalized_run_id)
             if snapshot is None:
                 self._release_index(key)
@@ -211,7 +224,8 @@ class WorkspaceChangeService:
         change_set: dict[str, Any] | None = None,
     ) -> None:
         historical: list[dict[str, Any]] = []
-        current = self.repository.get(chat_id)
+        getter = getattr(self.repository, "get_metadata", self.repository.get)
+        current = getter(chat_id)
         if current is not None and "generatedFiles" not in current:
             historical = list(
                 reversed(list_chat_change_sets(self.db_path, chat_id))
@@ -247,7 +261,8 @@ class WorkspaceChangeService:
             )
             chat["generatedFiles"] = ordered[:200]
 
-        self.repository.mutate_one(chat_id, update)
+        mutate = getattr(self.repository, "mutate_metadata", self.repository.mutate_one)
+        mutate(chat_id, update)
 
     async def shutdown(self) -> None:
         for timer in self._idle_indexes.values():

@@ -11,6 +11,8 @@ from typing import Any, Literal, TypeAlias
 from ...hook import PRE_TOOL_USE, HookEvent, HookRegistration
 
 PERMISSION_PLUGIN_ID = "core.permission"
+_CACHEABLE_READ_TOOLS = frozenset({"Read", "analyze_attachment", "AnalyzeAttachment"})
+_APPROVED_READ_CACHE_LIMIT = 256
 
 PERMISSION_DECIDE_TOOL = {
     "type": "function",
@@ -141,6 +143,37 @@ class PermissionReviewPlugin:
         self._conversation_context = conversation_context
         self._policy = policy
         self._on_review = on_review
+        self._approved_reads: dict[tuple[str, str, str, str], str] = {}
+
+    @staticmethod
+    def _read_cache_key(
+        event: HookEvent,
+        tool: Mapping[str, Any],
+        permission: Mapping[str, Any],
+    ) -> tuple[str, str, str, str] | None:
+        tool_name = str(tool.get("name") or "").strip()
+        if tool_name not in _CACHEABLE_READ_TOOLS:
+            return None
+        if permission.get("kind") != "read_elevation":
+            return None
+        if permission.get("requires_human") or permission.get("single_use"):
+            return None
+        payload = event.payload if isinstance(event.payload, Mapping) else {}
+        runtime_data = event.runtime if isinstance(event.runtime, Mapping) else {}
+        run_id = str(payload.get("run_id") or runtime_data.get("run_id") or "").strip()
+        path_hint = str(permission.get("path_hint") or "").strip()
+        if not run_id or not path_hint:
+            return None
+        return (str(event.tree_id or ""), run_id, tool_name, path_hint)
+
+    def _remember_approved_read(
+        self,
+        key: tuple[str, str, str, str],
+        rationale: str,
+    ) -> None:
+        if key not in self._approved_reads and len(self._approved_reads) >= _APPROVED_READ_CACHE_LIMIT:
+            self._approved_reads.pop(next(iter(self._approved_reads)))
+        self._approved_reads[key] = rationale or "Approved earlier in this run."
 
     async def __call__(self, event: HookEvent) -> dict[str, str]:
         return (await self.review_batch((event,)))[0]
@@ -155,6 +188,9 @@ class PermissionReviewPlugin:
         outputs: list[dict[str, Any] | None] = [None] * len(normalized_events)
         review_events: list[HookEvent] = []
         review_positions: list[int] = []
+        review_cache_keys: list[tuple[str, str, str, str] | None] = []
+        batch_read_index: dict[tuple[str, str, str, str], int] = {}
+        dedup_followers: list[tuple[int, int]] = []
         tools: list[dict[str, Any]] = []
         for position, event in enumerate(normalized_events):
             payload = event.payload if isinstance(event.payload, Mapping) else {}
@@ -196,18 +232,35 @@ class PermissionReviewPlugin:
                     "reason": f"permission policy failed: {exc}",
                 }
                 continue
+            permission_info = (
+                dict(payload.get("permission"))
+                if isinstance(payload.get("permission"), Mapping)
+                else {}
+            )
+            cache_key = self._read_cache_key(event, tool, permission_info)
+            if cache_key is not None:
+                cached_reason = self._approved_reads.get(cache_key)
+                if cached_reason is not None:
+                    outputs[position] = {
+                        "decision": "allow",
+                        "reason": cached_reason,
+                    }
+                    continue
+                existing_index = batch_read_index.get(cache_key)
+                if existing_index is not None:
+                    dedup_followers.append((position, existing_index))
+                    continue
             index = len(review_events)
+            if cache_key is not None:
+                batch_read_index[cache_key] = index
             review_events.append(event)
             review_positions.append(position)
+            review_cache_keys.append(cache_key)
             tools.append({
                 "index": index,
                 "name": str(tool.get("name") or ""),
                 "arguments": dict(tool.get("arguments") or {}),
-                "permission": (
-                    dict(payload.get("permission"))
-                    if isinstance(payload.get("permission"), Mapping)
-                    else {}
-                ),
+                "permission": permission_info,
             })
         if not review_events:
             return tuple(dict(output or {}) for output in outputs)
@@ -243,7 +296,15 @@ class PermissionReviewPlugin:
                 for _event in review_events
             )
         await self._notify_review(review_events, decisions)
-        for position, decision in zip(review_positions, decisions):
+        for position, cache_key, decision in zip(review_positions, review_cache_keys, decisions):
+            if cache_key is not None and decision.approve:
+                self._remember_approved_read(cache_key, decision.rationale)
+            outputs[position] = {
+                "decision": "allow" if decision.approve else "block",
+                "reason": decision.rationale,
+            }
+        for position, source_index in dedup_followers:
+            decision = decisions[source_index]
             outputs[position] = {
                 "decision": "allow" if decision.approve else "block",
                 "reason": decision.rationale,

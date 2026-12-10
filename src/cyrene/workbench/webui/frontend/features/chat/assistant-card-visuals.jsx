@@ -3,6 +3,7 @@ import { useWorkbenchI18n } from '../../workbench-i18n.jsx';
 import { cardMapStyles } from './card-map-style.mjs';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { wbcWgs84ToGcj02, wbcMapProvider, wbcTileConfig } from './map-provider.mjs';
+import { ensureEcharts, ensureLeaflet } from '../../shared/runtime/lazy-assets.jsx';
 import { wbcRenderMarkdown } from './runtime-timeline.jsx';
 import { customCardDocument, toggleCardSelection } from './assistant-card-model.mjs';
 
@@ -16,6 +17,7 @@ export function CardMap({ block, values, disabled, onChange }) {
     return block.places.length && block.places.every(p => p.longitude >= 72.004 && p.longitude <= 137.8347 && p.latitude >= 0.8293 && p.latitude <= 55.8271) ? 'amap' : wbcMapProvider();
   });
   const [theme, setTheme] = useState(document.documentElement.dataset.theme);
+  const [mapReady, setMapReady] = useState(Boolean(typeof window !== 'undefined' && window.L));
   const [failed, setFailed] = useState(false);
   const [focus, setFocus] = useState(null);
   const switched = useRef(false);
@@ -34,19 +36,36 @@ export function CardMap({ block, values, disabled, onChange }) {
     if (map.current && block.places.length) map.current.fitBounds(block.places.map(convert), { padding: [28, 28], maxZoom: 13 });
   }
   useEffect(() => {
-    if (!window.L) { setFailed(true); return; }
-    const L = window.L;
-    const instance = L.map(holder.current, { scrollWheelZoom: false }).setView([35, 105], 4);
-    map.current = instance;
-    layers.current = L.layerGroup().addTo(instance);
-    const resize = new ResizeObserver(() => instance.invalidateSize({ pan: false }));
-    resize.observe(holder.current);
-    const appearance = new MutationObserver(() => setTheme(document.documentElement.dataset.theme));
-    appearance.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => { resize.disconnect(); appearance.disconnect(); instance.remove(); map.current = null; };
+    let disposed = false;
+    let cleanup = null;
+    ensureLeaflet().then(() => {
+      if (disposed || !holder.current || !window.L) return;
+      const L = window.L;
+      const instance = L.map(holder.current, { scrollWheelZoom: false }).setView([35, 105], 4);
+      map.current = instance;
+      layers.current = L.layerGroup().addTo(instance);
+      setMapReady(true);
+      const resize = new ResizeObserver(() => instance.invalidateSize({ pan: false }));
+      resize.observe(holder.current);
+      const appearance = new MutationObserver(() => setTheme(document.documentElement.dataset.theme));
+      appearance.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+      cleanup = () => {
+        resize.disconnect();
+        appearance.disconnect();
+        instance.remove();
+        map.current = null;
+        layers.current = null;
+      };
+    }).catch(() => {
+      if (!disposed) setFailed(true);
+    });
+    return () => {
+      disposed = true;
+      if (cleanup) cleanup();
+    };
   }, []);
   useEffect(() => {
-    if (!map.current || !window.L) return;
+    if (!mapReady || !map.current || !window.L) return;
     let errors = 0;
     setFailed(false);
     const config = wbcTileConfig(provider);
@@ -58,10 +77,10 @@ export function CardMap({ block, values, disabled, onChange }) {
     });
     tile.addTo(map.current);
     return () => { tile.remove(); };
-  }, [provider, theme]);
+  }, [mapReady, provider, theme]);
   useEffect(() => {
     const L = window.L;
-    if (!L || !layers.current) return;
+    if (!mapReady || !L || !layers.current) return;
     layers.current.clearLayers();
     const places = new Map(block.places.map(place => [place.place_id, place]));
     block.places.forEach(place => {
@@ -86,8 +105,8 @@ export function CardMap({ block, values, disabled, onChange }) {
       if (focus === route.route_id) line.openPopup();
     });
     layers.current.eachLayer(layer => { if (layer instanceof L.CircleMarker) layer.bringToFront(); });
-  }, [block, provider, selected, focus]);
-  useEffect(fit, [JSON.stringify(block.places.map(p => [p.latitude, p.longitude])), provider]);
+  }, [mapReady, block, provider, selected, focus]);
+  useEffect(fit, [mapReady, JSON.stringify(block.places.map(p => [p.latitude, p.longitude])), provider]);
   return <div className="wbc-card-map">
     <div className="wbc-card-map-canvas" ref={holder} aria-label={block.title || '地点地图'} />
     <div className="wbc-card-map-toolbar"><button type="button" onClick={fit}>显示全部地点</button><label>底图 <select aria-label="地图底图" value={provider} onChange={e => { switched.current = false; setProvider(e.target.value); }}><option value="amap">高德</option><option value="direct">CARTO</option></select></label></div>
@@ -108,20 +127,29 @@ export function CardMap({ block, values, disabled, onChange }) {
 export function CardChart({ block }) {
   const holder = useRef(null);
   useEffect(() => {
-    if (!window.echarts) return;
-    const chart = window.echarts.init(holder.current);
-    function render() {
-      const color = getComputedStyle(holder.current).color;
-      const series = block.series.map(series => block.chart_type === 'pie'
-        ? { name: series.label, type: 'pie', radius: ['0%', '65%'], data: block.labels.map((name, i) => ({ name, value: series.values[i] })) }
-        : { name: series.label, type: block.chart_type, data: series.values });
-      chart.setOption({ animation: false, color: ['#c28b80', '#60a8ab', '#8a91b6'], textStyle: { color }, tooltip: { trigger: block.chart_type === 'pie' ? 'item' : 'axis' }, legend: { textStyle: { color } },
-        ...(block.chart_type === 'pie' ? {} : { grid: { left: 40, right: 20, top: 40, bottom: 35, containLabel: true }, xAxis: { type: 'category', data: block.labels, axisLabel: { color } }, yAxis: { type: 'value', axisLabel: { color } } }), series }, true);
-    }
-    render();
-    const resize = new ResizeObserver(() => chart.resize()); resize.observe(holder.current);
-    const theme = new MutationObserver(render); theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => { resize.disconnect(); theme.disconnect(); chart.dispose(); };
+    let disposed = false;
+    let cleanup = null;
+    ensureEcharts().then(() => {
+      if (disposed || !holder.current || !window.echarts) return;
+      const chart = window.echarts.init(holder.current);
+      function render() {
+        if (!holder.current) return;
+        const color = getComputedStyle(holder.current).color;
+        const series = block.series.map(series => block.chart_type === 'pie'
+          ? { name: series.label, type: 'pie', radius: ['0%', '65%'], data: block.labels.map((name, i) => ({ name, value: series.values[i] })) }
+          : { name: series.label, type: block.chart_type, data: series.values });
+        chart.setOption({ animation: false, color: ['#c28b80', '#60a8ab', '#8a91b6'], textStyle: { color }, tooltip: { trigger: block.chart_type === 'pie' ? 'item' : 'axis' }, legend: { textStyle: { color } },
+          ...(block.chart_type === 'pie' ? {} : { grid: { left: 40, right: 20, top: 40, bottom: 35, containLabel: true }, xAxis: { type: 'category', data: block.labels, axisLabel: { color } }, yAxis: { type: 'value', axisLabel: { color } } }), series }, true);
+      }
+      render();
+      const resize = new ResizeObserver(() => chart.resize()); resize.observe(holder.current);
+      const theme = new MutationObserver(render); theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+      cleanup = () => { resize.disconnect(); theme.disconnect(); chart.dispose(); };
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      if (cleanup) cleanup();
+    };
   }, [block]);
   return <div><div className="wbc-card-chart" ref={holder} role="img" aria-label={block.title || '数据图表'} /><details><summary>查看图表数据</summary><table><thead><tr><th>项目</th>{block.series.map((s, i) => <th key={i}>{s.label}</th>)}</tr></thead><tbody>{block.labels.map((label, i) => <tr key={i}><th>{label}</th>{block.series.map((s, j) => <td key={j}>{s.values[i]}</td>)}</tr>)}</tbody></table></details></div>;
 }

@@ -1,4 +1,5 @@
 [
+  "src/cyrene/platform/attachments.py::cyrene.plugins.model_router::_routed_candidates",
   "src/cyrene/plugins/builtin/cyrene_cli/application.py::cyrene.plugins.builtin.cyrene_extensions.extension_plugin_center::register_plugin_center_routes",
   "src/cyrene/plugins/builtin/cyrene_cli/application.py::cyrene.plugins.builtin.cyrene_extensions.extension_service::application_extension_service",
   "src/cyrene/plugins/builtin/cyrene_cli/hooks.py::cyrene.plugins.builtin.cyrene_extensions.extension_service::agent_process_environment",

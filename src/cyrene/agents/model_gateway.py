@@ -345,7 +345,12 @@ def _openai_response(message: dict[str, Any], requested_model: str = "") -> dict
     }
 
 
-async def call_model_gateway(body: dict[str, Any], scope: dict[str, Any]) -> dict[str, Any] | str:
+async def call_model_gateway(
+    body: dict[str, Any],
+    scope: dict[str, Any],
+    *,
+    model_stream: Any = None,
+) -> dict[str, Any] | str:
     logger.info("gateway call_model_gateway entered [messages=%s]", len(body.get("messages") or []))
     messages = body.get("messages")
     if not isinstance(messages, list):
@@ -386,15 +391,17 @@ async def call_model_gateway(body: dict[str, Any], scope: dict[str, Any]) -> dic
         candidate.get("id"),
         candidate.get("model"),
     )
-    result = await gateway.complete(
-        messages,
-        tools=tools,
-        tool_choice=body.get("tool_choice"),
-        max_tokens=max_tokens,
-        caller="external_agent_model_gateway",
-        session_id=str(scope.get("chatId") or ""),
-        model_identity=identity,
-    )
+    complete_kwargs: dict[str, Any] = {
+        "tools": tools,
+        "tool_choice": body.get("tool_choice"),
+        "max_tokens": max_tokens,
+        "caller": "external_agent_model_gateway",
+        "session_id": str(scope.get("chatId") or ""),
+        "model_identity": identity,
+    }
+    if model_stream is not None:
+        complete_kwargs["model_stream"] = model_stream
+    result = await gateway.complete(messages, **complete_kwargs)
     logger.info(
         "gateway call_model_gateway Provider Plugin returned [kind=%s]",
         type(result).__name__,

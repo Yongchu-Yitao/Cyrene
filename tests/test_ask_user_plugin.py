@@ -85,7 +85,7 @@ def test_seed_upgrade_moves_ask_user_out_of_control_pack(monkeypatch, tmp_path):
     assert sum(item.plugin.name == 'ask_user' for item in registry.list_plugins()) == 1
     registry.set_pack_enabled('cyrene_control', False)
     assert 'ask_user' in direct_names(registry)
-    assert 'DeepReflect' not in direct_names(registry)
+    assert 'deep_reflect' not in direct_names(registry)
     registry.set_plugin_enabled('ask_user', False)
     registry.set_pack_enabled('cyrene_control', True)
     assert 'ask_user' not in direct_names(registry)

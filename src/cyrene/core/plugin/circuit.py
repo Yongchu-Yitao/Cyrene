@@ -18,6 +18,21 @@ class PluginCircuitBreaker:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._open: dict[tuple[str, str], PluginFailure] = {}
+        self._revision = 0
+
+    @property
+    def revision(self) -> int:
+        with self._lock:
+            return self._revision
+
+    def has_open_for_run(self, run_id: str) -> bool:
+        normalized = str(run_id or "").strip()
+        if not normalized:
+            return False
+        with self._lock:
+            if not self._open:
+                return False
+            return any(key[0] == normalized for key in self._open)
 
     @staticmethod
     def _key(run_id: str, canonical_name: str) -> tuple[str, str] | None:
@@ -57,7 +72,10 @@ class PluginCircuitBreaker:
         if key is None:
             return
         with self._lock:
+            if structured.error_code == "plugin_circuit_open" and key in self._open:
+                return
             self._open[key] = structured
+            self._revision += 1
 
     def blocked_failure(
         self,
@@ -88,9 +106,13 @@ class PluginCircuitBreaker:
         if not normalized:
             return
         with self._lock:
+            removed = False
             for key in tuple(self._open):
                 if key[0] == normalized:
                     self._open.pop(key, None)
+                    removed = True
+            if removed:
+                self._revision += 1
 
 
 __all__ = ["PluginCircuitBreaker"]
