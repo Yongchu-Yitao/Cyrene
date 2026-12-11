@@ -139,26 +139,6 @@
   color: var(--wb-text);
 }
 
-/* Help center "Customize shortcuts" link */
-.workbench-help-customize {
-  margin-top: 8px;
-  padding: 6px 10px;
-  width: 100%;
-  text-align: center;
-  font-size: calc(12px * var(--wb-ui-font-scale, 1));
-  font-weight: 600;
-  color: var(--wb-blue);
-  background: transparent;
-  border: 1px dashed color-mix(in srgb, var(--wb-blue) 50%, transparent);
-  border-radius: 7px;
-  cursor: pointer;
-  transition: background 0.12s;
-}
-
-.workbench-help-customize:hover {
-  background: rgba(67, 120, 255, 0.08);
-}
-
 /* Section title */
 .wb-section-title {
   margin-bottom: 16px;

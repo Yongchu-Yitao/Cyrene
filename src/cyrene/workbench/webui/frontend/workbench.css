@@ -3557,20 +3557,32 @@ html[data-theme="dark"] .workbench-notif-item-icon.system { background: rgba(255
   gap: 8px;
 }
 
-.workbench-help-customize {
+.workbench-help-shortcuts-head > .wb-modal-label {
+  flex: none;
+  white-space: nowrap;
+}
+
+.workbench-help-shortcuts-head > .workbench-help-customize {
+  min-height: 24px;
   border: 0;
   padding: 2px 6px;
   border-radius: 6px;
   background: transparent;
-  color: var(--wb-accent);
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
-  font-weight: 620;
+  color: var(--wb-muted);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 500;
   cursor: pointer;
   transition: background-color 0.12s ease;
 }
 
-.workbench-help-customize:hover {
-  background: color-mix(in srgb, var(--wb-accent) 12%, transparent);
+.workbench-help-shortcuts-head > .workbench-help-customize:hover {
+  color: var(--wb-text);
+  background: var(--wb-row-hover-bg);
+}
+
+.workbench-help-customize:focus-visible {
+  outline: 2px solid var(--wb-accent);
+  outline-offset: 1px;
 }
 
 .workbench-help-shortcuts {
