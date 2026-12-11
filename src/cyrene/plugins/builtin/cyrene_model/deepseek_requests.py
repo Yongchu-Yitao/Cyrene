@@ -104,7 +104,8 @@ def restore_reasoning(messages, context, model):
     return result if result is not None else messages
 
 
-def adapt_payload(payload):
+def normalize_reasoning_content(payload):
+    """Project reasoning / reasoning_details into reasoning_content without toggling thinking."""
     result = dict(payload)
     missing = False
     raw_messages = payload.get("messages")
@@ -125,7 +126,7 @@ def adapt_payload(payload):
                 updated = dict(message)
                 if reasoning is not None:
                     updated["reasoning_content"] = reasoning
-                # These are Cyrene/OpenRouter representations, not DeepSeek fields.
+                # These are Cyrene/OpenRouter representations, not Chat Completions reasoning_content.
                 updated.pop("reasoning", None)
                 updated.pop("reasoning_details", None)
                 if new_messages is None:
@@ -133,6 +134,11 @@ def adapt_payload(payload):
                 new_messages[index] = updated
         if new_messages is not None:
             result["messages"] = new_messages
+    return result, missing
+
+
+def adapt_payload(payload):
+    result, missing = normalize_reasoning_content(payload)
     choice = result.get("tool_choice")
     forced = choice == "required" or isinstance(choice, Mapping)
     if forced or (result.get("tools") and missing):

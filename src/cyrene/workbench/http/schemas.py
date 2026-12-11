@@ -130,7 +130,7 @@ class ChatCreateBody(APIBody):
     shortTermMemoryActive: bool | None = None
     projectMemoryActive: bool | None = None
     remoteDeviceIds: list[str] = Field(default_factory=list, max_length=50)
-    reasoningEffort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
+    reasoningEffort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
     contextActivations: ComposerContextActivationsBody | None = None
 
 
@@ -149,7 +149,7 @@ class ChatUpdateBody(APIBody):
     modelAccess: ModelAccessBody | None = None
     agentConfigValues: dict[str, Any] | None = None
     model: str | None = Field(default=None, max_length=500)
-    reasoningEffort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
+    reasoningEffort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
     soulActive: bool | None = None
     workspaceActive: bool | None = None
     shortTermMemoryActive: bool | None = None
@@ -185,7 +185,7 @@ class ChatMessageBody(APIBody):
     attachments: list[Any] = Field(default_factory=list, max_length=100)
     command: str | None = Field(default=None, max_length=20_000)
     model: str | None = Field(default=None, max_length=500)
-    reasoningEffort: Literal["", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
+    reasoningEffort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
     stream: bool = False
     retry: bool = False
     forkReplay: bool = False

@@ -113,7 +113,7 @@ export function useHistoryWindow(chat, scrollRef) {
     if (direction < 0 && thread.scrollTop <= threshold) load(true);
     if (direction > 0 && pages && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= threshold) {
       if (last.historyAfter != null) load(false);
-      else latest();
+      else if (thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 1) latest();
     }
   };
   const canBrowse = chat?.historyBefore != null || !!pages;
@@ -122,11 +122,12 @@ export function useHistoryWindow(chat, scrollRef) {
     if (!thread || !canBrowse) return;
     let top = thread.scrollTop;
     function scroll() {
-      const previous = top;
-      top = thread.scrollTop;
-      const adjusted = adjustedTop.current;
+      // A page prepend and the next wheel step can share one scroll event.
+      // Measure the reader's motion from the restored anchor in that case.
+      const previous = adjustedTop.current ?? top;
       adjustedTop.current = null;
-      if (top !== adjusted) handlers.current(thread, top - previous);
+      top = thread.scrollTop;
+      if (top !== previous) handlers.current(thread, top - previous);
     }
     function wheel(event) { handlers.current(thread, event.deltaY); }
     thread.addEventListener("scroll", scroll, {passive:true});

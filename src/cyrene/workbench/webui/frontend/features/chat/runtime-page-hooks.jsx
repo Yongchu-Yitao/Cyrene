@@ -1,4 +1,4 @@
-import { WbcVoice, useWbcEffect, wbcAgentEventPayload, wbcConfirmOptimisticMessage, wbcMergeChronologicalMessages, wbcMergeSavedAssistantMessages, wbcPreserveLiveTimelineAnchors, wbcT, wbcTruncateMessagesAfterUser } from "../../workbench-chat.jsx"
+import { WbcVoice, useWbcEffect, useWbcRef, wbcAgentEventPayload, wbcConfirmOptimisticMessage, wbcMergeChronologicalMessages, wbcMergeSavedAssistantMessages, wbcPreserveLiveTimelineAnchors, wbcT, wbcTruncateMessagesAfterUser } from "../../workbench-chat.jsx"
 import { wbcVoiceQuestionText } from "./conversation.jsx"
 import { settleChatListItem as wbcSettleChatListItem } from "./behavior.mjs"
 
@@ -28,7 +28,9 @@ function wbcRuntimeUserMessageConfirmed(context, chatId, confirmation) {
     if (!userMessage) return previous;
     var optimisticId = String(confirmation.optimisticId || "");
     var messages = previous.messages || [];
-    if (optimisticId) {
+    // Question answers share an identity across the stream and chat updates.
+    // Merge either arrival through the same question-aware path below.
+    if (optimisticId && !userMessage.answerToQuestionId) {
       for (var index = 0; index < messages.length; index += 1) {
         if (String(messages[index] && messages[index].id || "") !== optimisticId) continue;
         var confirmed = messages.slice();
@@ -262,11 +264,30 @@ function wbcRuntimePageHooks(context) {
 }
 
 function useWbcRuntimePageHooks(context) {
+  var contextRef = useWbcRef(context);
+  contextRef.current = context;
+  var enabled = context.enabled !== false;
+  var runtimeEngine = context.runtimeEngine;
   useWbcEffect(function () {
-    if (context.enabled === false) return;
-    context.runtimeEngine.setHooks(wbcRuntimePageHooks(context));
-    return function () { context.runtimeEngine.setHooks(null); };
-  });
+    if (!enabled || !runtimeEngine) return;
+    runtimeEngine.setHooks({
+      onUserMessage: function (chatId, value) { wbcRuntimeUserMessage(contextRef.current, chatId, value); },
+      onUserMessageConfirmed: function (chatId, value) { wbcRuntimeUserMessageConfirmed(contextRef.current, chatId, value); },
+      onRetryTruncate: function (chatId, value) { wbcRuntimeRetryTruncate(contextRef.current, chatId, value); },
+      onReplyStream: function (chatId, value) { wbcRuntimeReplyStream(contextRef.current, chatId, value); },
+      onIntermediateMessage: function (chatId, value) { wbcRuntimeIntermediateMessage(contextRef.current, chatId, value); },
+      onAssistantSaved: function (chatId, messages, event) { wbcRuntimeAssistantSaved(contextRef.current, chatId, messages, event); },
+      onAgentArtifact: function (chatId, value) { wbcRuntimeAgentArtifact(contextRef.current, chatId, value); },
+      onAgentUsageUpdated: function (chatId, value) { wbcRuntimeAgentUsage(contextRef.current, chatId, value); },
+      onAgentSessionUpdated: function (chatId, value) { wbcRuntimeAgentSession(contextRef.current, chatId, value); },
+      onAgentRequestResolved: function (chatId, value) { wbcRuntimeRequestResolved(contextRef.current, chatId, value); },
+      onAwaitingUser: function (chatId, value) { wbcRuntimeAwaitingUser(contextRef.current, chatId, value); },
+      onInterrupted: function (chatId) { wbcRuntimeInterrupted(contextRef.current, chatId); },
+      onError: function (chatId, error, state) { wbcRuntimeError(contextRef.current, chatId, error, state); },
+      onResync: function (chatId) { wbcRuntimeResync(contextRef.current, chatId); },
+    });
+    return function () { runtimeEngine.setHooks(null); };
+  }, [runtimeEngine, enabled]);
 }
 
 export { useWbcRuntimePageHooks, wbcMergeChatSummary }

@@ -17,6 +17,7 @@ class RuntimeCompanionClient(context: Context) : AutoCloseable {
     private val progressListeners = ConcurrentHashMap<String, (StartupProgress) -> Unit>()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<GuestResponse>>()
     @Volatile private var service: IRuntimeService? = null
+    @Volatile private var connected = CompletableDeferred<IRuntimeService>()
     private var bound = false
 
     private val callback = object : IRuntimeCallback.Stub() {
@@ -32,28 +33,33 @@ class RuntimeCompanionClient(context: Context) : AutoCloseable {
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            service = IRuntimeService.Stub.asInterface(binder)
+            val resolved = IRuntimeService.Stub.asInterface(binder)
+            service = resolved
+            if (resolved != null) connected.complete(resolved)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
+            connected = CompletableDeferred()
             pending.values.forEach { it.completeExceptionally(IllegalStateException("Runtime companion disconnected")) }
             pending.clear()
         }
     }
 
-    suspend fun bind(timeoutMs: Long = 5_000) = withContext(Dispatchers.Main) {
-        if (!bound) {
-            val intent = Intent(ACTION_BIND)
-                .setComponent(ComponentName(context.packageName, RUNTIME_SERVICE_CLASS))
-                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
-            bound = bindService(intent)
-            check(bound) { context.getString(R.string.workbench_runtime_service_unavailable) }
-
-        }
-        withTimeout(timeoutMs) {
-            while (service == null) kotlinx.coroutines.delay(20)
-        }
+    suspend fun bind(timeoutMs: Long = 5_000) {
+        if (service != null) return
+        val waiter = withContext(Dispatchers.Main) {
+            if (service != null) return@withContext null
+            if (!bound) {
+                val intent = Intent(ACTION_BIND)
+                    .setComponent(ComponentName(context.packageName, RUNTIME_SERVICE_CLASS))
+                    .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                bound = bindService(intent)
+                check(bound) { context.getString(R.string.workbench_runtime_service_unavailable) }
+            }
+            connected
+        } ?: return
+        withTimeout(timeoutMs) { waiter.await() }
     }
 
     private fun bindService(intent: Intent): Boolean = try {
@@ -72,20 +78,20 @@ class RuntimeCompanionClient(context: Context) : AutoCloseable {
     ): GuestResponse {
         bind()
         val requestId = "gr_${UUID.randomUUID().toString().replace("-", "")}"
-        val request = JSONObject()
-            .put("protocol", GUEST_PROTOCOL_VERSION)
-            .put("request_id", requestId)
-            .put("session_id", sessionId)
-            .put("subagent_id", subagentId ?: "")
-            .put("operation", operation.wireName)
-            .put("deadline_epoch_ms", System.currentTimeMillis() + timeoutMs)
-            .put("sequence", System.nanoTime())
-            .put("payload", payload)
+        val requestJson = GuestRequest(
+            requestId = requestId,
+            sessionId = sessionId,
+            subagentId = subagentId,
+            operation = operation,
+            deadlineEpochMs = System.currentTimeMillis() + timeoutMs,
+            sequence = System.nanoTime(),
+            payload = payload,
+        ).toJson()
         val deferred = CompletableDeferred<GuestResponse>()
         pending[requestId] = deferred
         progressListeners[requestId] = onProgress
         try {
-            service?.submit(request.toString(), callback) ?: error("Runtime companion unavailable")
+            service?.submit(requestJson, callback) ?: error("Runtime companion unavailable")
             return withTimeout(timeoutMs) { deferred.await() }
         } catch (error: Throwable) {
             // A timed-out read-only status request must never tear down an active VM.
@@ -101,6 +107,7 @@ class RuntimeCompanionClient(context: Context) : AutoCloseable {
         if (bound) context.unbindService(connection)
         bound = false
         service = null
+        connected = CompletableDeferred()
     }
 
     companion object {

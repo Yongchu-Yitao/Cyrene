@@ -270,7 +270,7 @@ function scheduleDashboardRefresh() {
   __dashboardRefreshTimer = window.setTimeout(() => {
     __dashboardRefreshTimer = null;
     void refreshDashboard();
-  }, 3000);
+  }, 8000);
 }
 
 let __realtimeRefreshRunning = false;

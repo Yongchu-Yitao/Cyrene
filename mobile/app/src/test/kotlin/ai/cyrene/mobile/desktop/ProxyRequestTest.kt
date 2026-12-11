@@ -51,4 +51,40 @@ class ProxyRequestTest {
         for (path in listOf("/api/health?v=build-hash", "/static/app/compiled/app.js?v=other",
             "/static/app/compiled/app.js", "/static/app/compiled/chunks/../secret.js", "/static/app/../secret?v=build-hash")) assertNull(get(path))
     }
+
+    @Test fun pinnedVendorAssetsRequireExactBuildMatchFirst() {
+        val assets = WorkbenchAssets { path ->
+            when (path) {
+                "workbench/version.txt" -> "build-hash".byteInputStream()
+                "workbench/app/fonts.css" -> "font css".byteInputStream()
+                "workbench/app/katex/katex.min.css" -> "katex css".byteInputStream()
+                "workbench/app/katex/fonts/KaTeX_Main-Regular.woff2" -> "woff2".byteInputStream()
+                "workbench/app/marked.min.js" -> "marked js".byteInputStream()
+                "workbench/app/compiled/app.js" -> "app js".byteInputStream()
+                else -> error("missing")
+            }
+        }
+        // Before the guest HTML proves its build revision matches the APK,
+        // unversioned vendor files must still fall back to the backend.
+        assertNull(assets.openAsset("GET", "/static/app/katex/katex.min.css"))
+        assertNull(assets.openAsset("GET", "/static/app/marked.min.js"))
+
+        // Once an exact-version asset is requested, pinned vendors are served locally.
+        val fonts = assets.openAsset("GET", "/static/app/fonts.css?v=build-hash")
+        assertNotNull(fonts)
+        assertEquals("font css", fonts!!.stream.bufferedReader().readText())
+
+        val katex = assets.openAsset("GET", "/static/app/katex/katex.min.css")
+        assertNotNull(katex)
+        assertEquals("text/css", katex!!.mime)
+        assertEquals("katex css", katex.stream.bufferedReader().readText())
+
+        val woff = assets.openAsset("GET", "/static/app/katex/fonts/KaTeX_Main-Regular.woff2")
+        assertNotNull(woff)
+        assertEquals("font/woff2", woff!!.mime)
+
+        // App bundles without ?v= still never bypass version matching.
+        assertNull(assets.openAsset("GET", "/static/app/compiled/app.js"))
+        assertNull(assets.openAsset("GET", "/static/app/katex/katex.min.css", hasRange = true))
+    }
 }

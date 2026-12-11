@@ -14,6 +14,7 @@ test("the shell registers WorkbenchApp only in the module that owns it", () => {
   )
 
   assert.match(shell, /function WorkbenchApp\s*\(/)
+  assert.match(shell, /<WorkbenchSidebarDock\s+assistantSessionId=\{assistantBridge\.sessionId\}/)
   assert.match(shell, /import \{ WbColResizer, wbApplyStoredRightWidth \}/)
   assert.match(shell, /window\.CyreneUI\.register\("shell", \{\s*App: WorkbenchApp,\s*ColResizer: WbColResizer/s)
   assert.doesNotMatch(support, /\bWorkbenchApp\b/)

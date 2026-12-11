@@ -65,15 +65,38 @@ def _first_command(raw: str) -> str:
     return Path(first.lstrip("\\")).name.lower().strip("'\"")
 
 
+_RE_AND_SPLIT = re.compile(r"\s*&&\s*")
+_RE_RM_CMD = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:\\|/[\w./-]+/)?(?:rm|rmdir|unlink)\b")
+_RE_RM_IFS = re.compile(r"(?:^|\s)(?:rm|rmdir|unlink)(?:\$IFS|\$\{IFS\})")
+_RE_GIT_RESET_HARD = re.compile(r"\bgit\s+reset\b[^\n;&|]*\s--hard\b")
+_RE_GIT_CLEAN_FORCE = re.compile(r"\bgit\s+clean\b[^\n;&|]*\s-[^\s;&|]*f")
+_RE_MKFS_SHRED = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:mkfs(?:\.[\w-]+)?|shred)\b")
+_RE_DD_CMD = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?dd\b")
+_RE_TRUNCATE_CMD = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?truncate\b")
+_RE_FORCE_OVERWRITE = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:mv|cp|install)\b[^\n;&|]*(?:\s-f\b|\s--force\b)")
+_RE_WRITE_IFS = re.compile(r"\b(?:rm|mv|cp|dd|tee)(?:\$IFS|\$\{IFS\})")
+_RE_FILE_EXT = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+_RE_REDIRECT_TARGET = re.compile(r"(?:^|\s)(\d*)>>?\s*([^\s;&|]+)")
+_RE_AMP_REDIRECT_TARGET = re.compile(r"(?:^|\s)&\s*>\s*([^\s;&|]+)")
+_RE_SHELL_SEGMENT_SPLIT = re.compile(r"\s*(?:&&|\|\||[;|])\s*")
+_WRITE_COMMANDS = frozenset({
+    "rm", "mv", "cp", "mkdir", "touch", "tee", "truncate", "install",
+    "rmdir", "unlink", "dd", "ln",
+})
+_WRITE_GUARD_FIRST_COMMANDS = _WRITE_COMMANDS | frozenset({"sed"})
+_DIRECTORY_COMMANDS = frozenset({"cd", "pushd"})
+_SHELL_SEPARATORS = frozenset({"&&", "||", "|", ";"})
+
+
 def _dangerous_subshell(command: str) -> bool:
-    return bool(re.search(r"\$\(", command) or "`" in command)
+    return "$(" in command or "`" in command
 
 
 def _is_safe_review_directory_refresh(
     command: str,
     context: PluginContext,
 ) -> bool:
-    segments = re.split(r"\s*&&\s*", str(command or ""), maxsplit=2)
+    segments = _RE_AND_SPLIT.split(str(command or ""), maxsplit=2)
     if len(segments) < 2:
         return False
     try:
@@ -185,54 +208,43 @@ def _destructive_shell(
     first = _first_command(raw)
     if _is_safe_review_directory_refresh(raw, context):
         return None
-    if first in {"rm", "rmdir", "unlink"} or re.search(
-        r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:\\|/[\w./-]+/)?(?:rm|rmdir|unlink)\b",
-        lowered,
-    ) or re.search(r"(?:^|\s)(?:rm|rmdir|unlink)(?:\$IFS|\$\{IFS\})", raw):
+    if first in {"rm", "rmdir", "unlink"} or _RE_RM_CMD.search(lowered) or _RE_RM_IFS.search(raw):
         return {
             "operation": "文件删除操作",
             "kind": "file_delete",
             "detail": f"命令：{raw[:240]}",
         }
-    if re.search(r"\bgit\s+reset\b[^\n;&|]*\s--hard\b", lowered):
+    if _RE_GIT_RESET_HARD.search(lowered):
         return {
             "operation": "Git 硬重置",
             "kind": "git_reset_hard",
             "detail": f"命令：{raw[:240]}",
         }
-    if re.search(r"\bgit\s+clean\b[^\n;&|]*\s-[^\s;&|]*f", lowered):
+    if _RE_GIT_CLEAN_FORCE.search(lowered):
         return {
             "operation": "Git 清理未跟踪文件",
             "kind": "git_clean_force",
             "detail": f"命令：{raw[:240]}",
         }
-    if first in {"mkfs", "shred"} or re.search(
-        r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:mkfs(?:\.[\w-]+)?|shred)\b",
-        lowered,
-    ):
+    if first in {"mkfs", "shred"} or _RE_MKFS_SHRED.search(lowered):
         return {
             "operation": "磁盘/文件破坏性操作",
             "kind": "destructive_system_command",
             "detail": f"命令：{raw[:240]}",
         }
-    if first == "dd" or re.search(r"(?:^|[;&|]\s*)(?:sudo\s+)?dd\b", lowered):
+    if first == "dd" or _RE_DD_CMD.search(lowered):
         return {
             "operation": "低级别写入操作",
             "kind": "dd_write",
             "detail": f"命令：{raw[:240]}",
         }
-    if first == "truncate" or re.search(
-        r"(?:^|[;&|]\s*)(?:sudo\s+)?truncate\b", lowered
-    ):
+    if first == "truncate" or _RE_TRUNCATE_CMD.search(lowered):
         return {
             "operation": "截断文件操作",
             "kind": "file_truncate",
             "detail": f"命令：{raw[:240]}",
         }
-    if re.search(
-        r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:mv|cp|install)\b[^\n;&|]*(?:\s-f\b|\s--force\b)",
-        lowered,
-    ):
+    if _RE_FORCE_OVERWRITE.search(lowered):
         return {
             "operation": "覆盖文件操作",
             "kind": "file_overwrite",
@@ -248,14 +260,11 @@ def _requires_write_guard(command: str) -> bool:
         "sed -i", "truncate ", "install ", "rmdir ", "unlink ", ">",
     )):
         return True
-    if re.search(r"\b(?:rm|mv|cp|dd|tee)(?:\$IFS|\$\{IFS\})", lowered):
+    if _RE_WRITE_IFS.search(lowered):
         return True
     if " ln -f " in f" {lowered} " or " ln --force " in f" {lowered} ":
         return True
-    return _first_command(lowered) in {
-        "rm", "mv", "cp", "mkdir", "touch", "tee", "truncate", "install",
-        "rmdir", "unlink", "dd", "sed", "ln",
-    }
+    return _first_command(lowered) in _WRITE_GUARD_FIRST_COMMANDS
 
 
 def _write_targets(command: str) -> list[str]:
@@ -263,12 +272,6 @@ def _write_targets(command: str) -> list[str]:
         tokens = shlex.split(command, posix=True)
     except ValueError as exc:
         raise ValueError("Shell write command could not be parsed safely") from exc
-    write_commands = {
-        "rm", "mv", "cp", "mkdir", "touch", "tee", "truncate", "install",
-        "rmdir", "unlink", "dd", "ln",
-    }
-    directory_commands = {"cd", "pushd"}
-    separators = {"&&", "||", "|", ";"}
     active = ""
     candidates: list[str] = []
     for token in tokens:
@@ -276,10 +279,10 @@ def _write_targets(command: str) -> list[str]:
         if not value:
             continue
         normalized = _first_command(value)
-        if value in separators:
+        if value in _SHELL_SEPARATORS:
             active = ""
             continue
-        if normalized in write_commands or normalized in directory_commands:
+        if normalized in _WRITE_COMMANDS or normalized in _DIRECTORY_COMMANDS:
             active = normalized
             continue
         if value.startswith((">", ">>")):
@@ -289,20 +292,20 @@ def _write_targets(command: str) -> list[str]:
             active = ""
             continue
         if active and not value.startswith("-"):
-            if active in {"cp", "mv"} or active in directory_commands or (
+            if active in {"cp", "mv"} or active in _DIRECTORY_COMMANDS or (
                 value.startswith(("/", "./", "../"))
                 or "/" in value
-                or re.search(r"\.[A-Za-z0-9]{1,8}$", value)
+                or _RE_FILE_EXT.search(value)
             ):
                 candidates.append(value)
     candidates.extend(
         match.group(2)
-        for match in re.finditer(r"(?:^|\s)(\d*)>>?\s*([^\s;&|]+)", command)
+        for match in _RE_REDIRECT_TARGET.finditer(command)
         if not match.group(2).startswith("&")
     )
     candidates.extend(
         match.group(1)
-        for match in re.finditer(r"(?:^|\s)&\s*>\s*([^\s;&|]+)", command)
+        for match in _RE_AMP_REDIRECT_TARGET.finditer(command)
     )
     return candidates
 
@@ -317,7 +320,7 @@ def _read_targets(command: str) -> list[tuple[str, str]]:
     """Return path-like arguments used by common filesystem-reading commands."""
 
     targets: list[tuple[str, str]] = []
-    for segment in re.split(r"\s*(?:&&|\|\||[;|])\s*", str(command or "")):
+    for segment in _RE_SHELL_SEGMENT_SPLIT.split(str(command or "")):
         try:
             tokens = shlex.split(segment, posix=True)
         except ValueError:

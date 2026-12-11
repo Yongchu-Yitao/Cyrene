@@ -709,10 +709,6 @@
   cursor: text;
 }
 
-.wbc-markdown-rendered-editor:focus {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wb-accent) 24%, transparent);
-}
-
 .wbc-markdown-rendered-editor:empty::before {
   color: var(--wb-faint);
   content: attr(data-placeholder);
@@ -767,11 +763,9 @@
 .wbc-viewer-unsupported-icon {
   width: 72px;
   height: 72px;
-  border: 1px solid color-mix(in srgb, currentColor 16%, var(--wb-line));
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
   border-radius: 20px;
-  box-shadow:
-    0 12px 32px color-mix(in srgb, var(--wb-text) 8%, transparent),
-    inset 0 1px 0 color-mix(in srgb, white 22%, transparent);
+  box-shadow: none;
 }
 
 .wbc-viewer-unsupported-icon svg {

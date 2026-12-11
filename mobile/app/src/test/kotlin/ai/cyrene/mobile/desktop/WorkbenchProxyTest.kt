@@ -123,4 +123,60 @@ class WorkbenchProxyTest {
             } finally { pool.shutdownNow() }
         }
     }
+
+    @Test fun servesConsecutiveLocalAssetsOnKeepAliveThenReusesConnectionForBackend() {
+        ServerSocket(0).use { backend ->
+            val pool = Executors.newSingleThreadExecutor()
+            try {
+                val backendServed = pool.submit {
+                    backend.accept().use { socket ->
+                        socket.soTimeout = 3000
+                        assertTrue(headers(socket).contains("GET /api/health HTTP/1.1"))
+                        socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray())
+                    }
+                }
+                val assetOpen: (String) -> java.io.InputStream = { path ->
+                    when (path) {
+                        "workbench/version.txt" -> "v1".byteInputStream()
+                        "workbench/app/fonts.css" -> "css1".byteInputStream()
+                        "workbench/app/marked.min.js" -> "js2".byteInputStream()
+                        else -> error("missing")
+                    }
+                }
+                WorkbenchProxy("http://127.0.0.1:${backend.localPort}", token, assetOpen).use { proxy ->
+                    fun req(path: String) =
+                        "GET $path HTTP/1.1\r\nHost: ${URI(proxy.origin).authority}\r\nCookie: ${proxy.cookie}\r\n\r\n"
+                    connect(proxy).use { client ->
+                        val out = client.getOutputStream()
+                        out.write(req("/static/app/fonts.css?v=v1").toByteArray())
+                        val h1 = headers(client)
+                        assertTrue(h1.contains("Connection: keep-alive"))
+                        val b1 = ByteArray(4)
+                        java.io.DataInputStream(client.getInputStream()).readFully(b1)
+                        assertEquals("css1", b1.toString(Charsets.UTF_8))
+
+                        out.write(req("/static/app/marked.min.js").toByteArray())
+                        val h2 = headers(client)
+                        assertTrue(h2.contains("Connection: keep-alive"))
+                        val b2 = ByteArray(3)
+                        java.io.DataInputStream(client.getInputStream()).readFully(b2)
+                        assertEquals("js2", b2.toString(Charsets.UTF_8))
+
+                        out.write(req("/api/health").toByteArray())
+                        assertTrue(headers(client).startsWith("HTTP/1.1 200"))
+                        val b3 = ByteArray(2)
+                        java.io.DataInputStream(client.getInputStream()).readFully(b3)
+                        assertEquals("ok", b3.toString(Charsets.UTF_8))
+                    }
+                    backendServed.get(3, TimeUnit.SECONDS)
+
+                    // Direct in-process interception matches exact versioned & pinned vendor assets.
+                    val direct = proxy.interceptAsset("GET", "${proxy.origin}/static/app/marked.min.js")
+                    assertNotNull(direct)
+                    assertEquals("js2", direct!!.stream.bufferedReader().readText())
+                    assertNull(proxy.interceptAsset("GET", "https://evil.test/static/app/marked.min.js"))
+                }
+            } finally { pool.shutdownNow() }
+        }
+    }
 }

@@ -52,9 +52,9 @@
   padding: 12px;
   display: grid;
   gap: 9px;
-  border: 1px solid var(--wb-line);
+  border: 0;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--wb-accent) 4%, var(--wb-card-bg));
+  background: var(--wb-modal-surface-bg);
 }
 
 .wbp-add-step input,
@@ -63,14 +63,15 @@
 .wbp-plan-field textarea {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--wb-line-2);
-  border-radius: 8px;
-  background: var(--wb-control-bg);
+  border: 1px solid var(--wb-modal-field-border, var(--wb-line-2));
+  border-radius: 10px;
+  background: var(--wb-modal-field-bg, var(--wb-control-bg));
   color: var(--wb-text);
   padding: 8px 10px;
   font: inherit;
   line-height: 1.4;
   resize: vertical;
+  box-shadow: none;
 }
 
 .wbp-add-step input:focus,

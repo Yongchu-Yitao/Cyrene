@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from cyrene.core.context.graph_reads import preceding_nodes
+from cyrene.core.context.graph_reads import latest_tree_run_id, preceding_nodes
 from cyrene.core.hook import (
     POST_TOOL_USE,
     SESSION_END,
@@ -101,28 +101,14 @@ class LearningCaptureHooks:
 
     def _latest_tree_run_id(self) -> str:
         try:
-            nodes = self.setup.tree.get_subtree(
+            return latest_tree_run_id(
+                self.setup.tree,
                 self.setup.tree_id,
                 self.setup.root_id,
-            )
-            latest = max(
-                (
-                    node
-                    for node in nodes
-                    if str(_mapping(getattr(node, "value", None)).get("run_id") or "")
-                ),
-                key=lambda node: (
-                    getattr(node, "updated_at", None),
-                    str(getattr(node, "id", "")),
-                ),
-                default=None,
             )
         except Exception:
             logger.debug("Could not recover the latest learning run", exc_info=True)
             return ""
-        if latest is None:
-            return ""
-        return str(_mapping(getattr(latest, "value", None)).get("run_id") or "")
 
     async def _captured_turn(self, run_id: str) -> dict[str, str] | None:
         normalized = str(run_id or "").strip()
@@ -334,10 +320,14 @@ def setup_learning_capture(context: PluginSetupContext) -> None:
         hooks.on_stop,
         lambda _event: background_learning_enabled() or bool(hooks._turns),
     )
+    on_post_tool_use = with_hook_prefilter(
+        hooks.on_post_tool_use,
+        lambda _event: background_learning_enabled() or bool(hooks._turns),
+    )
     existing = {hook.id for hook in context.hooks.list()}
     _bind(context, SESSION_START, "session-start", hooks.on_session_start, root_only=True, existing=existing)
     _bind(context, TURN_START, "turn-start", on_turn_start, root_only=True, existing=existing)
-    _bind(context, POST_TOOL_USE, "post-tool-use", hooks.on_post_tool_use, existing=existing)
+    _bind(context, POST_TOOL_USE, "post-tool-use", on_post_tool_use, existing=existing)
     _bind(context, SESSION_END, "session-end", on_session_end, root_only=True, existing=existing)
     _bind(context, STOP, "stop", on_stop, root_only=True, existing=existing)
 

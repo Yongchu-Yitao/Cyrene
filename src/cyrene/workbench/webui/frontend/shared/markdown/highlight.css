@@ -20,17 +20,12 @@
 
 /* ── Code block action bar ── */
 
-.wbc-msg-body.markdown pre:has(> .code-block-actions),
-.wbc-side-body pre:has(> .code-block-actions) {
-  box-sizing: border-box;
-  padding-top: 52px;
+pre[data-actions-added="1"] > code {
+  display: block;
+  overflow-x: auto;
 }
 
 .code-block-actions {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -41,7 +36,6 @@
   border-radius: var(--r-s) var(--r-s) 0 0;
   opacity: 0.88;
   transition: opacity 0.15s;
-  z-index: 2;
 }
 
 .wbc-msg-body.markdown pre:hover .code-block-actions,

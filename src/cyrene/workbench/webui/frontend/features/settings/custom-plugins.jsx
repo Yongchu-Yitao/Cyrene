@@ -1,4 +1,5 @@
 import { ExtensionFilter } from "./extension-filter.jsx"
+import { WbModalHeader } from "../../shared/feedback/modal-parts.jsx"
 import {ActionIcon} from "./action-icon.jsx"
 import {Disclosure} from "./disclosure.jsx"
 import {
@@ -198,21 +199,31 @@ function ToolActionMenu(props) {
   )
 }
 
+function toolEditIcon() {
+  return React.createElement("svg", { viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor", strokeWidth: 1.85, strokeLinecap: "round", strokeLinejoin: "round" }, React.createElement("path", { d: "m4 20 4.2-1 9.8-9.8a2.2 2.2 0 0 0-3.2-3.2L5 15.8 4 20Z" }))
+}
+
+function toolDeleteIcon() {
+  return React.createElement("svg", { viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor", strokeWidth: 1.85, strokeLinecap: "round", strokeLinejoin: "round" }, React.createElement("path", { d: "M4 7h16M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7m-8 0 1 12.5A1.5 1.5 0 0 0 9.5 21h5a1.5 1.5 0 0 0 1.5-1.5L17 7" }))
+}
+
 function ToolEditDialog(props) {
   var c = props.controller
-  return React.createElement("form", { onSubmit: c.saveEdit },
-    React.createElement("h3", { id: "wb-tool-dialog-title" }, c.t("settings.pluginToolEditTitle", "Edit Agent tool")),
-    React.createElement("label", null,
-      React.createElement("span", null, c.t("settings.pluginToolAgentName", "Name shown to Agent")),
-      React.createElement("input", { className: "wb-input", value: c.name, autoFocus: true, onChange: function (event) { c.setName(event.target.value) }, disabled: c.busy })
+  return React.createElement("form", { onSubmit: c.saveEdit, className: "wb-tool-dialog-form" },
+    React.createElement(WbModalHeader, { titleTag: "h3", titleId: "wb-tool-dialog-title", title: c.t("settings.pluginToolEditTitle", "Edit Agent tool"), tone: "blue", icon: toolEditIcon(), closeLabel: c.t("common.close", "Close"), closeDisabled: c.busy, onClose: function () { c.setDialog("") } }),
+    React.createElement("div", { className: "wb-modal-surface" },
+      React.createElement("label", { className: "wb-modal-field" },
+        React.createElement("span", null, c.t("settings.pluginToolAgentName", "Name shown to Agent")),
+        React.createElement("input", { value: c.name, autoFocus: true, onChange: function (event) { c.setName(event.target.value) }, disabled: c.busy })
+      ),
+      React.createElement("label", { className: "wb-modal-field" },
+        React.createElement("span", null, c.t("settings.pluginToolAgentDescription", "Description shown to Agent")),
+        React.createElement("textarea", { className: "wb-tool-description-input", rows: 8, value: c.description, onChange: function (event) { c.setDescription(event.target.value) }, disabled: c.busy })
+      ),
+      c.error && React.createElement("div", { className: "wb-tool-dialog-error", role: "alert" }, c.error)
     ),
-    React.createElement("label", null,
-      React.createElement("span", null, c.t("settings.pluginToolAgentDescription", "Description shown to Agent")),
-      React.createElement("textarea", { className: "wb-input wb-tool-description-input", rows: 8, value: c.description, onChange: function (event) { c.setDescription(event.target.value) }, disabled: c.busy })
-    ),
-    c.error && React.createElement("div", { className: "wb-tool-dialog-error", role: "alert" }, c.error),
-    React.createElement("div", { className: "wb-tool-dialog-actions" },
-      React.createElement("button", { type: "button", className: "wb-btn", disabled: c.busy, onClick: function () { c.setDialog("") } }, c.t("common.cancel", "Cancel")),
+    React.createElement("div", { className: "wb-modal-foot" },
+      React.createElement("button", { type: "button", className: "wb-btn ghost", disabled: c.busy, onClick: function () { c.setDialog("") } }, c.t("common.cancel", "Cancel")),
       React.createElement("button", { type: "submit", className: "wb-btn primary", disabled: c.busy }, c.busy ? c.t("settings.saving", "Saving…") : c.t("settings.save", "Save"))
     )
   )
@@ -221,11 +232,13 @@ function ToolEditDialog(props) {
 function ToolDeleteDialog(props) {
   var c = props.controller
   return React.createElement(React.Fragment, null,
-    React.createElement("h3", { id: "wb-tool-dialog-title" }, c.t("settings.pluginToolDeleteTitle", "Delete tool?")),
-    React.createElement("p", null, c.t("settings.pluginToolDeleteHint", { name: itemLabel(c.item, c.t) }, "{name} will be removed from the Plugin Center.")),
-    c.error && React.createElement("div", { className: "wb-tool-dialog-error", role: "alert" }, c.error),
-    React.createElement("div", { className: "wb-tool-dialog-actions" },
-      React.createElement("button", { type: "button", className: "wb-btn", disabled: c.busy, onClick: function () { c.setDialog("") } }, c.t("common.cancel", "Cancel")),
+    React.createElement(WbModalHeader, { titleTag: "h3", titleId: "wb-tool-dialog-title", title: c.t("settings.pluginToolDeleteTitle", "Delete tool?"), tone: "danger", icon: toolDeleteIcon(), closeLabel: c.t("common.close", "Close"), closeDisabled: c.busy, onClose: function () { c.setDialog("") } }),
+    React.createElement("div", { className: "wb-modal-surface" },
+      React.createElement("p", { className: "wb-tool-dialog-copy" }, c.t("settings.pluginToolDeleteHint", { name: itemLabel(c.item, c.t) }, "{name} will be removed from the Plugin Center.")),
+      c.error && React.createElement("div", { className: "wb-tool-dialog-error", role: "alert" }, c.error)
+    ),
+    React.createElement("div", { className: "wb-modal-foot" },
+      React.createElement("button", { type: "button", className: "wb-btn ghost", disabled: c.busy, onClick: function () { c.setDialog("") } }, c.t("common.cancel", "Cancel")),
       React.createElement("button", { type: "button", className: "wb-btn danger", disabled: c.busy, onClick: c.removeTool }, c.busy ? c.t("settings.deleting", "Deleting…") : c.t("settings.pluginToolDelete", "Delete"))
     )
   )
@@ -237,7 +250,7 @@ function ToolDialog(props) {
   return React.createElement("div", { className: "wb-tool-dialog-backdrop", onMouseDown: function (event) {
     if (event.target === event.currentTarget && !c.busy) c.setDialog("")
   } },
-  React.createElement("section", { className: "wb-tool-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "wb-tool-dialog-title" },
+  React.createElement("section", { className: "wb-tool-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "wb-tool-dialog-title", onKeyDown: function (event) { if (event.key === "Escape" && !c.busy) c.setDialog("") } },
     c.dialog === "edit" ? React.createElement(ToolEditDialog, { controller: c }) : React.createElement(ToolDeleteDialog, { controller: c })
   ))
 }

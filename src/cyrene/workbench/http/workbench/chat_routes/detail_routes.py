@@ -164,6 +164,8 @@ def _merge_context_activity_messages(
 ) -> dict[str, Any]:
     """Add ContextTree-derived activity cards without duplicating persisted ones."""
 
+    if not activity_messages:
+        return chat
     result = dict(chat)
     messages = [
         dict(message)
@@ -175,6 +177,7 @@ def _merge_context_activity_messages(
         for message in messages
         if message.get("id")
     }
+    added = False
     for activity in activity_messages:
         activity_id = str(activity.get("id") or "")
         if not activity_id:
@@ -184,15 +187,10 @@ def _merge_context_activity_messages(
             continue
         messages_by_id[activity_id] = dict(activity)
         messages.append(messages_by_id[activity_id])
-    messages.sort(
-        key=lambda message: (
-            not bool(str(message.get("createdAt") or "")),
-            str(message.get("createdAt") or ""),
-        )
-    )
+        added = True
     # ContextTree and RunTimeline use different card ids for the same work.
     # Reconcile after adding both sources, retaining the canonical timeline.
-    result["messages"] = deduplicate_projected_messages(messages)
+    result["messages"] = deduplicate_projected_messages(messages) if added else messages
     result["messageCount"] = len(result["messages"])
     return result
 

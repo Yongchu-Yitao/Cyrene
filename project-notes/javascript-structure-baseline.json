@@ -531,7 +531,7 @@
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain": {
     "lines": 608,
     "decisions": 75,
-    "hooks": 35
+    "hooks": 36
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain.<anonymous>#5": {
     "decisions": 36
@@ -576,7 +576,7 @@
     "module_lines": 1784
   },
   "src/cyrene/workbench/webui/frontend/features/chat/file-resources.jsx::<anonymous>": {
-    "lines": 1391
+    "lines": 1407
   },
   "src/cyrene/workbench/webui/frontend/features/chat/file-resources.jsx::<anonymous>.appendIntermediate.<anonymous>": {
     "decisions": 30
@@ -618,10 +618,10 @@
     "decisions": 24
   },
   "src/cyrene/workbench/webui/frontend/features/chat/file-resources.jsx::<anonymous>.start": {
-    "decisions": 31
+    "decisions": 34
   },
   "src/cyrene/workbench/webui/frontend/features/chat/file-resources.jsx::<anonymous>.streamHandlers": {
-    "lines": 286
+    "lines": 306
   },
   "src/cyrene/workbench/webui/frontend/features/chat/file-resources.jsx::<anonymous>.streamHandlers.onAwaitingUser": {
     "decisions": 29
@@ -672,7 +672,7 @@
     "decisions": 30
   },
   "src/cyrene/workbench/webui/frontend/features/chat/messages.jsx::WbcAssistantMessage": {
-    "lines": 143,
+    "lines": 144,
     "decisions": 70
   },
   "src/cyrene/workbench/webui/frontend/features/chat/messages.jsx::WbcAssistantMessageFooter": {
@@ -916,7 +916,7 @@
     "decisions": 24
   },
   "src/cyrene/workbench/webui/frontend/features/chat/runtime-timeline.jsx::wbcApplyTimeline": {
-    "decisions": 25
+    "decisions": 57
   },
   "src/cyrene/workbench/webui/frontend/features/chat/runtime-timeline.jsx::wbcDurableTracePayload": {
     "decisions": 21
@@ -1056,8 +1056,8 @@
     "decisions": 56
   },
   "src/cyrene/workbench/webui/frontend/features/doctor/doctor.jsx::DoctorPanel": {
-    "lines": 129,
-    "decisions": 69
+    "lines": 141,
+    "decisions": 72
   },
   "src/cyrene/workbench/webui/frontend/features/doctor/repair.jsx::DoctorRepair": {
     "decisions": 29
@@ -1165,7 +1165,7 @@
     "decisions": 43
   },
   "src/cyrene/workbench/webui/frontend/features/settings/general.jsx::GeneralPanel": {
-    "lines": 291,
+    "lines": 296,
     "decisions": 78
   },
   "src/cyrene/workbench/webui/frontend/features/settings/media.jsx": {
@@ -1286,7 +1286,7 @@
     "decisions": 113
   },
   "src/cyrene/workbench/webui/frontend/features/shell/topbar-menus.jsx::useTopbarMenus": {
-    "lines": 234,
+    "lines": 235,
     "decisions": 23
   },
   "src/cyrene/workbench/webui/frontend/features/shell/topbar-menus.jsx::useTopbarMenus.<anonymous>.handleKey": {
@@ -1310,7 +1310,7 @@
   "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar": {
     "lines": 1435,
     "decisions": 262,
-    "hooks": 25
+    "hooks": 29
   },
   "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.<anonymous>.<anonymous>#19": {
     "decisions": 48
@@ -1335,7 +1335,7 @@
     "decisions": 53
   },
   "src/cyrene/workbench/webui/frontend/platform/api.jsx::<anonymous>": {
-    "lines": 267
+    "lines": 270
   },
   "src/cyrene/workbench/webui/frontend/platform/api.jsx::<anonymous>.errorText": {
     "decisions": 25
@@ -1530,7 +1530,7 @@
     "decisions": 22
   },
   "src/cyrene/workbench/webui/frontend/shared/markdown/actions.jsx::<anonymous>": {
-    "lines": 247
+    "lines": 272
   },
   "src/cyrene/workbench/webui/frontend/shared/markdown/highlight.jsx::<anonymous>": {
     "lines": 101
@@ -1778,7 +1778,7 @@
     "hooks": 45
   },
   "src/cyrene/workbench/webui/frontend/features/chat/messages.jsx::wbcGroupConsecutiveActivityMessages.<anonymous>": {
-    "decisions": 26
+    "decisions": 29
   },
   "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.<anonymous>#29": {
     "decisions": 25
@@ -1874,5 +1874,14 @@
   },
   "src/cyrene/workbench/webui/frontend/features/chat/page.jsx::WorkbenchChatPage.<anonymous>#30": {
     "decisions": 25
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain.<anonymous>#7": {
+    "decisions": 36
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/streaming-fade.mjs::wbcFadeInStreamingTail": {
+    "decisions": 22
+  },
+  "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.<anonymous>#37": {
+    "decisions": 30
   }
 }

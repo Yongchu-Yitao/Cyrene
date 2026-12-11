@@ -7,6 +7,7 @@ import getpass
 import logging
 import os
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -194,18 +195,20 @@ async def _build_ui_data(tz_name: str='', db_path: str | Path | None = None) -> 
         asyncio.to_thread(_build_user),
         _build_entities_summary(resolved_db_path),
     )
-    dashboard = await _build_dashboard(
-        ui_tz,
-        resolved_db_path,
-        sessions=sessions,
-        soul=soul,
-        st_entries=st_entries,
-    )
-    status = await _build_status(
-        resolved_db_path,
-        sessions=sessions,
-        soul=soul,
-        st_entries=st_entries,
+    dashboard, status = await asyncio.gather(
+        _build_dashboard(
+            ui_tz,
+            resolved_db_path,
+            sessions=sessions,
+            soul=soul,
+            st_entries=st_entries,
+        ),
+        _build_status(
+            resolved_db_path,
+            sessions=sessions,
+            soul=soul,
+            st_entries=st_entries,
+        ),
     )
     return {
         'user': user,
@@ -258,6 +261,24 @@ def _build_sessions(db_path: str | Path | None = None) -> list[dict]:
     """Return SQLite Workbench chats enriched from their durable ContextTrees."""
     resolved_db_path = str(db_path or project_repository._db_path or DB_PATH)
     return WorkbenchSessionPresentation(resolved_db_path).list()
+
+
+_DEFAULT_BUILD_SESSIONS = _build_sessions
+
+
+def _fast_session_message_count(db_path: str | Path) -> int | None:
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=5)
+        try:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(CAST(json_extract(summary_json, '$.messageCount') AS INTEGER)), 0) "
+                "FROM workbench_chats"
+            ).fetchone()
+            return int(row[0] or 0) if row is not None else 0
+        finally:
+            conn.close()
+    except Exception:
+        return None
 
 
 def build_sessions(db_path: str | Path | None = None) -> list[dict]:
@@ -330,10 +351,20 @@ async def _build_dashboard(
             return []
         return await asyncio.to_thread(memory_service.list_archive_documents, limit=7)
 
+    async def _load_session_message_count() -> int:
+        if sessions is not None:
+            return sum(int(session.get('messageCount') or 0) for session in sessions)
+        if _build_sessions is _DEFAULT_BUILD_SESSIONS:
+            fast_count = await asyncio.to_thread(_fast_session_message_count, resolved_db_path)
+            if fast_count is not None:
+                return fast_count
+        resolved_sessions = await asyncio.to_thread(_build_sessions, db_path)
+        return sum(int(session.get('messageCount') or 0) for session in resolved_sessions)
+
     (
         resolved_entries,
         resolved_soul,
-        resolved_sessions,
+        session_message_count,
         tasks,
         documents,
         stats_rows,
@@ -345,7 +376,7 @@ async def _build_dashboard(
     ) = await asyncio.gather(
         asyncio.to_thread(load_entries) if st_entries is None else asyncio.sleep(0, result=st_entries),
         asyncio.to_thread(_soul_presentation) if soul is None else asyncio.sleep(0, result=soul),
-        asyncio.to_thread(_build_sessions, db_path) if sessions is None else asyncio.sleep(0, result=sessions),
+        _load_session_message_count(),
         _load_schedule_tasks(),
         _load_archive_docs(),
         cy_db.get_daily_stats_range(resolved_db_path, day_from, day_to),
@@ -360,10 +391,6 @@ async def _build_dashboard(
     recent_memories = sorted(st_entries, key=lambda entry: (str(entry.get('last_mentioned', '')), int(entry.get('mention_count', 0))), reverse=True)[:6]
     today_entries = [entry for entry in st_entries if str(entry.get('last_mentioned', '')).strip() == today]
     learned_today = sorted(today_entries, key=lambda entry: int(entry.get('mention_count', 0)), reverse=True)[:4]
-    session_message_count = sum(
-        int(session.get('messageCount') or 0)
-        for session in resolved_sessions
-    )
     reminder_items = []
     for task in sorted(tasks, key=lambda item: str(item.get('next_run') or '')):
         next_run = str(task.get('next_run') or '').strip()

@@ -62,7 +62,7 @@ def test_token_runs_match_legacy_estimate_and_bound_cache():
     assert _cached_token_count.cache_info() == before
     for i in range(100):
         approx_token_count(str(i))
-    assert _cached_token_count.cache_info().currsize <= 64
+    assert _cached_token_count.cache_info().currsize <= _cached_token_count.cache_parameters()["maxsize"]
 
 
 def test_same_length_message_edit_recomputes_content_statistics():

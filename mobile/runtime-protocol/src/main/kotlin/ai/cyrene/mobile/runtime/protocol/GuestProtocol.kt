@@ -15,10 +15,21 @@ enum class GuestOperation(val wireName: String) {
     RESOURCE_USAGE("resource_usage"), HEALTH_CHECK("health_check"), SHUTDOWN("shutdown");
 
     companion object {
-        fun parse(value: String): GuestOperation = entries.firstOrNull { it.wireName == value }
+        private val BY_WIRE_NAME = entries.associateBy { it.wireName }
+
+        fun parse(value: String): GuestOperation = BY_WIRE_NAME[value]
             ?: throw GuestProtocolException("unsupported_operation", "Unsupported guest operation")
     }
 }
+
+private fun exceedsMaxGuestMessageBytes(raw: String): Boolean {
+    if (raw.length > MAX_GUEST_MESSAGE_BYTES) return true
+    if (raw.length * 3 <= MAX_GUEST_MESSAGE_BYTES) return false
+    return raw.toByteArray(Charsets.UTF_8).size > MAX_GUEST_MESSAGE_BYTES
+}
+
+private fun hasExactKeys(value: JSONObject, expected: Set<String>): Boolean =
+    value.length() == expected.size && expected.all(value::has)
 
 data class GuestRequest(
     val requestId: String,
@@ -36,12 +47,15 @@ data class GuestRequest(
         .put("sequence", sequence).put("payload", payload).toString()
 
     companion object {
+        private val EXPECTED_FIELDS = setOf(
+            "protocol", "request_id", "session_id", "subagent_id",
+            "operation", "deadline_epoch_ms", "sequence", "payload",
+        )
+
         fun parse(raw: String): GuestRequest {
-            if (raw.toByteArray().size > MAX_GUEST_MESSAGE_BYTES) throw GuestProtocolException("message_too_large", "Guest request exceeds hard limit")
+            if (exceedsMaxGuestMessageBytes(raw)) throw GuestProtocolException("message_too_large", "Guest request exceeds hard limit")
             val value = JSONObject(raw)
-            val expected = setOf("protocol", "request_id", "session_id", "subagent_id", "operation", "deadline_epoch_ms", "sequence", "payload")
-            val actual = value.keys().asSequence().toSet()
-            if (actual != expected) throw GuestProtocolException("invalid_fields", "Guest request fields do not match schema")
+            if (!hasExactKeys(value, EXPECTED_FIELDS)) throw GuestProtocolException("invalid_fields", "Guest request fields do not match schema")
             if (value.getInt("protocol") != GUEST_PROTOCOL_VERSION) throw GuestProtocolException("protocol_mismatch", "Guest protocol upgrade required")
             val sessionId = value.getString("session_id")
             if (!sessionId.startsWith("ls_")) throw GuestProtocolException("invalid_session", "Local session id required")
@@ -74,16 +88,18 @@ data class GuestResponse(
         .toString()
 
     companion object {
+        private val EXPECTED_FIELDS = setOf("protocol", "request_id", "status", "payload", "error_type", "message")
+        private val VALID_STATUSES = setOf("success", "error", "cancelled", "timeout")
+
         fun parse(raw: String, expectedRequestId: String? = null): GuestResponse {
-            if (raw.toByteArray().size > MAX_GUEST_MESSAGE_BYTES) throw GuestProtocolException("message_too_large", "Guest response exceeds hard limit")
+            if (exceedsMaxGuestMessageBytes(raw)) throw GuestProtocolException("message_too_large", "Guest response exceeds hard limit")
             val value = JSONObject(raw)
-            val expected = setOf("protocol", "request_id", "status", "payload", "error_type", "message")
-            if (value.keys().asSequence().toSet() != expected) throw GuestProtocolException("invalid_fields", "Guest response fields do not match schema")
+            if (!hasExactKeys(value, EXPECTED_FIELDS)) throw GuestProtocolException("invalid_fields", "Guest response fields do not match schema")
             if (value.getInt("protocol") != GUEST_PROTOCOL_VERSION) throw GuestProtocolException("protocol_mismatch", "Guest protocol upgrade required")
             val requestId = value.getString("request_id")
             if (expectedRequestId != null && requestId != expectedRequestId) throw GuestProtocolException("request_mismatch", "Guest response request id mismatch")
             val status = value.getString("status")
-            if (status !in setOf("success", "error", "cancelled", "timeout")) throw GuestProtocolException("invalid_status", "Guest response status is invalid")
+            if (status !in VALID_STATUSES) throw GuestProtocolException("invalid_status", "Guest response status is invalid")
             fun nullableString(key: String): String? = if (value.isNull(key)) null else value.getString(key)
             return GuestResponse(requestId, status, value.getJSONObject("payload"), nullableString("error_type"), nullableString("message"))
         }

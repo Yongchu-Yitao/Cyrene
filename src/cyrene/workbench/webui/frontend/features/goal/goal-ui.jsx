@@ -1,4 +1,7 @@
 import { useWbcEffect, useWbcRef, useWbcState, wbcErrorText, wbcT } from "../../workbench-chat.jsx"
+import { WbModalHeader } from "../../shared/feedback/modal-parts.jsx"
+
+var GOAL_TARGET_ICON = <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="4" /><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" /></svg>;
 
 function goalApi(chatId, suffix, options) {
   var path = "/api/workbench/chats/" + encodeURIComponent(String(chatId || "")) + "/goal" + (suffix || "");
@@ -137,23 +140,33 @@ function WbcGoalConfirmationDialog({ chat, onGoalChanged }) {
     });
   }
 
+  function dismiss() {
+    if (!saving) setDismissedKey(key);
+  }
+
   return window.ReactDOM.createPortal(
-    <div className="wbc-goal-confirm-scrim">
-      <form className="wbc-goal-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="wbc-goal-confirm-title" onSubmit={confirm}>
-        <header>
-          <div>
-            <span className="wbc-goal-eyebrow">{wbcT("goal.loop", "GOAL LOOP")}</span>
-            <h2 id="wbc-goal-confirm-title">{wbcT("goal.confirmTitle", "Confirm the Goal")}</h2>
-            <p>{wbcT("goal.confirmHint", "Continuous execution and independent review start only after confirmation.")}</p>
+    <div className="wbc-goal-confirm-scrim" onMouseDown={function (e) { if (e.target === e.currentTarget) dismiss(); }}>
+      <form className="wbc-goal-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="wbc-goal-confirm-title" onSubmit={confirm} onKeyDown={function (e) { if (e.key === "Escape") dismiss(); }}>
+        <WbModalHeader
+          as="header"
+          titleTag="h2"
+          titleId="wbc-goal-confirm-title"
+          title={wbcT("goal.confirmTitle", "Confirm the Goal")}
+          subtitle={wbcT("goal.confirmHint", "Continuous execution and independent review start only after confirmation.")}
+          tone="accent"
+          icon={GOAL_TARGET_ICON}
+          closeLabel={wbcT("common.close", "Close")}
+          closeDisabled={saving}
+          onClose={dismiss}
+        />
+        <main className="wb-modal-body">
+          <div className="wb-modal-surface">
+            <GoalFields draft={draft} setDraft={setDraft} disabled={saving} prefix="goal-confirm" />
+            {error ? <div className="wbc-goal-error" role="alert">{error}</div> : null}
           </div>
-          <button type="button" className="wbc-goal-icon-btn" disabled={saving} aria-label={wbcT("common.close", "Close")} onClick={function () { setDismissedKey(key); }}>×</button>
-        </header>
-        <main>
-          <GoalFields draft={draft} setDraft={setDraft} disabled={saving} prefix="goal-confirm" />
-          {error ? <div className="wbc-goal-error" role="alert">{error}</div> : null}
         </main>
-        <footer>
-          <button type="button" className="wb-btn" disabled={saving} onClick={function () {
+        <footer className="wb-modal-foot">
+          <button type="button" className="wb-btn ghost" disabled={saving} onClick={function () {
             setDismissedKey(key);
             window.dispatchEvent(new CustomEvent("workbench:open-goal-tab", { detail: { chatId: String(chat && chat.id || "") } }));
           }}>{wbcT("goal.reviewLater", "Review in Goal tab")}</button>

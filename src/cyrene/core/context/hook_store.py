@@ -197,6 +197,7 @@ class TreeHookStore:
         *,
         is_root: bool = True,
         data_version: int | None = None,
+        payload: Any = None,
     ) -> bool:
         """Return whether calculating and queuing an event can reach a Hook."""
 
@@ -212,7 +213,7 @@ class TreeHookStore:
             if self._plugin_active is None:
                 return True
             bindings = self._bindings_by_event.get(name, ())
-            probe = HookEvent(name, "", _PROBE_TIME, is_root=is_root)
+            probe = HookEvent(name, "", _PROBE_TIME, payload=payload, is_root=is_root)
             return any(
                 (not root_only or is_root) and self._plugin_active(plugin_id, probe)
                 for _hook_id, root_only, plugin_id in bindings

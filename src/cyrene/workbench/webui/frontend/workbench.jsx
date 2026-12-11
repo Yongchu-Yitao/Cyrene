@@ -70,6 +70,55 @@ window.CyreneUI.performanceMode = {
 
 
 
+function useWorkbenchAssistantBridge(fullPage, setFullPage, rememberOpenedSession) {
+  var [browserRequest, setBrowserRequest] = useWorkbenchState(null);
+  var [taskRequest, setTaskRequest] = useWorkbenchState(null);
+  var [sessionId, setSessionId] = useWorkbenchState("");
+  var [activeTaskId, setActiveTaskId] = useWorkbenchState("");
+  var [snapshot, setSnapshot] = useWorkbenchState(null);
+  var taskSeqRef = useWorkbenchRef(0);
+
+  useWorkbenchEffect(function () {
+    if (fullPage === "cyrene" && activeTaskId && activeTaskId !== sessionId) {
+      rememberOpenedSession("chat", activeTaskId);
+    }
+  }, [fullPage, activeTaskId, sessionId]);
+
+  function openTask(id) {
+    var normalizedId = String(id || "");
+    if (!normalizedId) return;
+    taskSeqRef.current += 1;
+    setActiveTaskId(normalizedId);
+    setTaskRequest({ id: taskSeqRef.current, sessionId: normalizedId });
+    setFullPage("cyrene");
+  }
+
+  function openBrowser(id, tabId) {
+    setBrowserRequest({ sessionId: id, tabId: tabId });
+    setFullPage("cyrene");
+  }
+
+  return {
+    snapshot: snapshot,
+    setSnapshot: setSnapshot,
+    sessionId: sessionId,
+    activeTaskId: activeTaskId,
+    openTask: openTask,
+    openBrowser: openBrowser,
+    contextValue: {
+      setSessionId: setSessionId,
+      setActiveTaskId: setActiveTaskId,
+      onSnapshot: setSnapshot,
+      taskRequest: taskRequest,
+      openTask: openTask,
+      taskOpened: function (request) { setTaskRequest(function (cur) { return cur === request ? null : cur; }); },
+      browserRequest: browserRequest,
+      openBrowser: openBrowser,
+      browserOpened: function (request) { setBrowserRequest(function (cur) { return cur === request ? null : cur; }); },
+    },
+  };
+}
+
 function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onboardingAppearance }) {
   var dataStore = workbenchServices.data();
   dataStore.useVersion();
@@ -110,8 +159,6 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
   var [editMemoryProject, setEditMemoryProject] = useWorkbenchState(null);
   var [notifications, setNotifications] = useWorkbenchState({ items: [], counts: { all: 0, mention: 0, comment: 0, system: 0 }, unreadByTab: { all: 0, mention: 0, comment: 0, system: 0 }, unreadCount: 0 });
   var [activeChatId, setActiveChatId] = useWorkbenchState("");
-  var [assistantBrowserRequest, setAssistantBrowserRequest] = useWorkbenchState(null);
-  var [assistantSessionId, setAssistantSessionId] = useWorkbenchState("");
   var [recentChatsByProject, setRecentChatsByProject] = useWorkbenchState({});
   var [workspaceTabState, setWorkspaceTabState] = useWorkbenchState({ items: [], activeKey: "" });
   var [workspaceTabRequest, setWorkspaceTabRequest] = useWorkbenchState(null);
@@ -131,6 +178,7 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
   var reorderPinnedSession = sessionTabs.reorderPinnedSession;
   var movePinnedSession = sessionTabs.movePinnedSession;
   var removeSessionTab = sessionTabs.removeSessionTab;
+  var assistantBridge = useWorkbenchAssistantBridge(fullPage, setFullPage, rememberOpenedSession);
   // Always-fresh snapshot of what the user is looking at, read inside async
   // notification callbacks (interval / SSE closures captured once on mount).
   var activeViewRef = useWorkbenchRef({ page: null, chatId: "" });
@@ -175,6 +223,7 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
     recentChatsLoadSeqRef: recentChatsLoadSeqRef,
     setNotifications: setNotifications,
     setRecentChatsByProject: setRecentChatsByProject,
+    setAssistantSnapshot: assistantBridge.setSnapshot,
     setPinnedResources: setPinnedResources,
     getSessionTabCandidates: function () { return sessionTabCandidates || []; },
   });
@@ -195,6 +244,11 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
   function openSessionTabResource(item, resource) {
     if (!item || item.kind !== "chat" || !resource) return;
     rememberOpenedSession("chat", item.id);
+    if (item.isAssistantTask) {
+      if (resource.type === "browser") assistantBridge.openBrowser(item.id, "");
+      else assistantBridge.openTask(item.id);
+      return;
+    }
     var payload = { type: "chat", projectId: item.projectId, chatId: item.id };
     payload.topbarResource = resource;
     navigateFromSearch(payload);
@@ -344,7 +398,8 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
     fullPage, setFullPage, mountedPages, setMountedPages, store, activeChatId,
     recentChatsByProject, {
       recent: recentOpenedSessionKeys, pinned: pinnedSessionKeys, hidden: hiddenSessionKeys,
-    }, chatRuntimes, sessionActivityLive, dataState, t, enabledModules, workspaceTabState
+    }, chatRuntimes, sessionActivityLive, dataState, t, enabledModules, workspaceTabState,
+    { snapshot: assistantBridge.snapshot, sessionId: assistantBridge.sessionId, activeTaskId: assistantBridge.activeTaskId }
   );
   var isKnowledge = modulePresentation.isKnowledge;
   var isSchedule = modulePresentation.isSchedule;
@@ -402,17 +457,7 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
   }
   var shellContext = {
     model: model, t: t, store: store, setStore: setStore,
-    assistant: {
-      setSessionId: setAssistantSessionId,
-      browserRequest: assistantBrowserRequest,
-      openBrowser: function (sessionId, tabId) {
-        setAssistantBrowserRequest({ sessionId, tabId });
-        setFullPage("cyrene");
-      },
-      browserOpened: function (request) {
-        setAssistantBrowserRequest(current => current === request ? null : current);
-      },
-    },
+    assistant: assistantBridge.contextValue,
     appearance: { theme: theme, actualTheme: actualTheme, onToggleTheme: onToggleTheme },
     presentation: modulePresentation,
     navigation: {
@@ -496,7 +541,7 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
       ) : (
         <div ref={mobileGridRef} className={"workbench-grid integrated-sidebars" + (railCollapsed ? " rail-collapsed" : "") + (isKnowledge ? " is-knowledge" : "") + (isSchedule ? " is-schedule" : "") + (isMemory ? " is-memory" : "") + (isChat || modulePresentation.isBoard ? " is-chat" : "") + (modulePresentation.isBoard ? " is-conversation-board" : "") + (isSettings ? " is-settings" : "") + (modulePresentation.isCyrene ? " is-cyrene" : "")}>
           <WorkbenchSidebarDock
-            assistantSessionId={assistantSessionId}
+            assistantSessionId={assistantBridge.sessionId}
             persistent={true}
             collapsed={railCollapsed}
             activePage={fullPage}
@@ -509,7 +554,7 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
         </div>
       )}
       <WorkbenchSearchPortal
-        open={searchOpen}
+        open={searchOpen} projects={store.projects} recentChatsByProject={recentChatsByProject}
         onClose={function () { setSearchOpen(false); }}
         onOpenChatPage={function () { setFullPage("chat"); }}
         onCreateChat={createChat}

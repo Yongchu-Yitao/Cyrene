@@ -1,0 +1,74 @@
+# 0.9.3.1 structural review
+
+This baseline records the submitted task projection, prepared permission batches, aggregated validation, model discovery, activity grouping and interface changes. Existing module owners remain unchanged; new model parsing and interface controls have separate modules. Anonymous frontend scope renumbering follows inserted hooks and extracted components. Large retained scopes remain maintenance debt, not evidence of reduced complexity. No global threshold or checker changes. Runtime behavior is not rewritten to satisfy structural checks.
+
+Validation covers the integrated Python, WebUI, Electron and Android changes. Exact measured scope growth is recorded below.
+
+| Scope | Metric | Previous | Submitted |
+| --- | --- | --- | --- |
+| `src/cyrene/core/context/store.py` | module_lines | 1579 | 1632 |
+| `src/cyrene/core/context/store.py::ContextTreeStore` | methods | 45 | 47 |
+| `src/cyrene/core/context/store.py::ContextTreeStore.mount` | lines | 128 | 131 |
+| `src/cyrene/core/context/store.py::ContextTreeStore.update_node` | decisions | 40 | 41 |
+| `src/cyrene/core/context/task_path.py::projected_working_path` | lines | 218 | 229 |
+| `src/cyrene/core/context/task_path.py::projected_working_path` | decisions | 85 | 88 |
+| `src/cyrene/core/context/task_storage.py::pack` | decisions | 21 | 26 |
+| `src/cyrene/core/context/tasks.py` | module_lines | 1005 | 1051 |
+| `src/cyrene/core/hook/registry.py` | module_lines | 1907 | 1950 |
+| `src/cyrene/core/hook/registry.py::HookSet` | methods | 48 | 49 |
+| `src/cyrene/core/hook/registry.py::HookSet._run_pre_tool_batch` | lines | 186 | 194 |
+| `src/cyrene/core/hook/registry.py::HookSet._run_pre_tool_batch` | decisions | 37 | 40 |
+| `src/cyrene/core/hook/registry.py::HookSet._worker_main` | lines | 121 | 130 |
+| `src/cyrene/core/hook/registry.py::HookSet._worker_main` | nesting | 7 | 8 |
+| `src/cyrene/core/plugin/batch_runner.py::PluginBatchRunner.run` | lines | 162 | 179 |
+| `src/cyrene/core/plugin/batch_runner.py::PluginBatchRunner.run` | decisions | 27 | 28 |
+| `src/cyrene/core/plugin/registry.py` | module_lines | 1938 | 2030 |
+| `src/cyrene/core/plugin/registry.py::PluginRegistry` | methods | 61 | 64 |
+| `src/cyrene/core/plugin/registry.py::PluginRegistry._reload_i18n_catalog` | decisions | 20 | 21 |
+| `src/cyrene/core/plugin/registry.py::PluginRegistry._load_directory` | lines | 262 | 269 |
+| `src/cyrene/core/plugin/registry.py::PluginRegistry._load_directory` | decisions | 61 | 62 |
+| `src/cyrene/core/plugin/registry.py::PluginRegistry.refresh_for_invoke` | decisions | 20 | 27 |
+| `src/cyrene/core/plugin/runtime.py` | module_lines | 1140 | 1170 |
+| `src/cyrene/core/plugin/runtime.py::PluginRuntime.review_prepared_batch` | lines | 99 | 186 |
+| `src/cyrene/core/plugin/runtime.py::PluginRuntime.review_prepared_batch` | decisions | 20 | 32 |
+| `src/cyrene/core/plugin/runtime.py::PluginRuntime.review_prepared_batch` | nesting | 5 | 6 |
+| `src/cyrene/core/plugin/validation.py` | module_lines | 1000 | 1123 |
+| `src/cyrene/model/opencode_go_catalog.py::_parse_single_model` | decisions | 20 | 36 |
+| `src/cyrene/model/protocol_adapters.py` | module_lines | 1497 | 1597 |
+| `src/cyrene/model/protocol_adapters.py::parse_discovery_response` | decisions | 39 | 40 |
+| `src/cyrene/plugins/builtin/cyrene_cards/schemas.py::_fill_synthetic_ids` | nesting | 5 | 6 |
+| `src/cyrene/plugins/builtin/cyrene_delivery/send_file.py::_tool_send_file` | lines | 100 | 117 |
+| `src/cyrene/plugins/builtin/cyrene_delivery/send_file.py::_tool_send_file` | decisions | 25 | 30 |
+| `src/cyrene/plugins/builtin/cyrene_model/_shared.py` | module_lines | 1377 | 1403 |
+| `src/cyrene/plugins/builtin/cyrene_model/_shared.py::_complete_model_wire` | lines | 178 | 181 |
+| `src/cyrene/plugins/builtin/cyrene_model/routes.py::_public_configuration_with_plugins` | decisions | 24 | 28 |
+| `src/cyrene/plugins/model_router.py` | module_lines | 1100 | 1107 |
+| `src/cyrene/plugins/model_router.py::supported_reasoning_efforts_for` | decisions | 29 | 35 |
+| `src/cyrene/plugins/native_tools.py` | module_lines | 1147 | 1162 |
+| `src/cyrene/plugins/native_tools.py::_read_canonical_tree` | decisions | 20 | 28 |
+| `src/cyrene/workbench/artifacts/presentation_runtime.py::_build_dashboard` | lines | 127 | 133 |
+| `src/cyrene/workbench/chat/chat_runs.py` | module_lines | 2022 | 2058 |
+| `src/cyrene/workbench/chat/chat_runs.py::ChatRun.restore` | decisions | 20 | 23 |
+| `src/cyrene/workbench/chat/run_timeline.py::RunTimeline.apply` | lines | 140 | 141 |
+| `src/cyrene/workbench/core_adapter/conversation_runtime.py` | module_lines | 1467 | 1469 |
+| `src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge` | lines | 309 | 311 |
+| `src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge` | decisions | 59 | 62 |
+| `src/cyrene/workbench/http/workbench/chat_routes/run_stream_routes.py::register_run_stream_routes` | lines | 141 | 142 |
+| `src/cyrene/workbench/webui/server.py::_SelectiveGZipMiddleware.__call__.send_wrapper` | decisions | 22 | 23 |
+| `src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain` | hooks | 35 | 36 |
+| `src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain.<anonymous>#7` | decisions | 20 | 36 |
+| `src/cyrene/workbench/webui/frontend/features/chat/file-resources.jsx::<anonymous>` | lines | 1391 | 1407 |
+| `src/cyrene/workbench/webui/frontend/features/chat/file-resources.jsx::<anonymous>.streamHandlers` | lines | 286 | 306 |
+| `src/cyrene/workbench/webui/frontend/features/chat/file-resources.jsx::<anonymous>.start` | decisions | 31 | 34 |
+| `src/cyrene/workbench/webui/frontend/features/chat/messages.jsx::wbcGroupConsecutiveActivityMessages.<anonymous>` | decisions | 26 | 29 |
+| `src/cyrene/workbench/webui/frontend/features/chat/messages.jsx::WbcAssistantMessage` | lines | 143 | 144 |
+| `src/cyrene/workbench/webui/frontend/features/chat/runtime-timeline.jsx::wbcApplyTimeline` | decisions | 25 | 57 |
+| `src/cyrene/workbench/webui/frontend/features/chat/streaming-fade.mjs::wbcFadeInStreamingTail` | decisions | 20 | 22 |
+| `src/cyrene/workbench/webui/frontend/features/doctor/doctor.jsx::DoctorPanel` | lines | 129 | 141 |
+| `src/cyrene/workbench/webui/frontend/features/doctor/doctor.jsx::DoctorPanel` | decisions | 69 | 72 |
+| `src/cyrene/workbench/webui/frontend/features/settings/general.jsx::GeneralPanel` | lines | 291 | 296 |
+| `src/cyrene/workbench/webui/frontend/features/shell/topbar-menus.jsx::useTopbarMenus` | lines | 234 | 235 |
+| `src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar` | hooks | 25 | 29 |
+| `src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.<anonymous>#37` | decisions | 20 | 30 |
+| `src/cyrene/workbench/webui/frontend/platform/api.jsx::<anonymous>` | lines | 267 | 270 |
+| `src/cyrene/workbench/webui/frontend/shared/markdown/actions.jsx::<anonymous>` | lines | 247 | 272 |

@@ -351,16 +351,43 @@ def test_token_counts_are_incremental_and_propagate_only_integer_deltas(tmp_path
         ).fetchone()
     assert before == (len("longer-leaf"), len("root") + len("first") + len("longer-leaf"))
 
-    store.update_node(tree.id, tree.root_id, "expanded-root")
+    store.update_node(tree.id, first.id, "longer-first")
     with sqlite3.connect(database) as connection:
-        after = connection.execute(
+        after_mid = connection.execute(
             "SELECT self_token_count,path_token_count FROM context_nodes WHERE node_id='leaf'"
         ).fetchone()
-    assert after == (
+    assert after_mid == (
         len("longer-leaf"),
-        len("expanded-root") + len("first") + len("longer-leaf"),
+        len("root") + len("longer-first") + len("longer-leaf"),
     )
-    assert counted[-1] == "expanded-root"
+
+    store.update_node(tree.id, tree.root_id, "expanded-root")
+    with sqlite3.connect(database) as connection:
+        raw_leaf = connection.execute(
+            "SELECT self_token_count,path_token_count FROM context_nodes WHERE node_id='leaf'"
+        ).fetchone()
+        effective_leaf = connection.execute(
+            """SELECT n.self_token_count,
+                      n.path_token_count + root.self_token_count - root.path_token_count
+               FROM context_nodes n, context_nodes root
+               WHERE n.node_id='leaf' AND root.parent_id IS NULL"""
+        ).fetchone()
+    # Root updates are O(1): descendant rows are not rewritten, while effective
+    # path usage stays exact for existing and newly mounted descendants.
+    assert raw_leaf == after_mid
+    assert effective_leaf == (
+        len("longer-leaf"),
+        len("expanded-root") + len("longer-first") + len("longer-leaf"),
+    )
+    tail = store.mount(tree.id, leaf.id, "tail", node_id="tail")
+    with store._lease(tree.id) as tree_store:
+        assert tree_store._context_usage(
+            leaf.id, tree_store._now(), include_node_tokens=False
+        ).tokens == len("expanded-root") + len("longer-first") + len("longer-leaf")
+        assert tree_store._context_usage(
+            tail.id, tree_store._now(), include_node_tokens=False
+        ).tokens == len("expanded-root") + len("longer-first") + len("longer-leaf") + len("tail")
+    assert counted[-2:] == ["expanded-root", "tail"]
     store.close()
 
 

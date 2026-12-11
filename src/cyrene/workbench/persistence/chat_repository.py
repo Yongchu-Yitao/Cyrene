@@ -154,7 +154,8 @@ class ChatRepository:
         stored = self.ports.load_row(conn, 'chats')
         rows = self._load_chat_rows(conn)
         ids = [str(chat_id) for chat_id in (stored or {}).get('chatIds') or [] if str(chat_id) in rows]
-        ids.extend((chat_id for chat_id in rows if chat_id not in ids))
+        seen_ids = set(ids)
+        ids.extend(chat_id for chat_id in rows if chat_id not in seen_ids)
         expected_shell = self._chat_shell(ids, stored if isinstance(stored, dict) else None)
         shell_update_required = stored != expected_shell
         if shell_update_required and write_shell:
@@ -445,10 +446,12 @@ class ChatRepository:
         local_by = {self._chat_id(chat): chat for chat in local if self._chat_id(chat)}
         remote_by = {self._chat_id(chat): chat for chat in remote if self._chat_id(chat)}
         order: list[str] = []
+        seen_order: set[str] = set()
         for source in (local, remote):
             for chat in source:
                 chat_id = self._chat_id(chat)
-                if chat_id and chat_id not in order:
+                if chat_id and chat_id not in seen_order:
+                    seen_order.add(chat_id)
                     order.append(chat_id)
         merged: list[dict[str, Any]] = []
         for chat_id in order:
@@ -476,7 +479,8 @@ class ChatRepository:
                     base_by = {self._chat_id(chat): chat for chat in (base or {}).get('chats') or [] if self._chat_id(chat)}
                     row_ids = [str(row[0]) for row in conn.execute('SELECT chat_id FROM workbench_chats ORDER BY ordinal, chat_id').fetchall()]
                     ordered_ids = [str(chat_id) for chat_id in (stored or {}).get('chatIds') or [] if str(chat_id) in current_versions]
-                    ordered_ids.extend((chat_id for chat_id in row_ids if chat_id not in ordered_ids))
+                    seen_ordered = set(ordered_ids)
+                    ordered_ids.extend(chat_id for chat_id in row_ids if chat_id not in seen_ordered)
                     remote_chats: list[dict[str, Any]] = []
                     for chat_id in ordered_ids:
                         if inherited_versions.get(chat_id) == current_versions.get(chat_id) and chat_id in base_by:

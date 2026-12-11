@@ -101,6 +101,7 @@ def _apply_bash_tool_details(record, entry, kind, payload):
 class RunTimeline:
     def __init__(self, run_id: str) -> None:
         self.run_id = run_id
+        self.turn_user_message_id = ""
         self.records: dict[str, dict[str, Any]] = {}
         self.sources: dict[str, str] = {}
         self.tools: dict[str, str] = {}
@@ -116,6 +117,12 @@ class RunTimeline:
         self.pending_replacements: set[str] = set()
         self.removed_message_ids: set[str] = set()
 
+    def bind_user_turn(self, ack: dict[str, Any]) -> None:
+        user = ack.get("userMessage")
+        anchor = user.get("id") if isinstance(user, dict) else ack.get("truncateAfterMessageId")
+        if anchor and not self.turn_user_message_id:
+            self.turn_user_message_id = str(anchor)
+
     def _new(self, kind: str, at: str, source: str = "", *, record_id: str = "") -> dict[str, Any]:
         self.counter += 1
         if self.records:
@@ -129,6 +136,8 @@ class RunTimeline:
             "timelineOrder": self.counter, "timelineVersion": 1,
             "createdAt": at, "startedAt": at, "status": "running",
         }
+        if self.turn_user_message_id:
+            record["turnUserMessageId"] = self.turn_user_message_id
         if kind == "activity":
             record.update(activityCard=True, reasoning="", reasoningActive=False, trace=[], intermediate=True)
         self.records[identity] = record
@@ -298,6 +307,8 @@ class RunTimeline:
         if event_id:
             self.seen.add(event_id)
         kind = str(event.get("type") or "")
+        if kind == "ack":
+            self.bind_user_turn(event)
         raw_payload = event.get("payload")
         payload = {**event, **raw_payload} if isinstance(raw_payload, dict) and raw_payload else event
         source = str(payload.get("messageId") or payload.get("sourceId") or "")

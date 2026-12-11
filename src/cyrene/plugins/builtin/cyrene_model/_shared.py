@@ -25,7 +25,16 @@ from cyrene.core.observability import log_operation
 from cyrene.core.plugin import Plugin, PluginContext
 from cyrene.model.http_clients import default_ssl_context
 from cyrene.model.status import publish_context_model_status
-from cyrene.plugins.builtin.cyrene_model.deepseek_requests import adapt_provider_payload, restore_reasoning
+from cyrene.model.opencode_go_catalog import (
+    opencode_go_supports_temperature,
+    opencode_go_tool_choices,
+    opencode_go_uses_reasoning_content,
+)
+from cyrene.plugins.builtin.cyrene_model.deepseek_requests import (
+    adapt_provider_payload,
+    normalize_reasoning_content,
+    restore_reasoning,
+)
 from cyrene.plugins.builtin.cyrene_model.response_guard import ResponseStreamGuard, validate_response_text
 from cyrene.plugins.tool_call_parsers import GENERIC_TOOL_CALL_PARSER
 
@@ -649,16 +658,26 @@ def _openai_payload(
         payload["stream_options"] = {"include_usage": True}
     if tools:
         payload["tools"] = tools
-        payload["tool_choice"] = _tool_choice(arguments.get("tool_choice"))
+        choice = _tool_choice(arguments.get("tool_choice"))
+        if provider.id == "opencode_go":
+            from cyrene.model.protocol_adapters import degrade_tool_choice
+
+            choice = degrade_tool_choice(choice, opencode_go_tool_choices(model))
+        payload["tool_choice"] = choice
     if arguments.get("max_tokens") is not None:
         payload["max_tokens"] = int(arguments["max_tokens"])
-    if arguments.get("temperature") is not None:
+    if arguments.get("temperature") is not None and (
+        provider.id != "opencode_go" or opencode_go_supports_temperature(model)
+    ):
         payload["temperature"] = float(arguments["temperature"])
     if isinstance(arguments.get("response_format"), Mapping):
         payload["response_format"] = dict(arguments["response_format"])
     reasoning_effort = str(arguments.get("reasoning_effort") or "").strip()
     if reasoning_effort:
         payload["reasoning_effort"] = reasoning_effort
+    if provider.id == "opencode_go" and opencode_go_uses_reasoning_content(model):
+        payload, _ = normalize_reasoning_content(payload)
+        return payload
     return adapt_provider_payload(payload, provider.id)
 
 
@@ -875,9 +894,11 @@ async def complete_model(
     from cyrene.model.tool_names import ToolNames
 
     context = _resolve_provider_context(context)
-    if provider.id == "deepseek":
+    model = _provider_value(arguments, context, provider, "model")
+    if provider.id == "deepseek" or (
+        provider.id == "opencode_go" and opencode_go_uses_reasoning_content(model)
+    ):
         # Match stored tool calls by their canonical names before wire aliasing.
-        model = _provider_value(arguments, context, provider, "model")
         messages = restore_reasoning(arguments.get("messages") or [], context, model)
         arguments = {**arguments, "messages": messages}
     names = ToolNames()
@@ -976,6 +997,11 @@ async def _complete_model_wire(
             ),
             reasoning_effort=str(arguments.get("reasoning_effort") or ""),
             tool_choice=arguments.get("tool_choice"),
+            supported_tool_choices=(
+                opencode_go_tool_choices(model)
+                if provider.id == "opencode_go"
+                else None
+            ),
         )
         payload = prepared.payload
         headers = prepared.headers

@@ -20,12 +20,14 @@ class WorkbenchModel(application: Application) : AndroidViewModel(application) {
         private var shared: WorkbenchSession? = null
         @Synchronized private fun getSession(application: Application): WorkbenchSession = shared ?: run {
             val client = DesktopRuntimeClient(application)
+            var launches = 0
             WorkbenchSession(
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate),
                 connect = { report ->
+                    val preferredPort = if (launches++ == 0) WorkbenchProxy.DEFAULT_PREFERRED_PORT else 0
                     val connection = client.start(900_000, report)
                     withContext(Dispatchers.IO) {
-                        WorkbenchProxy(connection.url, connection.token, application.assets::open)
+                        WorkbenchProxy(connection.url, connection.token, application.assets::open, preferredPort)
                     }
                 },
                 disconnect = { client.stop() },

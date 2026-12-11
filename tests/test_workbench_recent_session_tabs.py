@@ -361,7 +361,7 @@ def test_session_tab_context_menu_supports_pinning_resources_and_removal():
     chat = workbench_chat_source()
     css = workbench_style_source()
 
-    assert "openSessionMenu(event, item, activity, false)" in shell
+    assert "onOpenSessionMenu(e, item, ctx.activity, false)" in shell
     assert "onTogglePinnedSession" in shell
     assert "onRemoveSessionTab" in shell
     assert "onLoadSessionResources" in shell
@@ -477,15 +477,13 @@ def test_tab_center_supports_grid_cards_context_actions_and_dragging():
     grid = css.split(".workbench-session-overflow-group-items {", 1)[1].split("}", 1)[0]
     assert "display: grid" in grid
     assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in grid
-    assert "fit-content(28vw)" in css
     topbar_css = css.split(".workbench-topbar {", 1)[1].split("}", 1)[0]
-    assert "column-gap: 6px" in topbar_css
+    assert "grid-template-columns: minmax(174px, 1fr) auto minmax(150px, 1fr)" in topbar_css
     overflow_opener = shell.split("function openOverflowMenu", 1)[1].split(
         "function closeOverflowMenu", 1
     )[0]
-    assert "rect.right - width" in overflow_opener
-    assert "rect.left + rect.width / 2 - width / 2" not in overflow_opener
-    assert "top: rect.bottom + 8" in shell
+    assert "rect.left + rect.width / 2 - width / 2" in overflow_opener
+    assert "readTopbarMenuTop(rect)" in overflow_opener
     assert "wb-tab-center-open" in css
     assert "wb-tab-center-close" in css
     drag_handle_css = css.split(
@@ -515,19 +513,15 @@ def test_workspace_tab_open_waits_for_its_owner_and_records_the_selected_card():
 
 
 def test_topbar_tab_keeps_click_activation_while_the_whole_card_is_draggable():
-    shell = workbench_shell_source()
-    visible_tabs = shell.split("{tabs.map(function renderSessionTab(item)", 1)[1].split(
-        "{overflowTabs.length ?", 1
+    island = _frontend_source("features/shell/topbar-island.jsx")
+    context_fn = island.split("function wbContextInteractionProps", 1)[1].split(
+        "function wbShelfBindProps", 1
     )[0]
-
-    tab_button = visible_tabs.split('className={"workbench-session-tab"', 1)[1].split(
-        '<span\n                  className={"workbench-session-tab-status', 1
-    )[0]
-    assert 'onClick={function () { if (onOpenSession) onOpenSession(item); }}' in tab_button
-    assert 'draggable="true"' in tab_button
-    assert "startTopbarTabDrag(event, item)" in tab_button
-    assert 'className={"workbench-session-tab-status "' in visible_tabs
-    status_icon = visible_tabs.split('className={"workbench-session-tab-status "', 1)[1].split(
+    assert 'onClick={p.onOpenTabCenter}' in context_fn
+    assert 'draggable: "true"' in context_fn
+    assert "p.onStartTabDrag(e, item)" in context_fn
+    assert 'className={"workbench-session-tab-status "' in context_fn
+    status_icon = context_fn.split('className={"workbench-session-tab-status "', 1)[1].split(
         ">", 1
     )[0]
     assert 'draggable="true"' not in status_icon
@@ -557,15 +551,12 @@ def test_all_topbar_tabs_use_the_acknowledged_workspace_navigation_request():
 
 
 def test_topbar_tab_drag_exposes_the_existing_bottom_split_target():
-    shell = _frontend_source("features/shell/topbar.jsx")
+    island = _frontend_source("features/shell/topbar-island.jsx")
     split_pane = _frontend_source("features/chat/split-pane.jsx")
     pane_drop = _frontend_source("features/chat/pane-drop-controller.jsx")
 
-    visible_tabs = shell.split("{tabs.map(function renderSessionTab(item)", 1)[1].split(
-        "{overflowTabs.length ?", 1
-    )[0]
-    assert 'draggable="true"' in visible_tabs
-    assert "startTopbarTabDrag(event, item)" in visible_tabs
+    assert 'draggable: "true"' in island
+    assert "p.onStartTabDrag(e, item)" in island
     assert 'className="wbc-pane-card-axis-sensor bottom"' in split_pane
     assert 'onDrop(event, card.id, "bottom")' in split_pane
     assert '["top", "left", "replace", "right", "bottom"]' in pane_drop
@@ -577,17 +568,15 @@ def test_topbar_activity_controls_hover_preview_and_overflow_are_separate():
     activity_model = _frontend_source("features/session/activity.jsx")
     css = workbench_style_source()
 
-    assert 'className="workbench-session-tab-more"' in shell
-    assert "openSessionMenu(event, item, activity, true)" in shell
+    assert "WorkbenchTopbarIsland" in shell
+    assert "onOpenSessionMenu(e, item, ctx.activity, false)" in shell
     session_menu_opener = shell.split("function openSessionMenu(", 1)[1].split(
         "function closeSessionMenu", 1
     )[0]
     assert "Math.min(340, Math.max(0, window.innerWidth - 16))" in session_menu_opener
     assert "rect.left + (rect.width - menuWidth) / 2" in session_menu_opener
     assert "rect.right - menuWidth" not in session_menu_opener
-    assert "onClick={function () { if (onOpenSession) onOpenSession(item); }}" in shell
-    assert "scheduleSessionPreview(event, item, activity, false)" in shell
-    assert "scheduleSessionPreview(event, item, activity, true)" in shell
+    assert "onSchedulePreview(e, item, ctx.activity, false)" in shell
     assert "Promise.resolve(onLoadSessionResources(item))" in shell
     assert 'typeof loadResources.peek === "function"' in session_menu_opener
     assert "Loading resources…" not in shell
@@ -597,8 +586,7 @@ def test_topbar_activity_controls_hover_preview_and_overflow_are_separate():
     assert "loadSessionTabResources.peek = peekSessionTabResources" in resources
     assert 'morphUntil: state.phase === "completed"' in shell
     assert "setActivityClock(Date.now())" in shell
-    assert 'var visibleStatusText = "";' in shell
-    assert '<WbcHoverMarquee text={visibleStatusText}' in shell
+    assert '<WbcHoverMarquee text={ctx.title} className="workbench-session-tab-title" auto={ctx.isLive} />' in shell
     assert "replaceTitleForMorph" not in shell
     assert "workbench-session-tab-activity-copy" not in shell
     assert 'labelKey: String(entry.detailKey || "")' in activity_model
@@ -607,13 +595,8 @@ def test_topbar_activity_controls_hover_preview_and_overflow_are_separate():
     assert 'labelKey: "workbench.sessionStatus.thinking"' in activity_model
     assert 'labelKey: "workbench.sessionStatus.finalizing"' in activity_model
     assert 'id="workbench-session-activity-preview"' in shell
-    assert 'className={"workbench-session-overflow-button "' in shell
-    assert 'className="workbench-session-overflow-stack"' in shell
-    assert 'className="workbench-session-overflow-count"' in shell
-    assert 'className="workbench-session-overflow-chevron"' in shell
-    assert '<span>… {overflowTabs.length}</span>' not in shell
+    assert "workbench-island-pin-sat" in shell
     assert "overflowMenuPortal" in shell
-    assert "wbSessionActivityRank" in shell
     assert "wbSplitOverflowSessions" in shell
     assert 't("workbench.sessionOverflow.title", "Tab Center")' in shell
     assert 't("workbench.sessionOverflow.other", "Other tabs")' in shell
@@ -640,17 +623,7 @@ def test_topbar_activity_controls_hover_preview_and_overflow_are_separate():
     assert "max-height: min(54%, 300px)" in exceptional_css
     assert "flex: 0 1 auto" in exceptional_css
     assert ".workbench-session-overflow-group-items::-webkit-scrollbar" in css
-    assert "window.innerHeight - rect.bottom - 16" in shell
-    assert ".workbench-session-tab-more" in css
-    inactive_tab_css = css.split(
-        ".workbench-session-tab-group .workbench-session-tab {", 1
-    )[1].split("}", 1)[0]
-    assert "padding-right: 6px" in inactive_tab_css
-    reserved_action_css = css.split(
-        ".workbench-session-tab-group.active .workbench-session-tab,", 1
-    )[1].split("}", 1)[0]
-    assert ".workbench-session-tab-group:hover .workbench-session-tab" in reserved_action_css
-    assert "padding-right: 28px" in reserved_action_css
+    assert "window.innerHeight - top - 16" in shell
     assert ".workbench-session-activity-preview" in css
     assert ".workbench-session-overflow-menu" in css
     assert "wb-session-running-pulse" in css
@@ -1125,7 +1098,7 @@ def test_browser_can_be_copied_to_another_conversation_by_drop():
     assert 'resource.kind === "browser"' in shell
     assert "copyBrowserToConversation(item.id, resource)" in shell
     assert '"cyrene:copy-browser-to-chat"' in shell
-    assert 'draggable={resource.kind === "browser" ? "true" : undefined}' in shell
+    assert 'draggable={isBrowser ? "true" : undefined}' in shell
     assert "function wbcConversationTabAtPoint" in chat
     assert '.workbench-session-tab[data-session-kind="chat"]' in chat
     assert '"cyrene:copy-browser-to-chat"' in chat
@@ -1200,8 +1173,8 @@ def test_topbar_sessions_and_resources_have_keyboard_control():
 
     assert 'data-workbench-topbar-item="session"' in shell
     assert 'data-workbench-topbar-item="resource"' in shell
-    assert 'data-session-kind={item.kind}' in shell
-    assert 'data-session-id={item.id}' in shell
+    assert '"data-session-kind": ctx.itemKind' in shell
+    assert '"data-session-id": item.id' in shell
     assert '["ArrowLeft", "ArrowRight", "Home", "End"]' in shell
     assert 'key === "Delete" || key === "Backspace"' in shell
     assert 'root.querySelectorAll("[data-workbench-topbar-item]")' in shell
@@ -1222,23 +1195,11 @@ def test_resource_shelf_stays_right_aligned_without_blocking_window_drag():
     shell = workbench_shell_source()
     css = workbench_style_source()
 
-    empty_hint = shell.split('className="workbench-resource-shelf-empty"', 1)[1].split(
-        "</span>", 1
-    )[0]
-    empty_hint_css = css.split(".workbench-resource-shelf-empty {", 1)[1].split(
-        "}", 1
-    )[0]
-    shelf_css = css.split(".workbench-resource-shelf {", 1)[1].split("}", 1)[0]
-
-    assert 'viewBox="0 0 24 24"' in empty_hint
-    assert '<path d="M12 17v5" />' in empty_hint
-    assert '<path d="M5 17h14" />' in empty_hint
-    assert "width: auto" in shelf_css
-    assert "min-width: 32px" in shelf_css
-    assert "height: auto" in shelf_css
-    assert "padding: 2px" in shelf_css
-    assert "max-width: 28vw" in shelf_css
-    assert "justify-content: flex-end" in shelf_css
-    assert "-webkit-app-region: no-drag" not in shelf_css
-    assert "margin-left: 0" in empty_hint_css
-    assert "-webkit-app-region: no-drag" not in empty_hint_css
+    assert "function WorkbenchPinIcon()" in shell
+    assert "workbench-island-inline-pin" in shell
+    assert "workbench-island-pin-sat" in shell
+    assert "pinSplit = dragInFlight || resourceDropActive || (!isNarrow && resources.length >= 1)" in shell
+    topbar_css = css.split(".workbench-topbar {", 1)[1].split("}", 1)[0]
+    assert "-webkit-app-region: drag;" in topbar_css
+    assert ".workbench-island-satellite.is-split" in css
+    assert ".workbench-island-satellite.is-drag-target" in css

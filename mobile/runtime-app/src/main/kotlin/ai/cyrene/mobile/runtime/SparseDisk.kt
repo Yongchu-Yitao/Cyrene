@@ -3,29 +3,56 @@ package ai.cyrene.mobile.runtime
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 
 /** Preserve zero-filled disk regions as holes, including trailing free space. */
 internal object SparseDisk {
+    private const val BUFFER_BYTES = 256 * 1024
+    private const val PROGRESS_STRIDE_BYTES = 4L * 1024 * 1024
+
     fun copy(input: InputStream, destination: File, digest: MessageDigest? = null, onProgress: (Long) -> Unit = {}) {
         RandomAccessFile(destination, "rw").use { output ->
             output.setLength(0)
-            val buffer = ByteArray(64 * 1024)
+            val buffer = ByteArray(BUFFER_BYTES)
+            val view = ByteBuffer.wrap(buffer).order(ByteOrder.nativeOrder())
+            var position = 0L
+            var writtenPosition = 0L
+            var lastReported = 0L
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
                 if (count == 0) continue
                 digest?.update(buffer, 0, count)
-                var zero = true
-                for (index in 0 until count) {
-                    if (buffer[index] != 0.toByte()) { zero = false; break }
+                if (!isAllZero(buffer, view, count)) {
+                    if (writtenPosition != position) output.seek(position)
+                    output.write(buffer, 0, count)
+                    writtenPosition = position + count
                 }
-                if (zero) output.seek(output.filePointer + count)
-                else output.write(buffer, 0, count)
-                onProgress(output.filePointer)
+                position += count
+                if (position - lastReported >= PROGRESS_STRIDE_BYTES) {
+                    lastReported = position
+                    onProgress(position)
+                }
             }
-            output.setLength(output.filePointer)
+            if (position > lastReported) onProgress(position)
+            output.setLength(position)
             output.fd.sync()
         }
+    }
+
+    private fun isAllZero(buffer: ByteArray, view: ByteBuffer, count: Int): Boolean {
+        val aligned = count and 7.inv()
+        var index = 0
+        while (index < aligned) {
+            if (view.getLong(index) != 0L) return false
+            index += 8
+        }
+        while (index < count) {
+            if (buffer[index] != 0.toByte()) return false
+            index++
+        }
+        return true
     }
 }

@@ -149,12 +149,19 @@ def _read_canonical_tree() -> tuple[Mapping[str, bytes], Mapping[str, str]]:
                 return _CANONICAL_CACHE_FILES, _CANONICAL_CACHE_HASHES
 
     cache_key: tuple[Any, ...] | None = None
+    have_warm_cache = False
+    if root_str:
+        with _CANONICAL_CACHE_LOCK:
+            have_warm_cache = (
+                _CANONICAL_CACHE_FILES is not None
+                and _CANONICAL_CACHE_HASHES is not None
+            )
     if frozen and root_path is not None:
         cache_key = ("frozen", root_str)
-    elif root_path is not None and root_path.is_dir():
+    elif root_path is not None and root_path.is_dir() and have_warm_cache:
         cache_key = ("source", root_str, _scan_canonical_directory(root_path))
 
-    if cache_key is not None:
+    if cache_key is not None and have_warm_cache:
         with _CANONICAL_CACHE_LOCK:
             if (
                 _CANONICAL_CACHE_KEY == cache_key
@@ -167,6 +174,9 @@ def _read_canonical_tree() -> tuple[Mapping[str, bytes], Mapping[str, str]]:
 
     files: dict[str, bytes] = {}
     hashes: dict[str, str] = {}
+    scanned_stats: list[tuple[str, int, int]] | None = (
+        [] if (not frozen and root_path is not None and root_path.is_dir() and cache_key is None) else None
+    )
 
     def visit(directory, parts: tuple[str, ...]) -> None:
         for child in sorted(directory.iterdir(), key=lambda item: item.name):
@@ -186,11 +196,16 @@ def _read_canonical_tree() -> tuple[Mapping[str, bytes], Mapping[str, str]]:
             if relative.is_absolute() or ".." in relative.parts:
                 raise RuntimeError(f"invalid canonical Plugin path: {relative}")
             key = relative.as_posix()
+            if scanned_stats is not None:
+                st = os.stat(child)
+                scanned_stats.append((key, st.st_mtime_ns, st.st_size))
             raw = child.read_bytes()
             files[key] = raw
             hashes[key] = _content_hash(raw)
 
     visit(root, ())
+    if scanned_stats is not None:
+        cache_key = ("source", root_str, tuple(scanned_stats))
     if not files:
         raise RuntimeError("canonical Plugin directory contains no seedable files")
     missing_standalone = sorted(

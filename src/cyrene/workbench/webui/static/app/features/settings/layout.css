@@ -176,8 +176,9 @@
   min-width: 0;
   padding: 13px 14px 12px;
   background: var(--wb-card-bg);
-  border: 1px solid var(--wb-line-2);
+  border: var(--wb-card-rim-border);
   border-radius: 14px;
+  box-shadow: var(--wb-card-rim-shadow);
   color: var(--wb-text);
 }
 .settings-overlay .registry-tile-head {
@@ -669,8 +670,10 @@
 .settings-overlay .about-notes-text .about-meta {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
   margin-top: 12px;
-  padding: 10px 0 0;
-  border-top: 1px solid var(--wb-line);
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--wb-modal-surface-bg);
   font-size: var(--settings-type-note);
 }
 .settings-overlay .about-pref {
@@ -678,8 +681,11 @@
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  border-bottom: 1px solid var(--wb-line);
-  padding: 10px 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--wb-modal-surface-bg);
+  padding: 11px 14px;
+  margin-bottom: 8px;
 }
 .settings-overlay .about-pref > div {
   display: grid;
@@ -755,8 +761,11 @@
 .settings-overlay .about-mast {
   display: grid;
   gap: 12px;
-  padding: 18px 0 24px;
-  border-bottom: 1px solid var(--wb-line);
+  padding: 18px 20px;
+  margin-bottom: 14px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--wb-modal-surface-bg);
   overflow-wrap: anywhere;
 }
 .settings-overlay .about-banner,
@@ -1669,35 +1678,29 @@
   position: fixed;
   inset: 0;
   margin: auto;
-  width: min(440px, calc(100% - 24px));
-  max-height: calc(100dvh - 24px);
-  overflow: auto;
-  background: var(--bg-1);
-  color: var(--text);
-  border: 1px solid var(--line-2);
-  border-radius: 14px;
-  padding: 16px 20px;
-  box-shadow: 0 14px 60px #0004;
+  width: min(460px, calc(100% - 24px));
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  background: var(--wb-modal-bg, var(--bg-1));
+  color: var(--wb-text, var(--text));
+  border: 1px solid var(--wb-modal-border, var(--line-2));
+  border-radius: var(--wb-modal-radius, 18px);
+  padding: 16px 16px 14px;
+  box-shadow: var(--wb-modal-shadow, 0 14px 60px #0004);
+  animation: wb-confirm-pop 0.22s cubic-bezier(.22, 1.14, .36, 1);
 }
 .settings-overlay .svc-editor-dialog::backdrop {
-  background: #080a1090;
+  background: var(--wb-modal-scrim-bg, #080a1090);
+  -webkit-backdrop-filter: var(--wb-modal-scrim-filter, blur(6px));
+  backdrop-filter: var(--wb-modal-scrim-filter, blur(6px));
 }
-.settings-overlay .dialog-title {
+.settings-overlay .svc-editor-body {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  flex-direction: column;
   gap: 10px;
-  margin-bottom: 12px;
-}
-.settings-overlay .dialog-title h3 {
-  font-size: 18px;
-  margin: 0;
-  line-height: 1.4;
-}
-.settings-overlay .dialog-title > button {
-  width: 30px;
-  height: 30px;
-  justify-content: center;
 }
 .settings-overlay .dialog-endpoint {
   min-width: 0;

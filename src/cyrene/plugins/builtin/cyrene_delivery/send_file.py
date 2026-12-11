@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import logging
 from datetime import datetime, timezone
+import threading
 from typing import Any
 from uuid import uuid4
 
@@ -31,6 +33,27 @@ logger = logging.getLogger(__name__)
 TOOL_NAME = 'send_file'
 TOOL_DEF = get_native_tool_def(TOOL_NAME)
 
+_MAX_DEDUPE_ENTRIES = 512
+_SENT_ROUND_FILES_LOCK = threading.Lock()
+_SENT_ROUND_FILES: OrderedDict[tuple[str, str, str, int, int], dict[str, Any]] = OrderedDict()
+
+
+def _dedupe_lookup(key: tuple[str, str, str, int, int]) -> dict[str, Any] | None:
+    with _SENT_ROUND_FILES_LOCK:
+        existing = _SENT_ROUND_FILES.get(key)
+        if existing is not None:
+            _SENT_ROUND_FILES.move_to_end(key)
+            return dict(existing)
+    return None
+
+
+def _dedupe_record(key: tuple[str, str, str, int, int], attachment: dict[str, Any]) -> None:
+    with _SENT_ROUND_FILES_LOCK:
+        _SENT_ROUND_FILES[key] = dict(attachment)
+        _SENT_ROUND_FILES.move_to_end(key)
+        while len(_SENT_ROUND_FILES) > _MAX_DEDUPE_ENTRIES:
+            _SENT_ROUND_FILES.popitem(last=False)
+
 
 async def _tool_send_file(args: dict[str, Any], context: PluginContext) -> str:
     path_arg = str(args.get("path", "") or "").strip()
@@ -57,6 +80,23 @@ async def _tool_send_file(args: dict[str, Any], context: PluginContext) -> str:
     if not path.exists() or not path.is_file():
         return plugin_localized(context, "Error: file not found: {path}", "错误：未找到文件：{path}", path=path)
 
+    current_session_id = str(run_context_value(context, "session_id") or "").strip()
+    round_id = str(run_context_value(context, "round_id") or "").strip()
+    dedupe_key: tuple[str, str, str, int, int] | None = None
+    if round_id:
+        try:
+            stat = path.stat()
+            dedupe_key = (current_session_id, round_id, str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            dedupe_key = None
+        if dedupe_key is not None:
+            existing_attachment = _dedupe_lookup(dedupe_key)
+            if existing_attachment is not None:
+                return json_result({
+                    "status": "already_sent",
+                    "attachment": existing_attachment,
+                })
+
     text = str(args.get("text", "") or "").strip()
     try:
         registered = register_generated_attachment(str(path), display_name=str(args.get("name", "") or "").strip() or None)
@@ -81,7 +121,6 @@ async def _tool_send_file(args: dict[str, Any], context: PluginContext) -> str:
     try:
         import mimetypes
         doc_path = registered.get("path", "")
-        current_session_id = str(run_context_value(context, "session_id") or "")
         knowledge = context.services.get("knowledge")
         if knowledge is not None and doc_path:
             from pathlib import Path
@@ -98,7 +137,6 @@ async def _tool_send_file(args: dict[str, Any], context: PluginContext) -> str:
     except Exception as e:
         logger.debug(f"Failed to register generated file in knowledge base: {e}")
 
-    round_id = str(run_context_value(context, "round_id") or "").strip()
     client_request_id = str(run_context_value(context, "client_request_id") or "").strip()
     if round_id:
         public_message = {
@@ -119,6 +157,8 @@ async def _tool_send_file(args: dict[str, Any], context: PluginContext) -> str:
             "message_id": public_message["id"],
             "message": public_message,
         })
+        if dedupe_key is not None:
+            _dedupe_record(dedupe_key, attachment)
     else:
         await publish_runtime_event(context, {
             "type": "assistant_message",

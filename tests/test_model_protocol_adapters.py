@@ -101,13 +101,23 @@ def test_protocol_endpoints_use_native_provider_routes() -> None:
     ("model", "expected"),
     [
         ("kimi-k3", "openai"),
+        ("kimi-k3.1-pro", "openai"),
         ("glm-5.3", "openai"),
+        ("glm-5.4", "openai"),
         ("deepseek-v4-flash", "openai"),
+        ("minimax-m3.1-flash", "openai"),
+        ("minimax-m4", "openai"),
         ("minimax-m3", "anthropic"),
+        ("claude-haiku-5-5", "anthropic"),
         ("qwen3.8-max", "anthropic"),
+        ("qwen4-max", "anthropic"),
         ("gpt-5.6-luna", "openai_responses"),
+        ("gpt-6-luna", "openai_responses"),
         ("grok-4.5", "openai_responses"),
+        ("grok-4.7", "openai_responses"),
         ("muse-spark-1.2-contributor", "openai_responses"),
+        ("subq-savant-1.4-free", "openai_responses"),
+        ("gemini-4-argon", "gemini"),
     ],
 )
 def test_opencode_go_selects_each_models_documented_protocol(

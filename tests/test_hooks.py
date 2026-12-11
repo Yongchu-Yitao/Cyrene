@@ -51,6 +51,28 @@ def test_every_tree_owns_an_independent_hook_set(tmp_path):
     run(scenario())
 
 
+def test_mount_many_matches_transition_hook_against_each_node(tmp_path):
+    async def scenario():
+        with ContextStoreRouter(tmp_path / "context") as store:
+            tree = store.create_tree(tree_id="tree", root_id="root")
+            hooks = store.hooks_for(tree.id)
+            observed = []
+            hooks.register(
+                CONTEXT_CHANGE,
+                lambda event: observed.append(event.node_id),
+                plugin_id="cyrene.core.session.transition",
+            )
+            items = [({"trigger_model": True}, "first"), ({"trigger_model": False}, "second")]
+            store.mount_many(tree.id, tree.root_id, items)
+            await hooks.drain()
+
+            for value, node_id in items:
+                assert store.get_node(tree.id, node_id).value == value
+            assert observed == ["first"]
+
+    run(scenario())
+
+
 def test_hook_worker_exits_when_idle_and_restarts_on_demand(tmp_path, monkeypatch):
     monkeypatch.setattr(hook_registry, "_HOOK_WORKER_IDLE_SECONDS", 0.02)
 

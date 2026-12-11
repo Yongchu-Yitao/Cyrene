@@ -388,8 +388,15 @@ def supported_reasoning_efforts_for(
             )
         except Exception:
             efforts = []
+    provider_id = candidate_provider_id(source)
+    if not provider_id and isinstance(provider_metadata, Mapping):
+        provider_id = str(provider_metadata.get("id") or "").strip().lower()
+    if not efforts and provider_id == "opencode_go" and model_name:
+        from cyrene.model.opencode_go_catalog import opencode_go_supported_reasoning_efforts
+
+        efforts = list(opencode_go_supported_reasoning_efforts(model_name))
     if not efforts and (adapter == "deepseek" or "deepseek" in model_name):
-        efforts = ["high", "max"]
+        efforts = ["low", "high", "max"]
     unique = sorted(set(efforts), key=_REASONING_EFFORT_RANK.__getitem__)
     return tuple(unique)
 

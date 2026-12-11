@@ -10,6 +10,8 @@ from .tools import caller
 def setup(context):
     if context.agent_id != "main" or context.hooks is None:
         return
+    if context.data.get("assistant_owner_session_id"):
+        return
     if not context.data.get("session_id") and not context.data.get("personal_assistant"):
         return
     service = context.services.get("cards")

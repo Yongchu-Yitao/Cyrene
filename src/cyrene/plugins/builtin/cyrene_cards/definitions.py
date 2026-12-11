@@ -66,24 +66,24 @@ LEGACY_TEMPLATES = {
 
 FIELD = obj({"field_id": ID, "label": TEXT, "type": {"enum": ["string", "number", "integer", "boolean", "date", "select"]},
              "default": {}, "options": array(obj({"value": {}, "label": TEXT}, ["value", "label"])), "unit": TEXT}, ["field_id", "label", "type"])
-ITEM = obj({"item_id": ID, "label": TEXT, "detail": TEXT, "field_id": ID, "owner": TEXT, "due_at": TEXT}, ["item_id", "label"])
+ITEM = obj({"item_id": ID, "label": TEXT, "detail": TEXT, "field_id": ID, "owner": TEXT, "due_at": TEXT}, ["label"])
 COLUMN = obj({"key": ID, "label": TEXT, "format": {"enum": ["text", "number", "currency", "date"]}, "currency": TEXT}, ["key", "label"])
 WEATHER_CODES = ["clear", "partly_cloudy", "cloudy", "rain", "snow", "storm", "fog", "night"]
 BLOCK_PROPERTIES = {
     "weather": {"icon": {"enum": WEATHER_CODES}, "location": TEXT, "condition": TEXT, "temperature": TEXT,
                 "range": TEXT, "advice": TEXT, "source": TEXT, "updated_at": TEXT},
     "action_list": {"items": array(obj({"item_id": ID, "label": TEXT, "detail": TEXT,
-                    "action_ids": array(ID, 4)}, ["item_id", "label", "action_ids"])),
+                    "action_ids": array(ID, 4)}, ["label", "action_ids"])),
                     "collapsed": {"type": "boolean"}},
     "text": {"text": TEXT},
     "metrics": {"items": array(obj({"label": TEXT, "value": {"type": ["string", "number", "null"]}, "unit": TEXT, "source": TEXT}, ["label", "value"]))},
     "fields": {"items": array(obj({"label": TEXT, "value": TEXT}, ["label", "value"]))},
     "list": {"items": array(ITEM)},
-    "table": {"columns": array(COLUMN, 20), "rows": array({"type": "object", "properties": {"row_id": ID}, "required": ["row_id"]}),
+    "table": {"columns": array(COLUMN, 20), "rows": array({"type": "object", "properties": {"row_id": ID}}),
               "groups": array(obj({"group_id": ID, "label": TEXT}, ["group_id", "label"]), 8),
             "selection": obj({"mode": {"enum": ["single", "multiple"]}, "field_id": ID}, ["mode", "field_id"])},
     "form": {"fields": array(FIELD, 64)},
-    "timeline": {"items": array(obj({"item_id": ID, "label": TEXT, "time": TEXT, "status": TEXT}, ["item_id", "label"]))},
+    "timeline": {"items": array(obj({"item_id": ID, "label": TEXT, "time": TEXT, "status": TEXT}, ["label"]))},
     "files": {"items": array(obj({"artifact_id": ID, "name": TEXT, "media_type": TEXT}, ["artifact_id", "name"]))},
     "chart": {"chart_type": {"enum": ["bar", "line", "pie"]}, "labels": array(TEXT), "series": array(obj({"label": TEXT, "values": array({"type": "number"})}, ["label", "values"]), 10)},
     "map": {"places": array(obj({"place_id": ID, "label": TEXT, "latitude": {"type": "number", "minimum": -90, "maximum": 90},
@@ -97,7 +97,7 @@ BLOCK_PROPERTIES = {
                             "description": "UTF-8 HTML file to snapshot; use instead of html for an existing artifact. Relative to the assistant workspace, or an absolute path in an owned task workspace. No HTML character limit."}},
 }
 BLOCK = {"oneOf": [{**obj({"block_id": ID, "type": {"const": kind, **({"default": "embed", "description": "Omitted block type defaults to embed; provide exactly one of html or html_path."} if kind == "embed" else {})}, "title": TEXT, "description": TEXT, **properties},
-                       ["block_id", *([] if kind == "embed" else ["type"]), *[key for key in properties if key not in {"selection", "routes", "groups", "collapsed", "icon", "html", "html_path"}]]),
+                       [*([] if kind == "embed" else ["type"]), *[key for key in properties if key not in {"selection", "routes", "groups", "collapsed", "icon", "html", "html_path"}]]),
                     **({"if": {"required": ["html_path"]}, "then": {"not": {"required": ["html"]}},
                         "else": {"required": ["html"]}} if kind == "embed" else {})}
                    for kind, properties in BLOCK_PROPERTIES.items()]}
@@ -110,7 +110,7 @@ WEATHER_OBSERVATION = obj({
     "range_c": obj({"low": {"type": "number"}, "high": {"type": "number"}}, ["low", "high"]),
     "advice": TEXT, "source": {**TEXT, "minLength": 1},
     "updated_at": {"type": "string", "format": "date-time"},
-}, ["block_id", "type", "location", "temperature_c", "condition_code", "source", "updated_at"])
+}, ["type", "location", "temperature_c", "condition_code", "source", "updated_at"])
 WEATHER_OBSERVATION["description"] = (
     "Use for new home weather. Supply at least one current reading. When both values are missing, "
     "use a short text block instead. Optional range_c is today's forecast in Celsius."
@@ -123,13 +123,16 @@ ACTION = obj({"action_id": ID, "label": TEXT, "kind": {"enum": ["submit", "confi
               ]}},
              ["action_id", "label", "kind", "fields", "intent"])
 SPEC_PROPERTIES = {
-    "home_visible": {"type": "boolean", "description": "Whether this prepared welcome slot is useful to display now. False hides it from conversation without archiving or recreating the slot."},
-    "home_kind": {"enum": ["overview", "resume", "results"], "description": "Optional assistant welcome slot. One active card per kind, editable across contexts. Only create useful slots; set home_visible=false for irrelevant slots. Home sections cannot be pinned, including by the user. Always reuse the existing slot ID. Use card.list(scope=home) before creating; update existing slot."},
-    "schema_version": {"const": 1}, "title": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Agent-authored headline. For home overview, write the greeting here; do not use a generic card title. Line breaks are supported."},
-    "subtitle": TEXT, "density": {"enum": ["compact", "comfortable"]},
+    "title": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Agent-authored headline. Write title before blocks. For home overview, write the greeting here; do not use a generic card title. Line breaks are supported."},
+    "subtitle": TEXT,
     "layout": {"type": "string", "enum": ["stack", "grid"], "description": "Presentation hint: vertical stack or responsive grid; block order is preserved."},
+    "density": {"enum": ["compact", "comfortable"]},
     "blocks": {**array(BLOCK, 32), "minItems": 1},
-    "input_schema": INPUT_SCHEMA, "actions": array(ACTION, 64),
+    "input_schema": INPUT_SCHEMA,
+    "actions": array(ACTION, 64),
+    "home_kind": {"enum": ["overview", "resume", "results"], "description": "Optional assistant welcome slot. One active card per kind, editable across contexts. Only create useful slots; set home_visible=false for irrelevant slots. Home sections cannot be pinned, including by the user. Always reuse the existing slot ID. Use card.list(scope=home) before creating; update existing slot."},
+    "home_visible": {"type": "boolean", "description": "Whether this prepared welcome slot is useful to display now. False hides it from conversation without archiving or recreating the slot."},
+    "schema_version": {"const": 1},
 }
 SPEC = obj(SPEC_PROPERTIES, ["title"])
 CHANGES = {**obj({k: v for k, v in SPEC_PROPERTIES.items() if k != "schema_version"}), "minProperties": 1}
@@ -142,7 +145,7 @@ DEFINITIONS = {
                     "Custom requires exactly one embed block with either html or html_path, never both, and may include native blocks around it. "
                     "For an existing HTML file, pass html_path directly; the host reads and saves a snapshot, with no HTML character or card byte limit. "
                     "Omitted block type defaults to embed; native blocks must specify type. "
-                    "Place input_schema and actions inside spec, never at the tool argument root. "
+                    "Write spec.title before spec.blocks; place input_schema and actions inside spec, never at the tool argument root. "
                     "Action fields and data-card-field bindings must name properties in spec.input_schema. "
                     "Generate the requested card directly from this contract; do not create disposable probe cards. "
                     "After success place ::card[returned_card_id] alone on a line, or include that ID once in a Book or Stack group. For adjustable results use a custom embed with data-card-field controls and cyreneCard.watch(render). Read controls in render and recompute every dependent output. The bridge redraws on input and restore and autosaves bound inputs; static metrics do not recalculate. Leave actions empty unless an explicit assistant follow-up is needed. Use pinned=true when the user requests persistent visibility in the scrollable right-hand card panel; otherwise default to false. "

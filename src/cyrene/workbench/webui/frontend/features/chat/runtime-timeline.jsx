@@ -247,6 +247,19 @@ function wbcMergeChronologicalMessages(messages, additions) {
   // Runtime segments are discovered independently from persisted guidance.
   // Merge them by event time so steering stays where it happened instead of
   // forcing every user message above all assistant output.
+  var timeCache = wbcMergeChronologicalMessages._timeCache
+    || (wbcMergeChronologicalMessages._timeCache = typeof WeakMap === "function" ? new WeakMap() : null);
+  function timeMs(entry) {
+    if (!entry || typeof entry !== "object") return NaN;
+    var at = entry.createdAt || entry.created_at || "";
+    if (timeCache) {
+      var cached = timeCache.get(entry);
+      if (cached && cached.at === at) return cached.ms;
+    }
+    var ms = at ? Date.parse(String(at)) : NaN;
+    if (timeCache) timeCache.set(entry, { at: at, ms: ms });
+    return ms;
+  }
   var merged = Array.isArray(messages) ? messages.slice() : [];
   var known = new Set();
   merged.forEach(function (item) {
@@ -288,17 +301,20 @@ function wbcMergeChronologicalMessages(messages, additions) {
         return;
       }
     }
-    var at = String(item.createdAt || item.created_at || "");
-    var atMs = at ? Date.parse(at) : NaN;
+    var atMs = timeMs(item);
     var index = merged.length;
-    if (Number.isFinite(atMs)) {
-      for (var i = 0; i < merged.length; i++) {
-        var currentAt = String(merged[i] && (merged[i].createdAt || merged[i].created_at) || "");
-        var currentAtMs = currentAt ? Date.parse(currentAt) : NaN;
-        if (Number.isFinite(currentAtMs) && currentAtMs > atMs) { index = i; break; }
+    if (Number.isFinite(atMs) && merged.length > 0) {
+      // Fast path: live items almost always append chronologically at the tail.
+      var lastMs = timeMs(merged[merged.length - 1]);
+      if (!Number.isFinite(lastMs) || atMs < lastMs) {
+        for (var i = 0; i < merged.length; i++) {
+          var currentAtMs = timeMs(merged[i]);
+          if (Number.isFinite(currentAtMs) && currentAtMs > atMs) { index = i; break; }
+        }
       }
     }
-    merged.splice(index, 0, item);
+    if (index === merged.length) merged.push(item);
+    else merged.splice(index, 0, item);
     if (id) known.add(id);
   });
   return merged;
@@ -388,34 +404,82 @@ function wbcApplyTimeline(runtime, patch) {
   if (!patch || (patch.version !== 1 && patch.version !== 2)) return runtime;
   var current = runtime || {};
   if (current.timeline && current.timeline.runId === patch.runId && current.timeline.revision >= patch.revision) return current;
-  var prior = !patch.snapshot && current.timeline && current.timeline.runId === patch.runId ? current.timeline.messages : [];
-  var byId = new Map((prior || []).map(function (message) { return [message.id, message]; }));
-  (patch.messages || []).forEach(function (message) { byId.set(message.id, message); });
-  (patch.removedMessageIds || []).forEach(function (id) { byId.delete(id); });
-  (patch.updates || []).forEach(function (update) {
-    var previous = byId.get(update.id);
+  function applyUpdate(previous, update) {
     if (!previous || Number(previous.timelineRevision || 0) !== update.baseRevision) {
       throw new Error("Timeline text update is missing its base revision");
     }
     var message = { ...previous, ...update.set };
-    Object.keys(update.append || {}).forEach(function (field) {
-      message[field] = String(previous[field] || "") + update.append[field];
+    var append = update.append;
+    if (append) {
+      var fields = Object.keys(append);
+      for (var f = 0; f < fields.length; f++) {
+        var field = fields[f];
+        message[field] = String(previous[field] || "") + append[field];
+      }
+    }
+    var unset = update.unset;
+    if (unset && unset.length) {
+      for (var u = 0; u < unset.length; u++) delete message[unset[u]];
+    }
+    return message;
+  }
+  var prior = !patch.snapshot && current.timeline && current.timeline.runId === patch.runId ? current.timeline.messages : [];
+  var messages;
+  var activitiesTouched = true;
+  if (
+    prior && prior.length
+    && !(patch.messages && patch.messages.length)
+    && !(patch.removedMessageIds && patch.removedMessageIds.length)
+    && Array.isArray(patch.updates) && patch.updates.length > 0
+  ) {
+    // Delta fast path: update matching records in place without Map/sort/Date.parse rebuilds.
+    messages = prior.slice();
+    var needsSort = false;
+    activitiesTouched = false;
+    for (var ui = 0; ui < patch.updates.length; ui++) {
+      var upd = patch.updates[ui];
+      var foundIndex = -1;
+      for (var mi = messages.length - 1; mi >= 0; mi--) {
+        if (messages[mi].id === upd.id) { foundIndex = mi; break; }
+      }
+      var previous = foundIndex >= 0 ? messages[foundIndex] : null;
+      var updated = applyUpdate(previous, upd);
+      if (updated.timelineOrder !== previous.timelineOrder) needsSort = true;
+      if (previous.activityCard || updated.activityCard) activitiesTouched = true;
+      messages[foundIndex] = updated;
+    }
+    if (needsSort) {
+      messages.sort(function (a, b) { return a.timelineOrder - b.timelineOrder; });
+    }
+  } else {
+    var byId = new Map((prior || []).map(function (message) { return [message.id, message]; }));
+    (patch.messages || []).forEach(function (message) { byId.set(message.id, message); });
+    (patch.removedMessageIds || []).forEach(function (id) { byId.delete(id); });
+    (patch.updates || []).forEach(function (update) {
+      byId.set(update.id, applyUpdate(byId.get(update.id), update));
     });
-    (update.unset || []).forEach(function (field) { delete message[field]; });
-    byId.set(update.id, message);
-  });
-  var messages = Array.from(byId.values()).sort(function (a, b) { return a.timelineOrder - b.timelineOrder; });
-  var lastReply = messages.filter(function (message) { return !message.activityCard && !message.intermediate && !message.notificationCard; }).slice(-1)[0];
+    messages = Array.from(byId.values()).sort(function (a, b) { return a.timelineOrder - b.timelineOrder; });
+  }
+  var lastReply = null;
+  for (var ri = messages.length - 1; ri >= 0; ri--) {
+    var candidate = messages[ri];
+    if (!candidate.activityCard && !candidate.intermediate && !candidate.notificationCard) {
+      lastReply = candidate;
+      break;
+    }
+  }
+  var activities = (!activitiesTouched && Array.isArray(current.activities))
+    ? current.activities
+    : messages.filter(function (message) { return message.activityCard; }).map(function (message) {
+      return { ...message, progress: message.trace, createdAt: Date.parse(message.createdAt) };
+    });
   // These are read-only summaries for the composer/browser/resource shelf.
   // The transcript itself is rendered exclusively from timeline.messages.
   return { ...current, reconnecting: false,
     text: lastReply ? lastReply.content : "", streamDone: !lastReply || lastReply.status !== "running",
     artifacts: lastReply && lastReply.attachments || [],
-    activities: messages.filter(function (message) { return message.activityCard; }).map(function (message) {
-      return { ...message, progress: message.trace, createdAt: Date.parse(message.createdAt) };
-    }),
+    activities: activities,
     timeline: { ...patch, messages: messages } };
-
 }
 
 // Private fast path for the final projection of ordinary JSON message data.
@@ -491,9 +555,37 @@ function wbcTryMergeOrderedMessages(messages, additions) {
   return merged;
 }
 
+// Merge uses event time to interleave independent streams. A run record can
+// never precede the user turn that started it, even across different clocks.
+function wbcRespectTurnAnchors(messages) {
+  var laterUsers = new Set();
+  var early = new Map();
+  for (var i = messages.length - 1; i >= 0; i--) {
+    var message = messages[i];
+    if (!message) continue;
+    var anchor = message.turnUserMessageId;
+    if (anchor && laterUsers.has(anchor)) {
+      if (!early.has(anchor)) early.set(anchor, []);
+      early.get(anchor).push(message);
+    }
+    if (message.role === "user") laterUsers.add(message.id);
+  }
+  if (!early.size) return messages;
+  var moved = new Set(Array.from(early.values()).flat());
+  var result = [];
+  for (var item of messages) {
+    if (moved.has(item)) continue;
+    result.push(item);
+    if (early.has(item?.id)) {
+      for (var record of early.get(item.id).reverse()) result.push(record);
+    }
+  }
+  return result;
+}
+
 function wbcMergeProjectedMessages(messages, additions) {
   var ordered = wbcTryMergeOrderedMessages(messages, additions);
-  return ordered === null ? wbcMergeChronologicalMessages(messages, additions) : ordered;
+  return wbcRespectTurnAnchors(ordered === null ? wbcMergeChronologicalMessages(messages, additions) : ordered);
 }
 
 function wbcShowInitialProcessing(runtime) {
@@ -503,7 +595,7 @@ function wbcShowInitialProcessing(runtime) {
 
 function wbcProjectTranscript(messages, runtime) {
   var durable = wbcReconcileLiveUserMessages(messages || [], runtime && runtime.userMessages);
-  if (!runtime) return durable;
+  if (!runtime) return wbcRespectTurnAnchors(durable);
   if (!runtime.timeline) {
     // A local send already owns a run, before the server can acknowledge it.
     // Show feedback next to the optimistic user message during that wait.
@@ -511,7 +603,7 @@ function wbcProjectTranscript(messages, runtime) {
       durable.push({ id: "runtime_continuation_" + String(runtime.chatId || "chat"),
         role: "assistant", runtimeContinuation: true, runtimeInitial: true });
     }
-    return durable;
+    return wbcRespectTurnAnchors(durable);
   }
   var patch = runtime.timeline;
   var liveIds = new Set(patch.messages.map(function (message) { return message.id; }));

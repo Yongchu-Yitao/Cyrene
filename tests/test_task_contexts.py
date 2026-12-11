@@ -639,7 +639,7 @@ def test_atomic_switch_metadata_rollback_and_receipt(tmp_path, monkeypatch):
             with pytest.raises(ValueError):
                 command(s, 'switch_context', bad, 'invalid')
             assert s.task_contexts.read() == saved
-        def fail(*args):
+        def fail(*args, **kwargs):
             raise ValueError('capacity rejected')
         monkeypatch.setattr(capacity, 'check_load', fail)
         with pytest.raises(ValueError, match='capacity'):
@@ -807,7 +807,7 @@ def test_answered_questions_survive_one_switch_without_changing_owner(tmp_path, 
         saved = s.task_contexts.read()
         command(s, 'switch_context', {'context_id': destination}, 'same-context')
         assert s.task_contexts.read() == saved
-        def reject(*args):
+        def reject(*args, **kwargs):
             raise ValueError('capacity rejected')
         monkeypatch.setattr(capacity, 'check_load', reject)
         with pytest.raises(ValueError, match='capacity rejected'):

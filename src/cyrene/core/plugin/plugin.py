@@ -319,7 +319,7 @@ class Plugin:
         object.__setattr__(instance, "_resource_effects", self._resource_effects)
         object.__setattr__(instance, "_argument_aliases", self._argument_aliases)
         object.__setattr__(instance, "_reveal_input_schema", self._reveal_input_schema)
-        object.__setattr__(instance, "_validator_cache", [None])
+        object.__setattr__(instance, "_validator_cache", self._validator_cache)
         return instance
 
     @property

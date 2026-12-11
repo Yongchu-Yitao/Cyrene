@@ -187,6 +187,37 @@ def _validate_blocks(spec, fields, bindings, previous_blocks):
             raise CardError("invalid_card", "Chart labels and values must have equal lengths")
 
 
+def _next_id(prefix, used):
+    index = 1
+    while f"{prefix}_{index}" in used:
+        index += 1
+    generated = f"{prefix}_{index}"
+    used.add(generated)
+    return generated
+
+
+def _fill_synthetic_ids(spec):
+    used_blocks = {b["block_id"] for b in spec["blocks"] if "block_id" in b}
+    for block in spec["blocks"]:
+        if "block_id" not in block:
+            block["block_id"] = _next_id("block", used_blocks)
+        kind = block.get("type", "embed")
+        if kind in {"list", "timeline", "action_list"}:
+            used_items = {item["item_id"] for item in block["items"] if "item_id" in item}
+            for item in block["items"]:
+                if "item_id" not in item:
+                    item["item_id"] = _next_id("item", used_items)
+        elif kind == "table":
+            if block.get("selection"):
+                if any("row_id" not in row for row in block["rows"]):
+                    raise CardError("invalid_card", "Selectable table rows require row_id")
+            else:
+                used_rows = {row["row_id"] for row in block["rows"] if "row_id" in row}
+                for row in block["rows"]:
+                    if "row_id" not in row:
+                        row["row_id"] = _next_id("row", used_rows)
+
+
 def normalize(template, supplied, *, read_html=None, previous_blocks=()):
     # Stored legacy cards keep their IDs, template identity and authored blocks.
     # New creation is restricted to the six public names by the tool schema.
@@ -212,6 +243,7 @@ def normalize(template, supplied, *, read_html=None, previous_blocks=()):
             if read_html is None:
                 raise CardError("html_file_unavailable", "HTML file access requires a workspace resolver")
             block["html"] = read_html(block.pop("html_path"))
+    _fill_synthetic_ids(spec)
     # Validate resolved content too (in particular, reject empty files).
     validate(SPEC, spec)
     if not spec["title"].strip():

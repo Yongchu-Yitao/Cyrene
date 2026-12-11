@@ -64,3 +64,54 @@ def test_other_constraints_keep_the_reason_and_path():
     error = raised.value
     assert "count" in error.localized_message("zh")
     assert error.reason in error.localized_message("zh")
+
+
+def test_multiple_distinct_errors_are_aggregated_and_array_siblings_coalesced():
+    args = {
+        "template": "content",
+        "spec": {
+            "blocks": [
+                {"type": "list", "items": [{"detail": "a"}, {"detail": "b"}, {"detail": "c"}]},
+                {"type": "text"},
+            ]
+        },
+    }
+    with pytest.raises(PluginInputValidationError) as raised:
+        validate_plugin_arguments("card.create", args, definition("card.create")[1])
+    err = raised.value
+    zh = err.localized_message("zh")
+    assert "缺少必填参数：spec.title。" in zh
+    assert "缺少必填参数：spec.blocks[0].items[0..2].label。" in zh
+    assert "缺少必填参数：spec.blocks[1].text。" in zh
+    assert "arguments.spec" in str(err)
+    assert "arguments.spec.blocks[0].items[0..2]" in str(err)
+    assert "arguments.spec.blocks[1]" in str(err)
+
+
+def test_single_coalesced_array_error_reports_full_index_range():
+    args = {
+        "template": "content",
+        "spec": {
+            "title": "Checklist",
+            "blocks": [
+                {"type": "list", "items": [{"detail": "a"}, {"detail": "b"}, {"detail": "c"}]},
+            ],
+        },
+    }
+    with pytest.raises(PluginInputValidationError) as raised:
+        validate_plugin_arguments("card.create", args, definition("card.create")[1])
+    assert raised.value.localized_message("zh") == "缺少必填参数：spec.blocks[0].items[0..2].label。"
+
+
+def test_validation_error_summary_caps_excess_issues():
+    schema = {
+        "type": "object",
+        "properties": {f"f{i}": {"type": "string"} for i in range(7)},
+        "required": [f"f{i}" for i in range(7)],
+    }
+    with pytest.raises(PluginInputValidationError) as raised:
+        validate_plugin_arguments("many", {}, schema)
+    assert len(raised.value.issues) == 5
+    assert raised.value.extra_issue_count == 2
+    assert "(+2 more)" in str(raised.value)
+    assert "另有 2 处参数错误。" in raised.value.localized_message("zh")

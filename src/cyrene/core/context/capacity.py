@@ -100,14 +100,17 @@ def shared_reference(state):
     return None
 
 
-def check_load(service, state, target):
+def check_load(service, state, target, *, path=None):
     from .tasks import project_tasks, historical_assistant, user_owners, task_messages
     s = service.session
     limit = threshold(s)
     if not limit:
         return
     proposed = {**state, 'active': target}
-    path = s.store.get_path(s.tree.id, s._leaf_id)
+    if path is None:
+        path = s.store.get_path(s.tree.id, s._leaf_id)
+    elif callable(path):
+        path = path()
     tools = list(s._direct_model_tool_definitions())
     estimated = messages_token_estimate(project_tasks(path, proposed))
     estimated += message_token_estimate({'role': 'system', 'tools': tools}) if tools else 0

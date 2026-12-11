@@ -27,24 +27,31 @@ function wbReloadRecentChats(context, projects) {
   var projectList = Array.isArray(projects) ? projects : [];
   var requestSequence = context.recentChatsLoadSeqRef.current + 1;
   context.recentChatsLoadSeqRef.current = requestSequence;
-  if (!projectList.length) {
-    context.setRecentChatsByProject({});
-    return Promise.resolve({});
-  }
   var api = workbenchServices.api();
-  return Promise.all(projectList.map(function (project) {
-    var projectId = String((project && project.id) || "");
-    if (!projectId) return Promise.resolve({ projectId: "", chats: [] });
-    return api.json("/api/workbench/chats?project=" + encodeURIComponent(projectId), { toast: false, coalesceTtlMs: 1500 })
-      .then(function (payload) {
-        return { projectId: projectId, chats: payload && Array.isArray(payload.chats) ? payload.chats : [] };
-      })
-      .catch(function () { return { projectId: projectId, chats: [] }; });
-  })).then(function (results) {
+  var assistantPromise = typeof context.setAssistantSnapshot === "function"
+    ? api.json("/api/workbench/assistant", { toast: false, coalesceTtlMs: 1500 }).catch(function () { return null; })
+    : Promise.resolve(null);
+  var projectsPromise = !projectList.length
+    ? Promise.resolve([])
+    : Promise.all(projectList.map(function (project) {
+        var projectId = String((project && project.id) || "");
+        if (!projectId) return Promise.resolve({ projectId: "", chats: [] });
+        return api.json("/api/workbench/chats?project=" + encodeURIComponent(projectId), { toast: false, coalesceTtlMs: 1500 })
+          .then(function (payload) {
+            return { projectId: projectId, chats: payload && Array.isArray(payload.chats) ? payload.chats : [] };
+          })
+          .catch(function () { return { projectId: projectId, chats: [] }; });
+      }));
+  return Promise.all([projectsPromise, assistantPromise]).then(function (pair) {
     if (context.recentChatsLoadSeqRef.current !== requestSequence) return null;
+    var results = pair[0];
+    var assistantSnapshot = pair[1];
     var next = {};
     results.forEach(function (result) { if (result.projectId) next[result.projectId] = result.chats; });
     context.setRecentChatsByProject(next);
+    if (assistantSnapshot && typeof context.setAssistantSnapshot === "function") {
+      context.setAssistantSnapshot(assistantSnapshot);
+    }
     return next;
   });
 }

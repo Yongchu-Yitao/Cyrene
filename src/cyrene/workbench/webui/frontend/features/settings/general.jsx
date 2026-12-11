@@ -132,8 +132,10 @@ function GeneralPanel(p) {
     && typeof window.cyrene.getDesktopSettings === "function"
     && typeof window.cyrene.updateDesktopSettings === "function"
   );
-  var [runInBackground, setRunInBackground] = useStateSt(false);
-  var [quickChatEnabled, setQuickChatEnabled] = useStateSt(false);
+  var [desktopSettings, setDesktopSettings] = useStateSt(null);
+  var launchAtLogin = desktopSettings?.launchAtLogin === true;
+  var runInBackground = desktopSettings?.runInBackground === true;
+  var quickChatEnabled = desktopSettings?.quickChatEnabled === true;
   var [desktopBusy, setDesktopBusy] = useStateSt(false);
   var [desktopNotice, setDesktopNotice] = useStateSt("");
   var [zoteroSettings, setZoteroSettings] = useStateSt({
@@ -164,8 +166,7 @@ function GeneralPanel(p) {
     var cancelled = false;
     window.cyrene.getDesktopSettings().then(function (s) {
       if (cancelled || !s) return;
-      setRunInBackground(s.runInBackground === true);
-      setQuickChatEnabled(s.quickChatEnabled === true);
+      setDesktopSettings(s);
     }).catch(function () {});
     return function () { cancelled = true; };
   }, []);
@@ -175,8 +176,7 @@ function GeneralPanel(p) {
     setDesktopNotice("");
     window.cyrene.updateDesktopSettings(updates).then(function (s) {
       if (!s) return;
-      setRunInBackground(s.runInBackground === true);
-      setQuickChatEnabled(s.quickChatEnabled === true);
+      setDesktopSettings(s);
       if (s.shortcutUpdateOk === false) showSettingsToast(t("settings.quickChatShortcutConflict"), "error");
     }).catch(function (error) {
       showSettingsToast(t("settings.error") + ": " + (error.message || ""), "error");
@@ -343,6 +343,12 @@ function GeneralPanel(p) {
         </form>
       </Disclosure>
     </div>,
+    p.section==="general" && supportsDesktop && FieldRow(t("settings.launchAtLogin"),
+      t(desktopSettings?.supportsLaunchAtLogin === false ? "settings.launchAtLoginUnsupported" : "settings.launchAtLoginHint"),
+      Toggle(launchAtLogin, function () { applyDesktop({ launchAtLogin: !launchAtLogin }); },
+        desktopBusy || desktopSettings?.supportsLaunchAtLogin !== true, t("settings.launchAtLogin")),
+      undefined, "setting-launch-at-login",
+    ),
     p.section==="general" && supportsDesktop && FieldRow(t("settings.runInBackground"), t("settings.runInBackgroundHint"),
       Toggle(runInBackground, function () { applyDesktop({ runInBackground: !runInBackground }); }, desktopBusy),
       undefined, "setting-run-in-background",

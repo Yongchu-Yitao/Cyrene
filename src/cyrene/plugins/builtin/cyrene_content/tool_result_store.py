@@ -21,7 +21,16 @@ _RESULT_TTL_SECONDS = 24 * 60 * 60
 _UNKNOWN_CONTEXT_FALLBACK_TOKENS = 128_000
 _MAX_READ_CHARS = 100_000
 _MAX_BATCH_TOKENS = 20_000
+_HIGH_ENTROPY_MIN_CHARS = 256
+_HIGH_ENTROPY_MIN_UNIQUE = 20
+_FOLD_BASE64_INLINE_MIN_CHARS = 4_096
+_FOLD_BASE64_PREVIEW_MIN_CHARS = 1_024
 _REF_RE = re.compile(r"^tool-result://([0-9a-f]{24})/([0-9a-f]{32})$")
+_HIGH_ENTROPY_RUN_RE = re.compile(r"[A-Za-z0-9+/=_-]{256,}")
+_BASE64_DATA_URI_RE = re.compile(
+    r"(data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+(?:;[^;,\"'\s<>\\]{1,64})*;base64,)"
+    r"([A-Za-z0-9+/=\r\n]{1024,})"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,10 +100,70 @@ class ToolResultReferenceError(ValueError):
     """The requested result is invalid, expired, or owned by another session."""
 
 
+def _is_high_entropy_sample(sample: str) -> bool:
+    if len(set(sample)) < _HIGH_ENTROPY_MIN_UNIQUE:
+        return False
+    classes = (
+        any("a" <= ch <= "z" for ch in sample)
+        + any("A" <= ch <= "Z" for ch in sample)
+        + any("0" <= ch <= "9" for ch in sample)
+    )
+    return classes >= 2
+
+
 def _token_count(text: str) -> int:
     from cyrene.observability.context_trace import approx_token_count
 
-    return approx_token_count(text)
+    base = approx_token_count(text)
+    if len(text) < _HIGH_ENTROPY_MIN_CHARS:
+        return base
+    extra = 0
+    for match in _HIGH_ENTROPY_RUN_RE.finditer(text):
+        run = match.group(0)
+        if not _is_high_entropy_sample(run[:_HIGH_ENTROPY_MIN_CHARS]):
+            continue
+        # High-entropy blobs (base64, hex, minified payloads) tokenize at
+        # roughly 1.5 chars/token rather than ~4 chars/token.
+        dense_estimate = (len(run) * 2 + 2) // 3
+        raw_estimate = approx_token_count(run)
+        if dense_estimate > raw_estimate:
+            extra += dense_estimate - raw_estimate
+    return base + extra
+
+
+def _has_large_base64(text: str, *, min_chars: int = _FOLD_BASE64_INLINE_MIN_CHARS) -> bool:
+    if ";base64," not in text:
+        return False
+    return any(
+        len(match.group(2)) >= min_chars
+        for match in _BASE64_DATA_URI_RE.finditer(text)
+    )
+
+
+def _fold_base64_data_uris(
+    text: str,
+    *,
+    min_chars: int,
+    content_ref: str | None,
+) -> tuple[str, bool]:
+    if ";base64," not in text:
+        return text, False
+    changed = False
+
+    def replace(match: re.Match[str]) -> str:
+        nonlocal changed
+        prefix, payload = match.group(1), match.group(2)
+        if len(payload) < min_chars:
+            return match.group(0)
+        changed = True
+        if content_ref:
+            return (
+                f"{prefix}[omitted {len(payload)} base64 chars; "
+                f"read full content via {content_ref}]"
+            )
+        return f"{prefix}[omitted {len(payload)} base64 chars]"
+
+    return _BASE64_DATA_URI_RE.sub(replace, text), changed
 
 
 def _session_key(session_id: str) -> str:
@@ -357,7 +426,9 @@ def project_tool_result_for_model(
 
 def _project_result(text, metrics, *, session_id, token_limit):
     digest, original_tokens, original_bytes = metrics
-    if original_tokens <= token_limit:
+    exceeds_limit = original_tokens > token_limit
+    fold_inline = _has_large_base64(text, min_chars=_FOLD_BASE64_INLINE_MIN_CHARS)
+    if not exceeds_limit and not fold_inline:
         return ProjectedToolResult(text, False, original_tokens, original_bytes)
     key = (str(_RESULT_ROOT.resolve()), _session_key(session_id), digest, token_limit)
     cached = _cached_preview(key)
@@ -373,19 +444,47 @@ def _project_result(text, metrics, *, session_id, token_limit):
         content_ref = None
     if cached is not None and content_ref == cached.content_ref:
         return cached
-    projected = ProjectedToolResult(
-        _preview(
-            text,
-            content_ref=content_ref,
-            original_tokens=original_tokens,
-            original_bytes=original_bytes,
-            token_limit=token_limit,
-        ),
-        True,
-        original_tokens,
-        original_bytes,
-        content_ref,
+    min_fold_chars = (
+        _FOLD_BASE64_PREVIEW_MIN_CHARS
+        if exceeds_limit
+        else _FOLD_BASE64_INLINE_MIN_CHARS
     )
+    folded_text, folded = _fold_base64_data_uris(
+        text,
+        min_chars=min_fold_chars,
+        content_ref=content_ref,
+    )
+    if folded and _token_count(folded_text) <= token_limit:
+        projected = ProjectedToolResult(
+            folded_text,
+            True,
+            original_tokens,
+            original_bytes,
+            content_ref,
+        )
+    else:
+        preview_source = text
+        if folded:
+            # The JSON preview envelope already carries content_ref; use compact
+            # placeholders so folded data URIs do not crowd preview_head/tail.
+            preview_source, _ = _fold_base64_data_uris(
+                text,
+                min_chars=min_fold_chars,
+                content_ref=None,
+            )
+        projected = ProjectedToolResult(
+            _preview(
+                preview_source,
+                content_ref=content_ref,
+                original_tokens=original_tokens,
+                original_bytes=original_bytes,
+                token_limit=token_limit,
+            ),
+            True,
+            original_tokens,
+            original_bytes,
+            content_ref,
+        )
     # Do not cache storage failures: a later projection must retry persistence.
     if content_ref is not None:
         _cache_preview(key, projected)

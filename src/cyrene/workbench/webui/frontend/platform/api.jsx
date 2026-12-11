@@ -205,14 +205,17 @@ var WorkbenchAPI = (function () {
     if (fresh && urlKey) {
       delete jsonRecent[urlKey];
     }
+    function clonePayload(value) {
+      return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+    }
     if (cacheKey && !fresh) {
       var recent = jsonRecent[cacheKey];
       if (recent && (Date.now() - recent.at) < ttlMs) {
-        return Promise.resolve(JSON.parse(JSON.stringify(recent.payload)));
+        return Promise.resolve(clonePayload(recent.payload));
       }
       if (jsonInflight[cacheKey]) {
         return jsonInflight[cacheKey].then(function (payload) {
-          return JSON.parse(JSON.stringify(payload));
+          return clonePayload(payload);
         });
       }
     }
@@ -234,7 +237,7 @@ var WorkbenchAPI = (function () {
           throw error;
         }
         if (cacheKey) {
-          jsonRecent[cacheKey] = { at: Date.now(), payload: JSON.parse(JSON.stringify(payload)) };
+          jsonRecent[cacheKey] = { at: Date.now(), payload: clonePayload(payload) };
         }
         return payload;
       }).then(function (payload) {

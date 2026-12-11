@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import json
 import threading
+from collections import deque
 from contextlib import asynccontextmanager
 from copy import copy
 from .serialization import clone_json_value
@@ -18,8 +19,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from .clarifications import carried_clarifications, clarification_fallback, transition_clarifications
-from .task_storage import referenced, working_node, working_path, working_root
-from .graph_reads import model_path
+from .task_storage import read_working_state, referenced, working_node, working_path, working_root
+from .graph_reads import model_path, readonly_full_path
 from .paths import current_request_start
 from .body import (normalize_state, normalize_document, sync_bodies, append_body,
                    replace_body, body_prefix, insert_additions, edit_body)
@@ -600,17 +601,49 @@ class TaskContexts:
     def __init__(self, session):
         self.session = session
         self._gate = threading.Lock()
+        self._gate_locked = False
+        self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()
+
+    def _release_gate(self) -> None:
+        with self._gate:
+            while self._waiters:
+                loop, waiter = self._waiters.popleft()
+                if waiter.done():
+                    continue
+                try:
+                    loop.call_soon_threadsafe(
+                        lambda f=waiter: f.set_result(None) if not f.done() else None
+                    )
+                    return
+                except RuntimeError:
+                    continue
+            self._gate_locked = False
 
     @asynccontextmanager
     async def serial(self):
-        # No blocking lock on the event-loop thread and no abandoned background
-        # lock acquisition when a model rewrite is cancelled.
-        while not self._gate.acquire(blocking=False):
-            await asyncio.sleep(0.01)
+        # Event-driven waiter queue: zero 10ms polling sleep, zero blocking on the
+        # event loop, and safe handover when a waiting coroutine is cancelled.
+        waiter: asyncio.Future[None] | None = None
+        loop = asyncio.get_running_loop()
+        with self._gate:
+            if not self._gate_locked:
+                self._gate_locked = True
+            else:
+                waiter = loop.create_future()
+                self._waiters.append((loop, waiter))
+        if waiter is not None:
+            try:
+                await waiter
+            except BaseException:
+                # If cancellation raced with _release_gate() handing us ownership,
+                # pass the gate to the next waiter so it never deadlocks.
+                if waiter.done() and not waiter.cancelled() and waiter.exception() is None:
+                    self._release_gate()
+                raise
         try:
             yield
         finally:
-            self._gate.release()
+            self._release_gate()
 
     def _path(self, node_id=None):
         """Internal read-only path, shared until a graph write or branch change."""
@@ -644,11 +677,14 @@ class TaskContexts:
             return s.store.get_node(s.tree.id, s.tree.root_id).value[STATE_KEY][key]
         return clone_json_value(self._stored_readonly().get(key))
 
-    def write(self, state):
+    def write(self, state, *, _working=False, _synced_leaf=""):
         s = self.session
         with s._linearized_context_commit():
-            root = s.store.get_node(s.tree.id, s.tree.root_id)
-            s.store.update_node(s.tree.id, root.id, {**root.value, STATE_KEY: normalize_state(state)})
+            root = working_node(s.store, s.tree.id, s.tree.root_id, readonly=True)
+            s.store.update_node(
+                s.tree.id, root.id, {**root.value, STATE_KEY: normalize_state(state)},
+                _working=_working, _decode_result=False, _synced_leaf=_synced_leaf,
+            )
 
     def sync(self):
         s = self.session
@@ -738,61 +774,71 @@ class TaskContexts:
                                 expected_updated_at=root.updated_at.isoformat(), _working=True)
             return state["active"]
 
+    def _execute_readonly(self, name, args):
+        if name == "edit_context_catalog" and args.get("action") == "search":
+            from .catalog import search_catalog
+            return True, search_catalog(self._stored_readonly(), args)
+        if name == "search_context":
+            from .search import search_context
+            path = self._path()
+            state = clone_json_value(path[0].value[STATE_KEY])
+            sync_bodies(state, path)
+            return True, search_context(state, path, args)
+        return False, None
+
     async def execute(self, name, args, receipt):
         async with self.serial():
-            state = self.read()
-            if name == "search_context":
-                from .search import search_context
-                path = self.session.store.get_path(self.session.tree.id, self.session._leaf_id)
-                return search_context(state, path, args)
-            if name == "edit_context_catalog" and args.get("action") == "search":
-                from .catalog import search_catalog
-                return search_catalog(state, args)
-            if receipt in state["receipts"]:
-                return state["receipts"][receipt]
+            handled, readonly_result = self._execute_readonly(name, args)
+            if handled:
+                return readonly_result
+            stored = self._stored_readonly()
+            if receipt in stored.get("receipts", {}):
+                return clone_json_value(stored["receipts"][receipt])
+            leaf_id = self.session._leaf_id
             target = args.get("context_id")
+            expand_ids = (target,) if (name != "edit_context_catalog" and isinstance(target, str) and target != SHARED_ID) else ()
+            state, cached_path = read_working_state(self.session.store, self.session.tree.id, leaf_id, expand_ids=expand_ids)
+            def get_path():
+                nonlocal cached_path
+                if cached_path is None:
+                    cached_path = readonly_full_path(self.session.store, self.session.tree.id, leaf_id)
+                return cached_path
             previous_active = state["active"]
             metadata = {}
             if name == "edit_context_catalog":
                 from .catalog import edit_catalog
                 snapshot = state.get("catalog_prefix")
-                previous_catalog = (
-                    None
-                    if isinstance(snapshot, dict) and snapshot.get("active") == state.get("active")
-                    else _catalog_mount_content(state)
-                )
+                previous_catalog = (None if isinstance(snapshot, dict) and snapshot.get("active") == state.get("active")
+                                    else _catalog_mount_content(state))
                 metadata = {target: edit_catalog(state, args)}
                 if previous_catalog is not None:
-                    state["catalog_prefix"] = {
-                        "active": state.get("active"),
-                        "content": previous_catalog,
-                    }
+                    state["catalog_prefix"] = {"active": state.get("active"), "content": previous_catalog}
             elif name == "switch_context":
-                target, metadata = self._switch(state, target, args, receipt)
+                target, metadata = self._switch(state, target, args, receipt, get_path=get_path)
             elif name == "unload_context":
                 target = state['active']
                 if not target:
                     raise ValueError("No active context to unload")
-                path = self.session.store.get_path(self.session.tree.id, self.session._leaf_id)
+                path = get_path()
                 transition_clarifications(state, target, None, path)
                 pause_document(state, target, args['summary'], path)
                 state['documents'][target]['last_active_at'] = activity_time()
                 metadata = {target: {'last_active_at': state['documents'][target]['last_active_at']}}
                 state['active'] = None
             else:
-                metadata = self._edit_or_load(state, target, name, args, receipt=receipt)
+                metadata = self._edit_or_load(state, target, name, args, receipt=receipt, get_path=get_path)
             if name in {"switch_context", "load_context", "unload_context"} and previous_active != state["active"]:
                 state.pop("catalog_prefix", None)
                 from .images import retire_task_images
-                retire_task_images(state, self.session.store.get_path(self.session.tree.id, self.session._leaf_id))
+                retire_task_images(state, get_path())
             result = {"context_id": target, "active_context_id": state["active"], "saved": True}
             if metadata:
                 result["context_metadata"] = metadata
             state["receipts"][receipt] = result
-            self.write(state)
+            self.write(state, _working=True, _synced_leaf=leaf_id)
             return result
 
-    def _edit_or_load(self, state, target, name, args, *, receipt=""):
+    def _edit_or_load(self, state, target, name, args, *, receipt="", get_path=None):
         metadata = {}
         if target == SHARED_ID:
             if name != "append_context" and name != "replace_context":
@@ -811,7 +857,7 @@ class TaskContexts:
             transition_clarifications(state, state['active'], target, [])
             if doc.get("archived"):
                 doc["archived"] = False
-            check_load(self, state, target)
+            check_load(self, state, target, path=get_path)
             if state["active"] != target:
                 doc["last_active_at"] = activity_time()
             if "title" in args:
@@ -829,7 +875,7 @@ class TaskContexts:
             raise ValueError("Unknown context operation")
         return metadata
 
-    def _switch(self, state, target, args, receipt):
+    def _switch(self, state, target, args, receipt, *, get_path=None):
         previous = state['active']
         if target == SHARED_ID:
             raise ValueError("shared is always loaded")
@@ -842,7 +888,7 @@ class TaskContexts:
             target = "ctx_" + hashlib.sha256(receipt.encode()).hexdigest()[:16]
             state['documents'][target] = {"body": [], "summary": "", "covered": []}
         if previous and previous != target:
-            path = self.session.store.get_path(self.session.tree.id, self.session._leaf_id)
+            path = get_path() if get_path is not None else self.session.store.get_path(self.session.tree.id, self.session._leaf_id)
             transition_clarifications(state, previous, target, path)
             pause_document(state, previous, args.get('summary', ''), path)
         elif previous != target:
@@ -856,7 +902,7 @@ class TaskContexts:
             for key in {previous, target} - {None}:
                 state['documents'][key]['last_active_at'] = stamp
             from .capacity import check_load
-            check_load(self, state, target)
+            check_load(self, state, target, path=get_path)
         state['active'] = target
         metadata = {key: {field: state['documents'][key].get(field, '' if field == 'title' else None)
                           for field in ('title', 'last_active_at')}

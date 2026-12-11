@@ -41,7 +41,9 @@ async function captureWithDebugger(manager, tab, options, pageWidth) {
       format: 'png',
       fromSurface: true,
       captureBeyondViewport: false,
-      clip: screenshotClip(viewport, options),
+      // Let Chromium capture the visible compositor surface at its actual size.
+      // At split-pane zoom, a CSS viewport clip can exceed that surface.
+      ...(options.highResolution ? { clip: screenshotClip(viewport, options) } : {}),
     });
     pngBase64 = String(result && result.data || '');
   } catch (_) {

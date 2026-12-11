@@ -24,15 +24,27 @@ var WorkbenchStableSurface = React.memo(
   }
 );
 
+function wbOpenPinnedConversation(context, resource) {
+  var pinnedChatId = resource.conversationId || resource.ownerSessionId;
+  var pinnedCandidate = context.sessions.candidates.find(function (item) {
+    return item.kind === "chat" && String(item.id || "") === String(pinnedChatId || "");
+  });
+  if (pinnedCandidate && pinnedCandidate.isAssistantTask && context.assistant && context.assistant.openTask) {
+    context.assistant.openTask(pinnedChatId);
+    return;
+  }
+  context.navigation.navigate({
+    type: "chat", projectId: resource.ownerProjectId,
+    chatId: resource.conversationId || resource.ownerSessionId,
+  });
+}
+
 function wbOpenPinnedResource(context, resource, latestBrowserPage) {
   if (!resource) return;
   var navigation = context.navigation;
   var sessions = context.sessions;
   if (resource.kind === "conversation") {
-    navigation.navigate({
-      type: "chat", projectId: resource.ownerProjectId,
-      chatId: resource.conversationId || resource.ownerSessionId,
-    });
+    wbOpenPinnedConversation(context, resource);
     return;
   }
   if (resource.kind === "snippet") {
@@ -66,6 +78,10 @@ function wbOpenTopbarSession(context, item) {
     context.sessions.rememberOpened("chat", item.id, context.sessions.candidates
       .filter(function (candidate) { return candidate && candidate.kind === "chat"; })
       .map(function (candidate) { return "chat:" + String(candidate.id || ""); }));
+    if (item.isAssistantTask && context.assistant && context.assistant.openTask) {
+      context.assistant.openTask(item.id);
+      return;
+    }
   }
   context.sessions.requestWorkspaceTab(item, "open");
 }

@@ -21,7 +21,10 @@ def text_entry(content, *, shared=False, after=None, entry_id=None):
 
 
 def normalize_document(doc, *, shared=False):
+    from .task_storage import referenced
     body = doc.get('body', [])
+    if referenced(body) and 'messages' not in doc:
+        return body
     if isinstance(body, str):
         body = [text_entry(body, shared=shared)] if body else []
     body.extend({'message': clone_json_value(m)} for m in doc.pop('messages', []))

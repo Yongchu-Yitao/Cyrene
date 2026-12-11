@@ -524,19 +524,66 @@ class ContextTreeStore:
             node_tokens=node_tokens,
             time=time,
         )
-        log_operation(
-            logger,
-            "context.store",
-            "calculate_usage",
-            phase="completed",
-            tree_id=self._tree.id,
-            node_id=node_id,
-            tokens=tokens,
-            token_limit=self._token_limit,
-            usage_ratio=usage.usage_ratio,
-            node_tokens=node_tokens,
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(
+                logger,
+                "context.store",
+                "calculate_usage",
+                phase="completed",
+                tree_id=self._tree.id,
+                node_id=node_id,
+                tokens=tokens,
+                token_limit=self._token_limit,
+                usage_ratio=usage.usage_ratio,
+                node_tokens=node_tokens,
+            )
         return usage
+
+    def _context_used_probe(self) -> ContextUsed:
+        limit = self._token_limit
+        return ContextUsed(
+            tree_id=self._tree.id,
+            node_id="",
+            tokens=1 if limit else 0,
+            token_limit=limit,
+            usage_ratio=(1.0 / limit) if limit else 0.0,
+            node_tokens={},
+            time=self._tree.created_at,
+        )
+
+    def _subtree_ids_locked(self, node_id: str) -> tuple[str, ...]:
+        rows = self._connection.execute(
+            """
+            WITH RECURSIVE subtree(node_id, parent_id, created_at) AS (
+                SELECT node_id, parent_id, created_at FROM context_nodes WHERE node_id = ?
+                UNION ALL
+                SELECT child.node_id, child.parent_id, child.created_at
+                FROM context_nodes AS child
+                JOIN subtree ON child.parent_id = subtree.node_id
+            )
+            SELECT node_id, parent_id, created_at FROM subtree
+            """,
+            (node_id,),
+        ).fetchall()
+        if len(rows) <= 1:
+            return tuple(str(row[0]) for row in rows)
+        children_by_parent: dict[str, list[tuple[str, str]]] = {}
+        for row in rows:
+            nid = str(row[0])
+            pid = row[1]
+            if nid != node_id and pid is not None:
+                children_by_parent.setdefault(str(pid), []).append((str(row[2]), nid))
+        ordered: list[str] = []
+        stack: list[str] = [node_id]
+        while stack:
+            current = stack.pop()
+            ordered.append(current)
+            children = children_by_parent.get(current)
+            if children:
+                if len(children) > 1:
+                    children.sort(reverse=True)
+                stack.extend(cid for _created, cid in children)
+        return tuple(ordered)
 
     def _enqueue_change(
         self,
@@ -578,7 +625,10 @@ class ContextTreeStore:
         else:
             change_deliveries = 0
         if report_usage and self.hooks.has_enabled_hook(
-            CONTEXT_USED, is_root=is_root, data_version=data_version
+            CONTEXT_USED,
+            is_root=is_root,
+            data_version=data_version,
+            payload=self._context_used_probe(),
         ):
             usage = self._context_usage(
                 change.node_id,
@@ -731,7 +781,10 @@ class ContextTreeStore:
                 node_value=value,
                 data_version=version,
             ) or self.hooks.has_enabled_hook(
-                CONTEXT_USED, is_root=False, data_version=version
+                CONTEXT_USED,
+                is_root=False,
+                data_version=version,
+                payload=self._context_used_probe(),
             )
             try:
                 if cached_parent_tokens is not None and not needs_hooks:
@@ -851,12 +904,12 @@ class ContextTreeStore:
         self._last_deliveries.count = 0
         with self._lock:
             self._ensure_available()
-            self._sync_node_cache_locked()
+            version = self._sync_node_cache_locked()
             try:
                 with transaction(self._connection):
                     parent = self._require_node_row(str(parent_id), include_value=False)
                     running_tokens = int(parent["path_token_count"] or 0)
-                    for nid, pid, _value, encoded, self_tokens, created_at, timestamp in prepared:
+                    for nid, pid, node_value, encoded, self_tokens, created_at, timestamp in prepared:
                         running_tokens += self_tokens
                         self._connection.execute(
                             """
@@ -882,7 +935,10 @@ class ContextTreeStore:
                                 "mount",
                                 created_at,
                                 parent_id=pid,
-                            )
+                            ),
+                            data_version=version,
+                            node_value=node_value,
+                            has_node_value=True,
                         )
                 cached_nodes: list[ContextNode] = []
                 for nid, pid, value, encoded, _self_tokens, created_at, _timestamp in prepared:
@@ -973,7 +1029,7 @@ class ContextTreeStore:
                 )
         return max(0, cursor.rowcount)
 
-    def update_node(self, node_id: str, value: Any, *, expected_updated_at: str = "", _working: bool = False, _in_transaction: bool = False, _decode_result: bool = True, _owned_value: bool = False) -> ContextNode:
+    def update_node(self, node_id: str, value: Any, *, expected_updated_at: str = "", _working: bool = False, _in_transaction: bool = False, _decode_result: bool = True, _owned_value: bool = False, _synced_leaf: str = "") -> ContextNode:
         node_id = str(node_id)
         debug_enabled = logger.isEnabledFor(logging.DEBUG)
         if debug_enabled:
@@ -1030,7 +1086,6 @@ class ContextTreeStore:
                 token_delta = self_tokens - int(existing["self_token_count"] or 0)
                 leaf_token_update = (
                     bool(token_delta)
-                    and not root
                     and (
                         (
                             self._children_cache is not None
@@ -1050,8 +1105,9 @@ class ContextTreeStore:
                 if leaf_token_update:
                     self._connection.execute(
                         "UPDATE context_nodes SET value_json = ?, self_token_count = ?, "
-                        "path_token_count = path_token_count + ?, updated_at = ? WHERE node_id = ?",
-                        (encoded, self_tokens, token_delta, timestamp, node_id),
+                        "path_token_count = CASE WHEN parent_id IS NULL THEN ? ELSE path_token_count + ? END, "
+                        "updated_at = ? WHERE node_id = ?",
+                        (encoded, self_tokens, self_tokens, token_delta, timestamp, node_id),
                     )
                 else:
                     self._connection.execute(
@@ -1060,11 +1116,10 @@ class ContextTreeStore:
                         (encoded, self_tokens, timestamp, node_id),
                     )
                 if root and projected != encoded:
-                    self._connection.execute("INSERT OR REPLACE INTO context_root_projection VALUES (?,?)",
-                                             (node_id, projected))
-                if token_delta and root:
-                    self._connection.execute("UPDATE context_nodes SET path_token_count=path_token_count+?", (token_delta,))
-                elif token_delta and not leaf_token_update:
+                    self._connection.execute("INSERT OR REPLACE INTO context_root_projection VALUES (?,?)", (node_id, projected))
+                if _synced_leaf:
+                    self._connection.execute("INSERT OR REPLACE INTO task_body_position VALUES(1,?)", (_synced_leaf,))
+                if token_delta and not root and not leaf_token_update:
                     self._connection.execute(
                         """
                         WITH RECURSIVE descendants(node_id) AS (
@@ -1098,8 +1153,8 @@ class ContextTreeStore:
                 )
             if token_delta:
                 if leaf_token_update and node_id in self._path_tokens_cache:
-                    self._path_tokens_cache[node_id] += token_delta
-                else:
+                    self._path_tokens_cache[node_id] = self_tokens if root else self._path_tokens_cache[node_id] + token_delta
+                elif not root:
                     self._path_tokens_cache.clear()
             created_at = parse_stored_timestamp(str(existing["created_at"]))
             parent_id_str = (
@@ -1186,8 +1241,7 @@ class ContextTreeStore:
             with transaction(self._connection):
                 existing = self._require_node_row(node_id, include_value=False)
                 token_delta = self_tokens - int(existing["self_token_count"] or 0)
-                subtree = self.get_subtree(node_id)
-                actual_ids = tuple(node.id for node in subtree)
+                actual_ids = self._subtree_ids_locked(node_id)
                 if expected_node_ids is not None and actual_ids != tuple(
                     str(item) for item in expected_node_ids
                 ):
@@ -1211,9 +1265,9 @@ class ContextTreeStore:
                     )
                 self._connection.execute(
                     "UPDATE context_nodes SET value_json = ?, self_token_count = ?, "
-                    "path_token_count = path_token_count + ?, updated_at = ? "
-                    "WHERE node_id = ?",
-                    (encoded, self_tokens, token_delta, timestamp, node_id),
+                    "path_token_count = CASE WHEN parent_id IS NULL THEN ? ELSE path_token_count + ? END, "
+                    "updated_at = ? WHERE node_id = ?",
+                    (encoded, self_tokens, self_tokens, token_delta, timestamp, node_id),
                 )
                 update_change = ContextChange(
                     self._tree.id,
@@ -1518,10 +1572,9 @@ class ContextTreeStore:
                 row = self._require_node_row(node_id, include_value=False)
                 if row["parent_id"] is None:
                     raise RootDeletionError("a root node can only be removed by delete_tree")
-                subtree = self.get_subtree(node_id)
-                if len(subtree) > 1 and not recursive:
+                deleted_ids = self._subtree_ids_locked(node_id)
+                if len(deleted_ids) > 1 and not recursive:
                     raise NodeHasChildrenError(f"context node has children: {node_id}")
-                deleted_ids = tuple(node.id for node in subtree)
                 change = ContextChange(
                     self._tree.id,
                     node_id,

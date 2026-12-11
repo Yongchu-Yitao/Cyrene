@@ -3,6 +3,49 @@ import { wbRecentSessionTabs, wbSessionActivitySnapshot } from "../session/activ
 
 var { useEffect } = React;
 
+function wbProjectAssistantTasks(snapshot, t) {
+  if (!snapshot || !Array.isArray(snapshot.sessions)) return [];
+  var assistantId = String(snapshot.assistant_id || "");
+  var scopeId = String(snapshot.scope && snapshot.scope.id || "__personal_assistant__");
+  var scopeName = String(snapshot.scope && snapshot.scope.name || "Cyrene");
+  var chatsById = {};
+  (Array.isArray(snapshot.chats) ? snapshot.chats : []).forEach(function (chat) {
+    if (chat && chat.id) chatsById[String(chat.id)] = chat;
+  });
+  return snapshot.sessions.filter(function (task) {
+    if (!task || !task.session_id) return false;
+    var id = String(task.session_id);
+    if (assistantId && id === assistantId) return false;
+    return !(task.presentation && task.presentation.archived);
+  }).map(function (task) {
+    var id = String(task.session_id);
+    var chat = chatsById[id] || {};
+    var pres = task.presentation || {};
+    var title = String(pres.title || task.title || chat.title || t("chat.newChat", "New chat"));
+    var updatedAt = String(chat.updatedAt || task.updated_at || task.created_at || chat.createdAt || "");
+    var source = Object.assign({
+      id: id,
+      title: title,
+      updatedAt: updatedAt,
+      createdAt: String(chat.createdAt || task.created_at || ""),
+      status: task.status || chat.status || "idle",
+      runStatus: task.run_status || chat.runStatus || task.status || "",
+      pendingQuestion: task.pending_question || chat.pendingQuestion || null,
+      kind: "assistant-task",
+    }, chat, { title: title, updatedAt: updatedAt });
+    return {
+      id: id,
+      kind: "chat",
+      isAssistantTask: true,
+      title: title,
+      projectId: scopeId,
+      projectName: scopeName,
+      updatedAt: updatedAt,
+      source: source,
+    };
+  });
+}
+
 function workbenchSessionTabsPresentation(
   store,
   recentChatsByProject,
@@ -12,10 +55,12 @@ function workbenchSessionTabsPresentation(
   dataState,
   activeSessionKey,
   t,
-  workspaceTabState
+  workspaceTabState,
+  assistantSnapshot
 ) {
   var workspaceItems = workspaceTabState && Array.isArray(workspaceTabState.items)
     ? workspaceTabState.items : [];
+  var assistantTasks = wbProjectAssistantTasks(assistantSnapshot, t);
   var workspaceKeys = workspaceItems.map(function (item) {
     return String(item.kind || "") + ":" + String(item.id || "");
   });
@@ -28,7 +73,7 @@ function workbenchSessionTabsPresentation(
     sessionKeys.pinned,
     sessionKeys.hidden,
     1000,
-    workspaceItems
+    workspaceItems.concat(assistantTasks)
   ).map(function (item) {
     var runtime = item.kind === "chat" ? chatRuntimes[item.id] : null;
     var browserByChat = dataState.browserByChat || {};
@@ -63,6 +108,15 @@ function workbenchSessionTabsPresentation(
   };
 }
 
+function wbResolveActiveKeys(isChat, isCyrene, activeChatId, assistantContext, sessionsTabKey) {
+  var taskId = assistantContext && assistantContext.activeTaskId && assistantContext.activeTaskId !== assistantContext.sessionId
+    ? String(assistantContext.activeTaskId)
+    : "";
+  var activeSessionKey = isChat && activeChatId ? "chat:" + activeChatId : (isCyrene && taskId ? "chat:" + taskId : "");
+  var activeTabKey = isChat ? sessionsTabKey : (isCyrene && taskId ? "chat:" + taskId : "");
+  return { activeSessionKey: activeSessionKey, activeTabKey: activeTabKey };
+}
+
 function useWorkbenchModulePresentation(
   fullPage,
   setFullPage,
@@ -77,7 +131,8 @@ function useWorkbenchModulePresentation(
   dataState,
   t,
   enabledModules,
-  workspaceTabState
+  workspaceTabState,
+  assistantContext
 ) {
   var knowledgeEnabled = !Array.isArray(enabledModules)
     || enabledModules.indexOf("knowledge") >= 0;
@@ -109,11 +164,13 @@ function useWorkbenchModulePresentation(
     : isKnowledge ? "knowledge"
       : isMemory ? "memory"
         : isCyrene ? "cyrene" : "work";
-  var activeSessionKey = isChat && activeChatId ? "chat:" + activeChatId : "";
+  var initialKeys = wbResolveActiveKeys(isChat, isCyrene, activeChatId, assistantContext, "");
   var sessions = workbenchSessionTabsPresentation(
     store, recentChatsByProject, sessionKeys, chatRuntimes,
-    sessionActivityLive, dataState, activeSessionKey, t, workspaceTabState
+    sessionActivityLive, dataState, initialKeys.activeSessionKey, t, workspaceTabState,
+    assistantContext && assistantContext.snapshot
   );
+  var keys = wbResolveActiveKeys(isChat, isCyrene, activeChatId, assistantContext, sessions.activeTabKey);
   return {
     isKnowledge: isKnowledge,
     isSchedule: isSchedule,
@@ -131,8 +188,8 @@ function useWorkbenchModulePresentation(
     showMemoryPage: memoryEnabled && (isMemory || mountedPages.memory),
     showSettingsPage: isSettings || mountedPages.settings,
     activeDestination: activeDestination,
-    activeSessionKey: activeSessionKey,
-    activeTabKey: isChat ? sessions.activeTabKey : "",
+    activeSessionKey: keys.activeSessionKey,
+    activeTabKey: keys.activeTabKey,
     sessionTabCandidates: sessions.candidates,
     browserOwnerSessions: sessions.browserOwners,
     recentSessionTabs: sessions.candidates,

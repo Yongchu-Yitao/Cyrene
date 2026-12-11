@@ -109,7 +109,6 @@ test("fallback stays separate when no current-run group can own it", () => {
   const cases = [
     { messages: [], saved: [] },
     { messages: [], saved: activities("older-run") },
-    { messages: activities("run", 2), saved: [] },
     { messages: [...activities(), { id: "reply", runId: "run", role: "assistant", content: "Progress update", intermediate: true, status: "completed", createdAt: "2026-11-06T00:00:08Z" }], saved: [] },
   ]
   for (const { messages, saved } of cases) {
@@ -133,5 +132,22 @@ test("waiting and reconnection do not turn a completed group into Processing", (
     assert.equal(rows[0].active, false)
     assert.equal(rows[0].continuing, undefined)
   }
+  h.unmount()
+})
+
+test("one card starts a stable group and visible messages or a new run start another", () => {
+  const h = setup()
+  const group = h.context.module.exports.wbcGroupConsecutiveActivityMessages
+  const [first, second] = activities("run", 2)
+  const [other] = activities("other", 1)
+  const guidance = { id: "guide", role: "user", content: "Focus here" }
+  for (const rows of [[first], [first, second]]) {
+    const [item] = project(h, rows)
+    assert.equal(item.id, "activity-group:" + first.id)
+    assert.deepEqual(Array.from(item.activities, activity => activity.id), rows.map(activity => activity.id))
+    assert.equal(item.continuing, true)
+  }
+  assert.deepEqual(Array.from(group([first, guidance, second, other]), row => row.id),
+    ["activity-group:" + first.id, "guide", "activity-group:" + second.id, "activity-group:" + other.id])
   h.unmount()
 })

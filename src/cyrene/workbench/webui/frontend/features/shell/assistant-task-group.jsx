@@ -6,7 +6,7 @@ import { TaskConversationIcon } from "./task-conversation-icon.jsx"
 import { readTopbarPortalTheme } from "./topbar-presentation.jsx"
 import { WbcRailGroupToggle, WbcRailGroupContent } from "../chat/rail-group.jsx"
 
-export function AssistantTaskGroup({ task, chat, menuActions, query, matches, hasChildren = false, onOpen, onDragStart, children }) {
+export function AssistantTaskGroup({ task, chat, menuActions, query, matches, hasChildren = false, onOpen, onCollapse, onDragStart, children }) {
   var groupRef = React.useRef(null);
   var [menu, setMenu] = React.useState(null);
   function closeMenu() { setMenu(null); }
@@ -54,7 +54,8 @@ export function AssistantTaskGroup({ task, chat, menuActions, query, matches, ha
           if (!hasChildren) { if (onOpen) onOpen(); return; }
           var next = !collapsed;
           setCollapsed(next);
-          if (!next && onOpen) onOpen();
+          if (next) onCollapse?.();
+          else onOpen?.();
           try { localStorage.setItem(key, next ? "collapsed" : "expanded"); } catch (_) {}
         }} />
     </header>

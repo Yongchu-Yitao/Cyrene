@@ -780,13 +780,13 @@ const BROWSER_CHAT_OVERLAY_HTML = `<!doctype html>
   body.has-status #status { display: flex; }
   #status-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--green, #1f9d57); animation: pulse 1.45s ease-out infinite; }
   #status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  form { width: 100%; height: 44px; display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 14px; border: 1px solid var(--line, #d8dce4); border-radius: 14px; background: var(--panel, #fff); box-shadow: 0 3px 12px rgba(9,17,30,.04); }
+  form { width: 100%; height: 44px; display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 14px; border: 1px solid var(--line, #d8dce4); border-radius: 16px; background: var(--panel, #fff); box-shadow: 0 3px 12px rgba(9,17,30,.04); }
   form:focus-within { border-color: color-mix(in srgb, var(--accent, #6d5dfc) 36%, var(--line, #d8dce4)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #6d5dfc) 7%, transparent); }
   input { flex: 1 1 auto; min-width: 0; height: 30px; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text, #17191d); font: inherit; font-size: 13px; }
   input::placeholder { color: var(--faint, #9297a1); }
-  button { width: 32px; height: 32px; flex: 0 0 auto; display: grid; place-items: center; padding: 0; border: 1px solid color-mix(in srgb, var(--accent, #6d5dfc) 70%, transparent); border-radius: 10px; background: var(--accent, #6d5dfc); color: var(--accent-text, #fff); box-shadow: 0 2px 7px color-mix(in srgb, var(--accent, #6d5dfc) 20%, transparent); cursor: pointer; }
-  button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent, #6d5dfc) 88%, white); }
-  button.stop { border-color: color-mix(in srgb, var(--red, #d84848) 60%, transparent); background: color-mix(in srgb, var(--red, #d84848) 14%, var(--panel, #fff)); color: var(--red, #d84848); box-shadow: 0 2px 7px color-mix(in srgb, var(--red, #d84848) 16%, transparent); }
+  button { width: 30px; height: 30px; flex: 0 0 30px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 999px; background: var(--accent, #6d5dfc); color: var(--accent-text, #fff); box-shadow: none; cursor: pointer; transition: filter 140ms ease, background-color 140ms ease; }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button.stop { border: 0; background: color-mix(in srgb, var(--red, #d84848) 14%, var(--panel, #fff)); color: var(--red, #d84848); box-shadow: none; }
   button:disabled { opacity: .42; cursor: default; }
   button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   @media (max-resolution: 1.5dppx) {
@@ -846,13 +846,13 @@ const BROWSER_TAB_PICKER_HTML = `<!doctype html>
   * { box-sizing: border-box; }
   html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
   body { padding: 6px; font-family: Manrope, "Noto Sans SC", system-ui, "Segoe UI", sans-serif; font-synthesis-weight: none; }
-  #menu { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 4px; padding: 7px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; border: 1px solid var(--line, #d8dce4); border-radius: 14px; background: var(--panel, #fff); color: var(--text, #17191d); box-shadow: none; opacity: 0; transform: translate3d(0,-10px,0) scale(.985); transform-origin: top center; }
+  #menu { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 4px; padding: 7px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; border: 1px solid var(--line, #d8dce4); border-radius: 16px; background: var(--panel, #fff); color: var(--text, #17191d); box-shadow: none; opacity: 0; transform: translate3d(0,-10px,0) scale(.985); transform-origin: top center; }
   #menu::-webkit-scrollbar { display: none; width: 0; height: 0; }
   body.open #menu { animation: picker-in 220ms cubic-bezier(.22,1,.36,1) both; }
   body.closing #menu { pointer-events: none; animation: picker-out 150ms cubic-bezier(.4,0,.2,1) both; }
   .row { min-height: 44px; display: flex; flex: 0 0 auto; align-items: center; gap: 4px; padding: 3px; border-radius: 10px; color: var(--muted, #6f737b); }
   .row:hover { background: var(--hover, rgba(23,25,29,.06)); color: var(--text, #17191d); }
-  .row.active { background: var(--selected, rgba(23,25,29,.045)); color: var(--text, #17191d); box-shadow: inset 0 0 0 1px var(--line, #d8dce4); }
+  .row.active { background: var(--selected, rgba(23,25,29,.075)); color: var(--text, #17191d); box-shadow: none; }
   button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
   button:focus-visible { outline: none; }
   .row:focus-within { background: var(--hover, rgba(23,25,29,.06)); color: var(--text, #17191d); box-shadow: inset 0 0 0 1px var(--line, #d8dce4); }
@@ -5896,9 +5896,9 @@ async function createMainWindowOnce(isCurrent) {
 
   // Navigate to the sole Workbench surface.
   const url = `http://127.0.0.1:${port}`;
-  // Force clear cache so the app always loads fresh assets
+  // Preserve HTTP disk cache and V8 bytecode cache across launches; the server
+  // already uses content-hashed ?v= URLs and no-cache on unhashed HTML/JS.
   installLocalNavigationGuards(win, port, { allowLocalPopups: true });
-  await win.webContents.session.clearCache();
   if (!isCurrent() || win.isDestroyed()) {
     if (!win.isDestroyed()) win.destroy();
     if (mainWindow === win) mainWindow = null;

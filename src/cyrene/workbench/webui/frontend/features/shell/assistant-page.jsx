@@ -106,6 +106,25 @@ function compareAssistantTasks(a, b) {
   return (Date.parse(b.created_at || b.updated_at) || 0) - (Date.parse(a.created_at || a.updated_at) || 0);
 }
 
+function useAssistantShellSync(assistant, personalAssistantId, selected, setSelected, setHomeRevision) {
+  var setSessionId = assistant && assistant.setSessionId;
+  var setActiveTaskId = assistant && assistant.setActiveTaskId;
+  var taskRequest = assistant && assistant.taskRequest;
+  var onTaskOpened = assistant && assistant.taskOpened;
+  React.useEffect(function () {
+    if (personalAssistantId && typeof setSessionId === "function") setSessionId(personalAssistantId);
+  }, [personalAssistantId, setSessionId]);
+  React.useEffect(function () {
+    if (typeof setActiveTaskId === "function") setActiveTaskId(selected);
+  }, [selected, setActiveTaskId]);
+  React.useEffect(function () {
+    if (!taskRequest || !taskRequest.sessionId) return;
+    setSelected(taskRequest.sessionId);
+    setHomeRevision(function (value) { return value + 1; });
+    if (typeof onTaskOpened === "function") onTaskOpened(taskRequest);
+  }, [taskRequest, onTaskOpened]);
+}
+
 function PersonalAssistantPage({ context, active = true }) {
   var loadingRef = React.useRef(null);
   var [snapshot, setSnapshot] = React.useState(null);
@@ -125,19 +144,21 @@ function PersonalAssistantPage({ context, active = true }) {
   var project = snapshot && snapshot.scope;
   var sessionId = selected || (snapshot && snapshot.assistant_id) || "";
   var personalAssistantId = (snapshot && snapshot.assistant_id) || "";
-  var setAssistantSessionId = context.assistant.setSessionId;
-  React.useEffect(function () {
-    if (personalAssistantId) setAssistantSessionId(personalAssistantId);
-  }, [personalAssistantId, setAssistantSessionId]);
+  var onAssistantSnapshot = context.assistant.onSnapshot;
+  useAssistantShellSync(context.assistant, personalAssistantId, selected, setSelected, setHomeRevision);
   React.useEffect(function () {
     if (!active) return;
     return observeAssistantSidebar({
       request: options => assistantApi(base, options),
       subscribe: listener => workbenchServices.events().subscribe(listener),
-      onSnapshot: next => { snapshotRef.current = next; setSnapshot(next); },
+      onSnapshot: next => {
+        snapshotRef.current = next;
+        setSnapshot(next);
+        if (typeof onAssistantSnapshot === "function") onAssistantSnapshot(next);
+      },
       onError: setError,
     });
-  }, [base, attempt, active]);
+  }, [base, attempt, active, onAssistantSnapshot]);
   var chatModel = workbenchServices.chat().Model;
   var managedModel = React.useMemo(function () {
     return Object.assign({}, chatModel, {
@@ -174,7 +195,8 @@ function PersonalAssistantPage({ context, active = true }) {
               chat={snapshot.chats.find(function (chat) { return chat.id === task.session_id; })}
               menuActions={surface}
               onDragStart={function (event) { dragSession(event, task.session_id); }}
-              onOpen={function () { if (surface) surface.openChat(task.session_id); }}>
+              onOpen={function () { if (surface) surface.openChat(task.session_id); }}
+              onCollapse={function () { if (surface) surface.closeTaskPanes(task.session_id); }}>
             {surface && <AssistantTaskResources task={task} onOpen={surface.openResource} onFiles={receiveFiles} onCount={receiveResourceCount} fileOwners={fileOwners} query={groupMatches ? "" : search} active={active} />}
             </AssistantTaskGroup>;
           })}

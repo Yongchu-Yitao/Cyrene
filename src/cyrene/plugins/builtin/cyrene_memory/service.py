@@ -905,13 +905,17 @@ def setup_memory(context: PluginSetupContext) -> None:
     existing = {hook.id for hook in context.hooks.list()}
     on_turn_start = with_hook_prefilter(service.on_turn_start, lambda _event: False)
     on_session_end = with_hook_prefilter(service.on_session_end, lambda _event: False)
+    on_context_used = with_hook_prefilter(
+        service.on_context_used,
+        lambda event: float(getattr(event.payload, "usage_ratio", 0.0) or 0.0) > 0.0,
+    )
     _bind_hook(context, SESSION_START, "session_start", service.on_session_start, root_only=True, existing=existing)
     _bind_hook(context, TURN_START, "turn_start", on_turn_start, root_only=True, existing=existing)
     _bind_hook(
         context,
         CONTEXT_USED,
         "context_used",
-        service.on_context_used,
+        on_context_used,
         config={"include_node_tokens": False},
         existing=existing,
     )

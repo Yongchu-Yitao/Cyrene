@@ -995,7 +995,7 @@ def public_chat_full(
     payload = public_chat_light(chat, active_run=active_run)
     payload["messages"] = deduplicate_projected_messages([
         public_message(dict(item))
-        for item in messages_in_chronological_order(list(chat.get("messages") or ()))
+        for item in (chat.get("messages") or ())
         if isinstance(item, Mapping) and not is_hidden_protocol_record(item)
     ])
     payload["messageCount"] = len(payload["messages"])

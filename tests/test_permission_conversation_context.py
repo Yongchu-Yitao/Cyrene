@@ -68,9 +68,9 @@ async def test_same_run_read_elevation_caches_path_and_deduplicates_batch():
 
     reviewer = PermissionReviewPlugin(model)
 
-    def read_event(path, offset, run_id='run-1'):
+    def read_event(path, offset, run_id='run-1', tree_id='assistant'):
         return SimpleNamespace(
-            tree_id='assistant',
+            tree_id=tree_id,
             runtime={'run_id': run_id},
             payload={
                 'run_id': run_id,
@@ -94,10 +94,17 @@ async def test_same_run_read_elevation_caches_path_and_deduplicates_batch():
     assert len(calls) == 2
     assert other_res[0]['decision'] == 'allow'
 
-    # Same file in a different run -> cache does not leak across runs.
+    # Same exact file in a later run of the same session -> session cache hit, 0 model calls.
     new_run_res = await reviewer.review_batch((read_event('/tmp/paper.txt', 1, run_id='run-2'),))
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert new_run_res[0]['decision'] == 'allow'
+
+    # Same exact file in a different session -> cache does not leak across sessions.
+    other_tree_res = await reviewer.review_batch(
+        (read_event('/tmp/paper.txt', 1, run_id='run-2', tree_id='other-chat'),)
+    )
+    assert len(calls) == 3
+    assert other_tree_res[0]['decision'] == 'allow'
 
 
 @pytest.mark.asyncio
@@ -145,7 +152,7 @@ async def test_permission_model_downgrades_high_reasoning_effort():
     from cyrene.plugins.model_router import _provider_arguments
 
     # Router boundary downgrades only to the model's lowest selectable effort.
-    # DeepSeek selectable efforts are ('high', 'max'): max -> high, high stays high.
+    # DeepSeek selectable efforts are ('low', 'high', 'max'): max/high -> low.
     deepseek_max = {'model': 'deepseek-v4.1-flash', 'reasoning_effort': 'max'}
     deepseek_high = {'model': 'deepseek-v4.1-flash', 'reasoning_effort': 'high'}
     codex_high = {
@@ -161,8 +168,8 @@ async def test_permission_model_downgrades_high_reasoning_effort():
     unlisted_model = {'model': 'custom-model', 'reasoning_effort': 'high'}
     plain_candidate = {'model': 'plain-model', 'reasoning_effort': ''}
 
-    assert _provider_arguments({}, deepseek_max, [], model_call_kind='permission')['reasoning_effort'] == 'high'
-    assert _provider_arguments({}, deepseek_high, [], model_call_kind='permission')['reasoning_effort'] == 'high'
+    assert _provider_arguments({}, deepseek_max, [], model_call_kind='permission')['reasoning_effort'] == 'low'
+    assert _provider_arguments({}, deepseek_high, [], model_call_kind='permission')['reasoning_effort'] == 'low'
     assert _provider_arguments({}, deepseek_max, [], model_call_kind='agent')['reasoning_effort'] == 'max'
     assert _provider_arguments({}, codex_high, [], model_call_kind='permission')['reasoning_effort'] == 'low'
     assert _provider_arguments({}, codex_high, [], model_call_kind='permission_review')['reasoning_effort'] == 'low'
@@ -202,4 +209,112 @@ async def test_permission_model_downgrades_high_reasoning_effort():
     )
     decision = await AgentSession._permission_model(fake_session, 'sys', {'tools': []})
     assert decision == {'approve': True, 'rationale': 'ok'}
-    assert seen_data[0]['model_identity']['reasoningEffort'] == 'high'
+    assert seen_data[0]['model_identity']['reasoningEffort'] == 'low'
+
+
+@pytest.mark.asyncio
+async def test_batch_runner_runs_fast_parallel_tools_during_sibling_permission_review():
+    import asyncio
+    from cyrene.core.plugin import Plugin, PluginBatchRunner, PluginCall, PluginContext, PluginRegistry, PluginRuntime
+    from cyrene.core.plugin.core_impl.permission import PermissionRequirement, PermissionReviewPlugin
+
+    fast_started = asyncio.Event()
+    fast_finished = asyncio.Event()
+    review_entered = asyncio.Event()
+    allow_review_finish = asyncio.Event()
+    execution_order: list[str] = []
+
+    async def fast_handler(args, _ctx):
+        execution_order.append('fast_start')
+        fast_started.set()
+        await asyncio.sleep(0.01)
+        execution_order.append('fast_done')
+        fast_finished.set()
+        return {'ok': 'fast'}
+
+    async def slow_handler(args, _ctx):
+        execution_order.append('slow_run')
+        return {'ok': 'slow'}
+
+    async def serial_handler(args, _ctx):
+        assert fast_finished.is_set()
+        execution_order.append('serial_run')
+        return {'ok': 'serial'}
+
+    registry = PluginRegistry()
+    registry.register_plugin(Plugin(
+        name='FastRead', kind='tool', description='fast',
+        input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
+        handler=fast_handler, allow_parallel=True,
+    ), source='test')
+    registry.register_plugin(Plugin(
+        name='ElevatedBash', kind='tool', description='elevated',
+        input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
+        handler=slow_handler, allow_parallel=True,
+        permission_boundary=lambda _args, _ctx: {
+            'kind': 'subshell_elevation', 'operation': 'test', 'requires_human': False,
+        },
+    ), source='test')
+    registry.register_plugin(Plugin(
+        name='SerialWrite', kind='tool', description='serial',
+        input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
+        handler=serial_handler, allow_parallel=False,
+    ), source='test')
+
+    async def review_model(_system, request):
+        review_entered.set()
+        # Wait until FastRead has already finished while review is still in flight!
+        await asyncio.wait_for(fast_finished.wait(), timeout=2.0)
+        await allow_review_finish.wait()
+        return {'decisions': [
+            {'index': item['index'], 'approve': True, 'rationale': 'ok'}
+            for item in request['tools']
+        ]}
+
+    def policy(event):
+        if event.payload.get('permission') is None:
+            return PermissionRequirement('allow', 'no boundary')
+        return PermissionRequirement('review')
+
+    reviewer = PermissionReviewPlugin(review_model, policy=policy)
+
+    class DirectHooks:
+        async def pre_tool_use_batch(self, calls, *, permissions=None, contexts=None, time=None):
+            events = tuple(
+                SimpleNamespace(
+                    tree_id='chat-1',
+                    runtime={'run_id': 'run-1'},
+                    payload={'tool': {'name': name, 'arguments': dict(args)}, 'permission': perm},
+                )
+                for (name, args), perm in zip(calls, permissions or (None,) * len(calls))
+            )
+            decisions = await reviewer.review_batch(events)
+            return tuple(
+                dict(args) if dec.get('decision') == 'allow' else RuntimeError(dec.get('reason', 'blocked'))
+                for (_name, args), dec in zip(calls, decisions)
+            )
+
+        async def post_tool_use(self, *_args, **_kwargs):
+            return None
+
+    runtime = PluginRuntime(registry)
+    runner = PluginBatchRunner(runtime)
+    ctx = PluginContext(tree_id='chat-1', hooks=DirectHooks())
+
+    run_task = asyncio.create_task(runner.run(
+        (
+            PluginCall(id='c1', name='ElevatedBash', arguments={}),
+            PluginCall(id='c2', name='FastRead', arguments={}),
+            PluginCall(id='c3', name='SerialWrite', arguments={}),
+        ),
+        ctx,
+    ))
+    await asyncio.wait_for(review_entered.wait(), timeout=2.0)
+    await asyncio.wait_for(fast_finished.wait(), timeout=2.0)
+    allow_review_finish.set()
+    results = await run_task
+
+    assert [r.call_id for r in results] == ['c1', 'c2', 'c3']
+    assert all(r.success for r in results)
+    assert execution_order.index('fast_done') < execution_order.index('slow_run')
+    assert execution_order.index('slow_run') < execution_order.index('serial_run')

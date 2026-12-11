@@ -1,3 +1,6 @@
+import { feedbackCloseIcon, feedbackConfirmIcon, feedbackToastIcon } from "./icons.jsx"
+import { WbModalHeader } from "./modal-parts.jsx"
+
 // Shared non-blocking feedback service for Workbench and Quick Chat.
 // Imperative callers and the React host use the same queue and lifecycle.
 (function (root) {
@@ -153,17 +156,54 @@
     });
   }
 
-  function toastIcon(type) {
-    if (type === "error") {
-      return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.01" /></svg>;
-    }
-    if (type === "success") {
-      return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="m8.5 12 2.5 2.5 4.5-5" /></svg>;
-    }
-    if (type === "warning") {
-      return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10.3 4.3 2.5 18a1.8 1.8 0 0 0 1.6 2.7h15.8A1.8 1.8 0 0 0 21.5 18L13.7 4.3a1.9 1.9 0 0 0-3.4 0Z" /><path d="M12 9.5v4M12 17v.01" /></svg>;
-    }
-    return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 7.5v.01" /></svg>;
+  function ToastList({ items }) {
+    if (!items.length) return null;
+    return (
+      <div className="workbench-toast-host" aria-live="polite">
+        {items.map(function (toast) {
+          return (
+            <div key={toast.id} className={"workbench-toast is-" + toast.type} role="status">
+              <span className="workbench-toast-icon" aria-hidden="true">{feedbackToastIcon(toast.type)}</span>
+              <span className="workbench-toast-msg">{toast.message}</span>
+              {toast.actionLabel && toast.onAction ? (
+                <button type="button" className="workbench-toast-action" onClick={function () { invokeToastAction(toast); }}>{toast.actionLabel}</button>
+              ) : null}
+              <button type="button" className="workbench-toast-close" onClick={function () { dismissToast(toast.id); }} aria-label={text("common.close", "Close")}>{feedbackCloseIcon(13)}</button>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  function ConfirmDialog({ active }) {
+    if (!active) return null;
+    var titleText = active.title || text("common.confirm", "Confirm");
+    return (
+      <div className="workbench-confirm-scrim" onMouseDown={function (event) { if (event.target === event.currentTarget) resolveConfirm(active.id, false); }}>
+        <div
+          className={"workbench-confirm-modal" + (active.danger ? " is-danger" : "")}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby={active.title ? "workbench-confirm-title-" + active.id : undefined}
+          aria-describedby={"workbench-confirm-body-" + active.id}
+        >
+          <WbModalHeader
+            titleId={active.title ? "workbench-confirm-title-" + active.id : undefined}
+            title={titleText}
+            tone={active.danger ? "danger" : "accent"}
+            icon={feedbackConfirmIcon(active.danger)}
+            closeLabel={text("common.close", "Close")}
+            onClose={function () { resolveConfirm(active.id, false); }}
+          />
+          <div id={"workbench-confirm-body-" + active.id} className="workbench-confirm-body">{active.body}</div>
+          <div className="wb-modal-foot">
+            <button type="button" className="wb-btn ghost" onClick={function () { resolveConfirm(active.id, false); }}>{active.cancelLabel || text("common.cancel", "Cancel")}</button>
+            <button type="button" className={"wb-btn " + (active.danger ? "danger" : "primary")} autoFocus onClick={function () { resolveConfirm(active.id, true); }}>{active.confirmLabel || text("common.confirm", "Confirm")}</button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   function FeedbackHost() {
@@ -222,48 +262,8 @@
 
     return (
       <>
-        {snapshot.toasts.length ? (
-          <div className="workbench-toast-host" aria-live="polite">
-            {snapshot.toasts.map(function (toast) {
-              return (
-                <div key={toast.id} className={"workbench-toast is-" + toast.type} role="status">
-                  <span className="workbench-toast-icon">{toastIcon(toast.type)}</span>
-                  <span className="workbench-toast-msg">{toast.message}</span>
-                  {toast.actionLabel && toast.onAction ? (
-                    <button type="button" className="workbench-toast-action" onClick={function () { invokeToastAction(toast); }}>
-                      {toast.actionLabel}
-                    </button>
-                  ) : null}
-                  <button type="button" className="workbench-toast-close" onClick={function () { dismissToast(toast.id); }} aria-label={text("common.close", "Close")}>
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-        {active ? (
-          <div className="workbench-confirm-scrim" onMouseDown={function (event) { if (event.target === event.currentTarget) resolveConfirm(active.id, false); }}>
-            <div
-              className="workbench-confirm-modal"
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby={active.title ? "workbench-confirm-title-" + active.id : undefined}
-              aria-describedby={"workbench-confirm-body-" + active.id}
-            >
-              {active.title ? <div id={"workbench-confirm-title-" + active.id} className="workbench-confirm-title">{active.title}</div> : null}
-              <div id={"workbench-confirm-body-" + active.id} className="workbench-confirm-body">{active.body}</div>
-              <div className="workbench-confirm-foot">
-                <button type="button" className="wb-btn ghost" onClick={function () { resolveConfirm(active.id, false); }}>
-                  {active.cancelLabel || text("common.cancel", "Cancel")}
-                </button>
-                <button type="button" className={"wb-btn " + (active.danger ? "danger" : "primary")} autoFocus onClick={function () { resolveConfirm(active.id, true); }}>
-                  {active.confirmLabel || text("common.confirm", "Confirm")}
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
+        <ToastList items={snapshot.toasts} />
+        <ConfirmDialog active={active} />
       </>
     );
   }

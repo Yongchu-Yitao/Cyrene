@@ -76,7 +76,7 @@ class CyreneRuntimeService : Service() {
 
     private val binder = object : IRuntimeService.Stub() {
         override fun submit(requestJson: String, callback: IRuntimeCallback) {
-            val requestId = runCatching { JSONObject(requestJson).optString("request_id") }.getOrDefault("")
+            val requestId = REQUEST_ID_PATTERN.find(requestJson)?.groupValues?.get(1).orEmpty()
             val future = executor.submit {
                 val response = try {
                     val request = GuestRequest.parse(requestJson)
@@ -131,5 +131,6 @@ class CyreneRuntimeService : Service() {
         const val ACTION_KEEP_DESKTOP = "ai.cyrene.mobile.runtime.KEEP_DESKTOP"
         const val ACTION_HIBERNATE_DESKTOP = "ai.cyrene.mobile.runtime.HIBERNATE_DESKTOP"
         const val ACTION_STOP_DESKTOP = "ai.cyrene.mobile.runtime.STOP_DESKTOP"
+        private val REQUEST_ID_PATTERN = Regex("\"request_id\"\\s*:\\s*\"([^\"]+)\"")
     }
 }

@@ -125,19 +125,31 @@ class DesktopWorkbenchActivity : ComponentActivity() {
         loading.addView(retry)
         root.addView(loading, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        // Warm up Chromium WebView libraries/cookie store right after the first loading
+        // frame renders so WebView initialization overlaps QEMU/backend startup.
+        root.post { runCatching { CookieManager.getInstance() } }
+        var lastDebugState: Pair<String, String?>? = null
+        val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         scope.launch {
             model.state.collect { state ->
-                if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)) java.io.File(filesDir, "workbench-state.json").writeText(
-                    org.json.JSONObject().put("phase", state.phase).put("error", state.error).toString())
+                if (debuggable) {
+                    val snapshot = state.phase to state.error
+                    if (snapshot != lastDebugState) {
+                        lastDebugState = snapshot
+                        java.io.File(filesDir, "workbench-state.json").writeText(
+                            org.json.JSONObject().put("phase", state.phase).put("error", state.error).toString()
+                        )
+                    }
+                }
                 if (state.phase != "ready") {
                     loading.visibility = View.VISIBLE
-                    progress.visibility = if (state.phase in setOf("starting", "stopping")) View.VISIBLE else View.GONE
-                    retry.visibility = if (state.phase in setOf("error", "stopped")) View.VISIBLE else View.GONE
+                    progress.visibility = if (state.phase in PROGRESS_PHASES) View.VISIBLE else View.GONE
+                    retry.visibility = if (state.phase in RETRY_PHASES) View.VISIBLE else View.GONE
                     status.setText(if (state.phase == "error") R.string.workbench_error else R.string.workbench_starting)
                     startupDetail.visibility = if (state.phase == "starting") View.VISIBLE else View.GONE
                     if (state.phase == "starting") showStartupProgress(state.startup)
                 }
-                if (state.proxy != null && loadedOrigin != state.proxy.origin) loadWorkbench(state.proxy)
+                if (state.proxy != null && proxy !== state.proxy) loadWorkbench(state.proxy)
                 if (state.proxy == null && web != null) destroyWeb()
             }
         }
@@ -239,14 +251,28 @@ class DesktopWorkbenchActivity : ComponentActivity() {
             }
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (current.owns(request.url.toString())) return false
-                if (request.isForMainFrame && request.hasGesture() && request.url.scheme in setOf("https", "http")) {
+                if (request.isForMainFrame && request.hasGesture() && request.url.scheme in EXTERNAL_SCHEMES) {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
                 }
                 return true
             }
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (current.owns(request.url.toString())) return null
-                return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), "External resource blocked".byteInputStream())
+                val url = request.url.toString()
+                if (!current.owns(url)) {
+                    return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), "External resource blocked".byteInputStream())
+                }
+                val hasRange = request.requestHeaders?.keys?.any { it.equals("range", ignoreCase = true) } == true
+                current.interceptAsset(request.method, url, hasRange)?.let { asset ->
+                    return WebResourceResponse(
+                        asset.mime,
+                        null,
+                        200,
+                        "OK",
+                        IMMUTABLE_HEADERS,
+                        asset.stream,
+                    )
+                }
+                return null
             }
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                 destroyWeb(); showPageError()
@@ -336,5 +362,12 @@ class DesktopWorkbenchActivity : ComponentActivity() {
     override fun onDestroy() {
         fileCallback?.onReceiveValue(null); fileCallback = null
         destroyWeb(); scope.cancel(); super.onDestroy()
+    }
+
+    companion object {
+        private val PROGRESS_PHASES = setOf("starting", "stopping")
+        private val RETRY_PHASES = setOf("error", "stopped")
+        private val EXTERNAL_SCHEMES = setOf("https", "http")
+        private val IMMUTABLE_HEADERS = mapOf("Cache-Control" to ai.cyrene.mobile.desktop.WorkbenchAssets.IMMUTABLE_CACHE_CONTROL)
     }
 }

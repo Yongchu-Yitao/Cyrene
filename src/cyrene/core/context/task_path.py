@@ -293,16 +293,27 @@ def projected_working_path(store, root, leaf):
 
     by_id = {}
     if needed:
-        full_rows = db.execute(
-            """
-            SELECT node_id, parent_id, value_json, created_at, updated_at
-            FROM context_nodes
-            WHERE node_id IN (SELECT value FROM json_each(?))
-            """,
-            (json.dumps(list(needed)),),
-        ).fetchall()
-        for row in full_rows:
-            by_id[row[0]] = store._node_from_row(row, readonly=True)
+        store._sync_node_cache_locked()
+        missing = []
+        for nid in needed:
+            cached = store._node_cache.get(nid)
+            if cached is not None:
+                by_id[nid] = cached
+            else:
+                missing.append(nid)
+        if missing:
+            full_rows = db.execute(
+                """
+                SELECT node_id, parent_id, value_json, created_at, updated_at
+                FROM context_nodes
+                WHERE node_id IN (SELECT value FROM json_each(?))
+                """,
+                (json.dumps(missing),),
+            ).fetchall()
+            for row in full_rows:
+                node = store._node_from_row(row, readonly=True)
+                store._put_cached_node_locked(node)
+                by_id[row[0]] = node
 
     result = [root]
     for nid, _pid, _val in headers:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from collections import OrderedDict
 from dataclasses import dataclass
 import json
@@ -246,6 +246,52 @@ class PluginSchemaError(ValueError):
     """Raised when a Plugin declares an invalid input schema."""
 
 
+_MAX_REPORTED_VALIDATION_ISSUES = 5
+
+
+@dataclass(frozen=True, slots=True)
+class PluginInputValidationIssue:
+    """One normalized validation issue reported to the model caller."""
+
+    path: str
+    reason: str
+    validator: str = ""
+    validator_value: Any = None
+    instance: Any = None
+
+
+def _format_zh_validation_issue(
+    path: str,
+    reason: str,
+    validator: str,
+    validator_value: Any,
+    instance: Any,
+) -> str:
+    display_path = path.removeprefix("arguments.") or "arguments"
+    if validator == "required":
+        match = re.match(r"^'([^']+)' is a required property$", reason)
+        field = match.group(1) if match else reason
+        if display_path != "arguments":
+            field = f"{display_path}.{field}"
+        return f"缺少必填参数：{field}。"
+    if validator == "enum":
+        choices = validator_value if isinstance(validator_value, list) else []
+        rendered_choices = "、".join(repr(item) for item in choices)
+        return f"参数 {display_path} 无效：{instance!r} 不是允许的选项；可选值：{rendered_choices}。"
+    if validator == "additionalProperties":
+        match = re.search(r"\((.+?) (?:was|were) unexpected\)", reason)
+        fields = match.group(1) if match else reason
+        return f"参数 {display_path} 包含不支持的字段：{fields}。"
+    if validator == "type":
+        return f"参数 {display_path} 的类型无效，应为 {validator_value}。"
+    if validator == "const":
+        return f"参数 {display_path} 必须为 {validator_value!r}。"
+    if validator in {"minLength", "maxLength"}:
+        bound = "至少需要" if validator == "minLength" else "最多允许"
+        return f"参数 {display_path} {bound} {validator_value} 个字符。"
+    return f"参数 {display_path} 无效：{reason}。"
+
+
 class PluginInputValidationError(ValueError):
     """A caller-correctable error in a plugin argument or argument combination."""
 
@@ -259,6 +305,8 @@ class PluginInputValidationError(ValueError):
         validator: str = "",
         validator_value: Any = None,
         instance: Any = None,
+        issues: tuple[PluginInputValidationIssue, ...] = (),
+        extra_issue_count: int = 0,
     ) -> None:
         super().__init__(message)
         self.plugin_name = plugin_name
@@ -267,35 +315,35 @@ class PluginInputValidationError(ValueError):
         self.validator = validator
         self.validator_value = validator_value
         self.instance = instance
+        self.issues = issues
+        self.extra_issue_count = extra_issue_count
 
     def localized_message(self, language: str) -> str:
         """Localize common errors without dropping paths or validation details."""
 
         if language != "zh" or not self.reason:
             return str(self)
-        path = self.path.removeprefix("arguments.") or "arguments"
-        if self.validator == "required":
-            match = re.match(r"^'([^']+)' is a required property$", self.reason)
-            field = match.group(1) if match else self.reason
-            if path != "arguments":
-                field = f"{path}.{field}"
-            return f"缺少必填参数：{field}。"
-        if self.validator == "enum":
-            choices = self.validator_value if isinstance(self.validator_value, list) else []
-            rendered_choices = "、".join(repr(item) for item in choices)
-            return f"参数 {path} 无效：{self.instance!r} 不是允许的选项；可选值：{rendered_choices}。"
-        if self.validator == "additionalProperties":
-            match = re.search(r"\((.+?) (?:was|were) unexpected\)", self.reason)
-            fields = match.group(1) if match else self.reason
-            return f"参数 {path} 包含不支持的字段：{fields}。"
-        if self.validator == "type":
-            return f"参数 {path} 的类型无效，应为 {self.validator_value}。"
-        if self.validator == "const":
-            return f"参数 {path} 必须为 {self.validator_value!r}。"
-        if self.validator in {"minLength", "maxLength"}:
-            bound = "至少需要" if self.validator == "minLength" else "最多允许"
-            return f"参数 {path} {bound} {self.validator_value} 个字符。"
-        return f"参数 {path} 无效：{self.reason}。"
+        if len(self.issues) > 1:
+            rendered = " ".join(
+                _format_zh_validation_issue(
+                    issue.path,
+                    issue.reason,
+                    issue.validator,
+                    issue.validator_value,
+                    issue.instance,
+                )
+                for issue in self.issues
+            )
+            if self.extra_issue_count > 0:
+                rendered += f" 另有 {self.extra_issue_count} 处参数错误。"
+            return rendered
+        return _format_zh_validation_issue(
+            self.path,
+            self.reason,
+            self.validator,
+            self.validator_value,
+            self.instance,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -908,29 +956,113 @@ def _default_tagged_branches(branches, tags):
             if tag.get("default") == tag["const"] and "type" not in branches[i].get("required", [])]
 
 
-def _specific_validation_error(error: exceptions.ValidationError) -> exceptions.ValidationError:
+def _expand_validation_errors(
+    error: exceptions.ValidationError,
+) -> list[exceptions.ValidationError]:
     """Explain a tagged oneOf using its explicit type or declared default."""
     if error.validator != "oneOf" or not error.context or not isinstance(error.instance, Mapping):
-        return error
+        return [error]
     branches = error.validator_value
     tags = [branch.get("properties", {}).get("type", {}) if isinstance(branch, Mapping) else {} for branch in branches]
     if not all(isinstance(tag, Mapping) and isinstance(tag.get("const"), str) for tag in tags):
-        return error
+        return [error]
     if "type" in error.instance:
         selected = [i for i, tag in enumerate(tags) if tag["const"] == error.instance["type"]]
         if not selected:
             choices = list(dict.fromkeys(tag["const"] for tag in tags))
-            return exceptions.ValidationError(
+            return [exceptions.ValidationError(
                 f"{error.instance['type']!r} is not one of {choices!r}",
                 validator="enum", validator_value=choices, instance=error.instance["type"],
                 path=[*error.absolute_path, "type"],
-            )
+            )]
     else:
         selected = _default_tagged_branches(branches, tags)
     if len(selected) != 1:
-        return error
+        return [error]
     children = [child for child in error.context if child.schema_path[0] == selected[0]]
-    return exceptions.best_match(_specific_validation_error(child) for child in children) or error
+    expanded = [item for child in children for item in _expand_validation_errors(child)]
+    return expanded or [error]
+
+
+def _format_validation_path(parts: Sequence[Any], *, index_slot: tuple[int, str] | None = None) -> str:
+    path = "arguments"
+    for pos, part in enumerate(parts):
+        if index_slot is not None and pos == index_slot[0]:
+            path += f"[{index_slot[1]}]"
+        elif isinstance(part, int):
+            path += f"[{part}]"
+        else:
+            path += f".{part}"
+    return path
+
+
+def _format_index_range(indices: list[int]) -> str:
+    ordered = sorted(set(indices))
+    if len(ordered) == 1:
+        return str(ordered[0])
+    if ordered == list(range(ordered[0], ordered[-1] + 1)):
+        return f"{ordered[0]}..{ordered[-1]}"
+    if len(ordered) <= 4:
+        return ",".join(str(item) for item in ordered)
+    return f"{ordered[0]},{ordered[1]},...({len(ordered)} items)"
+
+
+def _coalesce_validation_errors(
+    errors: Sequence[exceptions.ValidationError],
+) -> list[PluginInputValidationIssue]:
+    deduped: list[exceptions.ValidationError] = []
+    seen_exact: set[tuple[tuple[Any, ...], str, str]] = set()
+    for err in errors:
+        key = (tuple(err.absolute_path), str(err.validator or ""), err.message)
+        if key in seen_exact:
+            continue
+        seen_exact.add(key)
+        deduped.append(err)
+
+    grouped: dict[tuple[Any, ...], list[tuple[int, exceptions.ValidationError]]] = {}
+    order: list[tuple[str, Any]] = []
+    for err in deduped:
+        parts = tuple(err.absolute_path)
+        last_int = next((i for i in range(len(parts) - 1, -1, -1) if isinstance(parts[i], int)), None)
+        if last_int is None:
+            order.append(("single", err))
+            continue
+        group_key = (parts[:last_int], parts[last_int + 1:], str(err.validator or ""), err.message)
+        if group_key not in grouped:
+            grouped[group_key] = []
+            order.append(("group", group_key))
+        grouped[group_key].append((parts[last_int], err))
+
+    issues: list[PluginInputValidationIssue] = []
+    for kind, item in order:
+        if kind == "single":
+            err = item
+            issues.append(
+                PluginInputValidationIssue(
+                    path=_format_validation_path(tuple(err.absolute_path)),
+                    reason=err.message,
+                    validator=str(err.validator or ""),
+                    validator_value=err.validator_value,
+                    instance=err.instance,
+                )
+            )
+            continue
+        entries = grouped[item]
+        indices = [idx for idx, _ in entries]
+        first_err = entries[0][1]
+        parts = tuple(first_err.absolute_path)
+        last_int = len(item[0])
+        slot = (last_int, _format_index_range(indices)) if len(set(indices)) > 1 else None
+        issues.append(
+            PluginInputValidationIssue(
+                path=_format_validation_path(parts, index_slot=slot),
+                reason=first_err.message,
+                validator=str(first_err.validator or ""),
+                validator_value=first_err.validator_value,
+                instance=first_err.instance,
+            )
+        )
+    return issues
 
 
 def validate_plugin_arguments(
@@ -946,24 +1078,37 @@ def validate_plugin_arguments(
         schema, plugin_name=plugin_name, validator_cache=validator_cache
     )
     target = arguments if type(arguments) is dict else dict(arguments)
-    error = exceptions.best_match(
-        _specific_validation_error(item)
+    expanded = [
+        resolved
         for item in compiled.iter_errors(target)
-    )
-    if error is None:
+        for resolved in _expand_validation_errors(item)
+    ]
+    if not expanded:
         return
 
-    path = "arguments"
-    for part in error.absolute_path:
-        path += f"[{part}]" if isinstance(part, int) else f".{part}"
+    primary = exceptions.best_match(expanded)
+    ordered = [primary, *(item for item in expanded if item is not primary)]
+    issues = _coalesce_validation_errors(ordered)
+    reported = tuple(issues[:_MAX_REPORTED_VALIDATION_ISSUES])
+    extra_count = max(0, len(issues) - len(reported))
+    lead = reported[0]
+    if len(reported) == 1:
+        message = f"Invalid arguments for Plugin {plugin_name!r} at {lead.path}: {lead.reason}"
+    else:
+        summary = "; ".join(f"{issue.path}: {issue.reason}" for issue in reported)
+        if extra_count > 0:
+            summary += f" (+{extra_count} more)"
+        message = f"Invalid arguments for Plugin {plugin_name!r}: {summary}"
     raise PluginInputValidationError(
-        f"Invalid arguments for Plugin {plugin_name!r} at {path}: {error.message}",
+        message,
         plugin_name=plugin_name,
-        path=path,
-        reason=error.message,
-        validator=str(error.validator or ""),
-        validator_value=error.validator_value,
-        instance=error.instance,
+        path=lead.path,
+        reason=lead.reason,
+        validator=lead.validator,
+        validator_value=lead.validator_value,
+        instance=lead.instance,
+        issues=reported,
+        extra_issue_count=extra_count,
     )
 
 

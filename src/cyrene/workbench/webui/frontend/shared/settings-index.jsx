@@ -38,6 +38,7 @@ window.CyreneUI.settingsIndex = window.CyreneUI.register("settings-index", {
     { id: "setting-agent-proxy", tab: "network", labelKey: "settings.agentProxy", hintKey: "settings.agentProxyHint", keywords: ["代理", "proxy", "端口", "port"] },
     { id: "setting-map-provider", tab: "maps", labelKey: "settings.mapProvider", hintKey: "settings.mapProviderHint", keywords: ["地图", "map", "amap", "高德"] },
     { id: "setting-amap-key", tab: "maps", labelKey: "settings.amapKey", hintKey: "settings.amapKeyHint", keywords: ["地图", "amap", "高德", "key", "密钥"] },
+    { id: "setting-launch-at-login", tab: "general", labelKey: "settings.launchAtLogin", hintKey: "settings.launchAtLoginHint", keywords: ["开机自启", "登录启动", "autostart", "startup"] },
     { id: "setting-run-in-background", tab: "general", labelKey: "settings.runInBackground", hintKey: "settings.runInBackgroundHint", keywords: ["后台", "常驻", "resident", "background"] },
     { id: "setting-quick-chat", tab: "general", labelKey: "settings.quickChatAssistant", hintKey: "settings.quickChatAssistantHint", keywords: ["快捷对话", "quick", "chat", "截图"] },
     { id: "setting-search-enabled", tab: "search", labelKey: "settings.searchEnabled", hintKey: "settings.searchEnabledHint", keywords: ["搜索", "search", "联网", "开关"] },

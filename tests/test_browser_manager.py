@@ -64,18 +64,21 @@ def test_topbar_manager_keeps_the_existing_pinned_resource_hint():
 
     assert 'workbench-browser-manager-button' in source
     assert 'className="workbench-browser-manager-download-center"' in source
-    assert 'className="workbench-resource-shelf-empty"' in source
-    assert "!resources.length ? (" in source
+    assert 'workbench-island-browser-sat workbench-browser-manager-anchor' in source
+    assert 'workbench-island-inline-pin' in source
+    assert 'workbench-island-pin-sat' in source
     assert ".workbench-browser-manager-menu {" in styles
-    assert ".workbench-resource-shelf-empty {" in styles
-    assert source.index('className={"workbench-resource-shelf"') < source.index('className="workbench-browser-manager-anchor"')
-    assert source.index('className="workbench-browser-manager-anchor"') < source.index('className="workbench-top-actions"')
+    assert ".workbench-island-browser-sat" in styles
+    assert ".workbench-island-satellite" in styles
+    assert source.index("<WorkbenchDropletSatellite") < source.index("<WorkbenchBrowserDropletSatellite")
 
 
 def test_browser_manager_entry_hides_when_there_are_no_pages_or_downloads():
     source = workbench_shell_source()
 
-    assert '&& (browserManagerPages.length || browserManagerDownloads.length) ? (' in source
+    assert "active: !!(browserManagerPages.length || browserManagerDownloads.length)" in source
+    assert "var browserSplit = hasBrowser && !!browserManager.active;" in source
+    assert "aria-hidden={!p.browserSplit}" in source
     assert "if (browserManagerMenu && !browserManagerState.pageCount && !browserManagerState.downloadCount)" in source
 
 
@@ -93,12 +96,15 @@ def test_browser_manager_topbar_uses_page_favicons_and_opaque_flyout():
     assert "border-color: color-mix(in srgb, var(--wb-blue) 34%, var(--wb-line));" in styles
     manager_button = styles.split(".workbench-browser-manager-button {", 1)[1].split("}", 1)[0]
     preview_icon = styles.split(".workbench-browser-manager-preview-icon {", 1)[1].split("}", 1)[0]
-    assert "height: 34px" in manager_button
-    assert "width: 22px" in preview_icon
+    assert "height: 32px" in manager_button
+    assert "border-radius: 999px" in manager_button
+    assert "width: 20px" in preview_icon
+    assert "border-radius: 999px" in preview_icon
 
 
 def test_browser_manager_can_pin_pages_and_pinned_browser_keeps_its_favicon():
     source = read("src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx")
+    island_source = read("src/cyrene/workbench/webui/frontend/features/shell/topbar-island.jsx")
     styles = workbench_style_source()
 
     assert "function toggleManagedBrowserPin(page, event)" in source
@@ -106,12 +112,11 @@ def test_browser_manager_can_pin_pages_and_pinned_browser_keeps_its_favicon():
     assert 'stableRef: String(page.sessionId || "")' in source
     assert 'favicon: String(page.favicon || "")' in source
     assert 'name={pinnedResource ? "pinned-off" : "pin"}' in source
-    assert '<><WorkbenchAssetIcon name="browser" />{resource.favicon ? <img' in source
+    assert '<><WorkbenchAssetIcon name="browser" />{resource.favicon ? <img' in island_source
     assert "function browserOwnerSession(page)" in source
     assert "String(page && page.sessionId || \"\")" in source
     assert "bridge.activateTab({ sessionId: page.sessionId, tabId: page.tabId })" in source
-    assert "justify-content: flex-end" in styles.split(".workbench-resource-shelf {", 1)[1].split("}", 1)[0]
-    assert "grid-template-columns: 174px minmax(96px, 1fr) fit-content(28vw) auto auto;" in styles
+    assert "grid-template-columns: minmax(174px, 1fr) auto minmax(150px, 1fr);" in styles
 
 
 def test_browser_manager_uses_packaged_tabler_icon_assets_and_i18n():

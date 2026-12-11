@@ -1,3 +1,7 @@
+import { WbModalHeader } from "../feedback/modal-parts.jsx"
+
+var TOUR_STAR_ICON = React.createElement("svg", { viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", strokeLinejoin: "round" }, React.createElement("path", { d: "M12 3l2.6 5.4L20.5 9.3l-4.2 4.1 1 5.9L12 16.5 6.7 19.3l1-5.9-4.2-4.1 5.9-.9Z" }));
+
 // Spotlight mode: scrims dim everything except the target element, a frame
 // outlines it, and a step bubble explains it. Positions are re-measured every
 // animation frame so the highlight follows scrolling / streaming re-renders.
@@ -230,12 +234,15 @@
           ? { left: bubbleLayout.x, top: bubbleLayout.y }
           : null,
       },
-        React.createElement("div", { className: "tour-bubble-head" },
-          React.createElement("span", { className: "tour-bubble-guide" }, t(guide.titleKey)),
-          React.createElement("span", { className: "tour-bubble-count" }, t("tour.bubble.stepOf", { current: index + 1, total: total })),
-        ),
-        React.createElement("div", { className: "tour-bubble-title" }, stepTitle),
-        React.createElement("div", { className: "tour-bubble-body" },
+        React.createElement(WbModalHeader, {
+          title: stepTitle,
+          subtitle: t(guide.titleKey) + " · " + t("tour.bubble.stepOf", { current: index + 1, total: total }),
+          tone: "accent",
+          icon: TOUR_STAR_ICON,
+          closeLabel: t("tour.bubble.stop"),
+          onClose: onStop,
+        }),
+        React.createElement("div", { className: "wb-modal-surface tour-bubble-body" },
           stepBody.split("\n").map(function (line, i) {
             return React.createElement("p", { key: i }, line);
           }),
@@ -270,9 +277,6 @@
             ),
             isLast && React.createElement("button", { type: "button", className: "wb-btn primary", onClick: onFinish },
               t("tour.bubble.finish")
-            ),
-            React.createElement("button", { type: "button", className: "wb-btn ghost tour-bubble-stop", onClick: onStop },
-              t("tour.bubble.stop")
             ),
           ),
         )

@@ -31,16 +31,22 @@ class RuntimeImageVerifier(private val context: Context) {
     // Assets are app-private and immutable after verification. Invalidate on APK
     // update or any file metadata change; never cache writable workspace disks.
     private fun receipt(file: File, digest: String) = "$install:$digest:${file.length()}:${file.lastModified()}"
-    private fun verified(file: File, expected: String, report: (StartupProgress) -> Unit, stage: String = "verify"): Boolean {
+    private fun verified(
+        file: File,
+        expected: String,
+        report: (StartupProgress) -> Unit,
+        pendingReceipts: MutableMap<String, String>,
+        stage: String = "verify",
+    ): Boolean {
         if (!file.isFile) return false
         if (!file.canWrite() && receipts.getString(file.absolutePath, null) == receipt(file, expected)) return true
         if (sha256(file, report, stage) != expected) return false
-        remember(file, expected)
+        queueReceipt(file, expected, pendingReceipts)
         return true
     }
-    private fun remember(file: File, expected: String) {
+    private fun queueReceipt(file: File, expected: String, pendingReceipts: MutableMap<String, String>) {
         check(file.setReadOnly()) { "Unable to protect verified runtime asset" }
-        check(receipts.edit().putString(file.absolutePath, receipt(file, expected)).commit()) { "Unable to save asset verification receipt" }
+        pendingReceipts[file.absolutePath] = receipt(file, expected)
     }
 
     fun verifyAndExtract(report: (StartupProgress) -> Unit = {}): RuntimeImageBundle {
@@ -62,20 +68,30 @@ class RuntimeImageVerifier(private val context: Context) {
         val manifest = JSONObject(manifestBytes.toString(Charsets.UTF_8))
         check(manifest.getString("schema") == "cyrene-runtime-image-v2") { "Unsupported runtime image schema" }
         val output = File(context.filesDir, "qemu-image/${manifest.getString("version")}").apply { mkdirs() }
-        val kernel = extractVerified(output, manifest.getJSONObject("kernel"), report)
-        val initramfs = extractVerified(output, manifest.getJSONObject("initramfs"), report)
-        val rootfsTemplate = extractGzipVerified(output, manifest.getJSONObject("rootfs"), report)
-        val hostResolver = extractVerified(output, manifest.getJSONObject("host_resolver"), report)
+        val pendingReceipts = LinkedHashMap<String, String>()
+        val kernel = extractVerified(output, manifest.getJSONObject("kernel"), report, pendingReceipts)
+        val initramfs = extractVerified(output, manifest.getJSONObject("initramfs"), report, pendingReceipts)
+        val rootfsTemplate = extractGzipVerified(output, manifest.getJSONObject("rootfs"), report, pendingReceipts)
+        val hostResolver = extractVerified(output, manifest.getJSONObject("host_resolver"), report, pendingReceipts)
         val firmware = manifest.getJSONArray("firmware")
-        for (index in 0 until firmware.length()) extractVerified(output, firmware.getJSONObject(index), report)
+        for (index in 0 until firmware.length()) extractVerified(output, firmware.getJSONObject(index), report, pendingReceipts)
+        if (pendingReceipts.isNotEmpty()) {
+            val editor = receipts.edit()
+            pendingReceipts.forEach { (path, value) -> editor.putString(path, value) }
+            check(editor.commit()) { "Unable to save asset verification receipt" }
+        }
         // Limbo redirects QEMU's absolute host-file reads into this bundle.
         // Install the already signature- and digest-verified resolver input at
         // the exact path used by slirp; do not trust an arbitrary local file.
         val resolverTarget = File(output, "etc/resolv.conf")
         resolverTarget.parentFile?.mkdirs()
-        if (!resolverTarget.isFile || !resolverTarget.readBytes().contentEquals(hostResolver.readBytes())) {
+        if (!resolverTarget.isFile ||
+            resolverTarget.length() != hostResolver.length() ||
+            !resolverTarget.readBytes().contentEquals(hostResolver.readBytes())
+        ) {
             hostResolver.copyTo(resolverTarget, overwrite = true)
         }
+        val desktopBackend = manifest.optBoolean("desktop_backend", false)
         return RuntimeImageBundle(
             directory = output,
             kernel = kernel,
@@ -84,9 +100,9 @@ class RuntimeImageVerifier(private val context: Context) {
             version = manifest.getString("version"),
             engine = manifest.getString("engine"),
             guestArch = manifest.getString("guest_arch"),
-            desktopBackend = manifest.optBoolean("desktop_backend", false),
+            desktopBackend = desktopBackend,
             memoryMiB = manifest.optInt(
-                "memory_mib", if (manifest.optBoolean("desktop_backend", false)) 4096 else 256,
+                "memory_mib", if (desktopBackend) 4096 else 256,
             ).also {
                 require(it in 256..4096) { "Invalid guest memory budget" }
             },
@@ -94,12 +110,17 @@ class RuntimeImageVerifier(private val context: Context) {
         )
     }
 
-    private fun extractVerified(output: File, entry: JSONObject, report: (StartupProgress) -> Unit): File {
+    private fun extractVerified(
+        output: File,
+        entry: JSONObject,
+        report: (StartupProgress) -> Unit,
+        pendingReceipts: MutableMap<String, String>,
+    ): File {
         val name = entry.getString("file")
-        require(name.matches(Regex("[A-Za-z0-9._-]+"))) { "Invalid runtime asset name" }
+        require(ASSET_NAME_PATTERN.matches(name)) { "Invalid runtime asset name" }
         val expected = entry.getString("sha256")
         val target = File(output, name)
-        if (!verified(target, expected, report)) {
+        if (!verified(target, expected, report, pendingReceipts)) {
             val temp = File(output, ".$name.tmp")
             val digest = MessageDigest.getInstance("SHA-256")
             val total = runCatching { context.assets.openFd("runtime/$name").use { it.length } }.getOrDefault(0L)
@@ -107,14 +128,19 @@ class RuntimeImageVerifier(private val context: Context) {
             context.assets.open("runtime/$name").use { raw ->
                 DigestInputStream(raw, digest).use { input ->
                     temp.outputStream().use { outputStream ->
-                        val buffer = ByteArray(64 * 1024)
+                        val buffer = ByteArray(IO_BUFFER_BYTES)
                         var done = 0L
+                        var lastReported = 0L
                         while (true) {
                             val count = input.read(buffer)
                             if (count < 0) break
                             outputStream.write(buffer, 0, count); done += count
-                            report(StartupProgress("assets", done, total))
+                            if (done - lastReported >= PROGRESS_STRIDE_BYTES) {
+                                lastReported = done
+                                report(StartupProgress("assets", done, total))
+                            }
                         }
+                        if (done > lastReported) report(StartupProgress("assets", done, total))
                     }
                 }
             }
@@ -126,28 +152,46 @@ class RuntimeImageVerifier(private val context: Context) {
             }) {
                 "Unable to install runtime asset: $name"
             }
+            queueReceipt(target, expected, pendingReceipts)
         }
-        // Either the existing file or the atomically renamed temporary file
-        // has already been hashed. Avoid hashing multi-GB assets twice.
-        remember(target, expected)
         return target
     }
 
-    private fun extractGzipVerified(output: File, entry: JSONObject, report: (StartupProgress) -> Unit): File {
-        val compressed = extractVerified(output, entry, report)
+    private fun extractGzipVerified(
+        output: File,
+        entry: JSONObject,
+        report: (StartupProgress) -> Unit,
+        pendingReceipts: MutableMap<String, String>,
+    ): File {
+        val name = entry.getString("file")
         val installedName = entry.getString("installed_file")
-        require(installedName.matches(Regex("[A-Za-z0-9._-]+"))) { "Invalid runtime output name" }
+        require(ASSET_NAME_PATTERN.matches(name)) { "Invalid runtime asset name" }
+        require(ASSET_NAME_PATTERN.matches(installedName)) { "Invalid runtime output name" }
+        val expectedCompressed = entry.getString("sha256")
         val expected = entry.getString("unpacked_sha256")
         val target = File(output, installedName)
-        if (!verified(target, expected, report, "verify_disk")) {
+        if (!verified(target, expected, report, pendingReceipts, "verify_disk")) {
             val temp = File(output, ".$installedName.tmp")
-            val digest = MessageDigest.getInstance("SHA-256")
+            val compressedDigest = MessageDigest.getInstance("SHA-256")
+            val unpackedDigest = MessageDigest.getInstance("SHA-256")
             val size = entry.getLong("size")
             report(StartupProgress("unpack", 0, size))
-            GZIPInputStream(compressed.inputStream(), 64 * 1024).use { input ->
-                SparseDisk.copy(input, temp, digest) { done -> report(StartupProgress("unpack", done, size)) }
+            // Stream directly from the APK asset through gzip decompression into
+            // the sparse image in a single pass, avoiding a multi-GB intermediate copy.
+            context.assets.open("runtime/$name").use { raw ->
+                DigestInputStream(raw, compressedDigest).use { compressedStream ->
+                    GZIPInputStream(compressedStream, IO_BUFFER_BYTES).use { input ->
+                        SparseDisk.copy(input, temp, unpackedDigest) { done ->
+                            report(StartupProgress("unpack", done, size))
+                        }
+                    }
+                    // Consume any trailing bytes so compressedDigest covers the whole asset.
+                    val drain = ByteArray(4096)
+                    while (compressedStream.read(drain) >= 0) { /* drain */ }
+                }
             }
-            check(temp.length() == size && hex(digest.digest()) == expected) { "Runtime unpacked digest mismatch: $installedName" }
+            check(hex(compressedDigest.digest()) == expectedCompressed) { "Runtime asset digest mismatch: $name" }
+            check(temp.length() == size && hex(unpackedDigest.digest()) == expected) { "Runtime unpacked digest mismatch: $installedName" }
             check(temp.renameTo(target) || run {
                 temp.inputStream().use { SparseDisk.copy(it, target) }
                 check(sha256(target) == expected) { "Runtime copied disk digest mismatch" }
@@ -155,28 +199,50 @@ class RuntimeImageVerifier(private val context: Context) {
             }) {
                 "Unable to install runtime output: $installedName"
             }
+            queueReceipt(target, expected, pendingReceipts)
         }
-        remember(target, expected)
+        // Reclaim storage left behind by older builds that extracted the .gzip archive to disk.
+        File(output, name).takeIf { it.isFile && it != target }?.delete()
         return target
     }
 
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+    private fun hex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size * 2)
+        for (index in bytes.indices) {
+            val value = bytes[index].toInt() and 0xFF
+            chars[index * 2] = HEX_CHARS[value ushr 4]
+            chars[index * 2 + 1] = HEX_CHARS[value and 0x0F]
+        }
+        return String(chars)
+    }
 
     private fun sha256(file: File, report: (StartupProgress) -> Unit = {}, stage: String = "verify"): String {
         val size = file.length()
         var done = 0L
+        var lastReported = 0L
         report(StartupProgress(stage, 0, size))
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
+            val buffer = ByteArray(IO_BUFFER_BYTES)
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
                 digest.update(buffer, 0, count)
                 done += count
-                report(StartupProgress(stage, done, size))
+                if (done - lastReported >= PROGRESS_STRIDE_BYTES) {
+                    lastReported = done
+                    report(StartupProgress(stage, done, size))
+                }
             }
+            if (done > lastReported) report(StartupProgress(stage, done, size))
         }
         return hex(digest.digest())
+    }
+
+    companion object {
+        private const val IO_BUFFER_BYTES = 256 * 1024
+        private const val PROGRESS_STRIDE_BYTES = 4L * 1024 * 1024
+        private val ASSET_NAME_PATTERN = Regex("[A-Za-z0-9._-]+")
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
     }
 }

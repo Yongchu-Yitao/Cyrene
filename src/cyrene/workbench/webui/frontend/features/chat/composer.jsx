@@ -15,6 +15,7 @@ import { useWbcComposerAgentFlow } from "./composer-flow.jsx"
 import { useWbcComposerAgentCatalog, useWbcComposerAgentConfig, useWbcComposerConfiguredModels } from "./composer-model-state.jsx"
 import { useWbcComposerVoice } from "./composer-voice.jsx"
 import { WbcComposerContextIndicator } from "./context-indicator.jsx"
+import { WBC_MODEL_MENU_ICONS, WbcModelOptionButton, WbcPermissionModeControl, WbcReasoningEffortSlider } from "./composer-effort-slider.jsx"
 
 var WBC_CONTEXT_ACTIVATION_KEYS = ["mcpServers", "skills", "pluginPacks"];
 
@@ -641,6 +642,57 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
     }).catch(function () {});
   }
 
+  function pickAgentModelOption(item, id) {
+    var nextValues = Object.assign({}, agentConfigValues, { [agentModelConfig.id]: id });
+    setAgentConfigValues(nextValues);
+    wbcPublishChatModelChanged(chatId, item, { refresh: false });
+    model.updateAgentConfigValues(chatId, { [agentModelConfig.id]: id }).then(function (nextChat) {
+      if (nextChat && nextChat.agentConfigValues) setAgentConfigValues(nextChat.agentConfigValues);
+      wbcPublishChatModelChanged(chatId, Object.assign({}, item, {
+        model: nextChat && nextChat.model || item.name || item.value,
+      }));
+      return model.getAgentConfigOptions(chatId);
+    }).then(function (payload) {
+      if (!payload) return;
+      setAgentConfigOptions(Array.isArray(payload.configOptions) ? payload.configOptions : []);
+      setAgentConfigValues(payload.values && typeof payload.values === "object" ? payload.values : {});
+    }).catch(function () {
+      setAgentConfigValues(agentConfigValues);
+      wbcPublishChatModelChanged(chatId, {}, { refresh: true });
+    });
+  }
+
+  function pickCyreneModelOption(item, id) {
+                              var selectionRequest = modelSelectionRequestRef.current + 1;
+                              modelSelectionRequestRef.current = selectionRequest;
+                              var nextEffort = wbcReasoningEffortForModel(item, "");
+                              if (chatId) {
+                                model.updateChatPreferences(chatId, { model: id, reasoningEffort: nextEffort }).then(function (nextChat) {
+                                  if (modelSelectionRequestRef.current !== selectionRequest) return;
+                                  var confirmedId = String(nextChat && (nextChat.modelSelectionId || nextChat.model) || "").trim();
+                                  var confirmedEffort = String(nextChat && nextChat.reasoningEffort || nextEffort).trim().toLowerCase();
+                                  if (chat && nextChat) Object.assign(chat, nextChat);
+                                  setSelectedModelId(confirmedId);
+                                  setReasoningEffort(confirmedEffort);
+                                  wbcPublishChatModelChanged(chatId, Object.assign({}, item, {
+                                    model: nextChat && nextChat.model || item.model || item.name,
+                                  }));
+                                }).catch(function () {
+                                  if (modelSelectionRequestRef.current !== selectionRequest) return;
+                                  wbcPublishChatModelChanged(chatId, {}, { refresh: true });
+                                });
+                              } else {
+                                setSelectedModelId(id);
+                                setReasoningEffort(nextEffort);
+                              }
+  }
+
+  function commitModelChoice(item, id) {
+    if (agentManagedModels) pickAgentModelOption(item, id);
+    else pickCyreneModelOption(item, id);
+    setModelPanel("root");
+  }
+
   function wbcAddWorkspace(path) {
     if (!workspaceAvailable) return;
     var selectedPath = String(path || "").trim();
@@ -1158,106 +1210,74 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
               </button>
               {modelOpen && !awaitingAnswer && (
                 <div className="wbc-popmenu wbc-model-menu" role="menu">
-                  {modelPanel === "root" && (
-                    <>
-                      {agentPickerEnabled && (
-                        <button type="button" className="wbc-model-menu-row" onClick={function () { setModelPanel("agents"); }}>
-                          <span className="wbc-model-menu-key">{wbcT("workbenchChat.agent", "Agent")}</span>
-                          <span className="wbc-model-menu-value wbc-model-menu-agent-name">{effectiveAgentName}</span>
-                          <span className="wbc-model-menu-chevron">{WBC_ICONS.chevronRight}</span>
-                        </button>
-                      )}
-                      <button type="button" className={"wbc-model-menu-row" + (modelLocked ? " locked" : "")} disabled={modelLocked} aria-disabled={modelLocked ? "true" : undefined} onClick={modelLocked ? undefined : function () { setModelPanel("models"); }}>
-                        <span className="wbc-model-menu-key">{wbcT("workbenchChat.model", "Model")}</span>
-                        <span className="wbc-model-menu-value">{modelName}</span>
-                        {!modelLocked ? <span className="wbc-model-menu-chevron">{WBC_ICONS.chevronRight}</span> : null}
+                  {agentPickerEnabled && (
+                    <div className={"wbc-model-acc" + (modelPanel === "agents" ? " open" : "")}>
+                      <button type="button" className="wbc-model-menu-row" aria-expanded={modelPanel === "agents"} onClick={function () { setModelPanel(modelPanel === "agents" ? "root" : "agents"); }}>
+                        <span className="wbc-model-menu-key"><span className="wbc-model-key-ico">{WBC_MODEL_MENU_ICONS.agent}</span><span>{wbcT("workbenchChat.agent", "Agent")}</span></span>
+                        <span className="wbc-model-menu-value wbc-model-menu-agent-name">{effectiveAgentName}</span>
+                        <span className="wbc-model-menu-chevron">{WBC_ICONS.chevronRight}</span>
                       </button>
-                      {capReasoningEffort && supportedReasoningEfforts.length > 0 && (
-                        <button type="button" className="wbc-model-menu-row" onClick={function () { setModelPanel("effort"); }}>
-                          <span className="wbc-model-menu-key">{wbcT("workbenchChat.reasoningEffort", "Reasoning effort")}</span>
-                          <span className="wbc-model-menu-value">{effortLabel || "—"}</span>
-                          <span className="wbc-model-menu-chevron">{WBC_ICONS.chevronRight}</span>
-                        </button>
-                      )}
-                      {permissionModeVisible && (permissionAgentDefined ? (
-                        <button type="button" className="wbc-model-menu-row" onClick={function () { setModelPanel("root"); }}>
-                          <span className="wbc-model-menu-key">{wbcT("workbenchChat.permissionMode", "Permission mode")}</span>
-                          <span className="wbc-model-menu-value">{wbcT("workbenchChat.permissionAgentManaged", "Managed by Agent")}</span>
-                          <span className="wbc-model-menu-chevron">{WBC_ICONS.chevronRight}</span>
-                        </button>
-                      ) : (
-                        <button type="button" className="wbc-model-menu-row" onClick={function () { setModelPanel("permission"); }}>
-                          <span className="wbc-model-menu-key">{wbcT("workbenchChat.permissionMode", "Permission mode")}</span>
-                          <span className="wbc-model-menu-value">{currentMode.label}</span>
-                          <span className="wbc-model-menu-chevron">{WBC_ICONS.chevronRight}</span>
-                        </button>
-                      ))}
-                    </>
-                  )}
-                  {modelPanel === "agents" && agentPickerEnabled && (
-                    <>
-                      <button type="button" className="wbc-model-menu-back" onClick={function () { setModelPanel("root"); }}>
-                        <span>{WBC_ICONS.chevronLeft}</span>
-                        <span>{wbcT("workbenchChat.agent", "Agent")}</span>
-                      </button>
-                      {agentBindingLocked ? (
-                        <div className="wbc-agent-menu-note" role="status">
-                          {wbcT("workbenchChat.agentLockedNote", "This conversation is bound to its Agent. Choose another Agent to continue in a new chat.")}
-                        </div>
-                      ) : null}
-                      <div className="wbc-agent-menu-group">
-                        <div className="wbc-agent-menu-group-title">{wbcT("workbenchChat.agentGroup.builtin", "Cyrene built-in")}</div>
-                        {wbcComposerAgentRow({
-                          key: "builtin",
-                          agent: { installationId: WBC_BUILTIN_AGENT_INSTALLATION, agentId: WBC_BUILTIN_AGENT_ID, displayName: "Cyrene", builtin: true, installState: "installed", authState: "connected", runtimeState: "ready" },
-                          active: effectiveAgent.installationId === WBC_BUILTIN_AGENT_INSTALLATION,
-                          locked: false,
-                          canPick: true,
-                          onPick: function () {
-                            var binding = wbcDefaultAgentBinding();
-                            pickAgentBinding(binding);
-                            setModelOpen(false); setModelPanel("root");
-                          },
-                          onOpen: onOpenAgentDetail,
-                        })}
-                      </div>
-                      <div className="wbc-agent-menu-group">
-                        <div className="wbc-agent-menu-group-title">{wbcT("workbenchChat.agentGroup.installed", "Installed Agents")}</div>
-                        {agentOptions.filter(function (agent) { return !wbcIsBuiltinAgent(agent); }).map(function (agent) {
-                          var availability = wbcAgentAvailability(agent);
-                          var active = String(effectiveAgent.installationId || "") === String(agent.installationId || "");
-                          return wbcComposerAgentRow({
-                            key: String(agent.installationId || agent.agentId || ""),
-                            agent: agent,
-                            active: active,
+                      <div className="wbc-model-acc-collapse"><div className="wbc-model-acc-inner"><div className="wbc-model-acc-list">
+                        {agentBindingLocked ? (
+                          <div className="wbc-agent-menu-note" role="status">
+                            {wbcT("workbenchChat.agentLockedNote", "This conversation is bound to its Agent. Choose another Agent to continue in a new chat.")}
+                          </div>
+                        ) : null}
+                        <div className="wbc-agent-menu-group">
+                          <div className="wbc-agent-menu-group-title">{wbcT("workbenchChat.agentGroup.builtin", "Cyrene built-in")}</div>
+                          {wbcComposerAgentRow({
+                            key: "builtin",
+                            agent: { installationId: WBC_BUILTIN_AGENT_INSTALLATION, agentId: WBC_BUILTIN_AGENT_ID, displayName: "Cyrene", builtin: true, installState: "installed", authState: "connected", runtimeState: "ready" },
+                            active: effectiveAgent.installationId === WBC_BUILTIN_AGENT_INSTALLATION,
                             locked: false,
-                            availability: availability,
-                            canPick: availability.state === "available",
+                            canPick: true,
                             onPick: function () {
-                              var binding = {
-                                agent: { installationId: String(agent.installationId || "") },
-                                modelAccess: agent.modelAccess && agent.modelAccess.mode
-                                  ? { mode: String(agent.modelAccess.mode), profileId: String(agent.modelAccess.profileId || "primary") }
-                                  : { mode: "cyrene_managed", profileId: "primary" },
-                              };
+                              var binding = wbcDefaultAgentBinding();
                               pickAgentBinding(binding);
                               setModelOpen(false); setModelPanel("root");
                             },
                             onOpen: onOpenAgentDetail,
-                          });
-                        })}
-                        {agentOptionsLoaded && agentOptions.filter(function (agent) { return !wbcIsBuiltinAgent(agent); }).length === 0 ? (
-                          <div className="wbc-agent-menu-empty">{wbcT("workbenchChat.agentGroup.installedEmpty", "No installed Agents yet — install one from Extensions.")}</div>
-                        ) : null}
-                      </div>
-                    </>
+                          })}
+                        </div>
+                        <div className="wbc-agent-menu-group">
+                          <div className="wbc-agent-menu-group-title">{wbcT("workbenchChat.agentGroup.installed", "Installed Agents")}</div>
+                          {agentOptions.filter(function (agent) { return !wbcIsBuiltinAgent(agent); }).map(function (agent) {
+                            var availability = wbcAgentAvailability(agent);
+                            var active = String(effectiveAgent.installationId || "") === String(agent.installationId || "");
+                            return wbcComposerAgentRow({
+                              key: String(agent.installationId || agent.agentId || ""),
+                              agent: agent,
+                              active: active,
+                              locked: false,
+                              availability: availability,
+                              canPick: availability.state === "available",
+                              onPick: function () {
+                                var binding = {
+                                  agent: { installationId: String(agent.installationId || "") },
+                                  modelAccess: agent.modelAccess && agent.modelAccess.mode
+                                    ? { mode: String(agent.modelAccess.mode), profileId: String(agent.modelAccess.profileId || "primary") }
+                                    : { mode: "cyrene_managed", profileId: "primary" },
+                                };
+                                pickAgentBinding(binding);
+                                setModelOpen(false); setModelPanel("root");
+                              },
+                              onOpen: onOpenAgentDetail,
+                            });
+                          })}
+                          {agentOptionsLoaded && agentOptions.filter(function (agent) { return !wbcIsBuiltinAgent(agent); }).length === 0 ? (
+                            <div className="wbc-agent-menu-empty">{wbcT("workbenchChat.agentGroup.installedEmpty", "No installed Agents yet — install one from Extensions.")}</div>
+                          ) : null}
+                        </div>
+                      </div></div></div>
+                    </div>
                   )}
-                  {modelPanel === "models" && (
-                    <>
-                      <button type="button" className="wbc-model-menu-back" onClick={function () { setModelPanel("root"); }}>
-                        <span>{WBC_ICONS.chevronLeft}</span>
-                        <span>{wbcT("workbenchChat.model", "Model")}</span>
-                      </button>
+                  <div className={"wbc-model-acc" + (modelPanel === "models" && !modelLocked ? " open" : "")}>
+                    <button type="button" className={"wbc-model-menu-row" + (modelLocked ? " locked" : "")} disabled={modelLocked} aria-disabled={modelLocked ? "true" : undefined} aria-expanded={modelPanel === "models" && !modelLocked} onClick={modelLocked ? undefined : function () { setModelPanel(modelPanel === "models" ? "root" : "models"); }}>
+                      <span className="wbc-model-menu-key"><span className="wbc-model-key-ico">{WBC_MODEL_MENU_ICONS.model}</span><span>{wbcT("workbenchChat.model", "Model")}</span></span>
+                      <span className="wbc-model-menu-value">{modelName}</span>
+                      {!modelLocked ? <span className="wbc-model-menu-chevron">{WBC_ICONS.chevronRight}</span> : null}
+                    </button>
+                    <div className="wbc-model-acc-collapse"><div className="wbc-model-acc-inner"><div className="wbc-model-acc-list">
                       {modelLocked ? (
                         <div className="wbc-agent-menu-note" role="status">
                           {wbcT("workbenchChat.modelLockedNote", "This Agent does not support switching models after the first message.")}
@@ -1265,120 +1285,56 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
                       ) : null}
                       {(agentManagedModels ? (agentModelConfig && agentModelConfig.options || []) : configuredModels).map(function (item) {
                         var id = String(agentManagedModels ? item.value || "" : item.id || item.model || "");
-                        var active = agentManagedModels ? id === agentModelValue : id === selectedModelId;
                         return (
-                          <button key={id} type="button" className={active ? "active" : ""} disabled={modelLocked} aria-disabled={modelLocked ? "true" : undefined} onClick={modelLocked ? undefined : function () {
-                            if (agentManagedModels) {
-                              var nextValues = Object.assign({}, agentConfigValues, { [agentModelConfig.id]: id });
-                              setAgentConfigValues(nextValues);
-                              wbcPublishChatModelChanged(chatId, item, { refresh: false });
-                              model.updateAgentConfigValues(chatId, { [agentModelConfig.id]: id }).then(function (nextChat) {
-                                if (nextChat && nextChat.agentConfigValues) setAgentConfigValues(nextChat.agentConfigValues);
-                                wbcPublishChatModelChanged(chatId, Object.assign({}, item, {
-                                  model: nextChat && nextChat.model || item.name || item.value,
-                                }));
-                                return model.getAgentConfigOptions(chatId);
-                              }).then(function (payload) {
-                                if (!payload) return;
-                                setAgentConfigOptions(Array.isArray(payload.configOptions) ? payload.configOptions : []);
-                                setAgentConfigValues(payload.values && typeof payload.values === "object" ? payload.values : {});
-                              }).catch(function () {
-                                setAgentConfigValues(agentConfigValues);
-                                wbcPublishChatModelChanged(chatId, {}, { refresh: true });
-                              });
-                            } else {
-                              var selectionRequest = modelSelectionRequestRef.current + 1;
-                              modelSelectionRequestRef.current = selectionRequest;
-                              var nextEffort = wbcReasoningEffortForModel(item, "");
-                              if (chatId) {
-                                model.updateChatPreferences(chatId, { model: id, reasoningEffort: nextEffort }).then(function (nextChat) {
-                                  if (modelSelectionRequestRef.current !== selectionRequest) return;
-                                  var confirmedId = String(nextChat && (nextChat.modelSelectionId || nextChat.model) || "").trim();
-                                  var confirmedEffort = String(nextChat && nextChat.reasoningEffort || nextEffort).trim().toLowerCase();
-                                  if (chat && nextChat) Object.assign(chat, nextChat);
-                                  setSelectedModelId(confirmedId);
-                                  setReasoningEffort(confirmedEffort);
-                                  wbcPublishChatModelChanged(chatId, Object.assign({}, item, {
-                                    model: nextChat && nextChat.model || item.model || item.name,
-                                  }));
-                                }).catch(function () {
-                                  if (modelSelectionRequestRef.current !== selectionRequest) return;
-                                  wbcPublishChatModelChanged(chatId, {}, { refresh: true });
-                                });
-                              } else {
-                                setSelectedModelId(id);
-                                setReasoningEffort(nextEffort);
-                              }
-                            }
-                            setModelPanel("root");
-                          }}>
-                            <span className="wbc-popmenu-label">{item.name || item.model || item.value}</span>
-                            {wbcLocalizedModelDescription(item) ? <span className="wbc-popmenu-desc">{wbcLocalizedModelDescription(item)}</span> : null}
-                            {active ? <span className="wbc-popmenu-check">{WBC_ICONS.check}</span> : null}
-                          </button>
+                          <WbcModelOptionButton
+                            key={id}
+                            item={item}
+                            agentManaged={agentManagedModels}
+                            activeId={agentManagedModels ? agentModelValue : selectedModelId}
+                            locked={modelLocked}
+                            describe={wbcLocalizedModelDescription}
+                            onSelect={commitModelChoice}
+                          />
                         );
                       })}
                       {agentManagedModels && !agentConfigLoading && (!agentModelConfig || !(agentModelConfig.options || []).length) ? (
                         <div className="wbc-agent-menu-empty">{wbcT("workbenchChat.agentModelUnavailable", "This Agent did not provide model choices.")}</div>
                       ) : null}
-                    </>
+                    </div></div></div>
+                  </div>
+                  {capReasoningEffort && supportedReasoningEfforts.length > 0 && (
+                    <WbcReasoningEffortSlider
+                      efforts={supportedReasoningEfforts}
+                      value={effectiveReasoningEffort}
+                      onChange={function (effort) {
+                        if (agentManagedModels && agentReasoningConfig) {
+                          var previousValues = agentConfigValues;
+                          var nextValues = Object.assign({}, previousValues, { [agentReasoningConfig.id]: effort });
+                          setAgentConfigValues(nextValues);
+                          model.updateAgentConfigValues(chatId, { [agentReasoningConfig.id]: effort }).then(function (nextChat) {
+                            if (nextChat && nextChat.agentConfigValues) setAgentConfigValues(nextChat.agentConfigValues);
+                          }).catch(function () {
+                            setAgentConfigValues(previousValues);
+                          });
+                        } else {
+                          setReasoningEffort(effort);
+                          if (chatId) {
+                            model.updateChatPreferences(chatId, { reasoningEffort: effort }).then(function (nextChat) {
+                              if (chat && nextChat) Object.assign(chat, nextChat);
+                            }).catch(function () {});
+                          }
+                        }
+                      }}
+                    />
                   )}
-                  {modelPanel === "effort" && (
-                    <>
-                      <button type="button" className="wbc-model-menu-back" onClick={function () { setModelPanel("root"); }}>
-                        <span>{WBC_ICONS.chevronLeft}</span>
-                        <span>{wbcT("workbenchChat.reasoningEffort", "Reasoning effort")}</span>
-                      </button>
-                      {supportedReasoningEfforts.map(function (effort) {
-                        var active = effort === effectiveReasoningEffort;
-                        return (
-                          <button key={effort} type="button" className={active ? "active" : ""} onClick={function () {
-                            if (agentManagedModels && agentReasoningConfig) {
-                              var previousValues = agentConfigValues;
-                              var nextValues = Object.assign({}, previousValues, { [agentReasoningConfig.id]: effort });
-                              setAgentConfigValues(nextValues);
-                              model.updateAgentConfigValues(chatId, { [agentReasoningConfig.id]: effort }).then(function (nextChat) {
-                                if (nextChat && nextChat.agentConfigValues) setAgentConfigValues(nextChat.agentConfigValues);
-                              }).catch(function () {
-                                setAgentConfigValues(previousValues);
-                              });
-                            } else {
-                              setReasoningEffort(effort);
-                              if (chatId) {
-                                model.updateChatPreferences(chatId, { reasoningEffort: effort }).then(function (nextChat) {
-                                  if (chat && nextChat) Object.assign(chat, nextChat);
-                                }).catch(function () {});
-                              }
-                            }
-                            setModelPanel("root");
-                          }}>
-                            <span className="wbc-popmenu-label">{wbcT("settings.reasoningEffortValue." + effort, effort)}</span>
-                            {active ? <span className="wbc-popmenu-check">{WBC_ICONS.check}</span> : null}
-                          </button>
-                        );
-                      })}
-                    </>
-                  )}
-                  {modelPanel === "permission" && permissionCapability === "supported" && (
-                    <>
-                      <button type="button" className="wbc-model-menu-back" onClick={function () { setModelPanel("root"); }}>
-                        <span>{WBC_ICONS.chevronLeft}</span>
-                        <span>{wbcT("workbenchChat.permissionMode", "Permission mode")}</span>
-                      </button>
-                      {translatedModes.map(function (item) {
-                        var active = mode === item.id;
-                        return (
-                          <button key={item.id} type="button" className={active ? "active" : ""} onClick={function () {
-                            setMode(item.id);
-                            setModelPanel("root");
-                          }}>
-                            <span className="wbc-popmenu-label">{item.label}</span>
-                            <span className="wbc-popmenu-desc">{item.desc}</span>
-                            {active ? <span className="wbc-popmenu-check">{WBC_ICONS.check}</span> : null}
-                          </button>
-                        );
-                      })}
-                    </>
+                  {permissionModeVisible && (
+                    <WbcPermissionModeControl
+                      agentDefined={permissionAgentDefined}
+                      modes={translatedModes}
+                      mode={mode}
+                      currentMode={currentMode}
+                      onChange={function (nextMode) { setMode(nextMode); }}
+                    />
                   )}
                 </div>
               )}

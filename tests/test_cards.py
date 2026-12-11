@@ -922,3 +922,118 @@ async def test_pin_collection_preserves_member_placement_and_isolates_owners(rig
         service.pin_group("work", {**body, "group": {**group, "subtitle": ""}})
     service.pin_group("work", {**body, "pinned": False})
     assert service.pinned_groups("work") == []
+
+
+@pytest.mark.asyncio
+async def test_card_autofills_omitted_synthetic_ids_without_breaking_validation(rig):
+    spec = {
+        "title": "选笼子：尺寸先定，再看颜值",
+        "blocks": [
+            {
+                "type": "list",
+                "title": "先定这几件",
+                "items": [
+                    {"item_id": "item_1", "label": "笼子尺寸", "detail": "80x50 cm"},
+                    {"label": "跑轮", "detail": "25 cm"},
+                    {"label": "垫料", "detail": "20 cm"},
+                ],
+            },
+            {
+                "block_id": "block_1",
+                "type": "timeline",
+                "items": [{"label": "到家静养", "time": "第 1-3 天"}],
+            },
+            {
+                "type": "table",
+                "columns": [{"key": "name", "label": "项目"}],
+                "rows": [{"name": "水壶"}, {"row_id": "row_1", "name": "食盆"}],
+            },
+            {
+                "type": "action_list",
+                "items": [{"label": "继续准备", "action_ids": ["go"]}],
+            },
+        ],
+        "actions": [{"action_id": "go", "label": "继续", "kind": "submit", "fields": [], "intent": "continue"}],
+    }
+    args = {"template": "content", "spec": spec}
+    original = deepcopy(args)
+    created = await call(rig, "card.create", args, "autofill-create")
+    assert created["ok"]
+    assert args == original  # Caller payload must not be mutated.
+
+    stored = await call(rig, "card.get", {"card_id": created["card_id"]})
+    blocks = stored["spec"]["blocks"]
+    assert [b["block_id"] for b in blocks] == ["block_2", "block_1", "block_3", "block_4"]
+    assert [item["item_id"] for item in blocks[0]["items"]] == ["item_1", "item_2", "item_3"]
+    assert [item["item_id"] for item in blocks[1]["items"]] == ["item_1"]
+    assert [row["row_id"] for row in blocks[2]["rows"]] == ["row_2", "row_1"]
+    assert [item["item_id"] for item in blocks[3]["items"]] == ["item_1"]
+
+    # card.update replacing blocks also auto-fills omitted synthetic IDs.
+    updated = await call(
+        rig,
+        "card.update",
+        {
+            "card_id": created["card_id"],
+            "expected_revision": 1,
+            "changes": {"blocks": [{"type": "list", "items": [{"label": "新条目"}]}]},
+        },
+        "autofill-update",
+    )
+    assert updated["ok"]
+    refreshed = await call(rig, "card.get", {"card_id": created["card_id"]})
+    assert refreshed["spec"]["blocks"][0]["block_id"] == "block_1"
+    assert refreshed["spec"]["blocks"][0]["items"][0]["item_id"] == "item_1"
+
+
+@pytest.mark.asyncio
+async def test_card_preserves_duplicate_id_and_selectable_table_row_id_checks(rig):
+    dup_items = await call(
+        rig,
+        "card.create",
+        {
+            "template": "content",
+            "spec": {
+                "title": "重复项",
+                "blocks": [
+                    {"type": "list", "items": [{"item_id": "dup", "label": "A"}, {"item_id": "dup", "label": "B"}]}
+                ],
+            },
+        },
+        "dup-item",
+    )
+    assert not dup_items["ok"] and dup_items["error"]["code"] == "invalid_card"
+
+    selectable_missing_row_id = await call(
+        rig,
+        "card.create",
+        {
+            "template": "data",
+            "spec": {
+                "title": "可选表格",
+                "blocks": [
+                    {
+                        "type": "table",
+                        "columns": [{"key": "name", "label": "方案"}],
+                        "rows": [{"name": "A"}],
+                        "selection": {"mode": "single", "field_id": "choice"},
+                    }
+                ],
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"choice": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "selectable-missing-row-id",
+    )
+    assert not selectable_missing_row_id["ok"]
+    assert selectable_missing_row_id["error"]["code"] == "invalid_card"
+    assert "row_id" in selectable_missing_row_id["error"]["message"]
+
+
+def test_card_spec_schema_lists_title_first_and_keeps_it_required():
+    spec_schema = definition("card.create")[1]["properties"]["spec"]
+    assert list(spec_schema["properties"])[0] == "title"
+    assert "title" in spec_schema["required"]

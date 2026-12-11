@@ -13,7 +13,7 @@ internal class CheckpointStore(private val file: File, private val syncDirectory
             Saved(p.getProperty("fingerprint"), p.getProperty("token"))
         }.getOrNull()
         invalidate()
-        return saved?.takeIf { it.fingerprint == fingerprint && it.token.matches(Regex("[A-Za-z0-9_-]{43}")) }
+        return saved?.takeIf { it.fingerprint == fingerprint && TOKEN_PATTERN.matches(it.token) }
     }
     fun invalidate() {
         if (file.exists()) check(file.delete()) { "Unable to invalidate old resume state" }
@@ -29,5 +29,9 @@ internal class CheckpointStore(private val file: File, private val syncDirectory
         }
         check(temp.renameTo(file)) { "Unable to publish resume state" }
         syncDirectory()
+    }
+
+    companion object {
+        private val TOKEN_PATTERN = Regex("[A-Za-z0-9_-]{43}")
     }
 }

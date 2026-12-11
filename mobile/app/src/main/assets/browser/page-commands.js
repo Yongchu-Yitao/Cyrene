@@ -16,7 +16,8 @@
       state.refs.clear();
       const list=elements().slice(0, Math.max(1,Math.min(200,args.maxElements||80))).map(el=>{
         const ref="a"+(++state.sequence);state.refs.set(ref,el);
-        return {ref,tag:el.tagName.toLowerCase(),role:el.getAttribute("role")||"",text:text(el).slice(0,Math.min(args.textLimit||160,1000)),inputType:el.getAttribute("type")||"",box:box(el),rect:{x:box(el).x,y:box(el).y,w:box(el).width,h:box(el).height},href:el.href||"",accept:el.getAttribute("accept")||"",multiple:!!el.multiple};
+        const b=box(el);
+        return {ref,tag:el.tagName.toLowerCase(),role:el.getAttribute("role")||"",text:text(el).slice(0,Math.min(args.textLimit||160,1000)),inputType:el.getAttribute("type")||"",box:b,rect:{x:b.x,y:b.y,w:b.width,h:b.height},href:el.href||"",accept:el.getAttribute("accept")||"",multiple:!!el.multiple};
       });
       return {...info(),text:(document.body?.innerText||"").slice(0,Math.max(0,Math.min(50000,args.maxChars??8000))),elements:list,links:links()};
     }

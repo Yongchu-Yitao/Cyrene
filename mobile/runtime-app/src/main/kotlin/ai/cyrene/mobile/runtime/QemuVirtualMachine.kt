@@ -65,7 +65,7 @@ class QemuVirtualMachine(
         rootfsDisk.parentFile?.mkdirs()
         if (socketPath.exists()) socketPath.delete()
         qmpPath.delete()
-        require(bundle.guestArch in setOf("x86_64", "aarch64")) { "Unsupported guest architecture" }
+        require(bundle.guestArch in SUPPORTED_GUEST_ARCHES) { "Unsupported guest architecture" }
         val armGuest = bundle.guestArch == "aarch64"
         val libraryPath = File(context.applicationInfo.nativeLibraryDir, "libqemu-system-${bundle.guestArch}.so")
         val libraryLocation = libraryPath.takeIf(File::isFile)?.absolutePath ?: libraryPath.name
@@ -80,7 +80,7 @@ class QemuVirtualMachine(
             "-machine", if (armGuest) "virt" else "pc",
             "-cpu", if (armGuest) "cortex-a72" else if (bundle.desktopBackend) "max" else "qemu64",
             "-smp", if (bundle.desktopBackend) "4" else "1",
-            "-accel", if (armGuest) "tcg,thread=multi,tb-size=256" else "tcg",
+            "-accel", if (armGuest || bundle.desktopBackend) "tcg,thread=multi,tb-size=256" else "tcg",
             "-m", bundle.memoryMiB.toString(),
             "-kernel", bundle.kernel.absolutePath,
             "-initrd", bundle.initramfs.absolutePath,
@@ -91,7 +91,7 @@ class QemuVirtualMachine(
             "-qmp", "unix:${qmpPath.absolutePath},server=on,wait=off",
             "-chardev", "socket,id=cyrene,path=${socketPath.absolutePath},server=on,wait=off",
             "-serial", "chardev:cyrene",
-            "-drive", "if=none,id=rootfs,file=${rootfsDisk.absolutePath},format=${if (rootfsDisk.extension == "qcow2") "qcow2" else "raw"},cache=writeback",
+            "-drive", "if=none,id=rootfs,file=${rootfsDisk.absolutePath},format=${if (rootfsDisk.extension == "qcow2") "qcow2,discard=unmap" else "raw"},cache=writeback",
             "-device", "virtio-blk-pci,drive=rootfs",
             // The guest uses QEMU's DNS proxy at 10.0.2.3. Limbo redirects
             // slirp's host /etc/resolv.conf read into bundle.directory, where
@@ -128,10 +128,16 @@ class QemuVirtualMachine(
         if (restore) QmpConnection(qmpPath, deadlineEpochMs).use { it.command("cont") }
         val health = if (restore) ping(deadlineEpochMs) else waitForReady(deadlineEpochMs)
         if (restore) {
-            val clock = execute("date -u -s @${System.currentTimeMillis() / 1000}", deadlineEpochMs)
-            check(clock.exitCode == 0) { "Unable to update guest clock" }
-        }
-        if (!bundle.desktopBackend || restore) {
+            val console = if (armGuest) "ttyAMA0" else "ttyS0"
+            // Update guest clock and ensure raw serial delivery in one roundtrip.
+            val setup = execute(
+                "date -u -s @${System.currentTimeMillis() / 1000} && stty -icanon -echo min 1 time 0 </dev/$console",
+                deadlineEpochMs,
+            )
+            check(setup.exitCode == 0) {
+                "Unable to configure restored QEMU guest: ${setup.stderr.ifBlank { setup.stdout }}"
+            }
+        } else if (!bundle.desktopBackend) {
             // Linux's canonical TTY discipline truncates lines around 4 KiB. The
             // serial protocol carries base64 commands on one line, so switch the
             // guest console to raw line delivery before accepting real work.
@@ -165,11 +171,12 @@ class QemuVirtualMachine(
     @Synchronized
     fun execute(command: String, deadlineEpochMs: Long): VmCommandResult {
         ensureRunning()
-        require(command.toByteArray(Charsets.UTF_8).size <= MAX_COMMAND_BYTES) {
+        val commandBytes = command.toByteArray(Charsets.UTF_8)
+        require(commandBytes.size <= MAX_COMMAND_BYTES) {
             "QEMU guest command exceeds the ${MAX_COMMAND_BYTES / 1024} KiB protocol limit"
         }
         val id = token()
-        val payload = Base64.encodeToString(command.toByteArray(), Base64.NO_WRAP)
+        val payload = Base64.encodeToString(commandBytes, Base64.NO_WRAP)
         send("CYRENE_EXEC $id $payload")
         val line = try {
             readUntil(deadlineEpochMs) { it.startsWith("CYRENE_RESULT $id ") }
@@ -237,6 +244,7 @@ class QemuVirtualMachine(
 
     private fun connect(deadlineEpochMs: Long) {
         var lastError: Throwable? = null
+        var sleepMs = 10L
         while (System.currentTimeMillis() < deadlineEpochMs) {
             if (future?.isDone == true) error(nativeResult ?: "QEMU stopped before its serial channel opened")
             val candidate = LocalSocket()
@@ -249,7 +257,8 @@ class QemuVirtualMachine(
             } catch (error: Throwable) {
                 lastError = error
                 runCatching { candidate.close() }
-                Thread.sleep(100)
+                Thread.sleep(sleepMs)
+                sleepMs = (sleepMs * 2).coerceAtMost(100L)
             }
         }
         error("Timed out connecting to QEMU guest serial channel: ${lastError?.message}")
@@ -260,9 +269,13 @@ class QemuVirtualMachine(
     }
 
     private fun readUntil(deadlineEpochMs: Long, predicate: (String) -> Boolean): String {
+        var lastTimeout = -1
         while (System.currentTimeMillis() < deadlineEpochMs) {
             val remaining = (deadlineEpochMs - System.currentTimeMillis()).coerceIn(1, 2_000).toInt()
-            socket?.soTimeout = remaining
+            if (lastTimeout < 0 || kotlin.math.abs(remaining - lastTimeout) >= 250 || remaining < 500) {
+                socket?.soTimeout = remaining
+                lastTimeout = remaining
+            }
             val line = try {
                 reader?.readLine()
             } catch (_: java.io.InterruptedIOException) {
@@ -306,5 +319,6 @@ class QemuVirtualMachine(
         }
         private const val MAX_COMMAND_BYTES = 256 * 1024
         private const val SERIAL_TAG = "CyreneQemuSerial"
+        private val SUPPORTED_GUEST_ARCHES = setOf("x86_64", "aarch64")
     }
 }

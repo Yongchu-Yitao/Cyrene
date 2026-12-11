@@ -9,6 +9,7 @@ import tempfile
 import termios
 
 VERSION = f"debian12-desktop-{platform.machine()}-v1"
+REQUEST_ID_RE = re.compile(r"[a-zA-Z0-9_]+")
 
 
 def encode(value):
@@ -27,15 +28,12 @@ def main():
             stream.write("nameserver 10.0.2.3\n")
     except OSError:
         pass
-    try:
-        subprocess.Popen(["dhclient", "-1", "eth0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        pass
+    tmp_dir = "/run" if os.path.isdir("/run") else None
     network = "ready"
     print(f"CYRENE_VM_READY {VERSION} {network} ready", flush=True)
     for line in sys.stdin:
         fields = line.strip().split(" ", 2)
-        if len(fields) != 3 or not re.fullmatch(r"[a-zA-Z0-9_]+", fields[1]):
+        if len(fields) != 3 or not REQUEST_ID_RE.fullmatch(fields[1]):
             continue
         operation, request_id, payload = fields
         if operation == "CYRENE_PING":
@@ -50,7 +48,7 @@ def main():
                 command = base64.b64decode(payload, validate=True)
                 if len(command) > 256 * 1024:
                     raise ValueError("command too large")
-                with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+                with tempfile.TemporaryFile(dir=tmp_dir) as stdout, tempfile.TemporaryFile(dir=tmp_dir) as stderr:
                     result = subprocess.run(["/bin/sh"], input=command, stdout=stdout, stderr=stderr, cwd="/workspace")
                     stdout.seek(0)
                     stderr.seek(0)

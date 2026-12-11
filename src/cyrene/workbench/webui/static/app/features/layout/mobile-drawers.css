@@ -111,6 +111,7 @@
   .workbench-shell[data-mobile-drawer] .workbench-topbar .workbench-session-tabs,
   .workbench-shell[data-mobile-drawer] .workbench-traffic-space { display: none; }
   .workbench-shell[data-mobile-drawer] .workbench-brand { min-width: 0; width: 100%; }
+  .workbench-shell[data-mobile-drawer] .workbench-island.workbench-island-project { margin: 0; padding: 0; width: 100%; max-width: 100%; height: 44px; border: 0; background: transparent; box-shadow: none; }
   .workbench-shell[data-mobile-drawer] .workbench-brand-btn { min-width: 0; width: 100%; height: 44px; justify-content: center; gap: 6px; padding: 0 4px; }
   .workbench-shell[data-mobile-drawer] .workbench-brand-btn strong { display: none; }
   .workbench-shell[data-mobile-drawer] .workbench-brand-btn .workbench-top-project-icon { width: 24px; height: 24px; flex-shrink: 0; }
@@ -145,15 +146,17 @@
   .workbench-topbar-extra-controls { display: block; position: absolute; top: 58px; left: 8px; right: 8px; visibility: hidden; pointer-events: none; }
   .workbench-topbar-extras.is-open .workbench-topbar-extra-controls {
     display: flex; visibility: visible; pointer-events: auto; flex-wrap: wrap; align-items: center; gap: 12px; position: absolute;
-    top: 58px; right: 8px; left: 8px; padding: 12px; border: 1px solid var(--wb-line);
-    border-radius: 16px; background: var(--wb-surface); box-shadow: 0 12px 32px #0003; z-index: 210;
+    top: 58px; right: 8px; left: 8px; padding: 12px; border: 1px solid var(--wb-flyout-border);
+    border-radius: 18px; background: var(--wb-flyout-bg); box-shadow: var(--wb-flyout-shadow); z-index: 210;
+    transform-origin: top center; animation: wb-island-popover-open 200ms cubic-bezier(0.2, 0.9, 0.25, 1);
   }
   .workbench-topbar-extra-controls .workbench-resource-shelf { flex: 1 1 100%; min-width: 0; max-width: 100%; overflow-x: auto; }
   .workbench-topbar-extra-controls .workbench-resource-shelf:not(:has(button)) { display: none; }
   .workbench-topbar-extra-controls .workbench-top-actions { flex-wrap: wrap; margin: 0; gap: 8px; }
   .workbench-topbar-extra-controls .workbench-icon-btn,
   .workbench-topbar-extra-controls .workbench-avatar-btn { min-width: 44px; min-height: 44px; }
-  .workbench-shell[data-mobile-drawer] .workbench-top-project-menu { position: fixed; top: 58px; left: 8px; right: 8px; width: auto; max-width: none; max-height: calc(100dvh - 74px); overflow-y: auto; }
+  .workbench-shell[data-mobile-drawer] .workbench-island-project .workbench-top-project-menu,
+  html[data-platform="darwin"] .workbench-shell[data-mobile-drawer] .workbench-island-project .workbench-top-project-menu { position: fixed; top: 58px; left: 8px; right: 8px; width: auto; max-width: none; max-height: calc(100dvh - 74px); overflow-y: auto; transform-origin: top center; }
   .workbench-session-overflow-menu { width: calc(100vw - 16px) !important; max-width: calc(100vw - 16px); }
   .workbench-session-overflow-group-items { grid-template-columns: minmax(0, 1fr) !important; }
 }
@@ -174,7 +177,10 @@
   .workbench-topbar-extra-controls .workbench-top-actions,
   .workbench-topbar-extra-controls .workbench-top-action-group { display: contents; }
   .workbench-topbar-extra-controls .workbench-help-anchor,
-  .workbench-topbar-extra-controls .workbench-notif-anchor { flex: 1 0 64px; min-width: 0; width: auto; }
+  .workbench-topbar-extra-controls .workbench-notif-anchor,
+  .workbench-topbar-extra-controls .workbench-avatar-anchor { flex: 1 0 64px; min-width: 0; width: auto; }
+  .workbench-topbar-extra-controls .workbench-help-anchor.is-headless { flex: 0 0 0; width: 0; min-width: 0; }
+  .workbench-topbar-extra-controls .workbench-avatar-popover { position: fixed; top: 122px; left: 8px; right: 8px; width: auto; max-width: calc(100vw - 16px); }
   .workbench-shell[data-mobile-drawer] .workbench-topbar-extra-controls .workbench-icon-btn,
   .workbench-shell[data-mobile-drawer] .workbench-topbar-extra-controls .workbench-avatar-btn {
     display: grid; grid-template-rows: 30px 18px; justify-items: center; align-items: center;
@@ -200,8 +206,7 @@
   .workbench-topbar-extra-controls .workbench-help-popover {
     overflow: hidden;
   }
-  .workbench-topbar-extra-controls .workbench-help-popover-arrow,
-  .workbench-topbar-extra-controls .workbench-notif-popover-arrow {
+  .workbench-topbar-extra-controls .workbench-help-popover-arrow {
     display: none;
   }
   .workbench-topbar-extra-controls .workbench-help-head {
@@ -393,8 +398,8 @@
   }
   .wbp-kpis { border: 0; border-radius: 0; background: transparent; margin-top: 20px; overflow: visible; }
   .wbp-kpi, .wbp-kpi:first-child {
-    min-width: 0; padding: 14px; border: 1px solid var(--wb-line);
-    border-radius: 12px; background: var(--wb-card-bg); text-align: left;
+    min-width: 0; padding: 14px; border: 0;
+    border-radius: 12px; background: var(--wb-modal-surface-bg, var(--wb-control-bg)); text-align: left;
   }
   .wbp-kpi:first-child { grid-column: 1 / -1; }
   .wbp-kpi b { white-space: normal; overflow-wrap: anywhere; overflow: visible; }

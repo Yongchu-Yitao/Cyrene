@@ -51,7 +51,7 @@ var WBC_MODES = [
   { id: "plan", labelKey: "workbenchChat.mode.plan.label", descKey: "workbenchChat.mode.plan.desc" },
   { id: "full_access", labelKey: "workbenchChat.mode.full_access.label", descKey: "workbenchChat.mode.full_access.desc" },
 ];
-var WBC_REASONING_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra"];
+var WBC_REASONING_EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 function wbcIsDeepSeekModel(model) {
   return String(model && (model.model || model.name || model.id) || "")
@@ -72,7 +72,7 @@ function wbcSupportedReasoningEfforts(model) {
   }).filter(function (effort) {
     return WBC_REASONING_EFFORT_ORDER.indexOf(effort) >= 0;
   });
-  if (!efforts.length && wbcIsDeepSeekModel(model)) efforts = ["high", "max"];
+  if (!efforts.length && wbcIsDeepSeekModel(model)) efforts = ["low", "high", "max"];
   return Array.from(new Set(efforts)).sort(function (a, b) {
     return WBC_REASONING_EFFORT_ORDER.indexOf(a) - WBC_REASONING_EFFORT_ORDER.indexOf(b);
   });
@@ -84,12 +84,13 @@ function wbcReasoningEffortForModel(model, preferred) {
     || model && (model.reasoning_effort || model.defaultReasoningEffort || model.default_reasoning_effort)
     || ""
   ).trim().toLowerCase();
+  var supported = wbcSupportedReasoningEfforts(model);
   if (wbcIsDeepSeekModel(model)) {
-    if (["low", "medium", "high"].indexOf(effort) >= 0) effort = "high";
-    else if (["xhigh", "max"].indexOf(effort) >= 0) effort = "max";
+    if (["minimal", "low"].indexOf(effort) >= 0) effort = "low";
+    else if (["medium", "high", "xhigh"].indexOf(effort) >= 0) effort = "high";
+    else if (["max", "ultra"].indexOf(effort) >= 0) effort = "max";
     else effort = "high";
   }
-  var supported = wbcSupportedReasoningEfforts(model);
   if (supported.length && supported.indexOf(effort) < 0) {
     effort = String(
       model && (model.defaultReasoningEffort || model.default_reasoning_effort)

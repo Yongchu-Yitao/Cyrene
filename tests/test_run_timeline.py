@@ -95,10 +95,14 @@ def test_permission_review_trace_carries_a_localizable_detail_key():
     assert entry["detailKey"] == "workbenchChat.permissionReview"
 
 
-def test_live_records_are_the_terminal_records_and_are_checkpointed():
+@pytest.mark.parametrize("turn_ack", [
+    {"userMessage": {"id": "prompt", "role": "user"}},
+    {"retry": True, "truncateAfterMessageId": "prompt"},
+])
+def test_live_records_are_the_terminal_records_and_are_checkpointed(turn_ack):
     async def scenario():
         checkpoints = []
-        run = ChatRun("chat", {"type": "ack"}, persist_live_message=lambda _, m: checkpoints.append(m))
+        run = ChatRun("chat", {"type": "ack", **turn_ack}, persist_live_message=lambda _, m: checkpoints.append(m))
         await run.publish(event("reply_start", sourceId="a"))
         await run.publish(event("reply_delta", sourceId="a", delta="first"))
         await run.publish(event("reply_done", 1, sourceId="a", response="first"))
@@ -110,6 +114,8 @@ def test_live_records_are_the_terminal_records_and_are_checkpointed():
                 live[message["id"]] = message
         assert list(live.values()) == run.terminal_timeline_messages([])
         assert [r["content"] for r in run.terminal_timeline_messages([])] == ["first", "second"]
+        assert all(record["turnUserMessageId"] == "prompt" for record in live.values())
+        assert checkpoints[-1]["turnUserMessageId"] == "prompt"
         assert checkpoints[-1]["status"] == "completed"
         restored = ChatRun.restore(run_id=run.run_id, chat_id="chat", status="completed", created_at=run.created_at,
                                   termination_reason="", outcome_kind="reply", last_seq=run.seq,
@@ -142,7 +148,7 @@ process.stdout.write(JSON.stringify({{waiting:waiting.map(m=>m.id), active:activ
 def test_group_duration_is_its_own_wall_clock_and_failure_does_not_remove_cards():
     from conftest import frontend_module_source
     source = frontend_module_source("features/chat/messages.jsx")
-    helpers = "var WBC_ACTIVITY_GROUP_MIN_ITEMS" + source.split("var WBC_ACTIVITY_GROUP_MIN_ITEMS", 1)[1].split("// Read-only tool names", 1)[0]
+    helpers = "function wbcIsActivityMessage(" + source.split("function wbcIsActivityMessage(", 1)[1].split("// Read-only tool names", 1)[0]
     script = f"""
 eval({json.dumps(helpers)});
 const activities = [0,1,2].map(i => ({{id:'a'+i, timelineVersion:1, activityCard:true,

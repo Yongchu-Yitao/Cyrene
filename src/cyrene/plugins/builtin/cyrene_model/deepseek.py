@@ -11,7 +11,7 @@ DEEPSEEK_PROVIDER = ModelProvider(
     default_model="deepseek-chat",
     capabilities=("chat", "tools", "reasoning"),
     icon="deepseek",
-    supported_reasoning_efforts=("high", "max"),
+    supported_reasoning_efforts=("low", "high", "max"),
     default_reasoning_effort="high",
 )
 DEEPSEEK_PLUGIN = create_model_plugin(DEEPSEEK_PROVIDER)

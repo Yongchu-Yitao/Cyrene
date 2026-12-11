@@ -265,3 +265,24 @@ test("running tools in earlier or folded activities suppress fallback, even afte
   const restarted = { ...completed, timelineRevision: 3, status: "running" }
   assert.equal(wbcProjectTranscript([restarted], runtime).some(message => message.runtimeContinuation), false)
 })
+
+test("a skewed client clock cannot move run records above their starting turn", () => {
+  const at = seconds => new Date(Date.UTC(2026, 11, 10, 15, 25, seconds)).toISOString()
+  const prior = { id: "previous", role: "assistant", content: "Earlier reply", createdAt: at(-4) }
+  const prompt = { id: "prompt", role: "user", content: "Start", clientRequestId: "request", createdAt: at(0) }
+  const optimistic = { ...prompt, id: "pending", createdAt: at(3), optimistic: true }
+  const records = ["thinking", "guidance", "tool", "next-thought"].map((id, i) => ({
+    id, runId: "run", turnUserMessageId: prompt.id, timelineOrder: i + 1, timelineVersion: 1,
+    role: id === "guidance" ? "user" : "assistant", activityCard: id !== "guidance",
+    status: "completed", createdAt: at([1, 2, 8, 12][i]),
+  }))
+  const timeline = { runId: "run", status: "completed", messages: records }
+  const live = wbcProjectTranscript([prior, prompt], { userMessages: [optimistic], timeline })
+  const saved = context.module.exports.wbcMergeSavedAssistantMessages(
+    { messages: [prior, records[0], { ...prompt, createdAt: at(3) }] }, records)
+  const expected = ["previous", "prompt", "thinking", "guidance", "tool", "next-thought"]
+  for (const rows of [live, saved.messages, wbcProjectTranscript(saved.messages, { timeline }),
+    wbcProjectTranscript([prior, records[0], prompt, ...records.slice(1)], null)]) {
+    assert.deepEqual(Array.from(rows, row => row.id), expected)
+  }
+})

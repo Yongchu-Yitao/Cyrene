@@ -524,33 +524,35 @@
 
 .wb-tool-dialog-backdrop {
   position: fixed;
-  z-index: 1000;
+  z-index: 10120;
   inset: 0;
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(0, 0, 0, .58);
+  background: var(--wb-modal-scrim-bg, rgba(0, 0, 0, .58));
+  -webkit-backdrop-filter: var(--wb-modal-scrim-filter, blur(6px));
+  backdrop-filter: var(--wb-modal-scrim-filter, blur(6px));
+  animation: wb-confirm-fade 0.14s ease-out;
 }
 .wb-tool-dialog {
-  width: min(520px, 100%);
+  width: min(520px, calc(100vw - 32px));
   max-height: min(720px, calc(100vh - 40px));
-  overflow: auto;
-  padding: 20px;
-  border: 1px solid var(--wb-line);
-  border-radius: 14px;
-  background: var(--wb-panel, #18191d);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, .5);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  padding: 16px 16px 14px;
+  border: 1px solid var(--wb-modal-border, var(--wb-line));
+  border-radius: var(--wb-modal-radius, 18px);
+  background: var(--wb-modal-bg, var(--wb-panel, #18191d));
+  color: var(--wb-text);
+  box-shadow: var(--wb-modal-shadow, 0 24px 80px rgba(0, 0, 0, .5));
+  animation: wb-confirm-pop 0.22s cubic-bezier(.22, 1.14, .36, 1);
 }
-.wb-tool-dialog form,
-.wb-tool-dialog label { display: grid; gap: 8px; }
-.wb-tool-dialog form { gap: 16px; }
-.wb-tool-dialog h3 { margin: 0 0 12px; color: var(--wb-text); font-size: calc(16px * var(--wb-ui-font-scale, 1)); }
-.wb-tool-dialog p { margin: 0 0 18px; color: var(--wb-muted); line-height: 1.55; }
-.wb-tool-dialog label > span { color: var(--wb-muted); font-size: calc(11px * var(--wb-ui-font-scale, 1)); }
-.wb-tool-dialog textarea { min-height: 120px; resize: vertical; }
-.wb-tool-dialog .wb-tool-description-input { min-height: 184px; }
-.wb-tool-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
-.wb-tool-dialog-error { color: var(--wb-red); font-size: calc(11px * var(--wb-ui-font-scale, 1)); }
+.wb-tool-dialog-form { display: flex; flex-direction: column; gap: 12px; }
+.wb-tool-dialog-copy { margin: 0; color: var(--wb-modal-copy-text, var(--wb-muted)); line-height: 1.6; font-size: calc(13px * var(--wb-ui-font-scale, 1)); }
+.wb-tool-dialog .wb-tool-description-input { min-height: 168px; }
+.wb-tool-dialog-error { color: var(--wb-red); font-size: calc(12px * var(--wb-ui-font-scale, 1)); }
 .wb-btn.danger { border-color: color-mix(in srgb, var(--wb-red) 45%, var(--wb-line)); color: var(--wb-red); }
 
 .wb-registry-failures > ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
@@ -2423,24 +2425,35 @@
   width: min(720px, calc(100vw - 32px));
   max-height: min(820px, calc(100vh - 40px));
   max-height: min(820px, calc(100dvh - 40px));
-  overflow: auto;
-  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  padding: 16px 16px 14px;
   border: 1px solid var(--wb-modal-border);
   border-radius: var(--wb-modal-radius);
   background: var(--wb-modal-bg);
   color: var(--wb-text);
   box-shadow: var(--wb-modal-shadow);
+  animation: wb-confirm-pop 0.22s cubic-bezier(.22, 1.14, .36, 1);
+}
+
+.wb-extension-modal-form {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .wb-extension-source-modal {
   width: min(860px, calc(100vw - 32px));
-  padding: 0;
 }
 
-.wb-extension-bind-modal { width: min(560px, calc(100vw - 32px)); }
+.wb-extension-bind-modal { width: min(540px, calc(100vw - 32px)); }
 .wb-extension-modal.wb-plugin-center-installer-modal { width: min(820px, calc(100vw - 32px)); }
-.wb-extension-modal.wb-agent-proposal-modal { width: min(760px, calc(100vw - 32px)); }
-.wb-extension-modal.wb-mcp-configuration-modal { width: min(680px, calc(100vw - 32px)); }
+.wb-extension-modal.wb-agent-proposal-modal { width: min(740px, calc(100vw - 32px)); }
+.wb-extension-modal.wb-mcp-configuration-modal { width: min(660px, calc(100vw - 32px)); }
 
 .wb-plugin-center-installer-body {
   min-width: 0;
@@ -2487,38 +2500,8 @@
   overflow-wrap: anywhere;
 }
 
-.wb-extension-modal > header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 18px;
-}
-
-.wb-extension-modal > header > div { min-width: 0; }
-.wb-extension-modal h3 { margin: 0; color: var(--wb-text); font-size: calc(22px * var(--wb-ui-font-scale, 1)); line-height: 1.3; }
-.wb-extension-modal header p { max-width: 62ch; margin: 5px 0 0; overflow-wrap: anywhere; color: var(--wb-muted); font-size: calc(12.5px * var(--wb-ui-font-scale, 1)); line-height: 1.5; }
-
-.wb-extension-close {
-  width: 44px;
-  height: 44px;
-  display: grid;
-  flex: 0 0 44px;
-  place-items: center;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 12px;
-  background: transparent;
-  color: var(--wb-muted);
-  font-size: calc(26px * var(--wb-ui-font-scale, 1));
-  line-height: 1;
-  cursor: pointer;
-}
-
-.wb-extension-close:hover {
-  border-color: var(--wb-line);
-  background: var(--wb-control-hover-bg);
-  color: var(--wb-text);
+.wb-extension-modal .wb-modal-subtitle {
+  white-space: normal;
 }
 
 .wb-extension-modal :where(button, summary, input, select, textarea):focus-visible {
@@ -2526,43 +2509,17 @@
   outline-offset: 2px;
 }
 
-.wb-extension-modal > footer,
-.wb-extension-modal form > footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 9px;
-  margin-top: 18px;
-}
-
 .wb-extension-source-sections {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 0 22px 18px;
-}
-
-.wb-extension-source-modal > header {
-  margin: 0;
-  padding: 22px 22px 16px;
-}
-
-.wb-extension-source-modal > footer {
-  position: sticky;
-  bottom: 0;
-  margin: 0;
-  padding: 14px 22px;
-  border-top: 1px solid var(--wb-line);
-  background: color-mix(in srgb, var(--wb-modal-bg) 94%, transparent);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  gap: 10px;
 }
 
 .wb-extension-source-section {
-  padding: 15px;
-  border: 1px solid color-mix(in srgb, var(--wb-line-2) 68%, transparent);
+  padding: 14px;
+  border: 0;
   border-radius: 14px;
-  background: color-mix(in srgb, var(--wb-card-bg) 76%, transparent);
+  background: var(--wb-modal-surface-bg);
 }
 
 .wb-extension-source-section-head {

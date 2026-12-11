@@ -20,8 +20,37 @@ function download(blob, name) {
   const url = URL.createObjectURL(blob), a = document.createElement('a');
   a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
+const GRAPH_PANEL_CLOSE_ICON = <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M15 4v16" /><path d="m10 9.5 2.5 2.5-2.5 2.5" /></svg>;
+
+function graphNodeTone(data) {
+  if (!data) return 'default';
+  if (data.groupItems || data.role === 'context') return 'context';
+  const phase = graphToolPhase(data);
+  if (phase === 'call') return 'tool-call';
+  if (phase === 'result') return 'tool-result';
+  if (data.role === 'user') return 'user';
+  return 'assistant';
+}
+function graphNodeToneIcon(tone) {
+  if (tone === 'user') return <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L3 21l1.6-5.2A8.5 8.5 0 1 1 21 12Z" /></svg>;
+  if (tone === 'tool-call') return <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="m14.5 6.5 3 3-9.5 9.5H5v-3l9.5-9.5Z" /></svg>;
+  if (tone === 'tool-result') return <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>;
+  if (tone === 'context') return <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7.5 12 3l8 4.5-8 4.5-8-4.5Z" /><path d="m4 12.5 8 4.5 8-4.5" /><path d="m4 17 8 4.5 8-4.5" /></svg>;
+  return <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3 13.7 9 20 10.7 13.7 12.4 12 19l-1.7-6.6L4 10.7 10.3 9Z" /></svg>;
+}
+function useGraphThemeMode() {
+  const read = () => (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+  const [mode, setMode] = useState(read);
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver(() => setMode(read()));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, []);
+  return mode;
+}
 function graphToolPhase(data) { return data.toolPhase || (data.toolGroup ? data.role === 'tool_results' ? 'result' : 'call' : ''); }
-function graphNodeClass(data) { return 'wbc-graph-node' + (data.active ? ' is-active' : '') + (data.match ? ' is-match' : '') + (data.historical ? ' is-history' : '') + (data.groupItems ? ' is-context-group' : '') + (graphToolPhase(data) ? ' is-tool-' + graphToolPhase(data) : ''); }
+function graphNodeClass(data) { return 'wbc-graph-node is-tone-' + graphNodeTone(data) + (data.active ? ' is-active' : '') + (data.match ? ' is-match' : '') + (data.historical ? ' is-history' : '') + (data.groupItems ? ' is-context-group' : '') + (graphToolPhase(data) ? ' is-tool-' + graphToolPhase(data) : ''); }
 function graphNodePreview(data) {
   const phase = graphToolPhase(data);
   if (!phase) return data.preview || graphText('start');
@@ -41,7 +70,7 @@ function graphNodeTitle(data) {
 function ContextNode({ data }) {
   return <div className={graphNodeClass(data)}>
     <Handle type="target" position={Position.Left} isConnectable={false} />
-    <div className="wbc-graph-node-head"><b>{graphNodeTitle(data)}</b><span>{graphNodeBadge(data)}</span></div>
+    <div className="wbc-graph-node-head"><span className="wbc-graph-node-kind"><i className="wbc-graph-node-dot" aria-hidden="true" /><b>{graphNodeTitle(data)}</b></span><span>{graphNodeBadge(data)}</span></div>
     <p>{data.groupItems ? data.groupItems.map(graphNodeTitle).join(' · ') : graphNodePreview(data)}</p><small>{data.groupItems ? graphText('inspectGroup') : data.pending ? graphText('pending') : data.kind || ''}</small>
     {data.canCollapse && <button type="button" className="nodrag" aria-label={graphText('collapse')} onClick={e => { e.stopPropagation(); data.toggle(data.id, !!data.groupItems); }}>{data.collapsed ? '+' : '−'}</button>}
     <Handle type="source" position={Position.Right} isConnectable={false} />
@@ -408,8 +437,10 @@ function GraphOptions({ state }) {
 
 function GraphCanvas({ state }) {
   const { graph, nodes, onNodesChange, edges, onEdgesChange, selected, detail, setEditing, flow, currentView, changeView, choose, prepareCopy } = state;
+  const colorMode = useGraphThemeMode();
   return <div className="wbc-graph-canvas" ref={state.canvasRef} onContextMenu={event => openGraphContextMenu(state, event)}>
-        {!graph ? <p role="status">{graphText('loading')}</p> : !graph.nodes.length ? <p>{graphText('empty')}</p> : <ReactFlow
+        <GraphToolbar state={state} />
+        {!graph ? <p className="wbc-graph-canvas-state" role="status">{graphText('loading')}</p> : !graph.nodes.length ? <p className="wbc-graph-canvas-state">{graphText('empty')}</p> : <ReactFlow
           nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
           onNodeContextMenu={(event, node) => openGraphContextMenu(state, event, node)}
           onMoveStart={event => { if (event) state.setContextMenu(null); }}
@@ -421,7 +452,7 @@ function GraphCanvas({ state }) {
             if (target) prepareCopy(n.data, target.data);
           }}
           nodesConnectable={false} edgesReconnectable={false} deleteKeyCode={null} minZoom={0.08} maxZoom={2} proOptions={{ hideAttribution: true }}
-          onlyRenderVisibleElements colorMode="dark"><Background gap={22} size={1} /><Controls showInteractive={false} fitViewOptions={{ nodes: readableGraphNodes(nodes), padding: 0.2, minZoom: 0.3, maxZoom: 1 }} /><MiniMap style={{width: 136, height: 88}} pannable zoomable nodeColor={n => n.data.active ? 'var(--wb-accent)' : 'var(--wb-muted)'} /></ReactFlow>}
+          onlyRenderVisibleElements colorMode={colorMode}><Background gap={22} size={1.1} /><Controls showInteractive={false} fitViewOptions={{ nodes: readableGraphNodes(nodes), padding: 0.2, minZoom: 0.3, maxZoom: 1 }} /><MiniMap style={{width: 136, height: 88}} pannable zoomable nodeColor={n => n.data.active ? 'var(--wb-accent)' : 'var(--wb-muted)'} /></ReactFlow>}
       </div>;
 }
 
@@ -446,11 +477,12 @@ function GraphBranchNavigation({ state }) {
               const tip = branchDisplayNode(nodes, b); if (tip) { choose(tip.data.groupItems ? b.chatId + ':' + (b.displayLeafId || b.leafId) : tip.id, b.chatId); flow.current?.fitView({ nodes: [{ id: tip.id }], maxZoom: 1, duration: 200 }); }
             }}>{b.value?.favorite ? '★ ' : ''}{label}</button>;
           })}</div>
-          {!!historicalTips.length && <details className="wbc-graph-history"><summary>{graphText('historical')} <b>{historicalTips.length}</b><span className="wbc-graph-caret" aria-hidden="true">{WBC_ICONS.chevronDown}</span></summary>
-            <div className="wbc-graph-history-menu">{historicalTips.map((n, i) => {
+          {!!historicalTips.length && <details className="wbc-graph-history"><summary><svg className="wbc-graph-hist-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg><span>{graphText('historical')}</span><b>{historicalTips.length}</b><span className="wbc-graph-caret" aria-hidden="true">{WBC_ICONS.chevronDown}</span></summary>
+            <div className="wbc-graph-history-menu"><div className="wbc-graph-history-head"><span>{graphText('historical')}</span><em>{historicalTips.length}</em></div>{historicalTips.map((n, i) => {
               const time = n.data.updatedAt ? new Date(n.data.updatedAt).toLocaleString() : '';
-              const label = `${i + 1}. ${n.data.preview || graphNodeTitle(n)}`;
-              return <button key={n.id} type="button" title={label} aria-current={selected === n.id ? 'location' : undefined} onClick={e => { choose(n.id, n.data.chatId); e.currentTarget.closest('details').open = false; }}><span>{label}</span>{time && <small>{time}</small>}</button>;
+              const title = n.data.preview || graphNodeTitle(n);
+              const active = selected === n.id;
+              return <button key={n.id} type="button" title={title} aria-current={active ? 'location' : undefined} onClick={e => { choose(n.id, n.data.chatId); e.currentTarget.closest('details').open = false; }}><span className="wbc-graph-hist-idx">{String(i + 1).padStart(2, '0')}</span><span className="wbc-graph-hist-copy"><strong>{title}</strong>{time && <small><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{time}</small>}</span><span className="wbc-graph-hist-tail" aria-hidden="true">{active ? WBC_ICONS.check : <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>}</span></button>;
             })}</div>
           </details>}
         </nav>;
@@ -462,10 +494,14 @@ function GraphInspector({ state }) {
   const selectedAuditItem = audit?.timeline?.find(item => String(item.nodeId || item.id || '') === String(node.nodeId || ''));
   const toolPhase = graphToolPhase(node);
   const branchTitle = branch?.value?.title || branch?.title || node.chatId;
+  const tone = graphNodeTone(node);
   return <aside className="wbc-graph-inspector" aria-label={graphText('details')}>
         <div className="wbc-graph-inspector-head">
-          <div><GraphInspectorHeading node={node} /><span className="wbc-graph-inspector-branch" title={branchTitle}>{branchTitle}</span></div>
-          <button className="wbc-graph-inspector-close" onClick={() => state.choose('')} aria-label={graphText('close')}>{WBC_ICONS.x}</button>
+          <div className="wbc-graph-inspector-identity">
+            <span className={"wbc-graph-insp-badge is-tone-" + tone} aria-hidden="true">{graphNodeToneIcon(tone)}</span>
+            <div className="wbc-graph-inspector-heading-copy"><GraphInspectorHeading node={node} /><span className="wbc-graph-inspector-branch" title={branchTitle}>{branchTitle}</span></div>
+          </div>
+          <button className="wbc-graph-inspector-close" onClick={() => state.choose('')} title={graphText('close')} aria-label={graphText('close')}>{GRAPH_PANEL_CLOSE_ICON}</button>
         </div>
         <GraphMemberSelector state={state} />
         {!detail ? <p className="wbc-graph-inspector-content" role="status">{graphText('loading')}</p> : <div className="wbc-graph-inspector-content">
@@ -497,8 +533,9 @@ function GraphModelMessages({ projection }) {
     <h4>{graphText('selectedPath')} <span>{messages.length}</span></h4>
     {messages.length ? <ol>{messages.map((message, index) => {
       const role = wbcT('workbenchChat.contextRole.' + message.role, message.role || graphText('message'));
+      const roleTone = message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : message.role === 'tool' || message.role === 'tool_results' ? 'tool-result' : 'context';
       const content = typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? '', null, 2);
-      return <li key={index}><details open={index === messages.length - 1}><summary><b>{index + 1}. {role}</b><span className="wbc-graph-message-preview">{content.slice(0, 80) || graphText('emptyContent')}</span><span className="wbc-graph-disclosure-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span></summary><pre>{content || graphText('emptyContent')}</pre>{Object.keys(message).some(key => !['role', 'content'].includes(key)) && <pre className="wbc-graph-message-extra">{JSON.stringify(Object.fromEntries(Object.entries(message).filter(([key]) => !['role', 'content'].includes(key))), null, 2)}</pre>}</details></li>;
+      return <li key={index}><details open={index === messages.length - 1}><summary><b className={"is-tone-" + roleTone}>{index + 1}. {role}</b><span className="wbc-graph-message-preview">{content.slice(0, 80) || graphText('emptyContent')}</span><span className="wbc-graph-disclosure-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span></summary><pre>{content || graphText('emptyContent')}</pre>{Object.keys(message).some(key => !['role', 'content'].includes(key)) && <pre className="wbc-graph-message-extra">{JSON.stringify(Object.fromEntries(Object.entries(message).filter(([key]) => !['role', 'content'].includes(key))), null, 2)}</pre>}</details></li>;
     })}</ol> : <p>{graphText('noMessages')}</p>}
   </section>;
 }
@@ -524,8 +561,8 @@ function GraphToolDetails({ node, value }) {
 }
 
 function GraphCopyDialog({ state }) {
-  const { graph, busy, copySource, copyTarget, setCopyTarget, copyBranch } = state;
-  return <div className="wbc-graph-copy-dialog" role="dialog" aria-modal="true" aria-label={graphText('copyQuestion')}><h3>{graphText('copyQuestion')}</h3><p>{graphText('copyHint')}</p><pre>{copySource.content}</pre><details><summary>{graphText('compareTitle')}</summary>{graphDiff(JSON.stringify(copySource.projection, null, 2), JSON.stringify(copyTarget.projection, null, 2)).map((line, i) => <div key={i} className="wbc-graph-copy-diff"><pre>{line.left}</pre><pre>{line.right}</pre></div>)}</details><button disabled={busy} onClick={copyBranch}>{graphText('confirm')}</button><button disabled={busy} onClick={() => setCopyTarget(null)}>{graphText('cancel')}</button></div>;
+  const { busy, copySource, copyTarget, setCopyTarget, copyBranch } = state;
+  return <div className="wbc-graph-dirty" role="presentation"><div className="wbc-graph-copy-dialog" role="dialog" aria-modal="true" aria-label={graphText('copyQuestion')}><h3>{graphText('copyQuestion')}</h3><p>{graphText('copyHint')}</p><pre>{copySource.content}</pre><details className="wbc-graph-disclosure"><GraphDisclosureSummary>{graphText('compareTitle')}</GraphDisclosureSummary>{graphDiff(JSON.stringify(copySource.projection, null, 2), JSON.stringify(copyTarget.projection, null, 2)).map((line, i) => <div key={i} className="wbc-graph-copy-diff"><pre>{line.left}</pre><pre>{line.right}</pre></div>)}</details><div className="wbc-graph-dirty-actions"><button type="button" className="wb-btn ghost" disabled={busy} onClick={() => setCopyTarget(null)}>{graphText('cancel')}</button><button type="button" className="wb-btn primary" disabled={busy} onClick={copyBranch}>{graphText('confirm')}</button></div></div></div>;
 }
 export function WbcContextGraph(props) {
   const data = useGraphDataState(), editor = useGraphEditorState(), refs = useGraphRequestRefs(data.view);
@@ -536,9 +573,8 @@ export function WbcContextGraph(props) {
   Object.assign(state, useGraphAudit(state));
   Object.assign(state, useGraphLayout(state));
   Object.assign(state, graphNavigation(state), graphBranchActions(state), graphExportActions(state));
-  const { graph, selected, setSelected, editing, setEditing, error, copyTarget, inspectionChat, setInspectionChat, notice, setNotice, notes, setNotes, pendingSelection, setPendingSelection, branch, dirty } = state;
+  const { selected, editing, setEditing, error, copyTarget, inspectionChat, notice, setNotice, pendingSelection, setPendingSelection, dirty } = state;
   return <div className="wbc-context-graph" onKeyDown={e => { if (e.key === 'Escape' && editing) { e.stopPropagation(); if (dirty) setPendingSelection({ id: selected, chat: inspectionChat }); else setEditing(false); } }}>
-    <GraphToolbar state={state} />
     {error && <p className="wbc-graph-error" role="alert">{error}</p>}{notice && <p className="wbc-graph-notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label={graphText('close')}>×</button></p>}
     <div className="wbc-graph-main">
       <GraphCanvas state={state} />
@@ -546,7 +582,7 @@ export function WbcContextGraph(props) {
     </div>
     {contextMenu && <GraphRightClickMenu state={state} />}
     {copyTarget && <GraphCopyDialog state={state} />}
-    {pendingSelection !== null && <div className="wbc-graph-dirty" role="alertdialog" aria-label={graphText('dirty')}><p>{graphText('dirty')}</p><button onClick={() => { discardGraphDraft(state); }}>{graphText('discard')}</button><button onClick={() => setPendingSelection(null)}>{graphText('keep')}</button></div>}
+    {pendingSelection !== null && <div className="wbc-graph-dirty" role="alertdialog" aria-label={graphText('dirty')}><div className="wbc-graph-dirty-card"><p>{graphText('dirty')}</p><div className="wbc-graph-dirty-actions"><button type="button" className="wb-btn ghost" onClick={() => setPendingSelection(null)}>{graphText('keep')}</button><button type="button" className="wb-btn danger" onClick={() => { discardGraphDraft(state); }}>{graphText('discard')}</button></div></div></div>}
   </div>;
 }
 
@@ -577,8 +613,11 @@ function GraphGroupInspector({ state }) {
   const { node, choose } = state;
   return <aside className="wbc-graph-inspector" aria-label={graphText('details')}>
     <div className="wbc-graph-inspector-head">
-      <h3>{graphNodeTitle(node)}</h3>
-      <button className="wbc-graph-inspector-close" onClick={() => choose('')} aria-label={graphText('close')}>{WBC_ICONS.x}</button>
+      <div className="wbc-graph-inspector-identity">
+        <span className="wbc-graph-insp-badge is-tone-context" aria-hidden="true">{graphNodeToneIcon('context')}</span>
+        <div className="wbc-graph-inspector-heading-copy"><h3>{graphNodeTitle(node)}</h3></div>
+      </div>
+      <button className="wbc-graph-inspector-close" onClick={() => choose('')} title={graphText('close')} aria-label={graphText('close')}>{GRAPH_PANEL_CLOSE_ICON}</button>
     </div>
     <div className="wbc-graph-inspector-content wbc-graph-group-content">
       <p>{graphText('groupHint')}</p>

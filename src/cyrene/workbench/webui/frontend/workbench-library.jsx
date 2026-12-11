@@ -7,6 +7,7 @@ import {
   useLibraryColumns,
 } from "./features/knowledge/library-columns.jsx"
 import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-selection.jsx"
+import { LibraryModalHeader, ManualItemFields } from "./features/knowledge/library-modals.jsx"
 // Project-scoped literature library for the Workbench.
 //
 // The page intentionally owns no sample data. Every count, collection, tag and
@@ -1221,45 +1222,33 @@ import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-se
   }
 
   function ManualItemModal(props) {
-    var initial = { title: "", authors: "", year: "", venue: "", url: "", doi: "", item_type: "document" };
-    var formState = useState(initial); var form = formState[0]; var setForm = formState[1];
+    var formState = useState({ title: "", authors: "", year: "", venue: "", url: "", doi: "", item_type: "document" }); var form = formState[0]; var setForm = formState[1];
     var busyState = useState(false); var busy = busyState[0]; var setBusy = busyState[1];
-    function field(name, value) { setForm(Object.assign({}, form, (function () { var o = {}; o[name] = value; return o; })())); }
+    function field(name, value) { setForm(function (prev) { var next = Object.assign({}, prev); next[name] = value; return next; }); }
     function submit(event) {
       event.preventDefault(); if (!form.title.trim() || busy) return; setBusy(true);
       var creators = form.authors.split(/[;；\n]+/).map(function (name) { return name.trim(); }).filter(Boolean).map(function (name) { return { name: name, creator_type: "author" }; });
       props.onSave(Object.assign({}, form, { year: form.year ? Number(form.year) : null, creators: creators })).then(function () { setBusy(false); props.onClose(); }, function () { setBusy(false); });
     }
-    return h("div", { className: "wb-lib-modal-layer", role: "presentation", onMouseDown: function (event) { if (event.target === event.currentTarget) props.onClose(); } }, h("form", { className: "wb-lib-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "wb-lib-add-title", onSubmit: submit },
-      h("header", null, h("div", null, h("h2", { id: "wb-lib-add-title" }, L("library.createItem", "Create a knowledge item")), h("p", null, L("library.createItemHint", "The item will be added only to the current project."))), h("button", { type: "button", onClick: props.onClose, "aria-label": L("common.close", "Close") }, icon("close"))),
-      h("label", null, L("library.titleField", "Title"), h("input", { required: true, autoFocus: true, value: form.title, onChange: function (event) { field("title", event.target.value); }, placeholder: L("library.titlePlaceholder", "Knowledge title") })),
-      h("label", null, L("library.authorsOrContributors", "Authors or contributors"), h("textarea", { value: form.authors, onChange: function (event) { field("authors", event.target.value); }, placeholder: L("library.authorsSemicolonPlaceholder", "Separate multiple people with semicolons") })),
-      h("div", { className: "wb-lib-modal-grid" }, h("label", null, L("library.year", "Year"), h("input", { type: "number", min: 0, max: 9999, value: form.year, onChange: function (event) { field("year", event.target.value); } })), h("label", null, L("library.itemType", "Item type"), h("select", { value: form.item_type, onChange: function (event) { field("item_type", event.target.value); } }, ["document", "webpage", "journalArticle", "conferencePaper", "book", "thesis", "report"].map(function (type) { return h("option", { key: type, value: type }, itemTypeLabel(type)); })))),
-      h("label", null, L("library.sourceField", "Source"), h("input", { value: form.venue, onChange: function (event) { field("venue", event.target.value); }, placeholder: L("library.sourcePlaceholder", "Website, publication, or another source") })),
-      h("label", null, L("library.sourceLink", "Source link"), h("input", { type: "url", value: form.url, onChange: function (event) { field("url", event.target.value); }, placeholder: "https://…" })),
-      h("label", null, "DOI", h("input", { value: form.doi, onChange: function (event) { field("doi", event.target.value); }, placeholder: "10.xxxx/xxxxx" })),
-      h("footer", null, h("button", { type: "button", className: "wb-lib-secondary", onClick: props.onClose }, L("common.cancel", "Cancel")), h("button", { type: "submit", className: "wb-lib-primary", disabled: busy || !form.title.trim() }, busy && h(Spinner), " ", L("library.addItem", "Add item")))));
+    return h("div", { className: "wb-lib-modal-layer", role: "presentation", onMouseDown: function (event) { if (event.target === event.currentTarget && !busy) props.onClose(); } },
+      h("form", { className: "wb-lib-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "wb-lib-add-title", onSubmit: submit, onKeyDown: function (event) { if (event.key === "Escape" && !busy) props.onClose(); } },
+        h(LibraryModalHeader, { kind: "book", titleId: "wb-lib-add-title", title: L("library.createItem", "Create a knowledge item"), subtitle: L("library.createItemHint", "The item will be added only to the current project."), closeLabel: L("common.close", "Close"), onClose: props.onClose }),
+        h(ManualItemFields, { L: L, form: form, onField: field, itemTypeLabel: itemTypeLabel }),
+        h("footer", { className: "wb-modal-foot" }, h("button", { type: "button", className: "wb-btn ghost", disabled: busy, onClick: props.onClose }, L("common.cancel", "Cancel")), h("button", { type: "submit", className: "wb-btn primary", disabled: busy || !form.title.trim() }, busy && h(Spinner), busy ? " " : null, L("library.addItem", "Add item")))));
   }
 
   function CollectionModal(props) {
     var nameState = useState(""); var name = nameState[0]; var setName = nameState[1];
     var busyState = useState(false); var busy = busyState[0]; var setBusy = busyState[1];
     function submit(event) {
-      event.preventDefault();
-      if (!name.trim() || busy) return;
-      setBusy(true);
-      props.onSave({ name: name.trim() }).then(function () {
-        setBusy(false);
-        props.onClose();
-      }, function () { setBusy(false); });
+      event.preventDefault(); if (!name.trim() || busy) return; setBusy(true);
+      props.onSave({ name: name.trim() }).then(function () { setBusy(false); props.onClose(); }, function () { setBusy(false); });
     }
-    return h("div", { className: "wb-lib-modal-layer", role: "presentation", onMouseDown: function (event) { if (event.target === event.currentTarget) props.onClose(); } },
-      h("form", { className: "wb-lib-modal wb-lib-collection-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "wb-lib-collection-title", onSubmit: submit },
-        h("header", null, h("div", null, h("h2", { id: "wb-lib-collection-title" }, L("library.newCollection", "New collection")), h("p", null, L("library.collectionProjectHint", "Collections are stored only in the current project's knowledge base."))), h("button", { type: "button", onClick: props.onClose, "aria-label": L("common.close", "Close") }, icon("close"))),
-        h("label", null, L("common.name", "Name"), h("input", { required: true, autoFocus: true, value: name, onChange: function (event) { setName(event.target.value); }, placeholder: L("library.collectionNamePlaceholder", "For example: Literature review") })),
-        h("footer", null,
-          h("button", { type: "button", className: "wb-lib-secondary", disabled: busy, onClick: props.onClose }, L("common.cancel", "Cancel")),
-          h("button", { type: "submit", className: "wb-lib-primary", disabled: busy || !name.trim() }, busy && h(Spinner), busy ? L("common.creating", "Creating…") : L("common.create", "Create")))));
+    return h("div", { className: "wb-lib-modal-layer", role: "presentation", onMouseDown: function (event) { if (event.target === event.currentTarget && !busy) props.onClose(); } },
+      h("form", { className: "wb-lib-modal wb-lib-collection-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "wb-lib-collection-title", onSubmit: submit, onKeyDown: function (event) { if (event.key === "Escape" && !busy) props.onClose(); } },
+        h(LibraryModalHeader, { kind: "folder", titleId: "wb-lib-collection-title", title: L("library.newCollection", "New collection"), subtitle: L("library.collectionProjectHint", "Collections are stored only in the current project's knowledge base."), closeLabel: L("common.close", "Close"), onClose: props.onClose }),
+        h("div", { className: "wb-modal-body" }, h("div", { className: "wb-modal-surface" }, h("label", { className: "wb-modal-field" }, h("span", null, L("common.name", "Name")), h("input", { required: true, autoFocus: true, value: name, onChange: function (event) { setName(event.target.value); }, placeholder: L("library.collectionNamePlaceholder", "For example: Literature review") })))),
+        h("footer", { className: "wb-modal-foot" }, h("button", { type: "button", className: "wb-btn ghost", disabled: busy, onClick: props.onClose }, L("common.cancel", "Cancel")), h("button", { type: "submit", className: "wb-btn primary", disabled: busy || !name.trim() }, busy && h(Spinner), busy ? L("common.creating", "Creating…") : L("common.create", "Create")))));
   }
 
   function WorkbenchLibraryPage(props) {

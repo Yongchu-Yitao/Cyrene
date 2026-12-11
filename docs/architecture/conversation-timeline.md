@@ -29,8 +29,9 @@ checkpoint, not a second algorithm for arranging the public transcript.
 
 Main, split and quick-chat surfaces use the same transcript projection. Activity
 cards stay in the same order with the same membership after save or reconnect.
-Three or more consecutive activity cards form a group; a visible message breaks
-that group. Blank started activities retain identity after completion.
+The first visible activity card starts a group. Consecutive activities join it
+until a visible message or a different run starts. Run records carry the ID
+of the user turn that started them so clock skew cannot place them above it. Blank started activities retain identity after completion.
 
 The collapsed active group names the currently running tool(s) or reasoning.
 The settled group shows `Processed {duration}`. Duration is the interval from

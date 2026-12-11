@@ -164,12 +164,12 @@ def test_home_model_uses_current_selection(monkeypatch):
     identity = home_model_identity('assistant')
     assert identity['candidateId'] == 'changed-profile'
     assert identity['reasoningEffort'] == 'low'
-    # DeepSeek selectable efforts are ('high', 'max') -> max downgrades to high, never low.
+    # DeepSeek selectable efforts are ('low', 'high', 'max') -> max/high downgrade to low.
     ds = {'id': 'ds-profile', 'model': 'deepseek-v4.1-flash', 'adapter': 'openai', 'reasoning_effort': 'max'}
     monkeypatch.setattr('cyrene.plugins.model_catalog.resolve_session_model_candidate', lambda _: ds)
-    assert home_model_identity('assistant')['reasoningEffort'] == 'high'
+    assert home_model_identity('assistant')['reasoningEffort'] == 'low'
     ds['reasoning_effort'] = 'high'
-    assert home_model_identity('assistant')['reasoningEffort'] == 'high'
+    assert home_model_identity('assistant')['reasoningEffort'] == 'low'
 
 
 def test_runtime_scopes_background_assistant_and_redirects_cards_only(tmp_path, monkeypatch):

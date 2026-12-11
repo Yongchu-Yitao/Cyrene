@@ -346,3 +346,72 @@ def latest_path_value(router, tree_id, leaf, **fields):
             if all(node.value.get(key) == value for key, value in fields.items()):
                 return clone_json_value(node.value)
     return None
+
+
+def readonly_full_path(router, tree_id: str, leaf: str):
+    """Read-only complete ancestry reusing compact working_root (no inactive body expansion)."""
+    from .router import ContextStoreRouter
+    from .task_storage import read_transaction, working_root
+
+    if not isinstance(router, ContextStoreRouter):
+        return router.get_path(tree_id, leaf)
+    with router._lease(tree_id) as store, store._lock:
+        store._ensure_available()
+        cache = store._model_path
+        if cache and cache.users:
+            cache.refresh(store)
+            if cache.nodes and not cache.changed and cache.nodes[-1].id == leaf:
+                return cache.nodes
+        with read_transaction(store._connection):
+            root = working_root(store, readonly=True)
+            if leaf == root.id:
+                return [root]
+            return path_nodes(store, leaf, cached_root=root, clone_values=False)
+
+
+def latest_tree_run_id(router, tree_id: str, root_id: str = "") -> str:
+    """Return the non-empty run_id of the most recently updated node in the tree."""
+    from collections.abc import Mapping
+    from .router import ContextStoreRouter
+    from .turn_reads import read_view
+
+    if not isinstance(router, ContextStoreRouter):
+        nodes = router.get_subtree(tree_id, root_id)
+        latest = max(
+            (
+                node
+                for node in nodes
+                if str((node.value if isinstance(node.value, Mapping) else {}).get("run_id") or "")
+            ),
+            key=lambda node: (
+                getattr(node, "updated_at", None),
+                str(getattr(node, "id", "")),
+            ),
+            default=None,
+        )
+        if latest is None:
+            return ""
+        return str((latest.value if isinstance(latest.value, Mapping) else {}).get("run_id") or "")
+    with read_view(router, tree_id) as (_store, db):
+        row = db.execute(
+            """
+            SELECT COALESCE(
+                CASE
+                    WHEN json_type(value_json, '$.run_id') = 'text'
+                        THEN json_extract(value_json, '$.run_id')
+                    ELSE cyrene_legacy_run_id(value_json -> '$.run_id')
+                END,
+                ''
+            ) AS run_id
+            FROM context_checkpoint_nodes
+            WHERE json_type(value_json, '$.run_id') IS NOT NULL
+              AND (
+                  (json_type(value_json, '$.run_id') = 'text' AND json_extract(value_json, '$.run_id') != '')
+                  OR (json_type(value_json, '$.run_id') != 'text'
+                      AND COALESCE(cyrene_legacy_run_id(value_json -> '$.run_id'), '') != '')
+              )
+            ORDER BY updated_at DESC, node_id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        return str(row[0] or "") if row is not None else ""

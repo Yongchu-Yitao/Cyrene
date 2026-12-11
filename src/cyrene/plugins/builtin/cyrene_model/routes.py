@@ -304,9 +304,22 @@ def _public_configuration_with_plugins(
             continue
         provider = providers.get(provider_id, {})
         efforts = provider.get("supported_reasoning_efforts")
+        default_effort = str(provider.get("default_reasoning_effort") or "").strip()
+        if provider_id == "opencode_go":
+            from cyrene.model.opencode_go_catalog import (
+                opencode_go_default_reasoning_effort,
+                opencode_go_supported_reasoning_efforts,
+            )
+
+            model_id = str(candidate.get("model") or "")
+            go_efforts = list(opencode_go_supported_reasoning_efforts(model_id))
+            if go_efforts:
+                efforts = go_efforts
+            go_default = opencode_go_default_reasoning_effort(model_id)
+            if go_default:
+                default_effort = go_default
         if isinstance(efforts, list) and efforts:
             item["supported_reasoning_efforts"] = list(efforts)
-        default_effort = str(provider.get("default_reasoning_effort") or "").strip()
         if default_effort:
             item["default_reasoning_effort"] = default_effort
         selectable.append(item)

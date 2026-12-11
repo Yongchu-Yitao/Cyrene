@@ -29,15 +29,22 @@ class DesktopBackendEndpoint(savedToken: String? = null) {
                 ("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n" +
                     "X-Cyrene-Token: $token\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
             )
-            val status = StringBuilder()
+            val buffer = ByteArray(128)
+            var length = 0
             val input = socket.getInputStream()
-            while (status.length < 128) {
+            loop@ while (length < buffer.size) {
                 socket.soTimeout = remaining()
-                val byte = input.read()
-                if (byte == -1 || byte == 10) break
-                status.append(byte.toChar())
+                val read = input.read(buffer, length, buffer.size - length)
+                if (read < 0) break
+                for (index in length until length + read) {
+                    if (buffer[index] == 10.toByte()) {
+                        length = index
+                        break@loop
+                    }
+                }
+                length += read
             }
-            status.toString().startsWith("HTTP/1.1 200 ")
+            String(buffer, 0, length, Charsets.US_ASCII).startsWith("HTTP/1.1 200 ")
         }
     }.getOrDefault(false)
 }

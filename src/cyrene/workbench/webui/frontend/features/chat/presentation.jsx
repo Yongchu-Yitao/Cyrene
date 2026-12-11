@@ -363,7 +363,7 @@ function wbcBrowserTabPickerPayload(browserSessionId, visible, variant) {
       muted: color("--wb-muted", "#6f737b"),
       faint: color("--wb-faint", "#9297a1"),
       hover: color("--wb-control-hover-bg", "#f3f4f6"),
-      selected: color("--wb-card-bg", "#f7f7f8"),
+      selected: color("--wb-active-bg", "#edf1f7"),
     },
   };
 }
@@ -592,61 +592,22 @@ function wbcConversationTabAtPoint(clientX, clientY, ownerSessionId) {
   return null;
 }
 
-function wbcCycleTopbarSessionTab(direction) {
-  var tabs = Array.prototype.slice.call(document.querySelectorAll(
-    '.workbench-session-tab[data-session-id]'
-  )).filter(function (tab) {
-    var rect = tab.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  });
-  if (tabs.length < 2) return false;
-  var activeIndex = tabs.findIndex(function (tab) {
-    return tab.getAttribute("aria-current") === "page" || tab.classList.contains("active");
-  });
-  var step = Number(direction) < 0 ? -1 : 1;
-  var nextIndex = ((activeIndex < 0 ? 0 : activeIndex) + step + tabs.length) % tabs.length;
-  tabs[nextIndex].click();
-  return true;
-}
-
-function wbcHandleHorizontalWheelGesture(event, gesture, onCycle) {
-  var deltaX = Number(event.deltaX || 0);
-  var deltaY = Number(event.deltaY || 0);
-  if (Math.abs(deltaX) < 2 || Math.abs(deltaX) <= Math.abs(deltaY) * 1.15) return false;
-  event.preventDefault();
-  var now = Date.now();
-  var idleFor = now - Number(gesture.lastEventAt || 0);
-  if (gesture.waitingForIdle) {
-    gesture.lastEventAt = now;
-    if (idleFor < 180 || now < gesture.lockedUntil) return true;
-    gesture.waitingForIdle = false;
-    gesture.delta = 0;
-    gesture.direction = 0;
-  } else {
-    gesture.lastEventAt = now;
-  }
-  var direction = deltaX < 0 ? -1 : 1;
-  if (gesture.direction && gesture.direction !== direction) gesture.delta = 0;
-  gesture.direction = direction;
-  if (now < gesture.lockedUntil) return true;
-  gesture.delta += deltaX;
-  if (Math.abs(gesture.delta) < 44) return true;
-  if (onCycle(direction)) {
-    gesture.lockedUntil = now + 420;
-    gesture.waitingForIdle = true;
-  }
-  gesture.delta = 0;
-  return true;
-}
-
-function wbcNotifyResourceShelfPointerDrag(active) {
+function wbcNotifyResourceShelfPointerDrag(active, inFlight) {
   window.dispatchEvent(new CustomEvent("cyrene:resource-shelf-drag-state", {
-    detail: { active: active === true },
+    detail: { active: active === true, inFlight: inFlight === true },
   }));
+}
+
+function wbcSyncResourceShelfPointerDrag(interaction, overShelf) {
+  if (interaction.overShelf !== overShelf || !interaction.shelfDragAnnounced) {
+    interaction.overShelf = overShelf;
+    interaction.shelfDragAnnounced = true;
+    wbcNotifyResourceShelfPointerDrag(overShelf, true);
+  }
 }
 
 // Shared budget error code → i18n key suffix mapping.  Defined here and
 // shared through the registered conversation service
 // so adding a new budget code only needs one update.
 
-export { wbcToolPresentationKind, wbcToolPresentationText, wbcTraceDedupeKey, wbcCurrentModel, WBC_CHAT_MODEL_CHANGED_EVENT, wbcModelContextLimit, wbcPublishChatModelChanged, wbcSubagentStatusText, wbcSubagentStatusClass, WBC_SUBAGENT_COLORS, wbcAgentColor, wbcAgentInitials, wbcHighlightMentions, wbcCompactNumber, wbcFormatToolParameter, wbcFlattenToolObjectLiterals, wbcToolPreviewText, wbcToolArgsPreview, wbcThinkingPhrases, wbcRandomThinkingPhrase, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserWindowTitle, WBC_BROWSER_TAB_PICKER_TOGGLE_DEBOUNCE_MS, wbcBrowserTabPickerToggleIsDebounced, wbcBrowserTabPickerPayload, wbcClampBrowserWindowFrame, wbcBrowserComposerDockFrame, wbcKeepBrowserWindowClearOfComposer, WBC_BROWSER_FRAME_STORAGE_PREFIX, wbcLoadBrowserWindowFrame, wbcSaveBrowserWindowFrame, wbcBrowserAvoidancePlan, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcRectsOverlap, wbcPageContextMenuPlacement, wbcCanOpenPageContextMenu, wbcPointInsideResourceShelf, wbcConversationTabAtPoint, wbcCycleTopbarSessionTab, wbcHandleHorizontalWheelGesture, wbcNotifyResourceShelfPointerDrag }
+export { wbcToolPresentationKind, wbcToolPresentationText, wbcTraceDedupeKey, wbcCurrentModel, WBC_CHAT_MODEL_CHANGED_EVENT, wbcModelContextLimit, wbcPublishChatModelChanged, wbcSubagentStatusText, wbcSubagentStatusClass, WBC_SUBAGENT_COLORS, wbcAgentColor, wbcAgentInitials, wbcHighlightMentions, wbcCompactNumber, wbcFormatToolParameter, wbcFlattenToolObjectLiterals, wbcToolPreviewText, wbcToolArgsPreview, wbcThinkingPhrases, wbcRandomThinkingPhrase, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserWindowTitle, WBC_BROWSER_TAB_PICKER_TOGGLE_DEBOUNCE_MS, wbcBrowserTabPickerToggleIsDebounced, wbcBrowserTabPickerPayload, wbcClampBrowserWindowFrame, wbcBrowserComposerDockFrame, wbcKeepBrowserWindowClearOfComposer, WBC_BROWSER_FRAME_STORAGE_PREFIX, wbcLoadBrowserWindowFrame, wbcSaveBrowserWindowFrame, wbcBrowserAvoidancePlan, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcRectsOverlap, wbcPageContextMenuPlacement, wbcCanOpenPageContextMenu, wbcPointInsideResourceShelf, wbcConversationTabAtPoint, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag }

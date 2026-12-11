@@ -267,26 +267,42 @@ function WbcContextDoubleRing({ metrics }) {
 
 function WbcContextRingTooltip({ metrics, tooltipId }) {
   var colors = wbcContextRingColors(metrics);
+  var ctxFill = metrics.hasContextLimit ? Math.max(0, Math.min(100, Math.round(metrics.contextRatio * 100))) + "%" : "0%";
+  var cacheFill = metrics.hasCacheUsage ? Math.max(0, Math.min(100, Math.round(metrics.cacheRatio * 100))) + "%" : "0%";
+  var ctxDetail = metrics.hasContextLimit
+    ? wbcCompactNumber(metrics.contextUsed) + " / " + wbcCompactNumber(metrics.contextLimit) + " " + wbcT("workbenchChat.contextAuditTokensUnit", "tokens")
+    : wbcT("workbenchChat.ctx.unknownLimit", "Window size unknown");
+  var cacheDetail = metrics.hasCacheUsage
+    ? wbcT("workbenchChat.contextCacheTokens", "{hit} hit · {miss} miss", {
+        hit: wbcCompactNumber(metrics.cacheHitTokens),
+        miss: wbcCompactNumber(metrics.cacheMissTokens),
+      })
+    : wbcT("workbenchChat.contextCacheUnavailable", "No cache data for the latest request");
   return (
     <div className="wbc-context-ring-tooltip" id={tooltipId} role="tooltip">
-      <strong>{wbcT("workbenchChat.contextStatus", "Context status")}</strong>
-      <div>
-        <span><i className="is-context" style={{ background: colors.context }} />{wbcT("workbenchChat.contextUsage", "Context usage")}</span>
-        <b>{wbcContextPercent(metrics.contextRatio, metrics.hasContextLimit)}</b>
+      <div className="wbc-ctx-tip-head">
+        <strong>{wbcT("workbenchChat.contextStatus", "Context status")}</strong>
+        <span className="wbc-ctx-tip-hint" aria-hidden="true">
+          {WBC_ICONS.contextTree}
+          <span>{wbcT("workbenchChat.contextTreeOpenHint", "View tree")}</span>
+        </span>
       </div>
-      <small>{metrics.hasContextLimit
-        ? wbcCompactNumber(metrics.contextUsed) + " / " + wbcCompactNumber(metrics.contextLimit) + " " + wbcT("workbenchChat.contextAuditTokensUnit", "tokens")
-        : wbcT("workbenchChat.ctx.unknownLimit", "Window size unknown")}</small>
-      <div>
-        <span><i className="is-cache" style={{ background: colors.cache }} />{wbcT("workbenchChat.cacheHitRate", "Cache hit rate")}</span>
-        <b>{wbcContextPercent(metrics.cacheRatio, metrics.hasCacheUsage)}</b>
+      <div className="wbc-ctx-tip-card">
+        <div className="wbc-ctx-tip-row">
+          <span><i className="is-context" style={{ background: colors.context }} />{wbcT("workbenchChat.contextUsage", "Context usage")}</span>
+          <b>{wbcContextPercent(metrics.contextRatio, metrics.hasContextLimit)}</b>
+        </div>
+        <div className="wbc-ctx-tip-bar"><span style={{ width: ctxFill, background: colors.context }} /></div>
+        <small>{ctxDetail}</small>
       </div>
-      <small>{metrics.hasCacheUsage
-        ? wbcT("workbenchChat.contextCacheTokens", "{hit} hit · {miss} miss", {
-            hit: wbcCompactNumber(metrics.cacheHitTokens),
-            miss: wbcCompactNumber(metrics.cacheMissTokens),
-          })
-        : wbcT("workbenchChat.contextCacheUnavailable", "No cache data for the latest request")}</small>
+      <div className="wbc-ctx-tip-card">
+        <div className="wbc-ctx-tip-row">
+          <span><i className="is-cache" style={{ background: colors.cache }} />{wbcT("workbenchChat.cacheHitRate", "Cache hit rate")}</span>
+          <b>{wbcContextPercent(metrics.cacheRatio, metrics.hasCacheUsage)}</b>
+        </div>
+        <div className="wbc-ctx-tip-bar"><span style={{ width: cacheFill, background: colors.cache }} /></div>
+        <small>{cacheDetail}</small>
+      </div>
     </div>
   );
 }
@@ -636,16 +652,25 @@ function WbcContextInspectorDialog({ chat, summary, metrics, details, onClose, t
               <small title={model || undefined}>{model || wbcT("workbenchChat.contextTreeCurrentModel", "Current model")}</small>
             </div>
           </div>
-          <WbcInspectorMetrics metrics={metrics} details={details} summary={summary} />
-          <button ref={closeRef} type="button" onClick={closeInspector} aria-label={wbcT("common.close", "Close")}>{WBC_ICONS.x}</button>
+          <div className="wbc-context-inspector-head-right">
+            <WbcInspectorMetrics metrics={metrics} details={details} summary={summary} />
+            <button ref={closeRef} type="button" className="wbc-context-inspector-back" onClick={closeInspector} aria-label={wbcT("common.close", "Close")}>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+              <span>{wbcT("common.back", "Back")}</span>
+            </button>
+          </div>
         </header>
         <div className="wbc-context-inspector-body">
           <WbcLazyContextGraph chatId={String(chat && chat.id || "")} onClose={onClose} onDirtyChange={setDirty} />
         </div>
         {confirmClose && <div className="wbc-graph-dirty" role="alertdialog" aria-label={wbcT("workbenchChat.graph.dirty", "Unsaved edits")}>
-          <p>{wbcT("workbenchChat.graph.dirty", "Unsaved edits")}</p>
-          <button onClick={onClose}>{wbcT("workbenchChat.graph.discard", "Discard edits")}</button>
-          <button onClick={function () { setConfirmClose(false); }}>{wbcT("workbenchChat.graph.keep", "Keep editing")}</button>
+          <div className="wbc-graph-dirty-card">
+            <p>{wbcT("workbenchChat.graph.dirty", "Unsaved edits")}</p>
+            <div className="wbc-graph-dirty-actions">
+              <button type="button" className="wb-btn ghost" onClick={function () { setConfirmClose(false); }}>{wbcT("workbenchChat.graph.keep", "Keep editing")}</button>
+              <button type="button" className="wb-btn danger" onClick={onClose}>{wbcT("workbenchChat.graph.discard", "Discard edits")}</button>
+            </div>
+          </div>
         </div>}
       </section>
     </div>,
@@ -817,34 +842,36 @@ export { WbcComposerContextIndicator, WbcContextInspectorDialog, WbcContextInspe
 
 function WbcInspectorMetrics({ metrics, details, summary }) {
   var colors = wbcContextRingColors(metrics);
+  var contextDetail = metrics.hasContextLimit ? wbcExactNumber(metrics.contextUsed) + " / " + wbcExactNumber(metrics.contextLimit) + " " + wbcT("workbenchChat.contextAuditTokensUnit", "tokens") : "—";
+  var cacheDetail = metrics.hasCacheUsage ? wbcExactNumber(metrics.cacheHitTokens) + " / " + wbcExactNumber(metrics.cacheHitTokens + metrics.cacheMissTokens) + " " + wbcT("workbenchChat.contextAuditTokensUnit", "tokens") : "—";
+  var msgCount = Number(details && details.messageCount != null ? details.messageCount : summary && summary.messageCount || 0);
   return <div className="wbc-context-inspector-summary">
-          <div>
+          <div title={contextDetail}>
+            <WbcInspectorMeter ratio={metrics.contextRatio} available={metrics.hasContextLimit} color={colors.context} />
             <span>{wbcT("workbenchChat.contextUsage", "Context usage")}</span>
             <b>{wbcContextPercent(metrics.contextRatio, metrics.hasContextLimit)}</b>
-            <small>{metrics.hasContextLimit ? wbcExactNumber(metrics.contextUsed) + " / " + wbcExactNumber(metrics.contextLimit) + " " + wbcT("workbenchChat.contextAuditTokensUnit", "tokens") : "—"}</small>
-            <WbcInspectorMeter ratio={metrics.contextRatio} available={metrics.hasContextLimit} color={colors.context} />
+            <small>{contextDetail}</small>
           </div>
-          <div>
+          <div title={cacheDetail}>
+            <WbcInspectorMeter ratio={metrics.cacheRatio} available={metrics.hasCacheUsage} color={colors.cache} />
             <span>{wbcT("workbenchChat.cacheHitRate", "Cache hit rate")}</span>
             <b>{wbcContextPercent(metrics.cacheRatio, metrics.hasCacheUsage)}</b>
-            <small>{metrics.hasCacheUsage
-              ? wbcExactNumber(metrics.cacheHitTokens) + " / " + wbcExactNumber(metrics.cacheHitTokens + metrics.cacheMissTokens) + " " + wbcT("workbenchChat.contextAuditTokensUnit", "tokens")
-              : "—"}</small>
-            <WbcInspectorMeter ratio={metrics.cacheRatio} available={metrics.hasCacheUsage} color={colors.cache} />
           </div>
-          <div>
+          <div title={wbcT("workbenchChat.contextTreeActivePath", "active path")}>
             <span>{wbcT("workbenchChat.messageCount", "Messages")}</span>
-            <b>{Number(details && details.messageCount != null ? details.messageCount : summary && summary.messageCount || 0)}</b>
-            <small>{wbcT("workbenchChat.contextTreeActivePath", "active path")}</small>
+            <b>{msgCount}</b>
           </div>
         </div>;
 }
 
 function WbcInspectorMeter({ ratio, available, color }) {
-  var width = available ? Math.max(0, Math.min(1, Number(ratio) || 0)) * 100 : 0;
-  return <div className="wbc-context-inspector-meter" aria-hidden="true">
-    <i style={{ width: width + "%", background: color }} />
-  </div>;
+  var clamped = available ? Math.max(0, Math.min(1, Number(ratio) || 0)) : 0;
+  var circumference = 47.12;
+  var offset = circumference * (1 - (available ? Math.max(0.06, clamped) : 0));
+  return <svg className="wbc-context-inspector-meter" viewBox="0 0 20 20" aria-hidden="true">
+    <circle cx="10" cy="10" r="7.5" fill="none" stroke="var(--ct-ring-track)" strokeWidth="2.4" />
+    {available ? <circle cx="10" cy="10" r="7.5" fill="none" stroke={color} strokeWidth="2.4" strokeDasharray={circumference} strokeDashoffset={offset} strokeLinecap="round" transform="rotate(-90 10 10)" /> : null}
+  </svg>;
 }
 
 function inspectorModel(summary, chat) { return String(summary?.model || chat?.lastModel || chat?.model || ""); }

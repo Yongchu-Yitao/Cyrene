@@ -45,8 +45,15 @@ RUN if [ "$TARGETARCH" = arm64 ]; then sed -i s/ttyS0/ttyAMA0/g /opt/cyrene-mobi
     && ln -s /etc/systemd/system/cyrene-serial.service /etc/systemd/system/multi-user.target.wants/cyrene-serial.service \
     && ln -s /dev/null /etc/systemd/system/serial-getty@ttyS0.service \
     && ln -s /dev/null /etc/systemd/system/serial-getty@ttyAMA0.service \
+    && ln -sf /dev/null /etc/systemd/system/apt-daily.timer \
+    && ln -sf /dev/null /etc/systemd/system/apt-daily-upgrade.timer \
+    && ln -sf /dev/null /etc/systemd/system/e2scrub_all.timer \
+    && ln -sf /dev/null /etc/systemd/system/fstrim.timer \
+    && mkdir -p /etc/systemd/journald.conf.d \
+    && printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\n' > /etc/systemd/journald.conf.d/cyrene.conf \
     && printf 'auto lo\niface lo inet loopback\nauto eth0\niface eth0 inet dhcp\n' > /etc/network-interfaces.cyrene \
-    && printf 'virtio_pci\nvirtio_blk\next4\n' >> /etc/initramfs-tools/modules \
+    && printf 'virtio_pci\nvirtio_blk\nvirtio_net\nvirtio_rng\next4\n' >> /etc/initramfs-tools/modules \
+    && sed -i 's/^MODULES=.*/MODULES=list/' /etc/initramfs-tools/initramfs.conf \
     && update-initramfs -u -k all
 
 FROM debian:bookworm-slim AS disk

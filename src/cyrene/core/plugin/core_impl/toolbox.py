@@ -437,10 +437,15 @@ class _ToolboxHandler:
         arguments: dict[str, Any],
         context: PluginContext,
     ) -> dict[str, Any]:
-        failures = self._registry.refresh()
+        operation = str(arguments.get("operation") or "")
+        if operation == "invoke":
+            failures = self._registry.refresh_for_invoke(
+                str(arguments.get("name") or arguments.get("plugin") or "")
+            )
+        else:
+            failures = self._registry.refresh()
         self._registry.refresh_customizations()
         refresh_errors = self._failure_values(failures)
-        operation = str(arguments.get("operation") or "")
         agent_id = self._agent_id(context)
 
         if operation == "list":

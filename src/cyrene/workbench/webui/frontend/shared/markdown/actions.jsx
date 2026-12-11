@@ -164,8 +164,7 @@ import { workbenchServices } from "../runtime/services.jsx"
       })
     );
 
-    pre.style.position = "relative";
-    pre.appendChild(bar);
+    pre.prepend(bar);
   }
 
   function scanMessages(root) {
@@ -184,7 +183,8 @@ import { workbenchServices } from "../runtime/services.jsx"
   // (the app is an SPA — pages unmount/remount on navigation).
   var _selectors = [".wbc-thread", ".wbc-side-body"];
   var _watched = {};
-  var _pollTimer = 0;
+  var _rootObserver = null;
+  var _scanRaf = 0;
   var _disposed = false;
 
   function watchContainer(selector, container) {
@@ -220,18 +220,43 @@ import { workbenchServices } from "../runtime/services.jsx"
     }
   }
 
+  function scheduleStart() {
+    if (_disposed || _scanRaf) return;
+    _scanRaf = window.requestAnimationFrame(function () {
+      _scanRaf = 0;
+      start();
+    });
+  }
+
   function init() {
-    if (_disposed || _pollTimer) return;
+    if (_disposed || _rootObserver) return;
     start();
-    _pollTimer = window.setInterval(start, 2000);
+    var target = document.getElementById("root") || document.body;
+    if (target && typeof MutationObserver === "function") {
+      _rootObserver = new MutationObserver(function () {
+        // Re-check only when any watched container is missing or detached.
+        for (var i = 0; i < _selectors.length; i++) {
+          var watched = _watched[_selectors[i]];
+          if (!watched || !watched.node || !watched.node.isConnected) {
+            scheduleStart();
+            return;
+          }
+        }
+      });
+      _rootObserver.observe(target, { childList: true, subtree: true });
+    }
   }
 
   function dispose() {
     _disposed = true;
     document.removeEventListener("DOMContentLoaded", init);
-    if (_pollTimer) {
-      window.clearInterval(_pollTimer);
-      _pollTimer = 0;
+    if (_scanRaf) {
+      window.cancelAnimationFrame(_scanRaf);
+      _scanRaf = 0;
+    }
+    if (_rootObserver) {
+      _rootObserver.disconnect();
+      _rootObserver = null;
     }
     Object.keys(_watched).forEach(function (selector) {
       _watched[selector].observer.disconnect();

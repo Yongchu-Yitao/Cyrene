@@ -50,8 +50,9 @@ def register_run_stream_routes(
     @router.get("/api/workbench/chats/{chat_id}/run-stream")
     async def api_workbench_chat_run_stream(chat_id: str, cursor: int = 0):
         """Reconnect to an existing streamed run without submitting a message."""
-        replay_lookup = getattr(run_manager, "get_replayable", run_manager.get)
-        run = replay_lookup(chat_id)
+        run = run_manager.get(chat_id)
+        if run is None and hasattr(run_manager, "get_replayable"):
+            run = await asyncio.to_thread(run_manager.get_replayable, chat_id)
         if run is None:
             await asyncio.to_thread(service.settle_chat_running_status, chat_id)
             return localized_error_response(
@@ -85,7 +86,7 @@ def register_run_stream_routes(
     ):
         """Attach the browser's paint boundary to the durable run timeline."""
         body = api_models.body_dict(body_model)
-        run = run_manager.get_replayable_by_run_id(str(run_id))
+        run = await asyncio.to_thread(run_manager.get_replayable_by_run_id, str(run_id))
         if run is None or run.chat_id != str(chat_id):
             return localized_error_response(
                 "Chat run not found.", "未找到对话运行。", 404, "chat_run_not_found"

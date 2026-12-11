@@ -270,12 +270,21 @@ def test_vision_routes_downgrade_high_reasoning_effort():
         )
         assert args["reasoning_effort"] == "low"
 
-    # DeepSeek selectable efforts are ('high', 'max') -> max downgrades to 'high', high stays 'high'.
+    # DeepSeek selectable efforts are ('low', 'high', 'max') -> max/high downgrade to 'low'.
     deepseek = {
         "model": "deepseek-v4.1-flash",
         "reasoning_effort": "max",
         "capabilities": ["chat", "vision"],
     }
+    ds_default_args = _provider_arguments(
+        {},
+        deepseek,
+        [{"role": "user", "content": "describe"}],
+        model_call_kind="auxiliary",
+        caller="vision",
+    )
+    assert ds_default_args["reasoning_effort"] == "low"
+    # Explicit provider metadata still bounds the lowest selectable effort.
     ds_args = _provider_arguments(
         {},
         deepseek,

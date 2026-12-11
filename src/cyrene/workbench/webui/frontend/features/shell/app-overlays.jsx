@@ -5,6 +5,8 @@ import { WorkbenchEditProjectModal, WorkbenchProjectMemoryModal } from "./suppor
 
 function WorkbenchSearchPortal({
   open,
+  projects,
+  recentChatsByProject,
   onClose,
   onOpenChatPage,
   onCreateChat,
@@ -17,6 +19,8 @@ function WorkbenchSearchPortal({
   return ReactDOM.createPortal(React.createElement(
     workbenchServices.search().Overlay,
     {
+      projects: projects,
+      recentChatsByProject: recentChatsByProject,
       onClose: onClose,
       onOpenSession: function () {
         onClose();

@@ -57,7 +57,17 @@ def setup(context: PluginSetupContext) -> None:
                 return await _hooks.dispatch(hook_event)
             return await _hooks.dispatch(hook_event, session=session)
 
-        if event not in {PRE_TOOL_USE, POST_TOOL_USE}:
+        if event in {PRE_TOOL_USE, POST_TOOL_USE}:
+            # A TurnStart/ModelStart CLI hook can queue a pending tool/result
+            # action applied at PreToolUse/PostToolUse, so only skip when no CLI
+            # hook is enabled for any lifecycle event.
+            dispatch = with_hook_prefilter(
+                dispatch,
+                lambda _hook_event, *, _hooks=hooks_service: any(
+                    _hooks.has_enabled_event(ev) for ev in CLI_HOOK_EVENTS
+                ),
+            )
+        else:
             dispatch = with_hook_prefilter(
                 dispatch,
                 lambda _hook_event, *, _hooks=hooks_service, _event=event: _hooks.has_enabled_event(_event),

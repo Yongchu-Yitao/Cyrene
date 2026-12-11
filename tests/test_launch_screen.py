@@ -12,7 +12,7 @@ def test_launch_screen_is_static_minimal_and_theme_aware():
     index = (ROOT / "src/cyrene/workbench/webui/frontend/index.html").read_text(encoding="utf-8")
 
     assert 'id="cyrene-launch-screen"' in index
-    assert '<img src="logo-mark.png"' in index
+    assert '<img src="logo-mark.png?v=0.9.3.1"' in index
     assert "<strong>Cyrene</strong>" in index
     assert 'html[data-theme="dark"] #cyrene-launch-screen' in index
     assert "width: 72px" in index

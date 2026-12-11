@@ -158,7 +158,7 @@ def test_composer_tools_menu_closes_on_outside_pointerdown():
     assert 'document.addEventListener("pointerdown", closeToolsMenu);' in composer
     assert "!toolsPickerRef.current.contains(event.target)" in composer
     assert 'document.removeEventListener("pointerdown", closeToolsMenu);' in composer
-    assert 'setModelPanel("permission")' in composer
+    assert "<WbcPermissionModeControl" in composer
 
 
 def test_existing_item_action_menus_are_available_from_right_click():

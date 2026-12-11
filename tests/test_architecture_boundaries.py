@@ -41,7 +41,7 @@ CYRENE_TOP_LEVEL_FILES = {
 # Existing late-bound configuration reads are isolated migration debt. Keep the
 # boundary closed to every other platform import.
 CORE_PLATFORM_IMPORT_ALLOWLIST = {
-    # 0.9.3.0: native vision reads and permission reasoning configuration.
+    # 0.9.3.1: native vision reads and permission reasoning configuration.
     "src/cyrene/core/plugin/core_impl/read.py: cyrene.platform.attachments",
     "src/cyrene/core/session.py: cyrene.plugins.model_router",
     "src/cyrene/core/session.py: cyrene.platform.settings_store",
@@ -83,6 +83,8 @@ JAVASCRIPT_DYNAMIC_NAMESPACE_ALLOWLIST = {
     "electron/automation/agent-cursor.js",
 }
 JAVASCRIPT_SERVICE_REGISTRY_ALLOWLIST = {
+    "src/cyrene/workbench/webui/frontend/shared/tour/center.jsx",
+    "src/cyrene/workbench/webui/frontend/shared/tour/guides.jsx",
     "src/cyrene/workbench/webui/frontend/entry/bootstrap.jsx",
     "src/cyrene/workbench/webui/frontend/platform/api.jsx",
     "src/cyrene/workbench/webui/frontend/platform/data-store.jsx",

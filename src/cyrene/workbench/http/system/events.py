@@ -34,11 +34,11 @@ def register_event_routes(
     @router.get("/api/events/list")
     async def api_events_list(session_id: str = ""):
         """List recent event IDs."""
-        return repository.recent_summaries(session_id)
+        return await asyncio.to_thread(repository.recent_summaries, session_id)
 
     @router.get("/api/events/{event_id}")
     async def api_event_detail(event_id: str):
-        event = repository.get(event_id)
+        event = await asyncio.to_thread(repository.get, event_id)
         if event is None:
             return localized_error_response(
                 "Event not found.",
@@ -59,7 +59,7 @@ def register_event_routes(
 
     @router.get("/api/context-debug/events/{event_id}")
     async def api_context_debug_event_detail(event_id: str):
-        event = repository.get_llm_call(event_id)
+        event = await asyncio.to_thread(repository.get_llm_call, event_id)
         if event is None:
             return localized_error_response(
                 "Event not found.",

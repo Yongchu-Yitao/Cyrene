@@ -40,8 +40,7 @@ test('default screenshot captures a detached page without relying on its empty n
   const result = await screenshot.call(m);
   assert.equal(result.ok, true);
   assert.equal(m.nativeCalls, 0);
-  assert.equal(m.commands[1].args.clip.scale, 1);
-  assert.equal(m.commands[1].args.clip.y, 50);
+  assert.deepEqual(m.commands[1].args, { format: 'png', fromSurface: true, captureBeyondViewport: false });
 });
 test('the first tiny viewport is staged and restored before returning the screenshot', async () => {
   const m = manager({ firstViewportTiny: true });
@@ -55,7 +54,7 @@ test('the first tiny viewport is staged and restored before returning the screen
   m.settlePageViewport = async () => true;
   m.syncAttachedView = () => changes.push('restored');
   assert.equal((await screenshot.call(m)).ok, true);
-  assert.equal(m.commands.at(-1).args.clip.width, 800);
+  assert.equal(m.commands.at(-1).args.clip, undefined);
   assert.equal(changes[0].x, 1199);
   assert.deepEqual(changes.slice(-3), [false, original, 'restored']);
 });

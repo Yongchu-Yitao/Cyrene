@@ -15,6 +15,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class QemuRuntimeManager(private val context: Context) {
     private val root = File(context.filesDir, "runtime").apply { mkdirs() }
+    private val packageUpdateTime by lazy {
+        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+    }
     private val mounted = ConcurrentHashMap.newKeySet<String>()
     private val vmLock = Any()
     private val desktopLock = Any()
@@ -107,15 +110,24 @@ class QemuRuntimeManager(private val context: Context) {
         }
         require(ensureImage(report).desktopBackend) { "Install a Runtime APK built with signed desktop assets" }
         ensureVm(request.deadlineEpochMs, report)
-        report(StartupProgress("backend"))
         val endpoint = checkNotNull(desktopEndpoint)
+        // After a hibernate resume the backend is typically already serving; check
+        // health first to avoid an unnecessary guest serial roundtrip.
+        if (endpoint.healthy(minOf(healthBudget(request), 1500))) {
+            report(StartupProgress("ready"))
+            return@synchronized success(request, JSONObject().put("ready", true)
+                .put("url", endpoint.url).put("token", endpoint.token)
+                .put("auth_header", "X-Cyrene-Token"))
+        }
+        report(StartupProgress("backend"))
         val result = checkNotNull(vm).execute(
             "/opt/cyrene-mobile/desktop-control start ${quote(endpoint.token)}", request.deadlineEpochMs
         )
         check(result.exitCode == 0) { "Desktop backend failed to start: ${result.stderr}" }
         android.util.Log.i("CyreneStartup", "backend_start_command_complete")
         var nextServiceCheck = System.currentTimeMillis() + 30_000
-        var nextProgressCheck = 0L
+        var nextProgressCheck = System.currentTimeMillis() + 5_000
+        var progressComplete = false
         var lastProgress = ""
         while (System.currentTimeMillis() < request.deadlineEpochMs) {
             val remaining = (request.deadlineEpochMs - System.currentTimeMillis()).coerceIn(1, 5000).toInt()
@@ -126,19 +138,21 @@ class QemuRuntimeManager(private val context: Context) {
                     .put("auth_header", "X-Cyrene-Token"))
             }
             check(desktopEndpoint === endpoint) { "Workspace runtime was stopped" }
-            if (System.currentTimeMillis() >= nextProgressCheck) {
+            if (!progressComplete && System.currentTimeMillis() >= nextProgressCheck) {
                 // The guest HTTP server cannot expose progress before plugin loading.
-                // Read only a small atomic snapshot, at most once every five seconds.
+                // Read only a small atomic snapshot without forking external binaries,
+                // at most once every five seconds, and stop once the final stage reports.
                 runCatching {
                     val snapshot = checkNotNull(vm).execute(
-                        "cat /run/cyrene/startup-progress.json 2>/dev/null || true",
+                        "IFS= read -r l </run/cyrene/startup-progress.json 2>/dev/null && printf '%s\\n' \"\$l\" || true",
                         minOf(request.deadlineEpochMs, System.currentTimeMillis() + 5_000),
                     ).stdout.trim()
                     if (snapshot.isNotEmpty() && snapshot != lastProgress) {
                         val progress = StartupProgress.parse(snapshot)
-                        if (progress.stage in setOf("backend_plugins", "backend_services")) {
+                        if (progress.stage in PROGRESS_STAGES) {
                             report(progress)
                             lastProgress = snapshot
+                            if (progress.stage == "backend_services") progressComplete = true
                         }
                     }
                 }
@@ -212,10 +226,19 @@ class QemuRuntimeManager(private val context: Context) {
 
     private fun fsList(request: GuestRequest): GuestResponse {
         val directory = path(request, request.payload.optString("path", "."))
-        val script = "p=${quote(directory)}; [ -d \"\$p\" ] || exit 44; " +
-            "for f in \"\$p\"/* \"\$p\"/.[!.]* \"\$p\"/..?*; do [ -e \"\$f\" ] || continue; " +
-            "n=\${f##*/}; b=\$(printf '%s' \"\$n\" | base64 | tr -d '\\n'); " +
-            "if [ -d \"\$f\" ]; then printf '%s d 0\\n' \"\$b\"; else printf '%s f %s\\n' \"\$b\" \"\$(stat -c %s \"\$f\")\"; fi; done | head -n 1000"
+        val script = if (ensureImage().desktopBackend) {
+            "python3 -c 'import base64,os,sys; p=sys.argv[1]; " +
+                "sys.exit(44) if not os.path.isdir(p) else None; " +
+                "entries=sorted(os.scandir(p), key=lambda e: e.name)[:1000]; " +
+                "print(\"\\n\".join(f\"{base64.b64encode(e.name.encode()).decode()} " +
+                "{chr(100) if e.is_dir() else chr(102)} " +
+                "{0 if e.is_dir() else e.stat().st_size}\" for e in entries))' ${quote(directory)}"
+        } else {
+            "p=${quote(directory)}; [ -d \"\$p\" ] || exit 44; " +
+                "for f in \"\$p\"/* \"\$p\"/.[!.]* \"\$p\"/..?*; do [ -e \"\$f\" ] || continue; " +
+                "n=\${f##*/}; b=\$(printf '%s' \"\$n\" | base64 | tr -d '\\n'); " +
+                "if [ -d \"\$f\" ]; then printf '%s d 0\\n' \"\$b\"; else printf '%s f %s\\n' \"\$b\" \"\$(stat -c %s \"\$f\")\"; fi; done | head -n 1000"
+        }
         val result = guest(request, script)
         val entries = JSONArray()
         result.stdout.lineSequence().filter(String::isNotBlank).forEach { line ->
@@ -247,9 +270,9 @@ class QemuRuntimeManager(private val context: Context) {
 
     private fun fsWrite(request: GuestRequest): GuestResponse {
         val file = path(request, request.payload.getString("path"))
-        val content = request.payload.getString("content")
-        require(content.toByteArray().size <= 512 * 1024) { "Write exceeds 512 KiB" }
-        val payload = Base64.encodeToString(content.toByteArray(), Base64.NO_WRAP)
+        val contentBytes = request.payload.getString("content").toByteArray(Charsets.UTF_8)
+        require(contentBytes.size <= 512 * 1024) { "Write exceeds 512 KiB" }
+        val payload = Base64.encodeToString(contentBytes, Base64.NO_WRAP)
         val temp = ".cyrene-${request.requestId}.tmp"
         val result = guest(request, "p=${quote(file)}; mkdir -p \"\$(dirname \"\$p\")\"; " +
             "printf '%s' ${quote(payload)} | base64 -d > ${quote(temp)} && mv ${quote(temp)} \"\$p\"; stat -c %s \"\$p\"")
@@ -303,8 +326,14 @@ class QemuRuntimeManager(private val context: Context) {
         ensureMounted(request)
         val pattern = request.payload.getString("pattern").take(500)
         require(pattern.isNotBlank() && !pattern.startsWith("/") && ".." !in pattern.split('/')) { "Glob must stay in workspace" }
-        val result = guest(request, "find . -mindepth 1 -path ${quote("./$pattern")} -print 2>/dev/null | head -n 2000 | " +
-            "while IFS= read -r p; do printf '%s\\n' \"\$(printf '%s' \"\${p#./}\" | base64 | tr -d '\\n')\"; done")
+        val script = if (ensureImage().desktopBackend) {
+            "find . -mindepth 1 -path ${quote("./$pattern")} -print 2>/dev/null | head -n 2000 | " +
+                "python3 -c 'import base64,sys; [print(base64.b64encode(l.rstrip(\"\\n\").removeprefix(\"./\").encode()).decode()) for l in sys.stdin if l.strip()]'"
+        } else {
+            "find . -mindepth 1 -path ${quote("./$pattern")} -print 2>/dev/null | head -n 2000 | " +
+                "while IFS= read -r p; do printf '%s\\n' \"\$(printf '%s' \"\${p#./}\" | base64 | tr -d '\\n')\"; done"
+        }
+        val result = guest(request, script)
         val matches = JSONArray()
         result.stdout.lineSequence().filter(String::isNotBlank).forEach { matches.put(decode(it)) }
         return success(request, JSONObject().put("matches", matches))
@@ -315,9 +344,8 @@ class QemuRuntimeManager(private val context: Context) {
         val regex = request.payload.getString("pattern").take(500)
         val result = guest(request, "grep -r -n -E ${quote(regex)} ${quote(base)} 2>/dev/null | head -n 1000")
         val matches = JSONArray()
-        val linePattern = Regex("^(.*?):(\\d+):(.*)$")
         result.stdout.lineSequence().forEach { line ->
-            linePattern.matchEntire(line)?.let { match ->
+            GREP_LINE_PATTERN.matchEntire(line)?.let { match ->
                 matches.put(JSONObject().put("path", match.groupValues[1].removePrefix("./"))
                     .put("line", match.groupValues[2].toInt()).put("text", match.groupValues[3].take(4000)))
             }
@@ -344,21 +372,25 @@ class QemuRuntimeManager(private val context: Context) {
     }
 
     private fun artifact(request: GuestRequest): GuestResponse {
-        val path = request.payload.getString("path")
-        val stat = fsStat(request.copy(payload = JSONObject().put("path", path)))
-        require(stat.payload.optBoolean("is_file")) { "Artifact does not exist" }
+        val file = path(request, request.payload.getString("path"))
         val offset = request.payload.optLong("offset", 0).coerceAtLeast(0)
         val limit = request.payload.optInt("limit", 256 * 1024).coerceIn(1, 256 * 1024)
-        val file = stat.payload.getString("path")
-        val size = stat.payload.getLong("size")
-        require(offset <= size) { "Artifact offset exceeds file size" }
-        val result = guest(request, "p=${quote(file)}; tail -c +${offset + 1} \"\$p\" | head -c $limit | base64 | tr -d '\\n'")
-        val bytes = result.stdout.takeIf(String::isNotBlank)?.let { Base64.decode(it, Base64.DEFAULT) }
-            ?: byteArrayOf()
+        val result = guest(
+            request,
+            "p=${quote(file)}; [ -f \"\$p\" ] || { printf 'MISSING\\n'; exit 0; }; " +
+                "s=\$(stat -c %s \"\$p\"); if [ $offset -gt \"\$s\" ]; then printf 'OOB %s\\n' \"\$s\"; exit 0; fi; " +
+                "b=\$(tail -c +${offset + 1} \"\$p\" | head -c $limit | base64 | tr -d '\\n'); printf 'OK %s %s\\n' \"\$s\" \"\$b\"",
+        )
+        val parts = result.stdout.trimEnd().split(' ', limit = 3)
+        require(parts.firstOrNull() != "MISSING") { "Artifact does not exist" }
+        require(parts.firstOrNull() != "OOB") { "Artifact offset exceeds file size" }
+        val size = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+        val encoded = parts.getOrNull(2).orEmpty()
+        val byteCount = minOf(limit.toLong(), (size - offset).coerceAtLeast(0L)).toInt()
         return success(request, JSONObject().put("path", file).put("size", size)
-            .put("offset", offset).put("bytes", bytes.size)
-            .put("content_base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
-            .put("complete", offset + bytes.size >= size))
+            .put("offset", offset).put("bytes", byteCount)
+            .put("content_base64", encoded)
+            .put("complete", offset + byteCount >= size))
     }
 
     private fun resourceUsage(request: GuestRequest): GuestResponse {
@@ -366,7 +398,7 @@ class QemuRuntimeManager(private val context: Context) {
             guest(request, "du -sk . | awk '{print \$1 * 1024}'").stdout.trim().toLongOrNull() ?: 0
         } else 0
         return success(request, JSONObject().put("active_sessions", mounted.size).put("vm_running", vm != null)
-            .put("workspace_bytes", bytes).put("workspace_capacity_bytes", rootfsDisk().length())
+            .put("workspace_bytes", bytes).put("workspace_capacity_bytes", backingDisk().length())
             .put("free_bytes", root.usableSpace))
     }
 
@@ -387,8 +419,8 @@ class QemuRuntimeManager(private val context: Context) {
     }
 
     private fun checkpointFingerprint(): String {
-        val update = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        return "v1:$update:${ensureImage().version}:${ensureImage().memoryMiB}:${writableDisk().absolutePath}"
+        val bundle = ensureImage()
+        return "v1:$packageUpdateTime:${bundle.version}:${bundle.memoryMiB}:${writableDisk(bundle).absolutePath}"
     }
 
     /** Called only for an explicit user hibernation request, never an OS lifecycle callback. */
@@ -411,12 +443,13 @@ class QemuRuntimeManager(private val context: Context) {
     private fun ensureVm(deadlineEpochMs: Long, report: (StartupProgress) -> Unit = {}): VmHealth = synchronized(vmLock) {
         val current = vm
         if (current != null) return@synchronized current.ping(deadlineEpochMs)
-        ensureRootDisk(report)
+        val bundle = ensureImage(report)
+        ensureRootDisk(bundle)
         val saved = checkpointStore().consume(checkpointFingerprint())
         fun boot(resume: Boolean): VmHealth {
             report(StartupProgress(if (resume) "restore" else "boot"))
-            val endpoint = if (ensureImage().desktopBackend) DesktopBackendEndpoint(if (resume) saved?.token else null) else null
-            val created = QemuVirtualMachine(context, ensureImage(), writableDisk(), endpoint?.port, resume)
+            val endpoint = if (bundle.desktopBackend) DesktopBackendEndpoint(if (resume) saved?.token else null) else null
+            val created = QemuVirtualMachine(context, bundle, writableDisk(bundle), endpoint?.port, resume)
             try {
                 val health = created.start(if (resume) minOf(deadlineEpochMs, System.currentTimeMillis() + 60_000) else deadlineEpochMs)
                 vm = created; desktopEndpoint = endpoint
@@ -435,28 +468,24 @@ class QemuRuntimeManager(private val context: Context) {
         boot(false)
     }
 
-    private fun writableDisk() = File(root, "vm-state/${ensureImage().version}-rootfs.qcow2")
+    private fun writableDisk(bundle: RuntimeImageBundle = ensureImage()) =
+        File(root, "vm-state/${bundle.version}-rootfs.qcow2")
 
-    private fun ensureRootDisk(report: (StartupProgress) -> Unit = {}) {
-        val disk = rootfsDisk()
-        if (disk.isFile) {
-            QcowOverlay.create(disk, writableDisk())
-            return
-        }
-        val template = ensureImage().rootfsTemplate
-        disk.parentFile?.mkdirs()
-        val temp = File(disk.parentFile, ".rootfs.ext4.tmp")
-        report(StartupProgress("disk", 0, template.length()))
-        template.inputStream().use { input -> SparseDisk.copy(input, temp) { done -> report(StartupProgress("disk", done, template.length())) } }
-        check(temp.renameTo(disk) || run {
-            temp.inputStream().use { SparseDisk.copy(it, disk) }; temp.delete()
-        }) {
-            "Unable to create persistent Linux root disk"
-        }
-        QcowOverlay.create(disk, writableDisk())
+    // Preserve any legacy mutable raw disk as the overlay backing; fresh installs
+    // point directly at the verified read-only template without copying 8 GiB twice.
+    private fun backingDisk(bundle: RuntimeImageBundle = ensureImage()): File =
+        rootfsDisk(bundle).takeIf(File::isFile) ?: bundle.rootfsTemplate
+
+    private fun ensureRootDisk(bundle: RuntimeImageBundle = ensureImage()) {
+        val overlay = writableDisk(bundle)
+        if (overlay.isFile) return
+        val backing = backingDisk(bundle)
+        overlay.parentFile?.mkdirs()
+        QcowOverlay.create(backing, overlay)
     }
 
-    private fun rootfsDisk() = File(root, "vm-state/${ensureImage().version}-rootfs.ext4")
+    private fun rootfsDisk(bundle: RuntimeImageBundle = ensureImage()) =
+        File(root, "vm-state/${bundle.version}-rootfs.ext4")
 
     private fun path(request: GuestRequest, raw: String): String {
         ensureMounted(request)
@@ -487,5 +516,7 @@ class QemuRuntimeManager(private val context: Context) {
 
     companion object {
         private const val MAX_OUTPUT = 512 * 1024
+        private val PROGRESS_STAGES = setOf("backend_plugins", "backend_services")
+        private val GREP_LINE_PATTERN = Regex("^(.*?):(\\d+):(.*)$")
     }
 }

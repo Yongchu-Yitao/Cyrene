@@ -1,4 +1,11 @@
 import { workbenchServices } from "./shared/runtime/services.jsx"
+import {
+  ScheduleEntityFields,
+  ScheduleKindSwitch,
+  ScheduleModalFooter,
+  ScheduleModalHeader,
+  ScheduleTaskFields,
+} from "./features/schedule/schedule-form-parts.jsx"
 // Workbench Schedule / Calendar page.
 //
 // Fully independent from the removed classic scheduled-tasks UI
@@ -896,140 +903,96 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
     }
 
     var showStart = formKind === "task" && repeat !== "cron" && repeat !== "interval";
+    var titleId = "wb-sched-modal-title";
+    var modalTitle = props.task
+      ? T("schedule.editTask")
+      : props.entity
+        ? T("schedule.editEvent")
+        : T("schedule.addContent");
+    var promptLabel = formKind === "task"
+      ? (actionType === "message" ? T("schedule.messageContent") : T("schedule.taskContent"))
+      : T("schedule.eventTitle");
+    var promptPlaceholder = formKind === "task"
+      ? (actionType === "message" ? T("schedule.messagePlaceholder") : T("schedule.taskPlaceholder"))
+      : T("schedule.eventPlaceholder");
+    var formNote = formKind === "task"
+      ? (actionType === "message" ? T("schedule.messageFormNote") : T("schedule.taskFormNote"))
+      : T("schedule.eventFormNote");
+    var submitLabel = saving
+      ? T("settings.saving")
+      : (props.task || props.entity
+        ? T("common.save")
+        : (formKind === "task" ? T("schedule.createTask") : T("common.create")));
+
     return React.createElement(
-      "div", { className: "wb-create-scrim", onClick: function (e) { if (e.target === e.currentTarget) props.onClose(); } },
+      "div",
+      {
+        className: "wb-create-scrim",
+        onMouseDown: function (e) { if (e.target === e.currentTarget && !saving) props.onClose(); },
+      },
       React.createElement(
-        "div", { className: "wb-create-modal wb-sched-create-modal" },
+        "div",
+        {
+          className: "wb-create-modal wb-sched-create-modal",
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-labelledby": titleId,
+          onKeyDown: function (e) { if (e.key === "Escape" && !saving) props.onClose(); },
+        },
+        React.createElement(ScheduleModalHeader, {
+          title: modalTitle,
+          titleId: titleId,
+          formKind: formKind,
+          onClose: props.onClose,
+          closeTitle: T("common.close"),
+        }),
         React.createElement(
-          "div", { className: "wb-create-head" },
-          React.createElement("b", null, props.task ? T("schedule.editTask") : props.entity ? T("schedule.editEvent") : T("schedule.addContent")),
-          React.createElement("button", { type: "button", className: "wb-create-x", onClick: props.onClose, title: T("common.close") }, "×")
-        ),
-        React.createElement(
-          "div", { className: "wb-create-body wb-sched-create-body" },
-          !props.task && !props.entity && React.createElement(
-            "div", { className: "wb-sched-create-kind" },
-            React.createElement("span", { className: "wb-sched-create-label" }, T("schedule.addType")),
-            React.createElement(
-              "div", { className: "wb-sched-kind-switch" },
-              React.createElement("button", {
-                type: "button", className: "wb-sched-kind-btn" + (formKind === "entity" ? " on" : ""),
-                onClick: function () { setFormKind("entity"); setErr(""); },
-              }, T("schedule.event")),
-              React.createElement("button", {
-                type: "button", className: "wb-sched-kind-btn" + (formKind === "task" ? " on" : ""),
-                onClick: function () { setFormKind("task"); setErr(""); },
-              }, T("schedule.scheduledTask"))
-            )
-          ),
+          "div", { className: "wb-modal-body" },
           React.createElement(
-            "label", { className: "wb-sched-field" },
-            React.createElement("span", null, formKind === "task"
-              ? (actionType === "message" ? T("schedule.messageContent") : T("schedule.taskContent"))
-              : T("schedule.eventTitle")),
-            React.createElement("textarea", {
-              value: prompt, rows: 3, autoFocus: true,
-              placeholder: formKind === "task"
-                ? (actionType === "message" ? T("schedule.messagePlaceholder") : T("schedule.taskPlaceholder"))
-                : T("schedule.eventPlaceholder"),
-              onChange: function (e) { setPrompt(e.target.value); },
-            })
-          ),
-          formKind === "task" && React.createElement(
-            "label", { className: "wb-sched-field" },
-            React.createElement("span", null, T("schedule.actionType")),
-            React.createElement("div", { className: "wb-sched-seg" },
-              React.createElement("button", {
-                type: "button", className: actionType === "message" ? "on" : "",
-                onClick: function () { setActionType("message"); },
-              }, T("schedule.actionType.message")),
-              React.createElement("button", {
-                type: "button", className: actionType === "agent_task" ? "on" : "",
-                onClick: function () { setActionType("agent_task"); },
-              }, T("schedule.actionType.agentTask"))
-            )
-          ),
-          formKind === "entity" && React.createElement(
-            React.Fragment, null,
+            "div", { className: "wb-modal-surface" },
+            !props.task && !props.entity && React.createElement(ScheduleKindSwitch, {
+              formKind: formKind,
+              onChange: function (next) { setFormKind(next); setErr(""); },
+              T: T,
+            }),
             React.createElement(
-              "div", { className: "wb-sched-create-grid" },
+              "div", { key: formKind, className: "wb-sched-pane" },
               React.createElement(
-                "label", { className: "wb-sched-field" },
-                React.createElement("span", null, T("schedule.date")),
-                React.createElement("input", { type: "date", value: entityDate, onChange: function (e) { setEntityDate(e.target.value); } })
+                "label", { className: "wb-modal-field" },
+                React.createElement("span", null, promptLabel),
+                React.createElement("textarea", {
+                  value: prompt, rows: 3, autoFocus: true,
+                  placeholder: promptPlaceholder,
+                  onChange: function (e) { setPrompt(e.target.value); },
+                })
               ),
-              React.createElement(
-                "label", { className: "wb-sched-field" },
-                React.createElement("span", null, T("schedule.taskPriority")),
-                React.createElement("select", { value: entityPriority, onChange: function (e) { setEntityPriority(e.target.value); } },
-                  React.createElement("option", { value: "high" }, T("priority.high")),
-                  React.createElement("option", { value: "medium" }, T("priority.medium")),
-                  React.createElement("option", { value: "low" }, T("priority.low")))
-              )
-            ),
-            React.createElement(
-              "label", { className: "wb-sched-field" },
-              React.createElement("span", null, T("workbenchChat.statusLabel")),
-              React.createElement("div", { className: "wb-sched-seg" },
-                [{ id: "pending", labelKey: "status.pending" }, { id: "active", labelKey: "status.running" }, { id: "done", labelKey: "status.done" }].map(function (it) {
-                  return React.createElement("button", {
-                    key: it.id, type: "button", className: entityStatus === it.id ? "on" : "",
-                    onClick: function () { setEntityStatus(it.id); },
-                  }, T(it.labelKey));
-                }))
-            ),
-            React.createElement(
-              "label", { className: "wb-sched-field" },
-              React.createElement("span", null, T("schedule.note")),
-              React.createElement("textarea", {
-                value: note, rows: 4,
-                placeholder: T("schedule.notePlaceholder"),
-                onChange: function (e) { setNote(e.target.value); },
-              })
+              formKind === "task"
+                ? React.createElement(ScheduleTaskFields, {
+                  actionType: actionType, setActionType: setActionType,
+                  showStart: showStart, startVal: startVal, setStartVal: setStartVal,
+                  repeat: repeat, setRepeat: setRepeat, repeats: REPEATS,
+                  ivVal: ivVal, setIvVal: setIvVal, ivUnit: ivUnit, setIvUnit: setIvUnit,
+                  cronText: cronText, setCronText: setCronText, T: T,
+                })
+                : React.createElement(ScheduleEntityFields, {
+                  entityDate: entityDate, setEntityDate: setEntityDate,
+                  entityPriority: entityPriority, setEntityPriority: setEntityPriority,
+                  entityStatus: entityStatus, setEntityStatus: setEntityStatus,
+                  note: note, setNote: setNote, T: T,
+                }),
+              React.createElement("p", { className: "wb-sched-form-note" }, formNote)
             )
-          ),
-          showStart && React.createElement(
-            "label", { className: "wb-sched-field" },
-            React.createElement("span", null, repeat === "none" ? T("schedule.time") : T("schedule.firstTime")),
-            React.createElement("input", { type: "datetime-local", value: startVal, onChange: function (e) { setStartVal(e.target.value); } })
-          ),
-          formKind === "task" && React.createElement(
-            "label", { className: "wb-sched-field" },
-            React.createElement("span", null, T("schedule.repeat")),
-            React.createElement("div", { className: "wb-sched-seg" },
-              REPEATS.map(function (r) {
-                return React.createElement("button", {
-                  key: r.id, type: "button", className: repeat === r.id ? "on" : "",
-                  onClick: function () { setRepeat(r.id); },
-                }, T(r.labelKey));
-              }))
-          ),
-          formKind === "task" && repeat === "interval" && React.createElement(
-            "label", { className: "wb-sched-field" },
-            React.createElement("span", null, T("schedule.interval")),
-            React.createElement("div", { className: "wb-sched-inline" },
-              React.createElement("input", { type: "number", min: 1, value: ivVal, onChange: function (e) { setIvVal(e.target.value); }, style: { width: "90px" } }),
-              React.createElement("select", { value: ivUnit, onChange: function (e) { setIvUnit(e.target.value); } },
-                React.createElement("option", { value: "m" }, T("schedule.unit.minutes")),
-                React.createElement("option", { value: "h" }, T("schedule.unit.hours")),
-                React.createElement("option", { value: "d" }, T("schedule.unit.days"))))
-          ),
-          formKind === "task" && repeat === "cron" && React.createElement(
-            "label", { className: "wb-sched-field" },
-            React.createElement("span", null, T("schedule.cronExpression")),
-            React.createElement("input", { type: "text", value: cronText, placeholder: T("schedule.cronPlaceholder"), onChange: function (e) { setCronText(e.target.value); } })
-          ),
-          React.createElement("p", { className: "wb-sched-form-note" }, formKind === "task"
-            ? (actionType === "message" ? T("schedule.messageFormNote") : T("schedule.taskFormNote"))
-            : T("schedule.eventFormNote")),
-          err && React.createElement("div", { className: "wb-sched-form-err" }, err)
+          )
         ),
-        React.createElement(
-          "div", { className: "wb-create-foot" },
-          React.createElement("button", { type: "button", className: "wb-btn", onClick: props.onClose }, T("common.cancel")),
-          React.createElement("button", { type: "button", className: "wb-btn primary", onClick: submit, disabled: saving || !prompt.trim() },
-            saving ? T("settings.saving") : (props.task || props.entity ? T("common.save") : T("schedule.createTask")))
-        )
+        React.createElement(ScheduleModalFooter, {
+          err: err,
+          saving: saving,
+          disabled: saving || !prompt.trim(),
+          submitLabel: submitLabel,
+          cancelLabel: T("common.cancel"),
+          onClose: props.onClose,
+          onSubmit: submit,
+        })
       )
     );
   }

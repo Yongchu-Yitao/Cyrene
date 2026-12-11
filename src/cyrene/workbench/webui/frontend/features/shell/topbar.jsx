@@ -1,4 +1,4 @@
-import { readTopbarPortalTheme, topbarCandidates } from "./topbar-presentation.jsx"
+import { readCenteredAnchorMenuVars, readTopbarMenuTop, readTopbarPortalTheme, topbarCandidates } from "./topbar-presentation.jsx"
 import { WorkbenchWindowControls } from "./window-controls.jsx"
 import { useMobileTopbar } from "./mobile-topbar.jsx"
 import { ProjectActionPopover } from "./project-action-popover.jsx"
@@ -9,19 +9,17 @@ import { wbSessionStatusLabel, wbSessionActivityCopy, WorkbenchSessionStatusIcon
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
 import { WbVoiceCommand, wbcSetPluginViewDrag } from "../../workbench-chat.jsx"
-import { WbcHoverMarquee } from "../chat/rail.jsx"
 import {
   wbCopyBrowserToChat,
   wbDeliverResourceToChat,
   wbNotificationNavigationTarget,
-  wbSessionActivityRank,
   wbSplitOverflowSessions,
-  wbVisibleSessionTabsByWidth,
 } from "../session/activity.jsx"
 import { WorkbenchHelpCenter } from "./support.jsx"
+import { WorkbenchTopbarIsland } from "./topbar-island.jsx"
+import { WorkbenchAvatarMenu } from "./topbar-account-menu.jsx"
 var {
   useEffect: useWorkbenchEffect,
-  useLayoutEffect: useWorkbenchLayoutEffect,
   useRef: useWorkbenchRef,
   useState: useWorkbenchState,
 } = React;
@@ -99,53 +97,86 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
   var browserAvailable = pluginModules.indexOf("browser") >= 0;
   var memoryAvailable = pluginModules.indexOf("memory") >= 0;
   var { candidates, selectedTabKey } = topbarCandidates(recentSessions, overflowSessions, sessionCandidates, activeTabKey, activePage, activeChatId);
-  var { compactTopbar, moreOpen, setMoreOpen, moreRef, tabStripWidth, setTabStripWidth, projectActionAnchor, setProjectActionAnchor } = useMobileTopbar();
-  var adaptiveTabs = wbVisibleSessionTabsByWidth(candidates, selectedTabKey, tabStripWidth);
-  var tabs = adaptiveTabs.visible;
-  var overflowTabs = adaptiveTabs.overflow;
-  var centerTabs = compactTopbar ? tabs.concat(overflowTabs) : overflowTabs;
+  var { compactTopbar, moreOpen, setMoreOpen, moreRef, projectActionAnchor, setProjectActionAnchor } = useMobileTopbar();
+  var tabs = candidates;
+  var overflowTabs = candidates;
+  var centerTabs = candidates;
   var currentMobileTab = candidates.find(item => wbTopbarTabKey(item) === selectedTabKey);
   var overflowGroups = wbSplitOverflowSessions(centerTabs);
   var resources = (Array.isArray(pinnedResources) ? pinnedResources : []).filter(function (resource) {
     return browserAvailable || !resource || resource.kind !== "browser";
   });
   var { hoverPreview, closeSessionPreview, scheduleSessionPreview } = useTopbarHoverPreview(onLoadSessionResources, readTopbarPortalTheme);
-  var { sessionMenu, resourceMenu, overflowMenu, resourceMenuRef, openSessionMenu, closeSessionMenu, runSessionMenuAction, openResourceMenu, closeResourceMenu, openOverflowMenu, closeOverflowMenu } = useTopbarMenus({ browserAvailable, onLoadSessionResources, onLoadSessionBrowserPreview, hoverPreview, closeSessionPreview, readTopbarPortalTheme });
+  var { sessionMenu, resourceMenu, overflowMenu, resourceMenuRef, openSessionMenu, closeSessionMenu, runSessionMenuAction, openResourceMenu, closeResourceMenu, openOverflowMenu, closeOverflowMenu } = useTopbarMenus({ browserAvailable, onLoadSessionResources, onLoadSessionBrowserPreview, hoverPreview, closeSessionPreview, readTopbarPortalTheme, readTopbarMenuTop });
   var [activityClock, setActivityClock] = useWorkbenchState(function () { return Date.now(); });
   var [resourceDropActive, setResourceDropActive] = useWorkbenchState(false);
   var [showExpandChatSide, setShowExpandChatSide] = useWorkbenchState(false);
   var [projectMenuOpen, setProjectMenuOpen] = useWorkbenchState(false);
+  var [projectMenuClosing, setProjectMenuClosing] = useWorkbenchState(false);
+  var [projectMenuStyle, setProjectMenuStyle] = useWorkbenchState(undefined);
   var [projectActionId, setProjectActionId] = useWorkbenchState("");
+  var [helpOpen, setHelpOpen] = useWorkbenchState(false);
   var [voiceCommand, setVoiceCommand] = useWorkbenchState(function () { return WbVoiceCommand.snapshot(); });
   var [browserManagerState, setBrowserManagerState] = useWorkbenchState({ ok: true, pageCount: 0, downloadCount: 0, pages: [], downloads: [] });
   var [browserManagerMenu, setBrowserManagerMenu] = useWorkbenchState(null);
   var topbarRef = useWorkbenchRef(null);
   var projectMenuRef = useWorkbenchRef(null);
+  var projectMenuCloseTimerRef = useWorkbenchRef(0);
   var browserManagerRef = useWorkbenchRef(null);
-  var tabStripRef = useWorkbenchRef(null);
-  var terminalMorphKey = tabs.map(function (item) {
+  var browserMenuCloseTimerRef = useWorkbenchRef(0);
+  var projectMenuVisible = projectMenuOpen || projectMenuClosing;
+  var terminalMorphKey = candidates.map(function (item) {
     return item.kind + ":" + item.id + ":" + Number(item.activity && item.activity.morphUntil || 0);
   }).join("|");
 
-  useWorkbenchLayoutEffect(function () {
-    var node = tabStripRef.current;
-    if (!node) return undefined;
-    var frame = 0;
-    function measure() {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(function () {
-        var width = Math.max(0, Math.floor(node.clientWidth));
-        setTabStripWidth(function (current) { return current === width ? current : width; });
-      });
+  function openProjectMenu() {
+    if (projectMenuCloseTimerRef.current) clearTimeout(projectMenuCloseTimerRef.current);
+    projectMenuCloseTimerRef.current = 0;
+    setProjectActionId("");
+    setProjectMenuStyle(readCenteredAnchorMenuVars(projectMenuRef.current, 286));
+    setProjectMenuClosing(false);
+    setProjectMenuOpen(true);
+  }
+
+  function closeProjectMenuAnimated() {
+    setProjectActionId("");
+    if (!projectMenuOpen) return;
+    if (projectMenuCloseTimerRef.current) clearTimeout(projectMenuCloseTimerRef.current);
+    var reduced = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    setProjectMenuOpen(false);
+    if (reduced) {
+      projectMenuCloseTimerRef.current = 0;
+      setProjectMenuClosing(false);
+      return;
     }
-    measure();
-    var observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-    if (observer) observer.observe(node);
-    window.addEventListener("resize", measure);
+    setProjectMenuClosing(true);
+    projectMenuCloseTimerRef.current = setTimeout(function () {
+      projectMenuCloseTimerRef.current = 0;
+      setProjectMenuClosing(false);
+    }, 150);
+  }
+
+  function closeBrowserManagerMenu() {
+    if (browserMenuCloseTimerRef.current) clearTimeout(browserMenuCloseTimerRef.current);
+    var reduced = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      browserMenuCloseTimerRef.current = 0;
+      setBrowserManagerMenu(null);
+      return;
+    }
+    setBrowserManagerMenu(function (current) {
+      return current ? Object.assign({}, current, { closing: true }) : current;
+    });
+    browserMenuCloseTimerRef.current = setTimeout(function () {
+      browserMenuCloseTimerRef.current = 0;
+      setBrowserManagerMenu(null);
+    }, 150);
+  }
+
+  useWorkbenchEffect(function () {
     return function () {
-      cancelAnimationFrame(frame);
-      if (observer) observer.disconnect();
-      window.removeEventListener("resize", measure);
+      if (projectMenuCloseTimerRef.current) clearTimeout(projectMenuCloseTimerRef.current);
+      if (browserMenuCloseTimerRef.current) clearTimeout(browserMenuCloseTimerRef.current);
     };
   }, []);
 
@@ -153,19 +184,20 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
     return WbVoiceCommand.subscribe(setVoiceCommand);
   }, []);
 
-  useTopbarBrowserSubscription(browserAvailable, browserManagerMenu, browserManagerState, setBrowserManagerState, setBrowserManagerMenu);
+  useTopbarBrowserSubscription(browserAvailable, browserManagerMenu, browserManagerState, setBrowserManagerState, setBrowserManagerMenu, closeBrowserManagerMenu);
 
   useWorkbenchEffect(function () {
     if (!projectMenuOpen) return undefined;
     function closeProjectMenu(event) {
-      if (event.key && event.key !== "Escape") return;
-      if (!event.key && (projectMenuRef.current?.contains(event.target) || event.target.closest?.(".workbench-top-project-actions.is-floating"))) return;
-      setProjectMenuOpen(false);
-      setProjectActionId("");
+      if (event && event.key && event.key !== "Escape") return;
+      if (event && !event.key && event.type === "mousedown" && (projectMenuRef.current?.contains(event.target) || event.target.closest?.(".workbench-top-project-actions.is-floating"))) return;
+      closeProjectMenuAnimated();
     }
+    window.addEventListener("resize", closeProjectMenu);
     document.addEventListener("mousedown", closeProjectMenu);
     document.addEventListener("keydown", closeProjectMenu);
     return function () {
+      window.removeEventListener("resize", closeProjectMenu);
       document.removeEventListener("mousedown", closeProjectMenu);
       document.removeEventListener("keydown", closeProjectMenu);
     };
@@ -195,7 +227,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
         action_id: "open_menu", kind: "open_menu", risk: "R1", gesture_aliases: ["press", "keyboard"],
         outcome: { effect: "opens_menu", target_node_id: "project_menu", target_scope: "project_menu", inspect_after: true },
       }],
-      handlers: { open_menu: function () { setProjectActionId(""); setProjectMenuOpen(true); } },
+      handlers: { open_menu: openProjectMenu },
     }));
     if (projectMenuOpen) {
       uiSurface.setScope("project_menu");
@@ -205,7 +237,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
         scope: "project_menu",
         get_node: function () { return { role: "menu", name: t("rail.projects", "Projects") }; },
         actions: [{ action_id: "dismiss", kind: "dismiss", risk: "R1", gesture_aliases: ["escape_key", "scrim"] }],
-        handlers: { dismiss: function () { setProjectActionId(""); setProjectMenuOpen(false); } },
+        handlers: { dismiss: closeProjectMenuAnimated },
       }));
       (Array.isArray(projects) ? projects : []).forEach(function (project) {
         var projectId = String(project.id || "");
@@ -227,8 +259,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
           actions: [{ action_id: "select", kind: "select", risk: "R1", gesture_aliases: ["press", "keyboard"] }],
           handlers: {
             select: function () {
-              setProjectActionId("");
-              setProjectMenuOpen(false);
+              closeProjectMenuAnimated();
               return onSelectProject && onSelectProject(projectId);
             },
           },
@@ -370,14 +401,6 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
     if (item.kind === "plugin-view") return t("workbench.tabKind.plugin", "Plugin");
     return t("workbench.page.chat", "Conversation");
   }
-  var themeTitle = theme === "system" ? t("workbench.theme.system") : actualTheme === "dark" ? t("workbench.theme.dark") : t("workbench.theme.light");
-  var themeIcon = theme === "system" ? (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/></svg>
-  ) : actualTheme === "dark" ? (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg>
-  ) : (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-  );
 
   function browserOwnerSession(page) {
     return (Array.isArray(browserOwners) ? browserOwners : tabs.concat(overflowTabs)).find(function (item) {
@@ -410,13 +433,19 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
   function openBrowserManagerMenu(event) {
     event.preventDefault();
     event.stopPropagation();
+    if (browserMenuCloseTimerRef.current) clearTimeout(browserMenuCloseTimerRef.current);
+    browserMenuCloseTimerRef.current = 0;
     var rect = event.currentTarget.getBoundingClientRect();
     var width = Math.min(390, window.innerWidth - 16);
+    var left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 8));
+    var originX = Math.max(16, Math.min(width - 16, Math.round(rect.left + rect.width / 2 - left)));
     setBrowserManagerMenu({
-      left: Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 8)),
-      top: Math.min(window.innerHeight - 12, rect.bottom + 8),
+      left: left,
+      top: Math.min(window.innerHeight - 12, readTopbarMenuTop(rect)),
       width: width,
+      originX: originX,
       portalTheme: readTopbarPortalTheme(),
+      closing: false,
     });
   }
 
@@ -426,7 +455,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
     if (bridge && typeof bridge.activateTab === "function") {
       bridge.activateTab({ sessionId: page.sessionId, tabId: page.tabId }).catch(function () {});
     }
-    setBrowserManagerMenu(null);
+    closeBrowserManagerMenu();
     if (onOpenBrowserPage) onOpenBrowserPage(page, browserOwnerSession(page));
   }
 
@@ -968,14 +997,19 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
 
   var browserManagerMenuPortal = browserAvailable && browserManagerMenu && typeof ReactDOM !== "undefined"
     ? ReactDOM.createPortal((
-      <div className="workbench-browser-manager-layer" style={browserManagerMenu.portalTheme || {}}>
-        <div className="workbench-browser-manager-scrim" onMouseDown={function () { setBrowserManagerMenu(null); }} />
+      <div className={"workbench-browser-manager-layer" + (browserManagerMenu.closing ? " is-closing" : "")} style={browserManagerMenu.portalTheme || {}}>
+        <div className="workbench-browser-manager-scrim" onMouseDown={closeBrowserManagerMenu} />
         <section
           className="workbench-browser-manager-menu"
           role="dialog"
           aria-modal="false"
           aria-label={t("workbench.browserManager.title", "Browser pages")}
-          style={{ left: browserManagerMenu.left + "px", top: browserManagerMenu.top + "px", width: browserManagerMenu.width + "px" }}
+          style={{
+            left: browserManagerMenu.left + "px",
+            top: browserManagerMenu.top + "px",
+            width: browserManagerMenu.width + "px",
+            transformOrigin: (browserManagerMenu.originX || Math.round(browserManagerMenu.width / 2)) + "px 0px",
+          }}
           onMouseDown={function (event) { event.stopPropagation(); }}
         >
           <header className="workbench-browser-manager-head">
@@ -1081,21 +1115,73 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
     ), document.body)
     : null;
 
-  var overflowActivity = overflowTabs.reduce(function (highest, item) {
-    if (!highest || wbSessionActivityRank(item.activity) < wbSessionActivityRank(highest)) return item.activity;
-    return highest;
-  }, null) || { phase: "idle" };
+  var shelfDragHandlers = {
+    onDragEnter: function (event) {
+      var resourceApi = workbenchServices.resources();
+      if (acceptsResourceDrag(event, resourceApi, true)) {
+        event.preventDefault();
+        setResourceDropActive(true);
+      }
+    },
+    onDragOver: function (event) {
+      var resourceApi = workbenchServices.resources();
+      if (acceptsResourceDrag(event, resourceApi, true)) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setResourceDropActive(true);
+      }
+    },
+    onDragLeave: function (event) {
+      if (!event.currentTarget.contains(event.relatedTarget)) setResourceDropActive(false);
+    },
+    onDrop: function (event) {
+      event.preventDefault();
+      setResourceDropActive(false);
+      var resourceApi = workbenchServices.resources();
+      var resource = resourceApi && resourceApi.readDrag(event);
+      if (resource && onPinResource) onPinResource(resource);
+    },
+  };
+
+  function handleIslandResourceDrop(stage, event, item) {
+    if (!item || item.kind !== "chat") return;
+    var resourceApi = workbenchServices.resources();
+    if (stage === "over") {
+      if (acceptsResourceDrag(event, resourceApi)) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        event.currentTarget.classList.add("resource-drop-target");
+      }
+      return;
+    }
+    event.currentTarget.classList.remove("resource-drop-target");
+    if (stage !== "drop") return;
+    event.preventDefault();
+    var resource = resourceApi && resourceApi.readDrag(event);
+    if (!resource) return;
+    if (resource.kind === "browser") {
+      copyBrowserToConversation(item.id, resource);
+      return;
+    }
+    if (wbDeliverResourceToChat(item.id, resource)) {
+      workbenchServices.feedback().showToast(
+        t("workbench.resourceShelf.addedToChat", "Added to conversation input"),
+        "success"
+      );
+    }
+  }
 
   return (
     <div ref={topbarRef} className="workbench-topbar">
       <WorkbenchWindowControls t={t} />
-      <div className="workbench-brand" ref={projectMenuRef}>
+      <div className="workbench-brand">
         <div className="workbench-traffic-space"></div>
+        <div className="workbench-island workbench-island-project" ref={projectMenuRef}>
         <button
           data-cyrene-node-id="project_switcher"
           type="button"
           className={"workbench-brand-btn workbench-project-switcher-btn" + (projectMenuOpen ? " active" : "")}
-          onClick={function () { setMoreOpen(false); closeOverflowMenu(); setProjectActionId(""); setProjectMenuOpen(function (open) { return !open; }); }}
+          onClick={function () { setMoreOpen(false); closeOverflowMenu(); if (projectMenuOpen) closeProjectMenuAnimated(); else openProjectMenu(); }}
           title={t("rail.projects")}
           aria-label={t("rail.projects")}
           aria-haspopup="menu"
@@ -1115,11 +1201,11 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
           </span>
         </button>
-        {projectMenuOpen && (
-          <div className="workbench-top-project-menu" role="menu" aria-label={t("rail.projects")}>
+        {projectMenuVisible && (
+          <div className={"workbench-top-project-menu" + (projectMenuClosing ? " is-closing" : "")} style={projectMenuStyle} role="menu" aria-label={t("rail.projects")}>
             <div className="workbench-top-project-menu-head">
               <strong>{t("rail.projects")}</strong>
-              <button type="button" onClick={function () { setProjectMenuOpen(false); if (onNewProject) onNewProject(); }}>
+              <button type="button" onClick={function () { closeProjectMenuAnimated(); if (onNewProject) onNewProject(); }}>
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 5v14M5 12h14"/></svg>
                 <span>{t("rail.newProject")}</span>
               </button>
@@ -1132,8 +1218,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
                 return (
                   <div key={project.id} className={"workbench-top-project-row" + (selected ? " active" : "") + (actionsOpen ? " menu-open" : "")}>
                     <button type="button" data-cyrene-node-id={"project_" + String(project.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100)} className="workbench-top-project-select" role="menuitemradio" aria-checked={selected} onClick={function () {
-                      setProjectMenuOpen(false);
-                      setProjectActionId("");
+                      closeProjectMenuAnimated();
                       if (onSelectProject) onSelectProject(project.id);
                     }}>
                       <span
@@ -1143,6 +1228,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
                       >{isCyrene ? <span className="brand-mark" /> : WorkbenchModel.initials(project.name)}</span>
                       <span className="workbench-top-project-copy"><b>{project.name}</b><small>{WorkbenchModel.pathLabel(project.workspacePath, project.name)}</small></span>
                     </button>
+                    <span className="workbench-top-project-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
                     <button type="button" className="workbench-top-project-more" aria-label={t("rail.projectActions")} onClick={function (event) {
                       event.stopPropagation();
                       setProjectActionAnchor(event.currentTarget);
@@ -1152,15 +1238,15 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
                     </button>
                     {actionsOpen && (
                       <ProjectActionPopover anchor={projectActionAnchor} theme={readTopbarPortalTheme()} onClose={() => setProjectActionId("")}>
-                        <button type="button" role="menuitem" onClick={function () { setProjectActionId(""); setProjectMenuOpen(false); if (onEditProject) onEditProject(project); }}>
+                        <button type="button" role="menuitem" onClick={function () { closeProjectMenuAnimated(); if (onEditProject) onEditProject(project); }}>
                           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
                           <span>{t("rail.editProject")}</span>
                         </button>
-                        {memoryAvailable ? <button type="button" role="menuitem" onClick={function () { setProjectActionId(""); setProjectMenuOpen(false); if (onEditMemory) onEditMemory(project); }}>
+                        {memoryAvailable ? <button type="button" role="menuitem" onClick={function () { closeProjectMenuAnimated(); if (onEditMemory) onEditMemory(project); }}>
                           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3 13.7 9.3 20 11l-6.3 1.7L12 19l-1.7-6.3L4 11l6.3-1.7Z"/><path d="M18.5 16.5 19 19l2.5.5L19 20l-.5 2.5L18 20l-2.5-.5L18 19Z"/></svg>
                           <span>{t("rail.editMemory")}</span>
                         </button> : null}
-                        {!isCyrene ? <button type="button" role="menuitem" className="danger" onClick={function () { setProjectActionId(""); setProjectMenuOpen(false); if (onDeleteProject) onDeleteProject(project); }}>
+                        {!isCyrene ? <button type="button" role="menuitem" className="danger" onClick={function () { closeProjectMenuAnimated(); if (onDeleteProject) onDeleteProject(project); }}>
                           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
                           <span>{t("rail.deleteProject")}</span>
                         </button> : null}
@@ -1172,328 +1258,76 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
             </div>
           </div>
         )}
+        </div>
       </div>
       <button type="button" className="workbench-mobile-current" aria-haspopup="menu" aria-expanded={!!overflowMenu}
         title={t("workbench.sessionOverflow.title", "Tab Center")}
-        onClick={function (event) { setProjectMenuOpen(false); setMoreOpen(false); if (overflowMenu) closeOverflowMenu(); else openOverflowMenu(event); }}>
+        onClick={function (event) { closeProjectMenuAnimated(); setMoreOpen(false); if (overflowMenu) closeOverflowMenu(); else openOverflowMenu(event); }}>
         <span>{currentMobileTab ? currentMobileTab.title : t("workbench.page.chat", "Conversation")}</span>
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
-      <nav ref={tabStripRef} className="workbench-session-tabs" aria-label={t("workbench.recentSessions", "Recent sessions")}>
-        {tabs.map(function renderSessionTab(item) {
-          var isActive = wbTopbarTabKey(item) === selectedTabKey;
-          var kindLabel = topbarTabKindLabel(item);
-          var activity = item.activity || { phase: "idle" };
-          var statusLabel = wbSessionStatusLabel(activity, t);
-          var activityCopy = wbSessionActivityCopy(activity, t);
-          var progress = activity.progress || {};
-          var showActivityCopy = !!activityCopy && (
-            activity.phase !== "completed" || Number(activity.morphUntil || 0) > activityClock
-          );
-          var visibleStatusText = "";
-          if (isActive && showActivityCopy) {
-            visibleStatusText = activity.activity && activity.activity.kind === "browser"
-              ? activityCopy + " · " + t("workbench.sessionStatus.browsing", "Browsing")
-              : activityCopy;
-          } else if (!isActive && progress.total && (activity.phase === "running" || activity.phase === "planning")) {
-            visibleStatusText = t("workbench.sessionStatus.step", {
-              current: progress.current || progress.completed,
-              total: progress.total,
-            }, "Step {current}/{total}");
-          }
-          return (
-            <div
-              key={item.kind + ":" + item.id}
-              className={"workbench-session-tab-group phase-" + String(activity.phase || "idle") + (isActive ? " active" : "")}
-            >
-              <button
-                type="button"
-                className={"workbench-session-tab" + (isActive ? " active" : "")}
-                draggable="true"
-                data-workbench-topbar-item="session"
-                data-session-kind={item.kind}
-                data-session-id={item.id}
-                data-cyrene-context-menu="true"
-                aria-current={isActive ? "page" : undefined}
-                aria-describedby={hoverPreview && hoverPreview.item.id === item.id && hoverPreview.item.kind === item.kind
-                  ? "workbench-session-activity-preview"
-                  : undefined}
-                aria-label={kindLabel + ": " + item.title + " · " + statusLabel}
-                title={[item.projectName, kindLabel, item.title, item.pinned
-                  ? t("workbench.sessionTab.dragPinned", "Drag to reorder or split")
-                  : t("workbench.sessionTab.drag", "Drag to split")].filter(Boolean).join(" · ")}
-                onClick={function () { if (onOpenSession) onOpenSession(item); }}
-                onDragStart={function (event) { startTopbarTabDrag(event, item); }}
-                onDragEnd={finishTopbarTabDrag}
-                onPointerEnter={item.kind === "chat" ? function (event) { scheduleSessionPreview(event, item, activity, false); } : undefined}
-                onPointerLeave={closeSessionPreview}
-                onFocus={item.kind === "chat" ? function (event) { scheduleSessionPreview(event, item, activity, true); } : undefined}
-                onBlur={closeSessionPreview}
-                onKeyDown={function (event) {
-                  handleTopbarItemKeyDown(event, function () {
-                    if (onRemoveSessionTab) onRemoveSessionTab(item);
-                  }, item);
-                }}
-                onContextMenu={function (event) { openSessionMenu(event, item, activity, false); }}
-                onDragOver={function (event) {
-                  if (previewPinnedTabReorder(event, item)) return;
-                  var resourceApi = workbenchServices.resources();
-                  if (item.kind === "chat" && acceptsResourceDrag(event, resourceApi)) {
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "copy";
-                    event.currentTarget.classList.add("resource-drop-target");
-                  }
-                }}
-                onDragLeave={function (event) {
-                  event.currentTarget.classList.remove("resource-drop-target");
-                  clearPinnedTabReorder(event);
-                }}
-                onDrop={function (event) {
-                  event.preventDefault();
-                  event.currentTarget.classList.remove("resource-drop-target");
-                  clearPinnedTabReorder(event);
-                  if (commitPinnedTabReorder(event, item)) return;
-                  if (item.kind !== "chat") return;
-                  var resourceApi = workbenchServices.resources();
-                  var resource = resourceApi && resourceApi.readDrag(event);
-                  if (!resource) return;
-                  if (resource.kind === "browser") {
-                    copyBrowserToConversation(item.id, resource);
-                    return;
-                  }
-                  if (wbDeliverResourceToChat(item.id, resource)) {
-                    workbenchServices.feedback().showToast(
-                      t("workbench.resourceShelf.addedToChat", "Added to conversation input"),
-                      "success"
-                    );
-                  }
-                }}
-              >
-                <span
-                  className={"workbench-session-tab-status " + String(activity.phase || "idle")}
-                  aria-hidden="true"
-                >
-                  {item.kind === "chat"
-                    ? <WorkbenchSessionStatusIcon phase={activity.phase} active={activity.isLive} />
-                    : <WorkbenchTabKindIcon item={item} />}
-                </span>
-                <span className="workbench-session-tab-copy">
-                  {visibleStatusText ? (
-                    <WbcHoverMarquee text={visibleStatusText} className="workbench-session-tab-title workbench-session-tab-status-copy" auto={true} />
-                  ) : (
-                    <WbcHoverMarquee text={item.title} className="workbench-session-tab-title" />
-                  )}
-                </span>
-                {item.pinned ? (
-                  <span className="workbench-session-tab-pin" aria-label={t("workbench.sessionMenu.pinned", "Pinned")}>
-                    <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M12 17v5"/>
-                      <path d="M5 17h14"/>
-                      <path d="M17 3a1 1 0 0 1 1 1v4.6a2 2 0 0 0 .6 1.4l1.7 1.7A1 1 0 0 1 19.6 13H4.4a1 1 0 0 1-.7-1.7l1.7-1.7A2 2 0 0 0 6 8.2V4a1 1 0 0 1 1-1Z"/>
-                    </svg>
-                  </span>
-                ) : null}
-              </button>
-              <button
-                type="button"
-                className="workbench-session-tab-more"
-                aria-label={t("workbench.sessionActivity.moreActions", { title: item.title }, "More actions for {title}")}
-                title={t("workbench.sessionActivity.title", "Agent activity")}
-                onClick={function (event) { openSessionMenu(event, item, activity, true); }}
-              >
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="13" cy="8" r="1.25"/></svg>
-              </button>
-            </div>
-          );
-        })}
-        {overflowTabs.length ? (
-          <button
-            data-cyrene-node-id="open_search"
-            type="button"
-            className={"workbench-session-overflow-button " + String(overflowActivity.phase || "idle")}
-            data-workbench-topbar-item="overflow"
-            aria-label={t("workbench.sessionOverflow.buttonLabel", { count: overflowTabs.length }, "Show {count} more tabs") + " · " + wbSessionStatusLabel(overflowActivity, t)}
-            title={t("workbench.sessionOverflow.title", "Tab Center")}
-            onClick={openOverflowMenu}
-            onKeyDown={handleTopbarItemKeyDown}
-          >
-            <span className="workbench-session-overflow-stack" aria-hidden="true">
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
-                <rect x="5.5" y="4" width="10.5" height="9" rx="2" />
-                <path d="M13.5 16H5a2 2 0 0 1-2-2V7.5" />
-              </svg>
-              <span className={"workbench-session-overflow-indicator " + String(overflowActivity.phase || "idle")} />
-            </span>
-            <span className="workbench-session-overflow-count">{overflowTabs.length}</span>
-            <svg className="workbench-session-overflow-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 6.5 3 3 3-3" /></svg>
-          </button>
-        ) : null}
+      <nav className="workbench-session-tabs workbench-island-nav" aria-label={t("workbench.recentSessions", "Recent sessions")}>
+        <WorkbenchTopbarIsland
+          candidates={candidates}
+          selectedTabKey={selectedTabKey}
+          resources={resources}
+          notifications={notifications}
+          onReloadNotifications={onReloadNotifications}
+          onOpenNotification={onOpenNotification}
+          onSettings={onSettings}
+          browserManager={{
+            available: !!(window.cyrene && window.cyrene.browser && typeof window.cyrene.browser.getManagerState === "function"),
+            active: !!(browserManagerPages.length || browserManagerDownloads.length),
+            previewPages: browserManagerPreviewPages,
+            pageCount: browserManagerState.pageCount || 0,
+            downloadCount: browserManagerState.downloadCount || 0,
+            menuOpen: !!(browserManagerMenu && !browserManagerMenu.closing),
+            anchorRef: browserManagerRef,
+            onToggle: function (event) {
+              if (browserManagerMenu && !browserManagerMenu.closing) closeBrowserManagerMenu();
+              else openBrowserManagerMenu(event);
+            },
+          }}
+          resourceDropActive={resourceDropActive}
+          overflowOpen={!!overflowMenu}
+          activityClock={activityClock}
+          renderKindIcon={function (item) { return <WorkbenchTabKindIcon item={item} />; }}
+          t={t}
+          onOpenTabCenter={function (event) {
+            closeProjectMenuAnimated();
+            setMoreOpen(false);
+            if (overflowMenu) closeOverflowMenu();
+            else openOverflowMenu(event);
+          }}
+          onOpenSessionMenu={openSessionMenu}
+          onSchedulePreview={scheduleSessionPreview}
+          onClosePreview={closeSessionPreview}
+          onStartTabDrag={startTopbarTabDrag}
+          onFinishTabDrag={finishTopbarTabDrag}
+          onOpenPinnedResource={onOpenPinnedResource}
+          onUnpinResource={onUnpinResource}
+          onOpenResourceMenu={openResourceMenu}
+          onCopyResourceReference={copyResourceReference}
+          onSearch={onSearch}
+          showExpandChatSide={activePage !== "cyrene" && showExpandChatSide}
+          onExpandChatSide={function () { window.dispatchEvent(new CustomEvent("workbench:show-chat-side")); }}
+          onKeyDown={handleTopbarItemKeyDown}
+          onDropResourceToItem={handleIslandResourceDrop}
+          shelfDragHandlers={shelfDragHandlers}
+        />
       </nav>
       <div ref={moreRef} className={"workbench-topbar-extras" + (moreOpen ? " is-open" : "")}>
       <button type="button" className="workbench-mobile-more" aria-label={t("common.more", "More")}
         aria-expanded={moreOpen} aria-controls="workbench-topbar-extra-controls"
-        onClick={function () { setProjectMenuOpen(false); closeOverflowMenu(); setMoreOpen(!moreOpen); }}>
+        onClick={function () { closeProjectMenuAnimated(); closeOverflowMenu(); setMoreOpen(!moreOpen); }}>
         <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
       </button>
       <div id="workbench-topbar-extra-controls" className="workbench-topbar-extra-controls"
         onClick={function (event) {
-          if (!moreOpen || event.target.closest('.workbench-help-popover, .workbench-notif-popover')) return;
+          if (!moreOpen || event.target.closest('.workbench-help-popover, .workbench-notif-popover, .workbench-avatar-popover')) return;
           if (event.target.closest('button, a[href]')) setMoreOpen(false);
         }}>
-      <div
-        data-tour="topbar_resources"
-        className={"workbench-resource-shelf" + (resourceDropActive ? " drop-active" : "")}
-        aria-label={t("workbench.resourceShelf.title", "Pinned resources")}
-        onDragEnter={function (event) {
-          var resourceApi = workbenchServices.resources();
-          if (acceptsResourceDrag(event, resourceApi, true)) {
-            event.preventDefault();
-            setResourceDropActive(true);
-          }
-        }}
-        onDragOver={function (event) {
-          var resourceApi = workbenchServices.resources();
-          if (acceptsResourceDrag(event, resourceApi, true)) {
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "copy";
-            setResourceDropActive(true);
-          }
-        }}
-        onDragLeave={function (event) {
-          if (!event.currentTarget.contains(event.relatedTarget)) setResourceDropActive(false);
-        }}
-        onDrop={function (event) {
-          event.preventDefault();
-          setResourceDropActive(false);
-          var resourceApi = workbenchServices.resources();
-          var resource = resourceApi && resourceApi.readDrag(event);
-          if (resource && onPinResource) onPinResource(resource);
-        }}
-      >
-        {resources.map(function renderPinnedResource(resource) {
-          var label = resource.kind === "file"
-            ? (resource.name || resource.title || "file")
-            : resource.kind === "conversation"
-              ? (resource.title || t("workbench.page.chat", "Conversation"))
-            : resource.kind === "snippet"
-              ? (resource.title || String(resource.text || "").slice(0, 48) || t("workbench.resourceShelf.snippet", "Text"))
-              : (resource.title || resource.url || t("workbench.resourceShelf.browser", "Browser"));
-          return (
-            <button
-              key={resource.id}
-              type="button"
-              className={"workbench-resource-chip " + resource.kind}
-              data-workbench-topbar-item="resource"
-              data-cyrene-context-menu="true"
-              aria-label={label}
-              title={label}
-              onClick={function () { if (onOpenPinnedResource) onOpenPinnedResource(resource); }}
-              draggable={resource.kind === "browser" ? "true" : undefined}
-              onDragStart={resource.kind === "browser" ? function (event) {
-                var resourceApi = workbenchServices.resources();
-                if (resourceApi && resourceApi.setDrag) resourceApi.setDrag(event, resource);
-              } : undefined}
-              onKeyDown={function (event) {
-                handleTopbarItemKeyDown(event, function () {
-                  if (onUnpinResource) onUnpinResource(resource);
-                });
-              }}
-              onContextMenu={function (event) { openResourceMenu(event, resource); }}
-            >
-              <span className="workbench-resource-chip-icon" aria-hidden="true">
-                {resource.kind === "conversation" ? (
-                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/><path d="M8 9h8M8 13h5"/></svg>
-                ) : resource.kind === "browser" ? (
-                  <><WorkbenchAssetIcon name="browser" />{resource.favicon ? <img src={resource.favicon} alt="" draggable="false" onError={function (event) { event.currentTarget.hidden = true; }} /> : null}</>
-                ) : resource.kind === "snippet" ? (
-                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M7 8h10M7 12h7M7 16h5"/><rect x="3" y="3" width="18" height="18" rx="3"/></svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2h8l4 4v16H6Z"/><path d="M14 2v5h5"/></svg>
-                )}
-              </span>
-              <span className="workbench-resource-chip-label">{label}</span>
-            </button>
-          );
-        })}
-        {!resources.length ? (
-          <span
-            className="workbench-resource-shelf-empty"
-            role="img"
-            aria-label={t("workbench.resourceShelf.dropHint", "Drag a conversation, file, selected text, browser, or knowledge item here to pin it")}
-            title={t("workbench.resourceShelf.dropHint", "Drag a conversation, file, selected text, browser, or knowledge item here to pin it")}
-          >
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 17v5" />
-              <path d="M5 17h14" />
-              <path d="M17 3a1 1 0 0 1 1 1v4.6a2 2 0 0 0 .6 1.4l1.7 1.7A1 1 0 0 1 19.6 13H4.4a1 1 0 0 1-.7-1.7l1.7-1.7A2 2 0 0 0 6 8.2V4a1 1 0 0 1 1-1Z" />
-            </svg>
-          </span>
-        ) : null}
-      </div>
-      {window.cyrene && window.cyrene.browser && typeof window.cyrene.browser.getManagerState === "function" && (browserManagerPages.length || browserManagerDownloads.length) ? (
-        <div ref={browserManagerRef} className="workbench-browser-manager-anchor">
-          <button
-            type="button"
-            className={"workbench-browser-manager-button" + (browserManagerMenu ? " active" : "") + (browserManagerState.downloadCount ? " downloading" : "")}
-            data-workbench-topbar-item="browser-manager"
-            aria-haspopup="dialog"
-            aria-expanded={!!browserManagerMenu}
-            aria-label={t("workbench.browserManager.buttonLabel", { count: browserManagerState.pageCount || 0 }, "Manage {count} browser pages")}
-            title={t("workbench.browserManager.title", "Browser pages")}
-            onClick={function (event) {
-              if (browserManagerMenu) setBrowserManagerMenu(null);
-              else openBrowserManagerMenu(event);
-            }}
-            onKeyDown={handleTopbarItemKeyDown}
-          >
-            <span className="workbench-browser-manager-preview" aria-hidden="true">
-              {browserManagerPreviewPages.length ? browserManagerPreviewPages.map(function (page) {
-                return (
-                  <span className="workbench-browser-manager-preview-icon" key={page.key || page.sessionId + ":" + page.tabId}>
-                    {page.favicon ? <img key={page.favicon} src={page.favicon} alt="" draggable="false" onLoad={function (event) { event.currentTarget.dataset.loaded = "true"; }} onError={function (event) { event.currentTarget.hidden = true; }} /> : null}
-                    <WorkbenchAssetIcon name="browser" />
-                  </span>
-                );
-              }) : (
-                <span className="workbench-browser-manager-preview-icon empty"><WorkbenchAssetIcon name="devices" /></span>
-              )}
-            </span>
-            {browserManagerState.downloadCount ? <span className="workbench-browser-manager-download-dot" aria-hidden="true" /> : null}
-          </button>
-        </div>
-      ) : null}
       <div className="workbench-top-actions">
-        {activePage !== "cyrene" && showExpandChatSide && (
-          <button
-            type="button"
-            className="workbench-icon-btn"
-            data-chat-side-show="true"
-            onClick={function () { window.dispatchEvent(new CustomEvent("workbench:show-chat-side")); }}
-            title={t("workbenchChat.showSidebar", "Show side panel")}
-            aria-label={t("workbenchChat.showSidebar", "Show side panel")}
-          >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/><path d="m9 10-2 2 2 2"/></svg>
-          </button>
-        )}
-        <div
-          className="workbench-top-action-group"
-          role="group"
-          aria-label={t("help.title") + " · " + t("workbench.search")}
-        >
-          <button
-            type="button"
-            data-cyrene-node-id="open_search"
-            className="workbench-icon-btn workbench-search-btn"
-            onClick={onSearch}
-            title={t("workbench.search")}
-            aria-label={t("workbench.search")}
-          >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
-          </button>
-          <WorkbenchHelpCenter onNewProject={onNewProject} onOpenPage={onOpenPage} onSettings={onSettings} />
-        </div>
-        <WorkbenchNotificationCenter notifications={notifications} onReload={onReloadNotifications} onOpenNotification={onOpenNotification} onSettings={onSettings} />
-        <button type="button" className="workbench-icon-btn workbench-theme-btn" onClick={onToggleTheme} title={themeTitle}>{themeIcon}</button>
         {voiceCommand.ready ? (
           <button
             type="button"
@@ -1508,14 +1342,27 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
             aria-pressed={voiceCommand.phase === "recording"}
             disabled={!!voiceCommand.phase}
           >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg>
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg>
           </button>
         ) : null}
-        <button type="button" className={"workbench-avatar-btn" + (activePage === "profile" ? " active" : "")} title={t("rail.profile")} onClick={function () { onOpenPage && onOpenPage("profile"); }}>
-          {workbenchServices.profile().Avatar
-            ? React.createElement(workbenchServices.profile().Avatar, { user: dataState.user, size: 30 })
-            : <span className="workbench-avatar">{WorkbenchModel.initials(dataState.user && dataState.user.name)}</span>}
-        </button>
+        <WorkbenchHelpCenter
+          onNewProject={onNewProject}
+          onOpenPage={onOpenPage}
+          onSettings={onSettings}
+          controlledOpen={helpOpen}
+          onControlledClose={function () { setHelpOpen(false); }}
+          hideTrigger={true}
+        />
+        <WorkbenchAvatarMenu
+          user={dataState.user}
+          activePage={activePage}
+          theme={theme}
+          onToggleTheme={onToggleTheme}
+          onOpenPage={onOpenPage}
+          onSettings={onSettings}
+          onOpenHelp={function () { setHelpOpen(true); }}
+          t={t}
+        />
       </div>
       </div>
       </div>
@@ -1592,7 +1439,6 @@ function WorkbenchNotificationCenter({ notifications, onReload, onOpenNotificati
       </button>
       {open ? (
         <div className="workbench-notif-popover">
-          <div className="workbench-notif-popover-arrow"></div>
           <div className="workbench-notif-head">
             <b>{t("notifications.title")}</b>
             <button type="button" className="workbench-notif-markread" disabled={busy || !unreadCount} onClick={function () { markRead([], true); }}>{t("notifications.markAllRead")}</button>

@@ -244,8 +244,7 @@ function WorkbenchRoot() {
 
   function toggleWorkbenchTheme() {
     var order = ["system", "light", "dark"];
-    var index = order.indexOf(themeMode);
-    var next = order[(index + 1) % order.length];
+    var next = order.indexOf(arguments[0]) >= 0 ? arguments[0] : order[(order.indexOf(themeMode) + 1) % order.length];
     writeWorkbenchThemeLocal(next);
     setThemeMode(next);
     persistWorkbenchTheme(next);

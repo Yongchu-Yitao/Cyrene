@@ -10,6 +10,8 @@ import android.view.View
 /** Extends the web drawer backdrop across native system insets, without dimming the drawer. */
 class SystemInsetScrim(private val decor: View, private val content: View) : Drawable(), AutoCloseable {
     private val paint = Paint().apply { color = 0x38000000 }
+    private val origin = IntArray(2)
+    private val position = IntArray(2)
     private var shown = false
     private val layout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
         setBounds(0, 0, decor.width, decor.height)
@@ -31,7 +33,6 @@ class SystemInsetScrim(private val decor: View, private val content: View) : Dra
     }
 
     override fun draw(canvas: Canvas) {
-        val origin = IntArray(2); val position = IntArray(2)
         decor.getLocationOnScreen(origin); content.getLocationOnScreen(position)
         val left = (position[0] - origin[0]).toFloat()
         val top = (position[1] - origin[1]).toFloat()

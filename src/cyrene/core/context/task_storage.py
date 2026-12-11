@@ -24,15 +24,27 @@ def referenced(body):
 
 
 def expand(db, value):
-    for doc in documents(value).values():
+    docs = documents(value)
+    refs: list[tuple[dict, str]] = []
+    for doc in docs.values():
         if not isinstance(doc, dict):
             continue
         body = doc.get("body")
         if referenced(body):
-            row = db.execute("SELECT body FROM context_task_bodies WHERE digest=?", (body[_REF],)).fetchone()
-            if row is None:
-                raise ValueError("Missing stored task body")
-            doc["body"] = json.loads(row[0])
+            refs.append((doc, body[_REF]))
+    if not refs:
+        return value
+    unique_digests = list(dict.fromkeys(digest for _, digest in refs))
+    placeholders = ",".join("?" * len(unique_digests))
+    rows = db.execute(
+        f"SELECT digest, body FROM context_task_bodies WHERE digest IN ({placeholders})",
+        unique_digests,
+    ).fetchall()
+    bodies_by_digest = {row[0]: row[1] for row in rows}
+    for doc, digest in refs:
+        if digest not in bodies_by_digest:
+            raise ValueError("Missing stored task body")
+        doc["body"] = json.loads(bodies_by_digest[digest])
     return value
 
 
@@ -49,16 +61,29 @@ def pack(db, value, *, maybe_has_bodies=True):
     full_docs = dict(docs)
     digests = []
     splices: list[tuple[str, str, bytes | str]] = []
+    referenced_digests = [
+        doc["body"][_REF]
+        for doc in docs.values()
+        if isinstance(doc, dict) and referenced(doc.get("body"))
+    ]
+    stored_bodies: dict[str, bytes | str] = {}
+    if referenced_digests:
+        unique_ref_digests = list(dict.fromkeys(referenced_digests))
+        placeholders = ",".join("?" * len(unique_ref_digests))
+        rows = db.execute(
+            f"SELECT digest, body FROM context_task_bodies WHERE digest IN ({placeholders})",
+            unique_ref_digests,
+        ).fetchall()
+        stored_bodies = {row[0]: row[1] for row in rows}
     for owner, doc in docs.items():
         if not isinstance(doc, dict):
             continue
         body = doc.get("body")
         if referenced(body):
             digest = body[_REF]
-            row = db.execute("SELECT body FROM context_task_bodies WHERE digest=?", (digest,)).fetchone()
-            if row is None or owner == active:
+            if digest not in stored_bodies or owner == active:
                 raise ValueError("Invalid inactive task body reference")
-            raw_body = row[0]
+            raw_body = stored_bodies[digest]
             raw_text = (
                 raw_body.decode("utf-8")
                 if isinstance(raw_body, (bytes, bytearray, memoryview))
@@ -163,8 +188,7 @@ def prepare_root_projection(store):
     if row is None:
         return
     raw_json = row["value_json"]
-    delta = row["self_token_count"] - row["path_token_count"]
-    if not delta and _REF not in raw_json and '"_task_contexts"' not in raw_json:
+    if _REF not in raw_json and '"_task_contexts"' not in raw_json:
         return
     with transaction(db):
         row = db.execute(query, (store.tree.root_id,)).fetchone()
@@ -173,9 +197,6 @@ def prepare_root_projection(store):
         projected, full = pack(db, expand(db, json.loads(row["value_json"])))
         if full != row["value_json"]:
             db.execute("UPDATE context_nodes SET value_json=? WHERE node_id=?", (full, store.tree.root_id))
-        delta = row["self_token_count"] - row["path_token_count"]
-        if delta:
-            db.execute("UPDATE context_nodes SET path_token_count=path_token_count+?", (delta,))
         if projected != full:
             db.execute("INSERT INTO context_root_projection VALUES (?,?)", (store.tree.root_id, projected))
 
@@ -229,3 +250,67 @@ def working_path(router, tree_id, leaf):
                     cache.working_pruned = pruned
                 return suffix
     return model_path(router, tree_id, leaf)
+
+
+def _expand_selected_documents(db, state, doc_ids):
+    docs = state.get("documents", {})
+    for doc_id in doc_ids:
+        doc = docs.get(doc_id)
+        if isinstance(doc, dict) and referenced(doc.get("body")):
+            expand(db, {"_task_contexts": {"documents": {doc_id: doc}}})
+
+
+def _state_normalized(state):
+    docs = state.get("documents") if isinstance(state, dict) else None
+    shared = state.get("shared", {}) if isinstance(state, dict) else None
+    if not isinstance(docs, dict) or not isinstance(shared, dict):
+        return False
+    return all(
+        isinstance(doc, dict)
+        and (isinstance(doc.get("body"), list) or referenced(doc.get("body")))
+        and "messages" not in doc
+        for doc in (*docs.values(), shared)
+    )
+
+
+def read_working_state(router, tree_id, leaf, *, expand_ids=()):
+    """Read synced task state in memory, expanding only requested inactive bodies.
+
+    Returns ``(state, full_path_or_None)``. Falls back to full path sync when
+    no matching incremental sync checkpoint exists or documents are legacy.
+    """
+    from .body import _owned_dialogue, sync_bodies
+    from .graph_reads import path_nodes
+    from .paths import current_request_start
+    from .router import ContextStoreRouter
+    from .serialization import clone_json_value
+    from .tasks import STATE_KEY, _extension_path
+
+    if not isinstance(router, ContextStoreRouter):
+        path = router.get_path(tree_id, leaf)
+        state = clone_json_value(path[0].value[STATE_KEY])
+        sync_bodies(state, path)
+        return state, path
+    with router._lease(tree_id) as store, store._lock, read_transaction(store._connection):
+        store._ensure_available()
+        db = store._connection
+        checkpoint = db.execute("SELECT leaf FROM task_body_position WHERE singleton=1").fetchone()
+        saved_leaf = checkpoint[0] if checkpoint else None
+        if saved_leaf is not None:
+            root = working_root(store)
+            state = root.value.get(STATE_KEY)
+            if _state_normalized(state):
+                if saved_leaf == leaf:
+                    _expand_selected_documents(db, state, expand_ids)
+                    return state, None
+                extension = _extension_path(store, leaf, saved_leaf)
+                if extension is not None:
+                    ext_path, start = extension
+                    owned = _owned_dialogue(ext_path[current_request_start(ext_path[:start]):], state)
+                    _expand_selected_documents(db, state, (*owned, *expand_ids))
+                    sync_bodies(state, ext_path, appended_dialogue=owned)
+                    return state, None
+        path = path_nodes(store, leaf, clone_values=False)
+        state = clone_json_value(path[0].value[STATE_KEY])
+        sync_bodies(state, path)
+        return state, path

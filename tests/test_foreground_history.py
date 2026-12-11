@@ -147,3 +147,98 @@ def test_tool_heavy_latest_window_returns_user_anchor_without_changing_page_boun
     older = repo.message_window("chat", 64, latest["historyBefore"])
     assert older["messages"] + latest["messages"] == messages
     assert "_historyAnchor" not in older
+
+
+def test_task_context_execute_avoids_redundant_path_reads_and_inactive_expansions(tmp_path, monkeypatch):
+    import asyncio
+    from cyrene.core.context import ContextStoreRouter
+    from cyrene.core.context import task_storage
+    from cyrene.core.context.tasks import TaskContexts
+
+    class _MiniSession:
+        def __init__(self, store, tree):
+            self.store = store
+            self.tree = tree
+            self._leaf_id = tree.root_id
+            self.workspace = tmp_path
+
+        def _configured_compaction_limit(self):
+            return 0
+
+        def _direct_model_tool_definitions(self):
+            return []
+
+        def _linearized_context_commit(self):
+            from contextlib import nullcontext
+            return nullcontext()
+
+    with ContextStoreRouter(tmp_path / "context") as router:
+        tree = router.create_tree({"role": "system"}, tree_id="perf", root_id="root")
+        session = _MiniSession(router, tree)
+        tasks = TaskContexts(session)
+        tasks.initialize()
+
+        cold_a_body = [{"message": {"role": "user", "content": "cold-a-" * 200}}]
+        cold_b_body = [{"message": {"role": "user", "content": "cold-b-" * 200}}]
+        live_body = [{"message": {"role": "user", "content": "live-note"}}]
+        state = {
+            "active": "live",
+            "documents": {
+                "cold_a": {"title": "Cold A", "summary": "summary a", "body": cold_a_body, "covered": []},
+                "cold_b": {"title": "Cold B", "summary": "summary b", "body": cold_b_body, "covered": []},
+                "live": {"title": "Live", "summary": "", "body": live_body, "covered": []},
+            },
+            "shared": {"body": []},
+            "receipts": {},
+            "shared_token_budget": 16000,
+        }
+        tasks.write(state)
+        user = router.mount(tree.id, tree.root_id, {"role": "user", "content": "hi", "task_context_id": "live"})
+        asst = router.mount(tree.id, user.id, {"role": "assistant", "content": "ok", "task_context_id": "live"})
+        session._leaf_id = asst.id
+        tasks.sync()
+
+        expanded_digests = []
+        original_expand = task_storage.expand
+
+        def spy_expand(db, value):
+            for doc in task_storage.documents(value).values():
+                if isinstance(doc, dict) and task_storage.referenced(doc.get("body")):
+                    expanded_digests.append(doc["body"][task_storage._REF])
+            return original_expand(db, value)
+
+        path_calls = []
+        original_get_path = router.get_path
+
+        def spy_get_path(tree_id, node_id):
+            path_calls.append((tree_id, node_id))
+            return original_get_path(tree_id, node_id)
+
+        monkeypatch.setattr(task_storage, "expand", spy_expand)
+        monkeypatch.setattr(router, "get_path", spy_get_path)
+
+        # Catalog search and metadata update need neither full get_path nor inactive body expansion.
+        found = asyncio.run(tasks.execute("edit_context_catalog", {"action": "search", "query": "Cold"}, "r-search"))
+        assert [entry["id"] for entry in found["entries"]] == ["cold_a", "cold_b"]
+        assert not expanded_digests and not path_calls
+
+        asyncio.run(tasks.execute("edit_context_catalog", {"action": "update", "context_id": "cold_a", "title": "Cold A2"}, "r-upd"))
+        assert not expanded_digests and not path_calls
+
+        # Unload uses readonly path without calling store.get_path or expanding cold_a/cold_b.
+        asyncio.run(tasks.execute("unload_context", {"summary": "paused live"}, "r-unload"))
+        assert not expanded_digests and not path_calls
+
+        # Loading cold_a expands only cold_a (1 digest), not cold_b or live.
+        asyncio.run(tasks.execute("load_context", {"context_id": "cold_a"}, "r-load"))
+        assert len(expanded_digests) == 1
+        assert not path_calls
+
+        # Full portable root in SQLite still contains every document intact.
+        monkeypatch.setattr(task_storage, "expand", original_expand)
+        full_root = router.get_node(tree.id, tree.root_id).value["_task_contexts"]
+        assert full_root["active"] == "cold_a"
+        assert full_root["documents"]["cold_a"]["title"] == "Cold A2"
+        assert full_root["documents"]["cold_a"]["body"] == cold_a_body
+        assert full_root["documents"]["cold_b"]["body"] == cold_b_body
+        assert full_root["documents"]["live"]["summary"] == "paused live"

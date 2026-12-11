@@ -117,16 +117,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   var projectPaneActiveRef = useWbcRef(false);
   var [selectedWorkspaceTabKey, setSelectedWorkspaceTabKey] = useWbcState("");
   var workspaceTabRefreshRequestRef = useWbcRef(0);
-  // The active conversation card is keyed by chat id and remounts after a
-  // switch. Keep the trackpad gesture lock at page scope so inertial wheel
-  // events from that same swipe cannot switch a second conversation.
-  var horizontalSessionWheelRef = useWbcRef({
-    delta: 0,
-    direction: 0,
-    lockedUntil: 0,
-    lastEventAt: 0,
-    waitingForIdle: false,
-  });
   var { draftAgentBinding, setDraftAgentBinding, draftAgentBindingRef, handleDraftAgentChange } = useWbcDraftAgentBinding(projectId, agentsAvailable);
   function handleSwitchAgent(binding) {
     if (!binding || !activeChat || !activeChat.id) return Promise.resolve(null);
@@ -1649,6 +1639,15 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     openChatSplit(targetId);
   }
 
+  function closeTaskPanes(taskId) {
+    var owner = activeChatIdRef.current;
+    var layout = paneLayoutFor(owner);
+    var cards = layout.left.concat(layout.right).filter(function (card) {
+      return card.kind === "chat" ? card.payload === taskId : card.ownerChatId === taskId;
+    });
+    return wbcClosePaneCardsWithConfirmation({ projectId, surfaceSuppressionRef, closePaneCard, canClosePaneCard }, cards, owner);
+  }
+
   function openChatSplit(chatId) {
     var parentId = String(activeChatIdRef.current || "");
     if (!parentId || !chatId) return;
@@ -2307,7 +2306,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onDraftAgentChange={agentsAvailable ? handleDraftAgentChange : null}
         onSwitchAgent={agentsAvailable ? handleSwitchAgent : null}
         onOpenAgentDetail={agentsAvailable ? handleOpenAgentDetail : null}
-        horizontalSessionWheelGesture={horizontalSessionWheelRef.current}
         onBrowserTakeoverComplete={function (payload) {
           return wbcCompleteBrowserTakeover(activeChat, payload, handleAnswer);
         }}
@@ -2866,6 +2864,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         renameChat: function (chat) { setQuickRenameChat(chat); },
         deleteChat: handleDeleteChat,
         openChat: openTaskChat,
+        closeTaskPanes: closeTaskPanes,
         openResource: openTaskResource,
       }) : railOverride) || <WbcRail
         codeAvailable={codeAvailable}
@@ -2998,10 +2997,10 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         />
         {paneAxisDropAvailable ? (
           <div className="wbc-pane-axis-drop-layer" role="presentation">
-            <div className={"wbc-pane-axis-drop-zone left" + (paneDropTarget && paneDropTarget.edge === "left" ? " active" : "")}>
+            <div className={"wbc-pane-card-drop-zone left" + (paneDropTarget && paneDropTarget.edge === "left" ? " active" : "")}>
               <span>{wbcT("workbenchChat.dropPaneLeft", "Release to open on the left")}</span>
             </div>
-            <div className={"wbc-pane-axis-drop-zone right" + (paneDropTarget && paneDropTarget.edge === "right" ? " active" : "")}>
+            <div className={"wbc-pane-card-drop-zone right" + (paneDropTarget && paneDropTarget.edge === "right" ? " active" : "")}>
               <span>{wbcT("workbenchChat.dropPaneRight", "Release to open on the right")}</span>
             </div>
           </div>

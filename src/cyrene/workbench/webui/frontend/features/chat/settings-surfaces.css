@@ -1,19 +1,18 @@
 /* ── Budget panel styles ── */
 .wb-budget-summary {
-  background: var(--wb-card-bg);
-  border: 1px solid var(--wb-line);
-  border-radius: 10px;
+  background: var(--wb-modal-surface-bg);
+  border: 0;
+  border-radius: 14px;
   padding: 16px;
   margin-bottom: 8px;
 }
 
-/* Usage is a reporting surface, so its top-level groups use whitespace and
-   dividers for hierarchy. Only the data grid/table keeps card chrome. */
+/* Usage is a reporting surface, using clean whitespace and borderless flat cards. */
 .settings-overlay .wb-usage-settings > .wb-section-block {
   margin: 0;
-  padding: 20px 0 22px;
+  padding: 18px 0 20px;
   border: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--wb-line) 72%, transparent);
+  border-bottom: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
@@ -80,15 +79,15 @@
 .wb-usage-metric {
   min-width: 0;
   min-height: 72px;
-  padding: 11px 12px;
+  padding: 12px 13px;
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
   align-items: flex-start;
   gap: 3px;
-  border: 1px solid color-mix(in srgb, var(--wb-line-2) 58%, transparent);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--wb-card-bg) 64%, transparent);
+  border: 0;
+  border-radius: 12px;
+  background: var(--wb-modal-surface-bg);
   text-align: left;
 }
 
@@ -116,9 +115,11 @@
 }
 
 .wb-usage-trend {
-  margin-top: 18px;
-  padding-top: 16px;
-  border-top: 1px solid color-mix(in srgb, var(--wb-line) 68%, transparent);
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--wb-modal-surface-bg);
 }
 
 .wb-usage-trend-head {
@@ -679,7 +680,6 @@ html[data-density="compact"] :where(.workbench-confirm-modal, .workbench-toast-h
 .workbench-shell :where(
   .wb-section-title h3,
   .wb-goal-loop-head h2,
-  .wb-changelog-head h3,
   .wb-budget-stat-value,
   .settings-content h2
 ) {
@@ -749,7 +749,6 @@ html[data-density="compact"] .workbench-shell :where(
   .wb-agent-card,
   .wb-scope-prompt,
   .wb-goal-loop-modal,
-  .wb-changelog-modal,
   .wb-budget-summary,
   .wbp-page,
   .wbp-summary-card,
@@ -818,11 +817,9 @@ html[data-density="compact"] .wbc-page {
 }
 
 .workbench-shell .settings-overlay .wb-seg-btn.active {
-  background: color-mix(in srgb, var(--wb-accent) 10%, var(--wb-settings-control-bg));
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.12),
-    inset 0 1px 0 color-mix(in srgb, #fff 9%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--wb-accent) 28%, var(--wb-line-2));
+  background: var(--wb-modal-seg-active);
+  color: var(--wb-text);
+  box-shadow: none;
 }
 
 /* PDF.js viewer inside the workbench side panel */
@@ -1310,11 +1307,11 @@ html[data-density="compact"] .wbc-page {
   display: flex;
   flex-direction: column;
   gap: 11px;
-  border: 1px solid var(--wb-line);
-  border-radius: 10px;
+  border: var(--wb-card-rim-border);
+  border-radius: 12px;
   background: var(--wb-card-bg);
   color: var(--wb-text);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), var(--wb-card-rim-shadow);
   cursor: pointer;
   outline: none;
   transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
@@ -1326,11 +1323,11 @@ html[data-density="compact"] .wbc-page {
   z-index: 200;
   transform: none;
   border-color: color-mix(in srgb, var(--wb-board-column-color) 45%, var(--wb-line));
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.10);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.10), var(--wb-card-rim-shadow);
 }
 
 .wb-board-card:focus-visible {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wb-accent) 18%, transparent), 0 8px 24px rgba(15, 23, 42, 0.10);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wb-accent) 18%, transparent), 0 8px 24px rgba(15, 23, 42, 0.10), var(--wb-card-rim-shadow);
 }
 
 .wb-board-card-title {

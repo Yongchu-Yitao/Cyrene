@@ -5,7 +5,6 @@ import hashlib
 import json
 from bisect import bisect_left
 
-from .serialization import clone_json_value
 from .tasks import SHARED_ID, user_owners
 from .body import normalize_document
 
@@ -29,7 +28,7 @@ def _snippets(text, query):
 
 
 def _body_sources(doc, key, path_ids):
-    body = normalize_document(clone_json_value(doc), shared=key == SHARED_ID)
+    body = normalize_document(dict(doc), shared=key == SHARED_ID)
     notes, messages = [], []
     for entry in body:
         if entry.get('after_node_id') and entry['after_node_id'] not in path_ids:
@@ -48,6 +47,7 @@ def _body_sources(doc, key, path_ids):
 
 def _sources(state, path, targets):
     owners = user_owners(path, state)
+    path_ids = {node.id for node in path}
     histories = {key: [] for key in targets}
     for node in path[1:]:
         value = node.value
@@ -62,7 +62,7 @@ def _sources(state, path, targets):
         doc = state[SHARED_ID] if key == SHARED_ID else state["documents"][key]
         for field in ("title", "summary"):
             yield key, field, None, doc.get(field, "")
-        body_notes, body_messages = _body_sources(doc, key, {node.id for node in path})
+        body_notes, body_messages = _body_sources(doc, key, path_ids)
         for content in body_notes:
             yield key, 'body', None, content
         seen = set()

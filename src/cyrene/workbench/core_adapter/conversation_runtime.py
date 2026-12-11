@@ -609,7 +609,7 @@ class ConversationRuntime:
         raw_publisher: WorkbenchPublisher | None,
         resume_on_restore: bool = True,
     ) -> WorkbenchSessionBridge:
-        from .assistant_profile import personal_assistant_config
+        from .assistant_profile import assistant_task_config, personal_assistant_config
         application_host = application_plugin_scope()
         management = application_host.active_services.get("session_management") if application_host else None
         from cyrene.workbench.chat.chat_repository import ChatRepository
@@ -625,6 +625,8 @@ class ConversationRuntime:
         personal_assistant = bool(chat and chat.get('kind') == 'personal-assistant')
         if personal_assistant:
             config = personal_assistant_config(config)
+        elif chat and chat.get('kind') == 'assistant-task' and config.tool_scope is None:
+            config = assistant_task_config(config)
         if config.assistant_home_owner:
             from cyrene.plugins.builtin.cyrene_cards.home_preparation import HOME_CARD_TOOLS, home_tool_scope
             source = read_metadata(config.assistant_home_owner) if (management and read_metadata is not None) else None

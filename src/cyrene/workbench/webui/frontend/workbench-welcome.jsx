@@ -15,7 +15,7 @@ function initialStep(ob) {
 }
 
 function Logo() {
-  return <img className="ob-logo" src="/static/app/logo-mark.png" alt=""/>;
+  return <span className="brand-mark ob-logo" aria-hidden="true"/>;
 }
 
 function Welcome({ t }) {
@@ -206,7 +206,7 @@ export default function OnboardingFlow(props) {
       </div>
       {error && <p className="ob-error" role="alert">{error}</p>}
       <footer className="ob-actions">
-        {index >= 0 && <button type="button" className="wb-btn" disabled={busy} onClick={() => go(stages[index-1] || "language")}>{t("common.back")}</button>}
+        {index >= 0 && <button type="button" className="wb-btn ghost" disabled={busy} onClick={() => go(stages[index-1] || "language")}>{t("common.back")}</button>}
         <button type="button" className="wb-btn primary" disabled={busy || blocked} onClick={next}>{step === "language" ? languageText(labels[step]) : t(labels[step])}</button>
       </footer>
     </div>

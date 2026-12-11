@@ -362,13 +362,10 @@ body.wb-col-resizing .wb-col-resizer.track-gutter:not(.is-resizing)::after {
   line-height: 1;
   outline: none;
   cursor: pointer;
-  box-shadow:
-    var(--wbc-control-shadow),
-    inset 0 1px 0 color-mix(in srgb, #fff 7%, transparent);
+  box-shadow: none;
   transition:
     background-color 160ms ease,
-    border-color 160ms ease,
-    box-shadow 160ms ease;
+    border-color 160ms ease;
 }
 
 .wbc-changes-run-picker select:hover {
@@ -462,12 +459,16 @@ body.wb-col-resizing .wb-col-resizer.track-gutter:not(.is-resizing)::after {
   min-width: 0;
 }
 .diff-viewer-panel {
-  --diff-surface: color-mix(in srgb, var(--wb-right-bg) 94%, black);
-  --diff-gutter: color-mix(in srgb, var(--wb-control-bg) 52%, var(--diff-surface));
+  --diff-surface: var(--wb-modal-surface-bg, var(--wb-card-bg));
+  --diff-gutter: color-mix(in srgb, var(--wb-modal-soft) 65%, var(--diff-surface));
   min-width: 0;
   min-height: 0;
   background: var(--diff-surface);
   color: var(--wb-text);
+}
+html[data-theme="light"] .diff-viewer-panel {
+  --diff-surface: #f8fafc;
+  --diff-gutter: #f1f5f9;
 }
 .diff-viewer-content {
   flex: 1 1 auto;
@@ -793,10 +794,13 @@ body.wb-col-resizing .wb-col-resizer.track-gutter:not(.is-resizing)::after {
   min-width: 0;
   border: 0;
   outline: 0;
-  background: transparent;
+  padding: 0 24px 0 0;
+  background-color: transparent;
+  background-position: right 4px center;
+  background-size: 14px;
   color: var(--wb-text);
   font: inherit;
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1)) !important;
   text-overflow: ellipsis;
 }
 
@@ -2430,9 +2434,7 @@ html[data-theme="dark"] .wbc-context-layer-summary {
 html[data-theme="dark"] .wbc-plugin-pack-list {
   border-color: color-mix(in srgb, var(--wb-line-2) 72%, transparent);
   background: color-mix(in srgb, var(--wb-card-bg-strong) 96%, var(--wb-accent) 4%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.025),
-    0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: none;
 }
 
 .wbc-context-detail {
@@ -3089,9 +3091,7 @@ html[data-theme="dark"] .wbc-overview-facts,
 html[data-theme="dark"] .wbc-overview-token-grid {
   border-color: color-mix(in srgb, var(--wb-line-2) 72%, transparent);
   background: color-mix(in srgb, var(--wb-card-bg-strong) 96%, var(--wb-accent) 4%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.025),
-    0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: none;
 }
 
 .wbc-overview-token-grid > div {

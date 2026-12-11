@@ -89,8 +89,13 @@ def main():
                 raise ValueError("Legacy firmware digest mismatch")
             shutil.copy2(legacy / entry["file"], output / entry["file"])
         version = f"debian12-desktop-{guest_arch}-v1-" + digest(output / "rootfs-template.ext4.gzip")[:12]
-        manifest.update(version=version, guest_arch=guest_arch, desktop_backend=True, memory_mib=args.memory_mib,
-                        kernel_append=f"console={console} root=/dev/vda rw net.ifnames=0 panic=-1 loglevel=4")
+        manifest.update(
+            version=version,
+            guest_arch=guest_arch,
+            desktop_backend=True,
+            memory_mib=args.memory_mib,
+            kernel_append=f"console={console} root=/dev/vda rootfstype=ext4 rootflags=noatime,commit=30 rw net.ifnames=0 panic=-1 loglevel=4 quiet",
+        )
         for key in ("kernel", "initramfs", "rootfs"):
             manifest[key]["sha256"] = digest(output / manifest[key]["file"])
         manifest["rootfs"]["unpacked_sha256"] = (output / "rootfs.sha256").read_text().split()[0]

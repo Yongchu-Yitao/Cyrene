@@ -6,6 +6,7 @@ import {
   readSettingsResponse,
   settingsFetch,
 } from "./shared.jsx"
+import { WbModalHeader } from "../../shared/feedback/modal-parts.jsx"
 import { ExtensionCard, TaskList, displayName, displayDescription } from "./plugin-center-catalog.jsx"
 import { AgentProposalDialog, AgentTab, agentId, installationId } from "./plugin-center-agents.jsx"
 import { BindDialog, SourcesDialog } from "./plugin-center-admin.jsx"
@@ -1159,10 +1160,8 @@ function PluginInstallerDialog(props) {
   function close() { if (!c.mutating) { c.setInstallerOpen(false); c.setSkillSelection(null); c.clearMcpSecrets() } }
   return <div className="wb-extension-modal-scrim" onMouseDown={function (event) { if (event.target === event.currentTarget) close() }}>
     <section className="wb-extension-modal wb-plugin-center-installer-modal" role="dialog" aria-modal="true" aria-labelledby="plugin-center-installer-title">
-      <header><div><h3 id="plugin-center-installer-title">{c.t("settings.extensionInstallTitle." + c.kind, kindText(c.kind, c.t))}</h3>
-        <p>{c.t("settings.extensionInstallSubtitle." + c.kind, "")}</p></div>
-        <button type="button" className="wb-extension-close" disabled={c.mutating} onClick={close} aria-label={c.t("settings.close", "Close")}>×</button></header>
-      <div className="wb-plugin-center-installer-body">
+      <WbModalHeader as="header" titleTag="h3" titleId="plugin-center-installer-title" title={c.t("settings.extensionInstallTitle." + c.kind, kindText(c.kind, c.t))} subtitle={c.t("settings.extensionInstallSubtitle." + c.kind, "")} tone="violet" icon={<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>} closeLabel={c.t("settings.close", "Close")} closeDisabled={c.mutating} onClose={close} />
+      <div className="wb-modal-body wb-plugin-center-installer-body">
         {c.notice && <div className={'wb-extension-notice ' + c.noticeKind} role={c.noticeKind === "error" ? "alert" : "status"}>{c.notice}</div>}
         {c.kind === "skill" && <SkillLocalSection controller={c} />}
         {c.kind === "mcp" && <McpManualSection controller={c} />}

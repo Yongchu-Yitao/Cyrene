@@ -4,6 +4,15 @@ import { useCyreneActivity } from "./use-cyrene-activity.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { wbErrorText } from "../../shared/errors.jsx"
 import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
+import { WbModalHeader } from "../../shared/feedback/modal-parts.jsx"
+import {
+  pickProjectWorkspaceDirectory,
+  ProjectBasicInfoSection,
+  ProjectExecutionSection,
+  ProjectMemoryFooter,
+  ProjectMemoryHeader,
+  ProjectMemoryHistoryBanner,
+} from "./project-edit-parts.jsx"
 
 var { useEffect: useWorkbenchEffect, useMemo: useWorkbenchMemo, useRef: useWorkbenchRef, useState: useWorkbenchState } = React;
 
@@ -35,10 +44,20 @@ function wbShortcutKey(token, isMac) {
   return token;
 }
 
-function WorkbenchHelpCenter({ onNewProject, onOpenPage, onSettings }) {
+function useWorkbenchHelpOpen(controlledOpen, onControlledClose) {
+  var [internalOpen, setInternalOpen] = useWorkbenchState(false);
+  var isControlled = typeof controlledOpen === "boolean";
+  function setOpen(next) {
+    if (!isControlled) { setInternalOpen(next); return; }
+    if (!next && onControlledClose) onControlledClose();
+  }
+  return [isControlled ? controlledOpen : internalOpen, setOpen];
+}
+
+function WorkbenchHelpCenter({ onNewProject, onOpenPage, onSettings, controlledOpen, onControlledClose, hideTrigger }) {
   var { t } = workbenchServices.i18n().use();
   var dataState = workbenchServices.data().state;
-  var [open, setOpen] = useWorkbenchState(false);
+  var [open, setOpen] = useWorkbenchHelpOpen(controlledOpen, onControlledClose);
   var rootRef = useWorkbenchRef(null);
   var isMac = useWorkbenchMemo(wbIsMacPlatform, []);
   // Refresh the shortcut list every time the popover opens so it reflects any
@@ -123,22 +142,19 @@ function WorkbenchHelpCenter({ onNewProject, onOpenPage, onSettings }) {
   var version = dataState.appVersion || "1.0.0";
 
   return (
-    <div className={"workbench-help-anchor" + (open ? " open" : "")} ref={rootRef}>
-      <button type="button" data-tour="topbar_help" className={"workbench-icon-btn" + (open ? " active" : "")} title={t("workbench.help")} aria-label={t("workbench.help")} aria-expanded={open} onClick={function () { setOpen(!open); }}>
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
-      </button>
+    <div className={"workbench-help-anchor" + (open ? " open" : "") + (hideTrigger ? " is-headless" : "")} ref={rootRef}>
+      {hideTrigger ? null : <button type="button" data-tour="topbar_help" className={"workbench-icon-btn" + (open ? " active" : "")} title={t("workbench.help")} aria-label={t("workbench.help")} aria-expanded={open} onClick={function () { setOpen(!open); }}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg></button>}
       {open ? (
         <div className="workbench-help-popover" role="dialog" aria-label={t("help.title")}>
-          <div className="workbench-help-popover-arrow"></div>
-          <div className="workbench-help-head">
-            <b>{t("help.title")}</b>
-            <button type="button" className="workbench-icon-btn" title={t("common.close")} onClick={function () { setOpen(false); }}>
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
-            </button>
-          </div>
-          <div className="workbench-help-body">
-            <div className="workbench-help-section">
-              <span className="workbench-help-section-title">{t("help.quickStart")}</span>
+          <WbModalHeader
+            title={t("help.title")}
+            tone="cyan"
+            icon={<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.2 9.2a2.9 2.9 0 0 1 5.6 1c0 1.9-2.8 2.6-2.8 2.6"/><path d="M12 16.8h.01"/></svg>}
+            closeLabel={t("common.close")}
+            onClose={function () { setOpen(false); }}
+          />
+          <div className="wb-modal-body workbench-help-body">
+            <div className="wb-modal-surface workbench-help-quick-card">
               <div className="workbench-help-quick">
                 {quickItems.map(function (item) {
                   return (
@@ -148,15 +164,19 @@ function WorkbenchHelpCenter({ onNewProject, onOpenPage, onSettings }) {
                         <b>{item.title}</b>
                         <small>{item.desc}</small>
                       </span>
-                      <svg className="workbench-help-quick-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+                      <svg className="workbench-help-quick-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6"/></svg>
                     </button>
                   );
                 })}
               </div>
             </div>
-            <div className="workbench-help-divider"></div>
-            <div className="workbench-help-section">
-              <span className="workbench-help-section-title">{t("help.shortcuts")}</span>
+            <div className="wb-modal-surface workbench-help-shortcuts-card">
+              <div className="workbench-help-shortcuts-head">
+                <span className="wb-modal-label">{t("help.shortcuts")}</span>
+                <button type="button" className="workbench-help-customize" onClick={function () { run(function () { onSettings && onSettings("shortcuts"); }); }}>
+                  {t("help.customizeShortcuts", "Customize shortcuts")}
+                </button>
+              </div>
               <div className="workbench-help-shortcuts">
                 {shortcuts.map(function (item) {
                   return (
@@ -171,23 +191,21 @@ function WorkbenchHelpCenter({ onNewProject, onOpenPage, onSettings }) {
                   );
                 })}
               </div>
-              <button type="button" className="workbench-help-customize" onClick={function () { run(function () { onSettings && onSettings("shortcuts"); }); }}>
-                {t("help.customizeShortcuts", "Customize shortcuts")}
-              </button>
             </div>
-            <div className="workbench-help-divider"></div>
+          </div>
+          <div className="workbench-help-foot">
             <div className="workbench-help-links">
               <a className="workbench-help-link" href={WB_HELP_DOCS_URL} target="_blank" rel="noopener noreferrer">
                 <span>{t("help.docs")}</span>
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M19 13.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4.5"/></svg>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M19 13.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4.5"/></svg>
               </a>
               <a className="workbench-help-link" href={WB_HELP_FEEDBACK_URL} target="_blank" rel="noopener noreferrer">
                 <span>{t("help.feedback")}</span>
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M19 13.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4.5"/></svg>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M19 13.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4.5"/></svg>
               </a>
             </div>
+            <span className="workbench-help-version">{t("help.version", { version: version })}</span>
           </div>
-          <div className="workbench-help-foot">{t("help.version", { version: version })}</div>
         </div>
       ) : null}
     </div>
@@ -229,39 +247,6 @@ function wbProjectExecutionPayload(actions) {
       readyPattern: String(item.readyPattern || ""),
     };
   });
-}
-
-function WorkbenchProjectExecutionEditor({ actions, busy, detecting, onAdd, onDetect, onRemove, onUpdate, scope, setScope, t }) {
-  return <React.Fragment>
-    <div className="workbench-project-execution-heading">
-      <span><b>{t("project.execution.title")}</b><small>{t("project.execution.optional")}</small></span>
-      <button type="button" className="wb-btn ghost compact" disabled={detecting || busy} onClick={onDetect}>
-        {detecting ? t("common.loading") : t("project.execution.detect")}
-      </button>
-    </div>
-    <label htmlFor="workbench-project-execution-scope">{t("project.execution.scope")}</label>
-    <input id="workbench-project-execution-scope" value={scope} onChange={function (e) { setScope(e.target.value); }} placeholder="." />
-    <div className="workbench-project-actions" aria-label={t("project.execution.actions")}>
-      {actions.length ? actions.map(function (action, index) {
-        return <div className="workbench-project-action-row" key={action.id + ":" + index}>
-          <select value={action.kind} aria-label={t("project.execution.kind")} onChange={function (e) { onUpdate(index, "kind", e.target.value); }}>
-            <option value="run">{t("project.execution.kind.run")}</option><option value="build">{t("project.execution.kind.build")}</option><option value="test">{t("project.execution.kind.test")}</option><option value="preview">{t("project.execution.kind.preview")}</option>
-          </select>
-          <input value={action.label} aria-label={t("project.execution.label")} placeholder={t("project.execution.label")} onChange={function (e) { onUpdate(index, "label", e.target.value); }} />
-          <input value={action.program} aria-label={t("project.execution.program")} placeholder={t("project.execution.program")} onChange={function (e) { onUpdate(index, "program", e.target.value); }} />
-          <input value={action.argsText} aria-label={t("project.execution.args")} placeholder={t("project.execution.args")} onChange={function (e) { onUpdate(index, "argsText", e.target.value); }} />
-          <input value={action.artifactPatternsText} aria-label={t("project.execution.artifacts")} placeholder={t("project.execution.artifacts")} onChange={function (e) { onUpdate(index, "artifactPatternsText", e.target.value); }} />
-          <input value={action.cwd} aria-label={t("project.execution.cwd")} placeholder="." onChange={function (e) { onUpdate(index, "cwd", e.target.value); }} />
-          <label className="workbench-project-action-check"><input type="checkbox" checked={action.longRunning} onChange={function (e) { onUpdate(index, "longRunning", e.target.checked); }} /><span>{t("project.execution.longRunning")}</span></label>
-          <input type="number" min="1" max="65535" value={action.previewPort} aria-label={t("project.execution.previewPort")} placeholder={t("project.execution.port")} onChange={function (e) { onUpdate(index, "previewPort", e.target.value); }} />
-          <button type="button" className="workbench-icon-btn" aria-label={t("common.delete")} onClick={function () { onRemove(index); }}>
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13" /></svg>
-          </button>
-        </div>;
-      }) : <div className="workbench-project-action-empty">{t("project.execution.empty")}</div>}
-      <button type="button" className="wb-btn ghost compact workbench-project-action-add" onClick={onAdd}>{t("project.execution.add")}</button>
-    </div>
-  </React.Fragment>;
 }
 
 function useWorkbenchProjectExecutionDraft(project, setError) {
@@ -320,55 +305,81 @@ function WorkbenchEditProjectModal({ project, onClose, onSave }) {
   var [name, setName] = useWorkbenchState(project.name || "");
   var [description, setDescription] = useWorkbenchState(project.description || "");
   var [workspacePath, setWorkspacePath] = useWorkbenchState(project.workspacePath || "");
-  var [color, setColor] = useWorkbenchState(project.color || "#22b07a");
+  var [color, setColor] = useWorkbenchState(project.color || "#22c08a");
   var [busy, setBusy] = useWorkbenchState(false);
+  var [pickingPath, setPickingPath] = useWorkbenchState(false);
   var [error, setError] = useWorkbenchState("");
   var execution = useWorkbenchProjectExecutionDraft(project, setError);
+
+  useWorkbenchEffect(function () {
+    wbSetBrowserOverlayObscured(1);
+    var hasWin = typeof window !== "undefined" && typeof window.addEventListener === "function";
+    function onKey(e) { if (e.key === "Escape" && !busy) onClose(); }
+    if (hasWin) window.addEventListener("keydown", onKey);
+    return function () {
+      if (hasWin) window.removeEventListener("keydown", onKey);
+      wbSetBrowserOverlayObscured(-1);
+    };
+  }, [busy, onClose]);
+
+  function choosePath() {
+    if (pickingPath || busy) return;
+    setPickingPath(true);
+    setError("");
+    pickProjectWorkspaceDirectory().then(function (result) {
+      if (result && result.path) setWorkspacePath(result.path);
+      else if (result && result.error) setError(result.error);
+    }).catch(function (err) { setError(wbErrorText(err)); }).finally(function () { setPickingPath(false); });
+  }
+
   function save() {
     var trimmed = name.trim();
     if (!trimmed) { setError(t("create.project.error.nameRequired")); return; }
     setBusy(true);
     setError("");
     Promise.resolve(onSave({
-      name: trimmed,
-      description: description.trim(),
-      workspacePath: workspacePath.trim(),
-      color: color,
-      executionScope: execution.scope.trim() || ".",
+      name: trimmed, description: description.trim(), workspacePath: workspacePath.trim(),
+      color: color, executionScope: execution.scope.trim() || ".",
       executionActions: wbProjectExecutionPayload(execution.actions),
-    })).catch(function (err) {
-      setBusy(false);
-      setError(wbErrorText(err));
-    });
+    })).catch(function (err) { setBusy(false); setError(wbErrorText(err)); });
   }
+
   return (
-    <div className="workbench-modal-scrim" onMouseDown={function (e) { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="workbench-project-edit-modal" role="dialog" aria-modal="true">
+    <div className="workbench-modal-scrim" onMouseDown={function (e) { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div className="workbench-project-edit-modal" role="dialog" aria-modal="true" aria-label={t("rail.editProject")}>
         <div className="workbench-project-edit-head">
-          <b>{t("rail.editProject")}</b>
-          <button type="button" className="workbench-icon-btn" onClick={onClose} title={t("common.close")}>
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          <div className="wb-pe-head-main">
+            <span className="wb-pe-project-badge" style={{ "--pe-color": color || "#22c08a" }} aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            </span>
+            <div className="wb-pe-head-copy">
+              <b>{t("rail.editProject")}</b>
+              {name.trim() && <small>{name.trim()}</small>}
+            </div>
+          </div>
+          <button type="button" className="wb-pe-close" disabled={busy} onClick={onClose} title={t("common.close")} aria-label={t("common.close")}>
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
           </button>
         </div>
         <div className="workbench-project-edit-body">
-          <label>{t("create.project.name")}</label>
-          <input value={name} maxLength={60} onChange={function (e) { setName(e.target.value); }} />
-          <label>{t("create.project.description")}</label>
-          <textarea value={description} rows={3} maxLength={240} onChange={function (e) { setDescription(e.target.value); }} />
-          <label>{t("create.project.workspacePath")}</label>
-          <input value={workspacePath} onChange={function (e) { setWorkspacePath(e.target.value); }} />
-          <WorkbenchProjectExecutionEditor
+          <ProjectBasicInfoSection
+            name={name} setName={setName} color={color} setColor={setColor}
+            description={description} setDescription={setDescription}
+            workspacePath={workspacePath} setWorkspacePath={setWorkspacePath}
+            pickingPath={pickingPath} busy={busy} onChoosePath={choosePath} t={t}
+          />
+          <ProjectExecutionSection
             actions={execution.actions} busy={busy} detecting={execution.detecting}
             onAdd={execution.add} onDetect={execution.detect} onRemove={execution.remove}
             onUpdate={execution.update} scope={execution.scope} setScope={execution.setScope} t={t}
           />
-          <label>{t("create.project.color")}</label>
-          <input className="workbench-project-color-input" type="color" value={color || "#22b07a"} onChange={function (e) { setColor(e.target.value); }} />
         </div>
-        {error && <div className="workbench-project-edit-error">{error}</div>}
         <div className="workbench-project-edit-foot">
-          <button type="button" className="wb-btn ghost" disabled={busy} onClick={onClose}>{t("common.cancel")}</button>
-          <button type="button" className="wb-btn primary" disabled={busy} onClick={save}>{busy ? t("settings.saving") : t("common.save")}</button>
+          <div className="workbench-project-edit-error">{error || ""}</div>
+          <div className="wb-pe-foot-actions">
+            <button type="button" className="wb-pe-cancel-btn" disabled={busy} onClick={onClose}>{t("common.cancel")}</button>
+            <button type="button" className="wb-pe-save-btn" disabled={busy} onClick={save}>{busy ? t("settings.saving") : t("common.save")}</button>
+          </div>
         </div>
       </div>
     </div>
@@ -449,8 +460,6 @@ function WorkbenchProjectMemoryModal({ project, onClose }) {
     ? versions.find(function (version) { return version.modifiedAt === selectedModifiedAt; }) || null
     : null;
   var displayedPrompt = selectedVersion ? String(selectedVersion.prompt || "") : draft;
-  var displayedModel = selectedVersion && selectedVersion.model || {};
-  var displayedTrigger = selectedVersion && selectedVersion.trigger || {};
   var displayedModifiedAt = selectedVersion ? selectedVersion.modifiedAt : current.modifiedAt;
   var displayedModifiedBy = selectedVersion ? selectedVersion.modifiedBy : current.modifiedBy;
   var promptChanged = draft.trim() !== String(current.prompt || "").trim();
@@ -501,72 +510,71 @@ function WorkbenchProjectMemoryModal({ project, onClose }) {
     }).then(function () { setBusy(false); });
   }
 
+  useWorkbenchEffect(function () {
+    wbSetBrowserOverlayObscured(1);
+    var hasWin = typeof window !== "undefined" && typeof window.addEventListener === "function";
+    function onKey(event) { if (event.key === "Escape" && !busy) onClose(); }
+    if (hasWin) window.addEventListener("keydown", onKey);
+    return function () {
+      if (hasWin) window.removeEventListener("keydown", onKey);
+      wbSetBrowserOverlayObscured(-1);
+    };
+  }, [busy, onClose]);
+
+  var statusLabel = selectedVersion ? t("projectMemory.historyStatus") : current.modifiedAt ? t("projectMemory.currentStatus") : t("projectMemory.unsavedStatus");
+  var statusClass = selectedVersion ? "is-history" : current.modifiedAt ? "is-current" : "is-unsaved";
+
   return (
     <div className="workbench-modal-scrim workbench-project-memory-scrim" onMouseDown={function (event) { if (event.target === event.currentTarget && !busy) onClose(); }}>
       <div className="workbench-project-memory-modal" role="dialog" aria-modal="true" aria-label={t("projectMemory.title")}>
-        <div className="workbench-project-edit-head workbench-project-memory-head">
-          <span className="workbench-project-memory-title-copy">
-            <b>{project.name}</b>
-            <p>{selectedVersion ? t("projectMemory.historicalHint") : t("projectMemory.promptHint")}</p>
-            {displayedModifiedAt ? <i>{wbProjectMemoryDate(displayedModifiedAt)} · {displayedModifiedBy === "memory_agent" ? t("projectMemory.byAgent") : t("projectMemory.byUser")}</i> : null}
-          </span>
-          <div className="workbench-project-memory-head-actions">
-            {selectedVersion ? <button type="button" className="wb-btn primary" disabled={busy} onClick={function () { restoreVersion(selectedVersion); }}>{busy ? t("settings.saving") : t("projectMemory.restore")}</button> : <button type="button" className="wb-btn primary" disabled={busy || !promptChanged} onClick={savePrompt}>{busy ? t("settings.saving") : t("common.save")}</button>}
-            <button type="button" className="workbench-icon-btn" disabled={busy} onClick={onClose} title={t("common.close")}>
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
-            </button>
-          </div>
-        </div>
-        <div className="workbench-project-memory-overview">
-          <span className="workbench-project-memory-overview-title">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M8 11h8"/></svg>
-            <span><b>{t("projectMemory.overview")}</b><em>{selectedVersion ? t("projectMemory.historyStatus") : current.modifiedAt ? t("projectMemory.currentStatus") : t("projectMemory.unsavedStatus")}</em></span>
-          </span>
-          <span className="workbench-project-memory-overview-metric"><small>{t("projectMemory.versionCount")}</small><b>{workbenchServices.i18n().formatNumber(versions.length)}</b></span>
-          <span className="workbench-project-memory-overview-metric"><small>{t("projectMemory.characterCount")}</small><b>{workbenchServices.i18n().formatNumber(displayedPrompt.length)}</b></span>
-          <div className="workbench-project-memory-head-version">
-            <label htmlFor="workbench-project-memory-version">{t("projectMemory.versionSelector")}</label>
-            <select id="workbench-project-memory-version" value={selectedModifiedAt} onChange={function (event) { setSelectedModifiedAt(event.target.value); }}>
-              <option value="">{current.modifiedAt ? t("projectMemory.currentOption", { time: wbProjectMemoryDate(current.modifiedAt) }) : t("projectMemory.currentUnsavedOption")}</option>
-              {historicalVersions.map(function (version) {
-                return <option key={version.revisionId || version.modifiedAt} value={version.modifiedAt}>{t("projectMemory.historyOption", { time: wbProjectMemoryDate(version.modifiedAt) })}</option>;
-              })}
-            </select>
-          </div>
-        </div>
+        <ProjectMemoryHeader projectName={project.name} title={t("projectMemory.title")} subtitle={selectedVersion ? t("projectMemory.historicalHint") : t("projectMemory.promptHint")} busy={busy} closeLabel={t("common.close")} onClose={onClose} />
         <div className="workbench-project-memory-body">
-          {loading ? <div className="workbench-project-memory-state"><span className="wbc-spinner" /> {t("common.loading")}</div> : null}
-          {!loading ? (
+          {loading ? <div className="workbench-project-memory-state"><span className="wbc-spinner" /> {t("common.loading")}</div> : (
             <section className="workbench-project-memory-prompt">
-              <div className="workbench-project-memory-editor">
-                {learningStatus ? (
-                  <div className={"workbench-project-memory-learning-status " + learningPhase} title={learningStatus.error || ""}>
-                    <span>{t("projectMemory.learningStatus." + learningPhase)}</span>
-                    {learningPhase === "failed" ? (
-                      <small>{[
-                        learningStatus.updatedAt ? wbProjectMemoryDate(learningStatus.updatedAt) : "",
-                        learningStatus.model && learningStatus.model.model || "",
-                        learningStatus.error || "",
-                      ].filter(Boolean).join(" · ")}</small>
-                    ) : null}
-                  </div>
-                ) : null}
-                {selectedVersion ? <div className="workbench-project-memory-selected-version">
-                  <b>{selectedVersion.changeSummary || t("projectMemory.versionChange")}</b>
-                  <span>{selectedVersion.modifiedBy === "memory_agent" ? t("projectMemory.byAgent") : t("projectMemory.byUser")}</span>
-                  {displayedModel.model ? <span>{t("projectMemory.model")}: {displayedModel.provider ? displayedModel.provider + " · " : ""}{displayedModel.model}{displayedModel.reasoningEffort ? " · " + displayedModel.reasoningEffort : ""}</span> : null}
-                  {displayedTrigger.conversationId ? <span>{t("projectMemory.trigger")}: {displayedTrigger.conversationId}{displayedTrigger.roundId ? " · " + displayedTrigger.roundId : ""}{displayedTrigger.turn ? " · " + t("projectMemory.turn", { turn: displayedTrigger.turn }) : ""}</span> : null}
-                  {selectedVersion.restoredFromModifiedAt ? <span>{t("projectMemory.restoredFrom", { time: wbProjectMemoryDate(selectedVersion.restoredFromModifiedAt) })}</span> : null}
-                </div> : null}
-                <div className="workbench-project-memory-editor-field">
-                  <textarea className={selectedVersion ? "is-historical" : ""} value={displayedPrompt} readOnly={!!selectedVersion} maxLength={16000} onChange={function (event) { if (!selectedVersion) setDraft(event.target.value); }} placeholder={t("projectMemory.promptPlaceholder")} />
+              <div className="workbench-project-memory-overview">
+                <div className="workbench-project-memory-head-version">
+                  <label className="wbc-sr-only" htmlFor="workbench-project-memory-version">{t("projectMemory.versionSelector")}</label>
+                  <select id="workbench-project-memory-version" value={selectedModifiedAt} onChange={function (event) { setSelectedModifiedAt(event.target.value); }}>
+                    <option value="">{current.modifiedAt ? t("projectMemory.currentOption", { time: wbProjectMemoryDate(current.modifiedAt) }) : t("projectMemory.currentUnsavedOption")}</option>
+                    {historicalVersions.map(function (version) {
+                      return <option key={version.revisionId || version.modifiedAt} value={version.modifiedAt}>{t("projectMemory.historyOption", { time: wbProjectMemoryDate(version.modifiedAt) })}</option>;
+                    })}
+                  </select>
+                  <span className={"workbench-project-memory-pill " + statusClass}>{statusLabel}</span>
+                </div>
+                <div className="workbench-project-memory-bar-right">
+                  {learningStatus ? (
+                    <div className={"workbench-project-memory-learning-status " + learningPhase} title={learningStatus.error || ""}>
+                      <span>{t("projectMemory.learningStatus." + learningPhase)}</span>
+                      {learningPhase === "failed" ? (
+                        <small>{[learningStatus.updatedAt ? wbProjectMemoryDate(learningStatus.updatedAt) : "", learningStatus.model && learningStatus.model.model || "", learningStatus.error || ""].filter(Boolean).join(" · ")}</small>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <div className="workbench-project-memory-count">{workbenchServices.i18n().formatNumber(displayedPrompt.length)} / {workbenchServices.i18n().formatNumber(16000)}</div>
                 </div>
               </div>
+              <ProjectMemoryHistoryBanner version={selectedVersion} formatDate={wbProjectMemoryDate} t={t} />
+              <div className="workbench-project-memory-editor-field">
+                <textarea className={selectedVersion ? "is-historical" : ""} value={displayedPrompt} readOnly={!!selectedVersion} maxLength={16000} onChange={function (event) { if (!selectedVersion) setDraft(event.target.value); }} placeholder={t("projectMemory.promptPlaceholder")} />
+              </div>
             </section>
-          ) : null}
-          {error ? <div className="workbench-project-edit-error workbench-project-memory-inline-error">{error}</div> : null}
+          )}
         </div>
+        <ProjectMemoryFooter
+          error={error}
+          modifiedAt={displayedModifiedAt}
+          modifiedBy={displayedModifiedBy}
+          selectedVersion={selectedVersion}
+          busy={busy}
+          promptChanged={promptChanged}
+          formatDate={wbProjectMemoryDate}
+          onCancelHistory={function () { setSelectedModifiedAt(""); }}
+          onRestore={function () { restoreVersion(selectedVersion); }}
+          onClose={onClose}
+          onSave={savePrompt}
+          t={t}
+        />
       </div>
     </div>
   );
@@ -621,7 +629,7 @@ function WorkbenchSidebarDock({ activePage, activeDestination, onOpenPage, onSet
   });
   return (
     <div className={"workbench-sidebar-dock" + (persistent ? " is-persistent" : "") + (collapsed ? " is-collapsed" : "")}>
-      <nav className="workbench-sidebar-dock-nav" aria-label={t("workbench.navigation", "Workbench navigation")}>
+      <nav className="workbench-sidebar-dock-nav" data-tour="sidebar_dock" aria-label={t("workbench.navigation", "Workbench navigation")}>
         {items.map(function (item) {
           var active = String(activeDestination || "") === item.id;
           return (

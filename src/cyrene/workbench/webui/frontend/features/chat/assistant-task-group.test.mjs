@@ -14,12 +14,12 @@ test('task group opens its conversation only on expansion, preserves collapse an
   const h=harness('../shell/assistant-task-group.jsx',{React,createPortal:node=>node,readTopbarPortalTheme:()=>({}),trackTaskGroupClip:()=>()=>{},WbcChatMenuActions:'menu-actions',wbcChatRailVisualState,WbcRailGroupToggle,WbcRailGroupContent:'group-content',TaskConversationIcon:'task-icon',localStorage:{
     getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),
   }});
-  let query='', opens=0, hasChildren=true, status='running';
+  let query='', opens=0, closes=0, hasChildren=true, status='running';
   h.run((mod,hooks)=>{
     React.useRef=hooks.useWbcRef;
     React.useState=hooks.useWbcState;
     React.useEffect=hooks.useWbcEffect;
-    return mod.AssistantTaskGroup({task:{session_id:'a',title:'Task',status},chat:{id:'a'},menuActions:{pinnedChatIds:['a']},query,matches:true,hasChildren,onOpen:()=>opens++,children:'resources'});
+    return mod.AssistantTaskGroup({task:{session_id:'a',title:'Task',status},chat:{id:'a'},menuActions:{pinnedChatIds:['a']},query,matches:true,hasChildren,onOpen:()=>opens++,onCollapse:()=>closes++,children:'resources'});
   });
   assert.match(h.value.props.className, /status-running/);
   status='planning';h.flush();
@@ -34,6 +34,7 @@ test('task group opens its conversation only on expansion, preserves collapse an
   toggle().props.onClick();h.flush();
   assert.equal(toggle().props.expanded,false);
   assert.equal(opens,1);
+  assert.equal(closes,1);
   assert.equal(storage.get('cyrene.assistant.task-group.a'),'collapsed');
   query='report';h.flush();assert.equal(toggle().props.expanded,true);
   toggle().props.onClick();h.flush();assert.equal(toggle().props.expanded,false);
@@ -44,6 +45,7 @@ test('task group opens its conversation only on expansion, preserves collapse an
   toggle().props.onClick();h.flush();
   assert.equal(opens,2);
   assert.equal(toggle().props.expanded,false);
+  assert.equal(closes,2);
   let prevented=0;
   toggle().props.onContextMenu({preventDefault(){prevented++;},stopPropagation(){},clientX:790,clientY:590,currentTarget:{getBoundingClientRect:()=>({left:20,bottom:40})}});
   h.flush();

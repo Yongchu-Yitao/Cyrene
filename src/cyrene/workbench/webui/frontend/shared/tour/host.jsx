@@ -67,7 +67,7 @@
         React.createElement(Center, {
           initialGuideId: snapshot.guideId,
           onClose: function () { tour().close(); },
-          onStart: function (guideId) { tour().start(guideId, 0); },
+          onStart: function (guideId, stepIndex) { tour().start(guideId, typeof stepIndex === "number" ? stepIndex : 0); },
         }),
         document.body
       );

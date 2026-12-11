@@ -165,7 +165,7 @@ def _canonical_arguments(
                 f"Model Provider Plugin requested unavailable tool: {name}",
                 error_code="provider_tool_unavailable",
             )
-        aliases = plugin.argument_aliases
+        aliases = plugin._argument_aliases
         if schema is None:
             schema = plugin.input_schema
     if schema is None:
@@ -177,6 +177,7 @@ def _canonical_arguments(
         _drop_optional_nulls(arguments, schema),
         schema,
         property_aliases=aliases,
+        validator_cache=plugin._validator_cache if plugin is not None and schema is plugin.input_schema else None,
     ).arguments
 
 

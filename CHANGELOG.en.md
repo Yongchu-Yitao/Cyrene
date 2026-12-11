@@ -2,6 +2,41 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.1] - 2026-12-12
+
+### Features and interface updates
+
+#### 1. Workspace interface and navigation
+
+- Update the top bar, pinned-resource area, account menu and notifications. Drag resources into the top area and manage pins together; notifications separate unread and earlier items, show unread counts and support marking items read. Theme controls offer light, dark and system options.
+- Align controls, spacing and dialogs across chat, knowledge and files, memory, schedules, settings, search and feedback. Adjust narrow layouts, context-tree and interactive-card presentation. Update tutorials and guided steps to match current entry points.
+- Add Launch at login to desktop settings on supported platforms, with an explanation where unsupported.
+
+#### 2. Conversation activity and history
+
+- Group consecutive reasoning and tool activity from the first item, showing current activity and completed processing time. Keep records tied to their user request and run so clock differences do not place activity before the question. Preserve grouping after saving, reconnecting and reopening.
+- Adjust streamed-answer fades, history loading and positioning to preserve reading position and reduce duplicate display or jumps during saving and continuation. Context usage opens the context tree; question metadata and card actions receive matching presentation updates.
+- Reduce repeated task-context reads, continuation and history-restoration work while preserving task ownership, edited context and tool records.
+
+#### 3. Models, permissions and tools
+
+- Update model selection with a reasoning-effort slider using the selected model's supported levels, including off and minimal where available. Keep settings synchronized on model changes and restore confirmed choices if saving fails.
+- Improve OpenCode Go discovery of reasoning levels, context limits and vision capabilities, and model selection for auxiliary work. Fix forced tool choice, temperature and reasoning-content compatibility across model protocols.
+- Allow ready parallel tools to execute while sibling tools await permission review. Aggregate multiple invalid-argument errors, coalesce repeated array issues and bound long error lists to help the assistant correct its inputs.
+- Exclude inapplicable card tools and card context from delegated personal-assistant tasks. Fill omitted synthetic card identifiers while retaining duplicate-ID and selectable-table row checks.
+
+#### 4. Attachments, cards and resource use
+
+- Avoid repeatedly creating identical attachments when the same file is sent within a short interval. Fold large encoded images and image-heavy HTML tool results into retrievable content references, retaining useful previews without filling conversation context with encoded data.
+- Improve length estimates for dense encoded content. Diagnostic replay omits unnecessary large debug fields while preserving usage and status information, reducing history and background-learning overhead.
+- Improve browser screenshots, page commands and resource opening so screenshots reflect current page state. Adjust embedded-browser and card layout and fullscreen controls.
+
+#### 5. Android startup, storage and browsing
+
+- Reduce large intermediate files and duplicate copying during runtime extraction, image verification and disk preparation. Preserve legacy writable-disk contents and remove obsolete compressed intermediate files during upgrades.
+- Check existing service health after hibernation before restarting. Improve startup progress, service recovery and connection handling. Reduce overhead in file access, directory listing and internal request proxying while retaining scope and size checks.
+- Adjust system-edge scrims, workspace layout, browser URL checks and page commands for mobile display and embedded browsing.
+
 ## [0.9.3.0] - 2026-12-10
 
 ### Features and interface updates

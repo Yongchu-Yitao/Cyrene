@@ -1,3 +1,4 @@
+import { WbModalHeader } from "../../shared/feedback/modal-parts.jsx"
 import {
   PageDescription,
   useStateSt,
@@ -234,19 +235,9 @@ function WeChatConnectionPanel(p) {
       onClick: closeQrModal,
     },
       React.createElement("div", { className: "wb-wechat-qr-dialog", onClick: function (event) { event.stopPropagation(); } },
-        React.createElement("button", {
-          className: "wb-wechat-qr-close",
-          onClick: closeQrModal,
-          title: t("common.close"),
-          "aria-label": t("common.close"),
-        }, "×"),
-        React.createElement("h3", null, t("settings.wechatScanningTitle")),
-        React.createElement("img", { src: qrCode, alt: t("settings.wechatQrAlt") }),
-        React.createElement("p", { role: "status" }, qrStatus),
-        qrStatus === t("settings.wechatQrExpired") && React.createElement("button", {
-          className: "wb-btn primary",
-          onClick: startLogin,
-        }, t("settings.wechatQrRetry")),
+        React.createElement(WbModalHeader, { titleTag: "h3", title: t("settings.wechatScanningTitle"), tone: "green", icon: React.createElement("svg", { viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor", strokeWidth: 1.85, strokeLinecap: "round", strokeLinejoin: "round" }, React.createElement("rect", { x: 3.5, y: 3.5, width: 6.5, height: 6.5, rx: 1.2 }), React.createElement("rect", { x: 14, y: 3.5, width: 6.5, height: 6.5, rx: 1.2 }), React.createElement("rect", { x: 3.5, y: 14, width: 6.5, height: 6.5, rx: 1.2 }), React.createElement("path", { d: "M14 14h3v3h-3zM19.5 14v6.5M14 20.5h3" })), closeLabel: t("common.close"), onClose: closeQrModal }),
+        React.createElement("div", { className: "wb-modal-surface wb-wechat-qr-surface" }, React.createElement("img", { src: qrCode, alt: t("settings.wechatQrAlt") }), React.createElement("p", { role: "status" }, qrStatus)),
+        qrStatus === t("settings.wechatQrExpired") && React.createElement("div", { className: "wb-modal-foot" }, React.createElement("button", { type: "button", className: "wb-btn primary", onClick: startLogin }, t("settings.wechatQrRetry"))),
       ),
     ),
   );

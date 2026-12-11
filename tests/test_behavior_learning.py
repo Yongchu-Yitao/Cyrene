@@ -347,6 +347,37 @@ def test_turn_capture_default_off_and_bounded_history_after_opt_in(tmp_path, mon
         assert [m["content"] for m in begin.call_args.kwargs["history"]] == ["4", "5", "6", "7", "error", ""]
 
 
+def test_latest_tree_run_id_uses_checkpoint_projection_without_get_subtree(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from cyrene.core.context import ContextStoreRouter
+    from cyrene.plugins.builtin.cyrene_skills import learning_capture as capture
+
+    ticks = [datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=i) for i in range(10)]
+    clock = iter(ticks).__next__
+
+    with ContextStoreRouter(tmp_path / "context", clock=clock) as tree:
+        t = tree.create_tree({"role": "system"})
+        n1 = tree.mount(t.id, t.root_id, {"role": "user", "content": "a", "run_id": 101})
+        n2 = tree.mount(t.id, n1.id, {"role": "assistant", "content": "b", "run_id": "run-2"})
+        tree.mount(t.id, n2.id, {"role": "context", "content": "no-run"})
+        tree.mount(t.id, n2.id, {"role": "context", "content": "empty-run", "run_id": ""})
+        tree.mount(t.id, n2.id, {"role": "context", "content": "zero-run", "run_id": 0})
+
+        hooks = capture.LearningCaptureHooks(SimpleNamespace(
+            tree=tree, tree_id=t.id, root_id=t.root_id, workspace=tmp_path, data={}))
+
+        def fail_get_subtree(*_args, **_kwargs):
+            raise AssertionError("get_subtree should not be called")
+
+        monkeypatch.setattr(tree, "get_subtree", fail_get_subtree)
+        assert hooks._latest_tree_run_id() == "run-2"
+
+        # Updating an older node with a numeric legacy run_id makes it the latest by updated_at.
+        tree.update_node(t.id, n1.id, {"role": "user", "content": "a2", "run_id": 999})
+        assert hooks._latest_tree_run_id() == "999"
+
+
 def test_skill_learning_compacts_chains_short_circuits_empty_catalog_and_splits_callers():
     import asyncio
     from types import SimpleNamespace

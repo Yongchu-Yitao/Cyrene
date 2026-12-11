@@ -58,6 +58,23 @@ test('notification center opens, reloads and restores the browser on dismissal',
   }
 })
 
+test('edit project modal holds a browser overlay until dismissal', () => {
+  const adjustments = [], cleanups = []
+  const React = {
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: effect => { const cleanup = effect(); if (cleanup) cleanups.push(cleanup) },
+    createElement: () => null,
+  }
+  const mod = load('features/shell/support.jsx', {
+    workbenchServices: { i18n: () => ({ use: () => ({ t: key => key }) }) },
+    wbSetBrowserOverlayObscured: delta => adjustments.push(delta),
+  }, { React })
+  mod.WorkbenchEditProjectModal({ project: {} })
+  assert.deepEqual(adjustments, [1])
+  cleanups.forEach(cleanup => cleanup())
+  assert.deepEqual(adjustments, [1, -1])
+})
+
 test('every browser overlay caller imports its coordinator', () => {
   for (const file of fs.readdirSync(root, { recursive: true }).filter(file => file.endsWith('.jsx'))) {
     const source = read(file)

@@ -24,8 +24,7 @@ def approx_token_count(text: Any) -> int:
     source = text if type(text) is str else str(text)
     if not source:
         return 0
-    # Bound both entry count and retained text (at most ~4 MiB of Unicode
-    # payload). Large tool results are scanned without retaining another cache.
+    # Bound entry count and retained payload size while covering long sessions.
     if len(source) <= 16384:
         return _cached_token_count(source)
     return _count_token_runs(source)
@@ -34,19 +33,33 @@ def approx_token_count(text: Any) -> int:
 def _count_token_runs(source: str) -> int:
     # The old CJK alternative was a subset of non-whitespace. Every non-ASCII
     # non-whitespace character still contributes exactly one token.
+    if len(source) > 16384:
+        total = 0
+        for match in _TOKEN_RUNS.finditer(source):
+            start, end = match.span()
+            span_len = end - start
+            total += (span_len + 3) // 4 if match.lastindex == 1 else span_len
+        return total
     return sum(
         (len(ascii_run) + 3) // 4 if ascii_run else len(other_run)
         for ascii_run, other_run in _TOKEN_RUNS.findall(source)
     )
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=2048)
 def _cached_token_count(source: str) -> int:
     return _count_token_runs(source)
 
 
+@lru_cache(maxsize=2048)
+def _cached_content_fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
 def content_fingerprint(content: Any) -> str:
-    text = str(content or "")
+    text = content if type(content) is str else str(content or "")
+    if len(text) <= 16384:
+        return _cached_content_fingerprint(text)
     return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
 

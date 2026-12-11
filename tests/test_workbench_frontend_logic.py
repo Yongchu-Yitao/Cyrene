@@ -572,26 +572,9 @@ def test_workbench_chat_group_drop_uses_one_enclosing_frame_without_stacking():
     assert 'menu.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" })' in rail
     assert 'visibleGroupRailItems.length ? " has-groups" : ""' in rail
     assert 'className="wbc-chat-list-primary"' in rail
-    assert "function wbcCycleTopbarSessionTab(direction)" in source
-    assert "function wbcHandleHorizontalWheelGesture(event, gesture, onCycle)" in source
-    assert "Math.abs(deltaX) <= Math.abs(deltaY) * 1.15" in source
-    assert "Math.abs(gesture.delta) < 44" in source
-    assert "gesture.lockedUntil = now + 420" in source
-    assert "gesture.waitingForIdle = true" in source
-    assert "idleFor < 180 || now < gesture.lockedUntil" in source
-    assert "lastEventAt: 0" in source
-    assert "waitingForIdle: false" in source
-    page = source.split("function WorkbenchChatPage", 1)[1].split(
-        "function WbcRenameDialog", 1
-    )[0]
-    assert "var horizontalSessionWheelRef = useWbcRef({" in page
-    assert "horizontalSessionWheelGesture={horizontalSessionWheelRef.current}" in page
-    assert "function handleConversationHorizontalWheel(event)" in source
-    assert "useNativeWheelElement(handleConversationHorizontalWheel)" in source
-    assert 'ref={threadWheelRef}' in source
-    assert "passive: false" in frontend_module_source("shared/native-wheel.jsx")
-    assert "horizontalSessionWheelGesture," in source
-    assert "wbcCycleTopbarSessionTab" in source
+    assert "wbcCycleTopbarSessionTab" not in source
+    assert "handleConversationHorizontalWheel" not in source
+    assert "ref={scrollRef}" in frontend_module_source("features/chat/conversation.jsx")
     assert 'className="wbc-chat-list-group-region"' in rail
     assert rail.index('className="wbc-chat-list-primary"') < rail.index('className="wbc-chat-list-group-region"')
     assert "onContextMenu={openGroupMenu}" in rail
@@ -620,18 +603,15 @@ def test_workbench_chat_group_drop_uses_one_enclosing_frame_without_stacking():
     assert "max-width: 100%;" in recent_primary_css
     assert "overflow-x: hidden;" in recent_primary_css
     assert "overscroll-behavior-x: none;" in recent_primary_css
-    assert "min-height: 108px;" in group_region_css
+    assert "flex: none;" in group_region_css
+    assert "min-height: 0;" in group_region_css
     assert "max-height: min(44%, 320px);" in group_region_css
     assert "overflow-y: auto;" in group_region_css
-    expanded_group_region_css = styles.split(
-        ".wbc-chat-list-group-region:has(.wbc-chat-group.expanded) {", 1
-    )[1].split("}", 1)[0]
-    assert "flex-shrink: 0;" in expanded_group_region_css
-    assert "max-height:" not in expanded_group_region_css
-    assert "margin-top: 10px;" in group_region_css
-    assert "padding-top: 10px;" in group_region_css
+    resized_group_region_css = styles.split(".wbc-chat-list-group-region[data-resized] {", 1)[1].split("}", 1)[0]
+    assert "max-height: clamp(" in resized_group_region_css
+    assert "<WbcRailGroupDivider " in rail
+    assert "cursor: row-resize;" in styles.split(".wbc-rail-group-divider {", 1)[1].split("}", 1)[0]
     assert "box-sizing: border-box;" in group_region_css
-    assert "border-top: 1px solid" in group_region_css
     assert "linear-gradient(" not in group_region_css
     assert "var(--wb-floating-rail-bg)" not in group_region_css
     assert ".wbc-chat-list.has-groups.menu-active:has(.wbc-chat-card.menu-open)," in styles
@@ -721,9 +701,7 @@ def test_overflowing_chat_card_and_topbar_tab_text_scrolls_on_hover():
     assert "function WbcHoverMarquee(" in chat_source
     assert '<WbcHoverMarquee text={chat.title || wbcT(' in chat_source
     assert '<WbcHoverMarquee text={chat.preview || wbcT(' in chat_source
-    assert '<WbcHoverMarquee text={item.title} className="workbench-session-tab-title" />' in shell_source
-    assert '<WbcHoverMarquee text={visibleStatusText}' in shell_source
-    assert 'className="workbench-session-tab-title workbench-session-tab-status-copy" auto={true}' in shell_source
+    assert '<WbcHoverMarquee text={ctx.title} className="workbench-session-tab-title" auto={ctx.isLive} />' in shell_source
     assert 'metrics.overflow ? " overflow" : ""' in chat_source
     assert 'auto ? " auto" : ""' in chat_source
     assert ".wbc-hover-marquee.overflow:hover .wbc-hover-marquee-track" in styles
@@ -1064,10 +1042,9 @@ def test_collapsed_right_sidebar_restore_control_lives_in_the_global_topbar():
     topbar = source.split("function WorkbenchTopbar(", 1)[1].split(
         "function WorkbenchNotificationCenter(", 1
     )[0]
-    assert 'className="workbench-icon-btn"' in topbar
     assert 'data-cyrene-node-id="open_settings"' not in topbar
     assert 'activePage !== "cyrene" && showExpandChatSide' in topbar
-    assert 'data-chat-side-show="true"' in topbar
+    assert 'data-chat-side-show={sideSplit ? "true" : undefined}' in source
     assert 'new CustomEvent("workbench:show-chat-side")' in topbar
     assert 'window.addEventListener("workbench:chat-side-visibility"' in topbar
     assert 'window.addEventListener("workbench:show-chat-side"' in chat
@@ -1980,7 +1957,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.0">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.1">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/app.jsx"
     ).read_text(encoding="utf-8")
@@ -4175,11 +4152,13 @@ def test_browser_avoidance_plan_uses_the_wider_readable_lane():
 
 def test_workbench_chat_upward_scroll_immediately_releases_sticky_bottom():
     assert _run_conversation_stick_sequence([
-        {"scrollTop": 870},
+        {"scrollTop": 899.5},
+        {"scrollTop": 899.5},
+        {"scrollTop": 898.5},
         {"scrollTop": 870},
         {"scrollTop": 897},
         {"scrollTop": 900},
-    ]) == [False, False, False, True]
+    ]) == [False, False, False, False, False, True]
 
 
 def test_browser_avoidance_plan_declines_centered_or_too_narrow_layouts():
@@ -5120,7 +5099,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.0"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.1"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -5592,16 +5571,16 @@ def test_status_preview_answers_the_target_background_chat_without_opening_it():
 
 def test_composer_model_flyout_lists_agent_row_before_model_row():
     source = workbench_chat_source()
-    root_panel = source.split('{modelPanel === "root" && (', 1)[1].split(
-        '{modelPanel === "agents" && agentPickerEnabled && (', 1
+    model_menu = source.split('<div className="wbc-popmenu wbc-model-menu" role="menu">', 1)[1].split(
+        '<WbcReasoningEffortSlider', 1
     )[0]
 
     agent_marker = 'wbcT("workbenchChat.agent", "Agent")'
     model_marker = 'wbcT("workbenchChat.model", "Model")'
-    assert "agentPickerEnabled && (" in root_panel
-    assert agent_marker in root_panel
-    assert model_marker in root_panel
-    assert root_panel.index(agent_marker) < root_panel.index(model_marker)
+    assert "agentPickerEnabled && (" in model_menu
+    assert agent_marker in model_menu
+    assert model_marker in model_menu
+    assert model_menu.index(agent_marker) < model_menu.index(model_marker)
 
 
 def test_permission_buttons_submit_original_option_id():
@@ -7599,10 +7578,10 @@ def test_workbench_live_trace_keeps_each_llm_activity_independent():
     assert "white-space: pre-wrap;" in expanded_detail_text_css
 
 
-def test_workbench_groups_three_or_more_consecutive_activity_messages():
+def test_workbench_groups_all_consecutive_activity_messages():
     source = workbench_chat_source()
-    grouping_source = "var WBC_ACTIVITY_GROUP_MIN_ITEMS" + source.split(
-        "var WBC_ACTIVITY_GROUP_MIN_ITEMS", 1
+    grouping_source = "function wbcIsActivityMessage(" + source.split(
+        "function wbcIsActivityMessage(", 1
     )[1].split("// Read-only tool names", 1)[0]
     script = f"""
 eval({json.dumps(grouping_source)});
@@ -7647,7 +7626,7 @@ process.stdout.write(JSON.stringify({{
     )
     result = json.loads(completed_process.stdout)
     assert result == {
-        "shortTypes": [False, False, False],
+        "shortTypes": [True, False],
         "completed": {
             "grouped": True,
             "ids": ["a1", "a2", "a3"],
@@ -7723,8 +7702,10 @@ def test_workbench_deepseek_reasoning_effort_matches_provider_capabilities():
     chat = workbench_chat_source()
     styles = workbench_style_source()
 
-    assert 'if (!efforts.length && wbcIsDeepSeekModel(model)) efforts = ["high", "max"];' in chat
-    assert 'else if (["xhigh", "max"].indexOf(effort) >= 0) effort = "max";' in chat
+    assert 'if (!efforts.length && wbcIsDeepSeekModel(model)) efforts = ["low", "high", "max"];' in chat
+    assert 'if (["minimal", "low"].indexOf(effort) >= 0) effort = "low";' in chat
+    assert 'else if (["medium", "high", "xhigh"].indexOf(effort) >= 0) effort = "high";' in chat
+    assert 'else if (["max", "ultra"].indexOf(effort) >= 0) effort = "max";' in chat
     assert "setReasoningEffort(wbcReasoningEffortForModel(" in chat
     model_menu_css = styles.split(".wbc-model-menu {", 1)[1].split("}", 1)[0]
     assert "width: min(260px, calc(100vw - 32px));" in model_menu_css
@@ -8180,9 +8161,10 @@ def test_code_blocks_use_declared_language_and_resilient_clipboard_actions():
     assert 'translate("workbenchChat.codeBlock.edit", "Edit")' in actions
     assert 'window.addEventListener("cyrene:i18n-changed", localizeActions)' in actions
     assert 'if (!codeElement || codeElement.tagName !== "CODE") return;' in actions
-    assert "padding-top: 52px;" in styles
-    assert "top: 0;" in styles
-    assert "bottom: 0;" not in styles.split(".code-block-actions", 1)[1].split("}", 1)[0]
+    assert "pre.prepend(bar);" in actions
+    toolbar_rule = styles.split(".code-block-actions {", 1)[1].split("}", 1)[0]
+    assert "position: absolute" not in toolbar_rule
+    assert 'pre[data-actions-added="1"] > code' in styles
 
 
 def test_tool_error_previews_do_not_render_as_code_blocks_or_show_a_left_rule():
@@ -8346,7 +8328,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.3.0" in index
+    assert "workbench.css?v=0.9.3.1" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8366,7 +8348,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.0"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.1"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8813,7 +8795,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.0"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.1"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8870,7 +8852,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.0"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.1"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -10370,7 +10352,7 @@ def test_agent_picker_rebinds_empty_chat_and_confirms_new_nonempty_chat():
     assert "model.updateChatAgent(activeChat.id, binding)" in source
     assert 'wbcT("workbenchChat.agentNewChatTitle"' in source
     assert "onSwitchAgent={agentsAvailable ? handleSwitchAgent : null}" in source
-    agent_panel = source.split('{modelPanel === "agents"', 1)[1].split('{modelPanel === "models"', 1)[0]
+    agent_panel = source.split('className={"wbc-model-acc" + (modelPanel === "agents"', 1)[1].split('className={"wbc-model-acc" + (modelPanel === "models"', 1)[0]
     assert "locked: false" in agent_panel
     assert 'canPick: availability.state === "available"' in agent_panel
     assert "function pickAgentBinding(binding)" in source
@@ -10719,7 +10701,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.0">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.1">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

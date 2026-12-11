@@ -151,6 +151,7 @@ class _DispatchRequest:
     event: HookEvent
     future: Future[tuple[Any, ...]]
     checkpoint: Callable[[str, str], bool] | None = None
+    prepared: bool = False
 
 
 @dataclass(slots=True)
@@ -213,6 +214,7 @@ class HookSet:
         self._work: queue.Queue[WorkItem] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._wake_enqueued = False
+        self._active_work = 0
         self._closed = False
         self._mutation_seq = 0
         self._before_dispatch: Callable[[], Any] | None = None
@@ -238,6 +240,10 @@ class HookSet:
     def _ensure_open(self) -> None:
         if self._closed:
             raise HookError(f"HookSet is closed for tree {self.tree_id}")
+
+    def _enqueue_work_locked(self, item: WorkItem) -> None:
+        self._active_work += 1
+        self._work.put(item)
 
     def _ensure_worker_locked(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -917,11 +923,19 @@ class HookSet:
             **op_fields,
         ) as op:
             with self._lock:
-                has_non_permission = any(
-                    hook.enabled
+                non_permission_hooks = tuple(
+                    hook
+                    for hook in self._hooks.values()
+                    if hook.enabled
                     and hook.event == PRE_TOOL_USE
                     and hook.plugin_id != "core.permission"
-                    for hook in self._hooks.values()
+                )
+            has_non_permission = False
+            if non_permission_hooks:
+                probe = HookEvent(PRE_TOOL_USE, self.tree_id, calls[0][2] if calls else _utc_now())
+                has_non_permission = any(
+                    self._plugins.is_active(hook.plugin_id, probe)
+                    for hook in non_permission_hooks
                 )
             results: list[dict[str, Any] | BaseException] = []
             if not has_non_permission:
@@ -1316,53 +1330,61 @@ class HookSet:
                         if self._persistence.has_work():
                             if not self._wake_enqueued:
                                 self._wake_enqueued = True
-                                self._work.put("wake")
+                                self._enqueue_work_locked("wake")
                             continue
                         if self._thread is threading.current_thread():
                             self._thread = None
                         return
                 if item == "stop":
                     return
-                if item == "wake":
-                    with self._lock:
-                        self._wake_enqueued = False
-                    loop.run_until_complete(self._drain_persisted())
-                elif isinstance(item, _DispatchRequest):
-                    try:
-                        result = loop.run_until_complete(
-                            self._dispatch_current(item.event, item.checkpoint)
-                        )
-                    except BaseException as exc:
-                        _settle_future(item.future, error=exc)
-                    else:
-                        _settle_future(item.future, result=result)
-                elif isinstance(item, _PreToolRequest):
-                    try:
-                        result = loop.run_until_complete(
-                            self._run_pre_tool(
-                                item.name,
-                                item.arguments,
-                                item.time,
-                                permission=item.permission,
-                                contexts=item.contexts,
+                try:
+                    if item == "wake":
+                        with self._lock:
+                            self._wake_enqueued = False
+                        loop.run_until_complete(self._drain_persisted())
+                    elif isinstance(item, _DispatchRequest):
+                        try:
+                            result = loop.run_until_complete(
+                                self._dispatch_current(
+                                    item.event,
+                                    item.checkpoint,
+                                    _prepared=item.prepared,
+                                )
                             )
-                        )
-                    except BaseException as exc:
-                        _settle_future(item.future, error=exc)
-                    else:
-                        _settle_future(item.future, result=result)
-                elif isinstance(item, _PreToolBatchRequest):
-                    try:
-                        result = loop.run_until_complete(
-                            self._run_pre_tool_batch(item.calls, item.contexts)
-                        )
-                    except BaseException as exc:
-                        _settle_future(item.future, error=exc)
-                    else:
-                        _settle_future(item.future, result=result)
-                elif isinstance(item, _Barrier):
-                    loop.run_until_complete(self._drain_persisted())
-                    _settle_future(item.future)
+                        except BaseException as exc:
+                            _settle_future(item.future, error=exc)
+                        else:
+                            _settle_future(item.future, result=result)
+                    elif isinstance(item, _PreToolRequest):
+                        try:
+                            result = loop.run_until_complete(
+                                self._run_pre_tool(
+                                    item.name,
+                                    item.arguments,
+                                    item.time,
+                                    permission=item.permission,
+                                    contexts=item.contexts,
+                                )
+                            )
+                        except BaseException as exc:
+                            _settle_future(item.future, error=exc)
+                        else:
+                            _settle_future(item.future, result=result)
+                    elif isinstance(item, _PreToolBatchRequest):
+                        try:
+                            result = loop.run_until_complete(
+                                self._run_pre_tool_batch(item.calls, item.contexts)
+                            )
+                        except BaseException as exc:
+                            _settle_future(item.future, error=exc)
+                        else:
+                            _settle_future(item.future, result=result)
+                    elif isinstance(item, _Barrier):
+                        loop.run_until_complete(self._drain_persisted())
+                        _settle_future(item.future)
+                finally:
+                    with self._lock:
+                        self._active_work = max(0, self._active_work - 1)
         except BaseException as exc:
             # A worker owns every accepted request until it settles it. Retire
             # the failed worker and detach its queue atomically; a later caller
@@ -1375,6 +1397,7 @@ class HookSet:
                     except queue.Empty:
                         break
                 self._wake_enqueued = False
+                self._active_work = 0
                 if self._thread is threading.current_thread():
                     self._thread = None
             for request in abandoned:
@@ -1421,7 +1444,7 @@ class HookSet:
                 return
             self._ensure_worker_locked()
             self._wake_enqueued = True
-            self._work.put("wake")
+            self._enqueue_work_locked("wake")
         log_operation(
             logger,
             "hook.set",
@@ -1450,7 +1473,7 @@ class HookSet:
             ):
                 return ()
             self._ensure_worker_locked()
-            self._work.put(_DispatchRequest(event, future, checkpoint))
+            self._enqueue_work_locked(_DispatchRequest(event, future, checkpoint, prepared=True))
         if logger.isEnabledFor(logging.DEBUG):
             log_operation(
                 logger,
@@ -1464,8 +1487,15 @@ class HookSet:
             )
         return await asyncio.wrap_future(future)
 
-    async def _dispatch_current(self, event: HookEvent, checkpoint=None) -> tuple[Any, ...]:
-        await self._prepare_dispatch()
+    async def _dispatch_current(
+        self,
+        event: HookEvent,
+        checkpoint=None,
+        *,
+        _prepared: bool = False,
+    ) -> tuple[Any, ...]:
+        if not _prepared:
+            await self._prepare_dispatch()
         return await self._dispatch_snapshot(self._snapshot(event), event, checkpoint)
 
     def dispatch_nowait(self, event: HookEvent) -> Future[tuple[Any, ...]] | None:
@@ -1487,7 +1517,7 @@ class HookSet:
                 )
                 return None
             self._ensure_worker_locked()
-            self._work.put(_DispatchRequest(event, future))
+            self._enqueue_work_locked(_DispatchRequest(event, future))
         log_operation(
             logger,
             "hook.set",
@@ -1504,9 +1534,7 @@ class HookSet:
         with self._lock:
             if self._closed:
                 return False
-            if self._wake_enqueued or not self._work.empty():
-                return True
-            if self._thread is not None and self._thread.is_alive():
+            if self._wake_enqueued or self._active_work > 0 or not self._work.empty():
                 return True
         return self._persistence.has_work()
 
@@ -1516,7 +1544,7 @@ class HookSet:
             if self._closed:
                 return
             self._ensure_worker_locked()
-            self._work.put(_Barrier(future))
+            self._enqueue_work_locked(_Barrier(future))
         log_operation(
             logger,
             "hook.set",
@@ -1590,7 +1618,7 @@ class HookSet:
         with self._lock:
             self._ensure_open()
             self._ensure_worker_locked()
-            self._work.put(
+            self._enqueue_work_locked(
                 _PreToolRequest(
                     str(name),
                     dict(arguments),
@@ -1633,13 +1661,28 @@ class HookSet:
         future: Future[tuple[dict[str, Any] | BaseException, ...]] = Future()
         with self._lock:
             self._ensure_open()
-            if not any(
-                hook.enabled and hook.event == PRE_TOOL_USE
+            pre_hooks = tuple(
+                hook
                 for hook in self._hooks.values()
-            ):
+                if hook.enabled and hook.event == PRE_TOOL_USE
+            )
+            if not pre_hooks:
                 return tuple(dict(arguments) for _name, arguments, _time, _perm in normalized)
+            has_permission = any(perm is not None for _n, _a, _t, perm in normalized)
+            if not has_permission:
+                probe = HookEvent(
+                    PRE_TOOL_USE,
+                    self.tree_id,
+                    reviewed_at,
+                    payload={"tool": {"name": normalized[0][0] if normalized else "", "arguments": {}}, "permission": None},
+                )
+                if not any(
+                    self._plugins.is_active(hook.plugin_id, probe)
+                    for hook in pre_hooks
+                ):
+                    return tuple(dict(arguments) for _name, arguments, _time, _perm in normalized)
             self._ensure_worker_locked()
-            self._work.put(_PreToolBatchRequest(normalized, future, contexts))
+            self._enqueue_work_locked(_PreToolBatchRequest(normalized, future, contexts))
         return await asyncio.wrap_future(future)
 
     async def post_tool_use(

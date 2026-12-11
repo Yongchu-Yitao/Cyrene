@@ -76,16 +76,30 @@ export function DoctorPanel({ scope = {}, onClose }) {
         <details><summary>{t("doctor.details")}</summary><small>{item.id} · {item.code}</small><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(item.evidence, null, 2)}</pre></details>
         {item.actions.map((action, index) => <span key={index}>{action.available === false ? <small>{action.reason}</small> : button(t("doctor.reviewRepair"), () => perform(async () => setPlan(await request("reports/" + report.id + "/repair-plan", "POST", { finding_id: item.id, action_index: index }))))}</span>)}
       </article>;
-  return <section className="settings-panel wb-doctor-panel" aria-label={t("doctor.title")}>
-    <header className="wb-doctor-head"><span className="wb-doctor-brand"><DoctorIcon name="stethoscope" /></span><div className="wb-section-title">{onClose && <h3>{t("doctor.title")}</h3>}<p>{t("doctor.intro")}</p></div>{onClose && <button type="button" className="workbench-icon-btn" aria-label={t("doctor.close")} onClick={onClose}><DoctorIcon name="x" /></button>}</header><div className="wb-doctor-body">
-    <div className="wb-doctor-actions">
+  const actions = <div className={onClose ? "wb-doctor-actions" : "wb-inline-row"}>
       {button(t("doctor.recheck"), () => scan(true), busy || refreshing || report?.failure?.status === "running" || (report && report.analysis.status === "running"), "reload")}
-
       {report && (report.analysis.status === "running" || report.failure?.status === "running") && button(t("doctor.stop"), () => perform(async () => setReport(await request("reports/" + report.id + (report.failure?.status === "running" ? "/failure-workflow" : "/analysis"), "DELETE"))), busy || report.failure?.phase === "applying", "player-pause")}
       {report && button(t("doctor.probe"), () => perform(async () => setReport(await request("reports/" + report.id + "/probe", "POST"))), busy, "plug-connected")}
       {report && button(t("doctor.export"), exportReport, busy, "download")}
-    </div>
-    <p className="wb-doctor-usage"><DoctorIcon name="info-circle" />{t("doctor.usageHint")}</p>
+  </div>;
+  return <section className="settings-panel wb-doctor-panel" aria-label={t("doctor.title")}>
+    {onClose ? <>
+      <header className="wb-modal-head wb-doctor-head">
+        <div className="wb-modal-head-main">
+          <span className="wb-modal-badge is-rose"><DoctorIcon name="stethoscope" /></span>
+          <div className="wb-modal-title-wrap"><h3 className="wb-modal-title">{t("doctor.title")}</h3><p className="wb-modal-subtitle">{t("doctor.intro")}</p></div>
+        </div>
+        <button type="button" className="wb-modal-close" aria-label={t("doctor.close")} onClick={onClose}><DoctorIcon name="x" /></button>
+      </header>
+      <div>
+        {actions}
+        <p className="wb-doctor-usage"><DoctorIcon name="info-circle" />{t("doctor.usageHint")}</p>
+      </div>
+    </> : <div className="wb-field">
+      <div className="wb-label">{t("doctor.diagnosticChecks")}<small>{t("doctor.usageHint")}</small></div>
+      <div className="wb-controls">{actions}</div>
+    </div>}
+    <div className="wb-doctor-body">
     {!report && <div className="wb-doctor-initial">
       <h3>{t("doctor.checks")}</h3>
       <p className="wb-doctor-usage">{t("doctor.firstCheck")}</p>

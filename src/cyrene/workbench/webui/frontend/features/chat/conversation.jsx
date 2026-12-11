@@ -1,12 +1,11 @@
 import { legacyCardReply } from "./markdown-card-references.mjs"
 import { WbcInlinePluginView } from "./inline-plugin-view.jsx"
-import { useNativeWheelElement } from "../../shared/native-wheel.jsx"
 import { wbcProjectRuntimeTranscript, wbcProjectTranscript } from "./runtime-timeline.jsx"
 import { openDoctor } from "../doctor/doctor.jsx"
 import { failureScope } from '../doctor/failure-scope.mjs'
 import { presentConversationMessages } from './message-presentation.mjs'
 import { workbenchServices } from "../../shared/runtime/services.jsx"
-import { WBC_ICONS, WBC_SIDE_TAB_ICONS, useWbcCallback, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserAvoidancePlan, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcBrowserWindowTitle, wbcCapabilityEnabled, wbcCapabilityStatus, wbcChatAgent, wbcClampBrowserWindowFrame, wbcConversationTabAtPoint, wbcCycleTopbarSessionTab, wbcHandleHorizontalWheelGesture, wbcHasAgentCapabilitySnapshot, wbcHasChatDrag, wbcIsBuiltinAgent, wbcKeepBrowserWindowClearOfComposer, wbcLoadBrowserWindowFrame, wbcMergeChronologicalMessages, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcNotifyResourceShelfPointerDrag, wbcPointInsideResourceShelf, wbcReadChatDrag, wbcReconcileLiveUserMessages, wbcRuntimeSegmentMessages, wbcRuntimeTimelineMessages, wbcSaveBrowserWindowFrame, wbcT, wbcTraceDedupeKey } from "../../workbench-chat.jsx"
+import { WBC_ICONS, WBC_SIDE_TAB_ICONS, useWbcCallback, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserAvoidancePlan, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcBrowserWindowTitle, wbcCapabilityEnabled, wbcCapabilityStatus, wbcChatAgent, wbcClampBrowserWindowFrame, wbcConversationTabAtPoint, wbcHasAgentCapabilitySnapshot, wbcHasChatDrag, wbcIsBuiltinAgent, wbcKeepBrowserWindowClearOfComposer, wbcLoadBrowserWindowFrame, wbcMergeChronologicalMessages, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag, wbcPointInsideResourceShelf, wbcReadChatDrag, wbcReconcileLiveUserMessages, wbcRuntimeSegmentMessages, wbcRuntimeTimelineMessages, wbcSaveBrowserWindowFrame, wbcT, wbcTraceDedupeKey } from "../../workbench-chat.jsx"
 import { WbcActivityGroup, WbcAgentNotification, WbcAssistantMessage, WbcContinuationIndicator, WbcErrorNotice, WbcLiveActivityCard, WbcLiveMessage, WbcModelStatusMessage, WbcQuestionPrompt, WbcUserMessage, wbcGroupConsecutiveActivityMessages, wbcIsActivityMessage } from "./messages.jsx"
 import { WbcComposer } from "./composer.jsx"
 import { WbcConversationNavigator } from "./conversation-navigator.jsx"
@@ -501,10 +500,7 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
     interaction.lastClientX = clientX;
     interaction.lastClientY = clientY;
     var overShelf = wbcPointInsideResourceShelf(clientX, clientY);
-    if (interaction.overShelf !== overShelf) {
-      interaction.overShelf = overShelf;
-      wbcNotifyResourceShelfPointerDrag(overShelf);
-    }
+    wbcSyncResourceShelfPointerDrag(interaction, overShelf);
     var conversationTarget = overShelf
       ? null
       : wbcConversationTabAtPoint(clientX, clientY, browserSessionId);
@@ -527,7 +523,8 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
       interaction.targetChatNode = null;
       interaction.targetChatId = "";
     }
-    wbcNotifyResourceShelfPointerDrag(false);
+    if (interaction) interaction.shelfDragAnnounced = false;
+    wbcNotifyResourceShelfPointerDrag(false, false);
   }
 
   function pinBrowserFromPointerInteraction(interaction) {
@@ -1338,8 +1335,10 @@ export function wbcShouldStickToConversationBottom(wasSticking, previousScrollTo
     && previousScrollTop !== undefined
     && Number.isFinite(previousTop);
   var bottomDistance = Math.max(0, (Number(scrollHeight) || 0) - currentTop - (Number(clientHeight) || 0));
-  if (bottomDistance <= 2) return true;
-  if (hasPreviousTop && currentTop < previousTop - 1) return false;
+  if (bottomDistance > 0 && hasPreviousTop && currentTop < previousTop) return false;
+  // Allow rounding at the bottom, but a stationary event after an upward
+  // gesture must not reacquire the tail merely because it is within 2px.
+  if (bottomDistance === 0 || (bottomDistance <= 2 && hasPreviousTop && currentTop > previousTop)) return true;
   return wasSticking === true;
 }
 
@@ -1833,7 +1832,7 @@ function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClear
   </React.Fragment>;
 }
 
-function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, errorKind, onRetry, onSend, onGuidance, onInterrupt, onAnswer, onRetryMessage, onRetryClearAnimationEnd, retryClearingMessageIds, onEditMessage, onAskSelection, sideAgentCreating, onConversationContextMenu, onRename, onDelete, onOpenFile, onOpenDroppedChat, sideVisible, sidePanelTabExpanded, onToggleSide, browserState, browserSessionId, browserVisible, browserWindowMode, onBrowserMaximize, onBrowserRestore, onBrowserTakeoverComplete, splitOpen, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail, horizontalSessionWheelGesture }) {
+function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, errorKind, onRetry, onSend, onGuidance, onInterrupt, onAnswer, onRetryMessage, onRetryClearAnimationEnd, retryClearingMessageIds, onEditMessage, onAskSelection, sideAgentCreating, onConversationContextMenu, onRename, onDelete, onOpenFile, onOpenDroppedChat, sideVisible, sidePanelTabExpanded, onToggleSide, browserState, browserSessionId, browserVisible, browserWindowMode, onBrowserMaximize, onBrowserRestore, onBrowserTakeoverComplete, splitOpen, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail }) {
   // The lightweight list item already contains every Composer preference.
   // Keep using it while the full transcript hydrates so switching chats never
   // paints a temporary "new chat" Composer with global/default settings.
@@ -1843,7 +1842,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   var running = !!runtime;
   var mainRef = useWbcRef(null);
   var stageRef = useWbcRef(null);
-  var [scrollRef, threadWheelRef] = useNativeWheelElement(handleConversationHorizontalWheel);
+  var scrollRef = useWbcRef(null);
   var selectionMenuRef = useWbcRef(null);
   var stickRef = useWbcRef(true);
   var lastObservedScrollTopRef = useWbcRef(null);
@@ -1879,6 +1878,10 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   var latestAssistantReplyText = projection.latestAssistantReplyText;
 
   var resizeAvoidanceRef = useMainTranscriptResize(scrollRef, mainRef, stickRef, chat && chat.id);
+
+  useWbcLayoutEffect(function () {
+    if (history.browsing) stickRef.current = false;
+  }, [history.browsing]);
 
   useWbcComposerReserveHeight(mainRef, chat && chat.id);
 
@@ -2031,10 +2034,14 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
 
   // Moving toward older messages immediately releases the live-tail anchor,
   // even within the small bottom tolerance. Re-enable it only at the bottom.
+  function onWheel(event) {
+    if (event.deltaY < 0 && !event.ctrlKey) stickRef.current = false;
+  }
+
   function onScroll() {
     var el = scrollRef.current;
     if (!el) return;
-    stickRef.current = wbcShouldStickToConversationBottom(
+    stickRef.current = !history.browsing && wbcShouldStickToConversationBottom(
       stickRef.current,
       lastObservedScrollTopRef.current,
       el.scrollTop,
@@ -2295,18 +2302,6 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
     if (payload && onOpenDroppedChat) onOpenDroppedChat(payload.id);
   }
 
-  function handleConversationHorizontalWheel(event) {
-    if (event.target && event.target.closest && event.target.closest("[data-mobile-drawer]")) return;
-    if (event.target && event.target.closest && event.target.closest(
-      "pre, .wbc-table-wrap, .wbc-browser-window, input, textarea, select"
-    )) return;
-    wbcHandleHorizontalWheelGesture(
-      event,
-      horizontalSessionWheelGesture,
-      wbcCycleTopbarSessionTab
-    );
-  }
-
   var selectionMenuPortal = selectionMenu && typeof ReactDOM !== "undefined" && document.body
     ? ReactDOM.createPortal((
       <div
@@ -2357,8 +2352,9 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
       <div
         className={"wbc-thread" + (messages.length ? " wbc-thread-messages" : "")}
         data-cyrene-revision-volatile="true"
-        ref={threadWheelRef}
+        ref={scrollRef}
         onScroll={onScroll}
+        onWheel={onWheel}
         onAnimationEnd={function (event) {
           if (event.animationName === "wbc-retry-output-clear" && onRetryClearAnimationEnd) {
             onRetryClearAnimationEnd();

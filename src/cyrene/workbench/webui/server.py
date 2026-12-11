@@ -127,7 +127,10 @@ class _SelectiveGZipMiddleware:
                         await send(pending_start)
                         await send(message)
                         return
-                    compressed = gzip.compress(body, compresslevel=5)
+                    if len(body) >= 65536:
+                        compressed = await asyncio.to_thread(gzip.compress, body, 1)
+                    else:
+                        compressed = gzip.compress(body, compresslevel=1)
                     if len(compressed) >= len(body):
                         await send(pending_start)
                         await send(message)
@@ -141,7 +144,7 @@ class _SelectiveGZipMiddleware:
                     await send({"type": "http.response.body", "body": compressed, "more_body": False})
                     return
 
-                compressor = zlib.compressobj(5, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+                compressor = zlib.compressobj(1, zlib.DEFLATED, zlib.MAX_WBITS | 16)
                 out_headers = MutableHeaders(raw=list(pending_start.get("headers") or []))
                 if "content-length" in out_headers:
                     del out_headers["content-length"]
@@ -278,7 +281,7 @@ def create_app(
     async def _start_workbench_chat_runs() -> None:
         from cyrene.workbench.chat.chat_runs import startup_chat_runs
 
-        startup_chat_runs(db_path)
+        await asyncio.to_thread(startup_chat_runs, db_path)
 
     async def _shutdown_native_runs() -> None:
         from cyrene.platform.task_lifecycle import TaskShutdownTimeout

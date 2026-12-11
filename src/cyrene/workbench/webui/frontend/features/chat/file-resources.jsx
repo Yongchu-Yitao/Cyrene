@@ -1010,7 +1010,27 @@ var WorkbenchChatRuntimes = (function () {
         }
       },
       onTimeline: function (patch) {
-        update(chatId, function (cur) { return cur ? wbcApplyTimeline(cur, patch) : null; });
+        var isDeltaOnly = !!(
+          patch
+          && !patch.snapshot
+          && !(patch.messages && patch.messages.length)
+          && !(patch.removedMessageIds && patch.removedMessageIds.length)
+          && Array.isArray(patch.updates)
+          && patch.updates.length > 0
+          && patch.updates.every(function (item) {
+            if (!item || !item.append || (item.unset && item.unset.length)) return false;
+            if (!item.set) return true;
+            var keys = Object.keys(item.set);
+            for (var k = 0; k < keys.length; k++) {
+              var key = keys[k];
+              if (key !== "timelineRevision" && key !== "updatedAt" && key !== "content" && key !== "reasoning") {
+                return false;
+              }
+            }
+            return true;
+          })
+        );
+        update(chatId, function (cur) { return cur ? wbcApplyTimeline(cur, patch) : null; }, isDeltaOnly);
       },
       onReplyStart: function () {
         update(chatId, function (cur) { return cur ? { ...cur, replying: true, lastEventAt: Date.now() } : null; });
@@ -1343,6 +1363,7 @@ var WorkbenchChatRuntimes = (function () {
         createdAt: new Date(startedAt).toISOString(),
         optimistic: true,
         clientRequestId: clientRequestId,
+        ...(input.questionId ? { answerToQuestionId: input.questionId } : {}),
       };
       // Publish the user's turn before the runtime. React can batch both state
       // changes into one paint, but this ordering guarantees the transcript is

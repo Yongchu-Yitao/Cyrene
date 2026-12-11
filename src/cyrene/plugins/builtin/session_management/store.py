@@ -75,6 +75,9 @@ class Store:
                         id TEXT PRIMARY KEY, owner TEXT NOT NULL, target TEXT NOT NULL,
                         payload TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0);
                     CREATE INDEX IF NOT EXISTS messages_target_status ON messages(target,status,seq);
+                    CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(owner);
+                    CREATE INDEX IF NOT EXISTS notifications_delivered ON notifications(delivered);
+                    CREATE INDEX IF NOT EXISTS messages_status_next_attempt ON messages(status,next_attempt);
                 """)
                 notify_database_commit(self.path)
         identity = _sm_db_identity(self.path)

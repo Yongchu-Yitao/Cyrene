@@ -5,25 +5,24 @@
 .wbq-shell {
   width: 100vw;
   height: 100vh;
+  padding: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   color: var(--wb-text);
-  background:
-    radial-gradient(circle at 18% -20%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 42%),
-    var(--wb-bg);
-  border: 1px solid color-mix(in srgb, var(--wb-line) 82%, transparent);
-  border-radius: 16px;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.32);
+  background: var(--wb-modal-bg, var(--wb-bg));
+  border: 1px solid var(--wb-modal-border, var(--wb-card-rim-color));
+  border-radius: var(--wb-modal-radius, 18px);
+  box-shadow: var(--wb-modal-shadow, 0 24px 70px rgba(0, 0, 0, 0.32), var(--wb-card-rim-shadow));
 }
 
 .wbq-header {
-  height: 48px;
+  height: 50px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--wb-line);
+  padding: 4px 16px 0;
+  border-bottom: 0;
   -webkit-app-region: drag;
 }
 
@@ -60,16 +59,23 @@
 }
 
 .wbq-close {
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--wb-line);
-  border-radius: 7px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
   color: var(--wb-muted);
-  background: var(--wb-control-bg);
-  font-size: calc(10px * var(--wb-ui-font-scale, 1));
-  font-weight: 700;
+  background: var(--wb-modal-soft);
+  font-family: var(--mono);
+  font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 660;
   cursor: pointer;
   -webkit-app-region: no-drag;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.wbq-close:hover {
+  background: var(--wb-modal-soft-hover);
+  color: var(--wb-text);
 }
 
 .wbq-main {
@@ -140,33 +146,33 @@
    context chips (e.g. 添加上下文). */
 .wbq-target-chip {
   max-width: 100%;
-  height: 28px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0 9px 0 10px;
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
-  border-radius: 999px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
   color: var(--wb-text);
-  background: color-mix(in srgb, var(--accent) 11%, var(--wb-card-bg));
+  background: var(--wb-modal-soft);
   font: inherit;
   font-size: calc(12px * var(--wb-ui-font-scale, 1));
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   -webkit-app-region: no-drag;
-  transition: border-color 0.12s, background 0.12s;
+  transition: background-color 0.14s ease;
 }
 
 .wbq-target-chip.active,
 .wbq-target-chip:hover {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 16%, var(--wb-card-bg));
+  background: var(--wb-modal-soft-hover);
 }
 
 .wbq-target-ic {
   flex: 0 0 auto;
   display: inline-flex;
-  color: var(--accent);
+  color: var(--wb-modal-primary-text, var(--accent));
 }
 
 .wbq-target-text {
@@ -205,18 +211,19 @@
 }
 
 .wbq-picker-search {
-  height: 32px;
+  height: 34px;
   padding: 0 10px;
-  border: 1px solid var(--wb-field-border);
-  border-radius: 9px;
+  border: 1px solid var(--wb-modal-field-border, var(--wb-field-border));
+  border-radius: 10px;
   color: var(--wb-text);
-  background: var(--wb-control-bg);
+  background: var(--wb-modal-field-bg, var(--wb-control-bg));
+  box-shadow: none;
   outline: none;
 }
 
 .wbq-picker-search:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-faint);
+  border-color: color-mix(in srgb, var(--wb-accent) 62%, var(--wb-modal-border));
+  box-shadow: none;
 }
 
 .wbq-picker-list {
@@ -266,17 +273,17 @@
 }
 
 .wbq-screenshot-status {
-  height: 34px;
+  height: 30px;
   max-width: 220px;
   display: flex;
   align-items: center;
   gap: 7px;
   padding: 0 10px;
-  border: 1px solid var(--wb-line);
-  border-radius: 8px;
+  border: 0;
+  border-radius: 9px;
   color: var(--wb-muted);
-  background: var(--wb-control-bg);
-  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+  background: var(--wb-modal-soft);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
   white-space: nowrap;
 }
 
@@ -290,39 +297,40 @@
 
 .wbq-screenshot-status.is-ready .wbq-screenshot-dot {
   background: var(--wb-green);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wb-green) 15%, transparent);
+  box-shadow: none;
 }
 
 .wbq-screenshot-btn {
-  height: 34px;
+  height: 30px;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 0 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--wb-line));
-  border-radius: 8px;
-  color: var(--accent);
-  background: var(--accent-faint);
+  padding: 0 11px;
+  border: 1px solid var(--wb-modal-primary-border);
+  border-radius: 9px;
+  color: var(--wb-modal-primary-text);
+  background: var(--wb-modal-primary-bg);
   font: inherit;
   font-size: calc(12px * var(--wb-ui-font-scale, 1));
-  font-weight: 650;
+  font-weight: 640;
   white-space: nowrap;
   cursor: pointer;
   -webkit-app-region: no-drag;
+  transition: background-color 0.14s ease;
 }
 
 .wbq-screenshot-btn .wbq-screenshot-dot {
-  background: var(--accent);
+  background: currentColor;
 }
 
-.wbq-screenshot-btn:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.wbq-screenshot-btn:hover { background: var(--wb-modal-primary-bg-hover); }
 
 .wbq-screenshot-btn.is-added,
 .wbq-screenshot-btn:disabled {
   color: var(--wb-muted);
-  border-color: var(--wb-line);
-  background: var(--wb-control-bg);
+  border-color: transparent;
+  background: var(--wb-modal-soft);
   cursor: default;
 }
 
@@ -337,21 +345,22 @@
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
-  padding: 9px 11px;
-  border: 1px solid color-mix(in srgb, var(--wb-amber) 35%, var(--wb-line));
-  border-radius: 9px;
-  color: var(--wb-muted);
-  background: color-mix(in srgb, var(--wb-amber) 8%, var(--wb-card-bg));
-  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  color: var(--wb-modal-copy-text);
+  background: color-mix(in srgb, var(--wb-amber) 14%, var(--wb-modal-surface-bg));
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
 }
 
 .wbq-permission button {
   flex: 0 0 auto;
   border: none;
-  color: var(--accent);
+  color: var(--wb-modal-primary-text);
   background: transparent;
   font: inherit;
   font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
 }
 

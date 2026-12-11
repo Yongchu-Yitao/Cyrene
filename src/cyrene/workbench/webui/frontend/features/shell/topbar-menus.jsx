@@ -3,7 +3,7 @@ import { sessionMenuResources } from "./topbar-resource-projection.mjs"
 import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
 
 // Menu state, stale-response guards, positioning and cleanup have one owner.
-export function useTopbarMenus({ browserAvailable, onLoadSessionResources, onLoadSessionBrowserPreview, hoverPreview, closeSessionPreview, readTopbarPortalTheme }) {
+export function useTopbarMenus({ browserAvailable, onLoadSessionResources, onLoadSessionBrowserPreview, hoverPreview, closeSessionPreview, readTopbarPortalTheme, readTopbarMenuTop }) {
   var [sessionMenu, setSessionMenu] = useWorkbenchState(null);
   var [resourceMenu, setResourceMenu] = useWorkbenchState(null);
   var [overflowMenu, setOverflowMenu] = useWorkbenchState(null);
@@ -34,17 +34,18 @@ export function useTopbarMenus({ browserAvailable, onLoadSessionResources, onLoa
     closeSessionPreview();
     var rect = event.currentTarget.getBoundingClientRect();
     var width = Math.min(480, window.innerWidth - 16);
-    var height = Math.min(500, Math.max(180, window.innerHeight - rect.bottom - 16));
+    var top = typeof readTopbarMenuTop === "function" ? readTopbarMenuTop(rect) : rect.bottom + 8;
+    var height = Math.min(500, Math.max(180, window.innerHeight - top - 16));
     if (overflowCloseTimerRef.current) clearTimeout(overflowCloseTimerRef.current);
     overflowCloseTimerRef.current = 0;
     setSessionMenu(null);
     setResourceMenu(null);
     setOverflowMenu({
       left: Math.max(8, Math.min(
-        rect.right - width,
+        rect.left + rect.width / 2 - width / 2,
         window.innerWidth - width - 8
       )),
-      top: rect.bottom + 8,
+      top: top,
       height: height,
       portalTheme: readTopbarPortalTheme(),
       closing: false,

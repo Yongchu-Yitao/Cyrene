@@ -1,7 +1,8 @@
 import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
 var useWorkbenchEffect = React.useEffect;
 
-export function useTopbarBrowserSubscription(browserAvailable, browserManagerMenu, browserManagerState, setBrowserManagerState, setBrowserManagerMenu) {
+export function useTopbarBrowserSubscription(browserAvailable, browserManagerMenu, browserManagerState, setBrowserManagerState, setBrowserManagerMenu, closeBrowserManagerMenu) {
+  var dismissMenu = closeBrowserManagerMenu || function () { setBrowserManagerMenu(null); };
   useWorkbenchEffect(function () {
     if (!browserAvailable) {
       setBrowserManagerState({ ok: true, pageCount: 0, downloadCount: 0, pages: [], downloads: [] });
@@ -30,7 +31,7 @@ export function useTopbarBrowserSubscription(browserAvailable, browserManagerMen
     wbSetBrowserOverlayObscured(1);
     function close(event) {
       if (event && event.key && event.key !== "Escape") return;
-      setBrowserManagerMenu(null);
+      dismissMenu();
     }
     window.addEventListener("resize", close);
     document.addEventListener("keydown", close);
@@ -43,7 +44,7 @@ export function useTopbarBrowserSubscription(browserAvailable, browserManagerMen
 
   useWorkbenchEffect(function () {
     if (browserManagerMenu && !browserManagerState.pageCount && !browserManagerState.downloadCount) {
-      setBrowserManagerMenu(null);
+      dismissMenu();
     }
   }, [browserManagerState.pageCount, browserManagerState.downloadCount, !!browserManagerMenu]);
 

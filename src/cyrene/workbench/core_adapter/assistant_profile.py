@@ -25,6 +25,15 @@ ASSISTANT_EXCLUDED_TOOL_MESSAGES = (
     ),
 )
 
+ASSISTANT_TASK_EXCLUDED_TOOL_MESSAGES = tuple(
+    (
+        name,
+        "Conversation cards belong to the main assistant conversation and are not available inside background tasks. Return structured results or HTML artifact paths in your reply so the parent assistant can present cards to the user.",
+        "卡片属于主助理对话，后台任务中不能直接操作卡片。请在回复中直接返回结构化数据或 HTML 产物路径，由主助理在主对话中呈现卡片。",
+    )
+    for name in ASSISTANT_CARD_TOOL_NAMES
+)
+
 
 def personal_assistant_config(config: ConversationConfig) -> ConversationConfig:
     """Apply on every assistant run, including resume and notification wakes.
@@ -41,5 +50,17 @@ def personal_assistant_config(config: ConversationConfig) -> ConversationConfig:
             tool_names=frozenset(ASSISTANT_DIRECT_TOOL_NAMES),
             excluded_tool_names=frozenset({"toolbox", "Bash"}),
             excluded_tool_messages=ASSISTANT_EXCLUDED_TOOL_MESSAGES,
+        ),
+    )
+
+
+def assistant_task_config(config: ConversationConfig) -> ConversationConfig:
+    """Apply on background assistant-task runs to keep card authoring in the main assistant."""
+    return replace(
+        config,
+        tool_scope=PluginToolScope(
+            include_all_tools=True,
+            excluded_tool_names=frozenset(ASSISTANT_CARD_TOOL_NAMES),
+            excluded_tool_messages=ASSISTANT_TASK_EXCLUDED_TOOL_MESSAGES,
         ),
     )

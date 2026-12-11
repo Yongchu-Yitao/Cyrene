@@ -156,6 +156,15 @@ def _ndjson_line(payload: dict[str, Any]) -> str:
     return _serialize_event_json(payload) + "\n"
 
 
+_LLM_CALL_HEAVY_REPLAY_FIELDS = frozenset({"messages", "tools", "context_trace"})
+
+
+def _replay_event_payload(event: dict[str, Any], event_type: str) -> dict[str, Any]:
+    if event_type != "llm_call" or not any(k in event for k in _LLM_CALL_HEAVY_REPLAY_FIELDS):
+        return event
+    return {k: v for k, v in event.items() if k not in _LLM_CALL_HEAVY_REPLAY_FIELDS}
+
+
 def _encode_durable_event(event: dict[str, Any]) -> str | memoryview:
     """Encode one event without changing its cursor or replay payload."""
     text = _serialize_event_json(event)
@@ -170,19 +179,25 @@ def _encode_durable_event(event: dict[str, Any]) -> str | memoryview:
     return sqlite3.Binary(DURABLE_EVENT_PREFIX + compressed)
 
 
-def _decode_durable_event(value: Any) -> dict[str, Any]:
+def _decode_durable_event_with_size(value: Any) -> tuple[dict[str, Any], int]:
     if isinstance(value, memoryview):
         value = value.tobytes()
     if isinstance(value, bytes):
         if value.startswith(DURABLE_EVENT_PREFIX):
             value = zlib.decompress(value[len(DURABLE_EVENT_PREFIX):])
+        byte_size = len(value) + 1
         text = value.decode("utf-8")
     else:
         text = str(value)
+        byte_size = (len(text) if text.isascii() else len(text.encode("utf-8"))) + 1
     decoded = json.loads(text)
     if not isinstance(decoded, dict):
         raise ValueError("durable chat event must be a JSON object")
-    return decoded
+    return decoded, byte_size
+
+
+def _decode_durable_event(value: Any) -> dict[str, Any]:
+    return _decode_durable_event_with_size(value)[0]
 
 
 def _trim_durable_events(
@@ -335,7 +350,7 @@ class ChatRunEventStore:
             oversized = conn.execute(
                 """
                 SELECT run_id, last_seq FROM workbench_chat_runs
-                WHERE last_seq >= ?
+                WHERE (last_seq - replay_base_seq) >= ?
                 """,
                 (_MAX_BUFFER_EVENTS,),
             ).fetchall()
@@ -420,9 +435,19 @@ class ChatRunEventStore:
                 """,
                 (last_seq, last_seq, rid),
             )
-            if last_seq >= _MAX_BUFFER_EVENTS:
+            hysteresis = 256 if _MAX_BUFFER_EVENTS > 64 else 0
+            base_seq = self._replay_base_seq.get(rid)
+            if base_seq is None and last_seq >= _MAX_BUFFER_EVENTS:
+                row = conn.execute(
+                    "SELECT replay_base_seq FROM workbench_chat_runs WHERE run_id = ?",
+                    (rid,),
+                ).fetchone()
+                base_seq = int(row["replay_base_seq"] or 0) if row is not None else 0
+                self._replay_base_seq[rid] = base_seq
+            if last_seq >= _MAX_BUFFER_EVENTS and (last_seq - (base_seq or 0)) >= (_MAX_BUFFER_EVENTS + hysteresis):
                 _trim_durable_events(conn, rid, last_seq)
-                self._replay_base_seq.pop(rid, None)
+                cutoff = int(last_seq) - (_MAX_BUFFER_EVENTS - 1)
+                self._replay_base_seq[rid] = max(base_seq or 0, cutoff)
 
     @staticmethod
     def _append_locked(
@@ -544,7 +569,7 @@ class ChatRunEventStore:
         *,
         order_by: str = "created_at DESC",
     ) -> "ChatRun | None":
-        with self._lock, closing(self._connect()) as conn, conn:
+        with closing(self._connect()) as conn:
             row = conn.execute(
                 f"""
                 SELECT run_id, chat_id, status, created_at, completed_at,
@@ -566,9 +591,10 @@ class ChatRunEventStore:
                 (str(row["run_id"]),),
             ).fetchall()
         events = []
+        event_sizes = []
         for event_row in event_rows:
             try:
-                event = _decode_durable_event(event_row["event_json"])
+                event, byte_size = _decode_durable_event_with_size(event_row["event_json"])
             except Exception:
                 logger.warning(
                     "Corrupt durable event row dropped (run=%s, row=%s)",
@@ -578,6 +604,7 @@ class ChatRunEventStore:
                 continue
             if isinstance(event, dict):
                 events.append(event)
+                event_sizes.append(byte_size)
         return ChatRun.restore(
             run_id=str(row["run_id"]),
             chat_id=str(row["chat_id"]),
@@ -587,6 +614,7 @@ class ChatRunEventStore:
             outcome_kind=str(row["outcome_kind"]),
             last_seq=int(row["last_seq"]),
             events=events,
+            event_sizes=event_sizes,
             completed=bool(row["completed_at"]),
         )
 
@@ -638,6 +666,7 @@ class ChatRun:
         # Event 1 is always the ack so a fresh attach (cursor 0) replays the
         # whole exchange from the top.
         self.timeline = RunTimeline(self.run_id)
+        self.timeline.bind_user_turn(ack)
         ack_record = _SerializedEventDict(
             {"_seq": 1, "runId": self.run_id, **ack, "timeline": self.timeline.snapshot()}
         )
@@ -677,6 +706,7 @@ class ChatRun:
         last_seq: int,
         events: list[dict[str, Any]],
         completed: bool,
+        event_sizes: list[int] | None = None,
     ) -> "ChatRun":
         """Rehydrate a completed/crash-recovered run without creating an inbox."""
         run = cls.__new__(cls)
@@ -700,7 +730,11 @@ class ChatRun:
         run.max_buffer = max(_MAX_BUFFER_EVENTS, len(events))
         run.seq = int(last_seq)
         run.events = list(events)
-        run._event_sizes = [len(_ndjson_line(event).encode("utf-8")) for event in events]
+        run._event_sizes = (
+            list(event_sizes)
+            if event_sizes is not None and len(event_sizes) == len(events)
+            else [len(_ndjson_line(event).encode("utf-8")) for event in events]
+        )
         run._buffer_bytes = sum(run._event_sizes)
         run.subscribers = set()
         run.done = asyncio.Event()
@@ -724,6 +758,8 @@ class ChatRun:
                     run.latest_plan = cand
         run.timeline = RunTimeline(run.run_id)
         for event in events:
+            if event.get("type") == "ack":
+                run.timeline.bind_user_turn(event)
             patch = event.get("timeline")
             if isinstance(patch, dict) and patch.get("version") in {1, 2}:
                 run.timeline.ingest(patch)
@@ -947,7 +983,7 @@ class ChatRun:
                     exc_info=True,
                 )
         self.seq += 1
-        stored = _SerializedEventDict({"_seq": self.seq, "runId": self.run_id, **event})
+        stored = _SerializedEventDict({"_seq": self.seq, "runId": self.run_id, **_replay_event_payload(event, event_type)})
         self.events.append(stored)
         raw_json = _serialize_event_json(stored)
         size = (len(raw_json) + 1) if raw_json.isascii() else (len(raw_json.encode("utf-8")) + 1)

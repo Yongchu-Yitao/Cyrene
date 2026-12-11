@@ -150,3 +150,88 @@ def test_expired_result_cannot_be_read(isolated_result_store):
 
     with pytest.raises(result_store.ToolResultReferenceError, match="expired"):
         result_store.read_tool_result(content_ref, session_id="session-a")
+
+
+def _sample_base64(length: int) -> str:
+    import base64
+
+    seed = bytes((idx * 73 + 19) % 256 for idx in range(length))
+    return base64.b64encode(seed).decode("ascii")[:length]
+
+
+def test_high_entropy_base64_token_estimate_does_not_underestimate():
+    b64 = _sample_base64(60_000)
+    # 60,000 chars of base64 should estimate near ~40k tokens (~1.5 chars/token),
+    # well above the 20k single-result ceiling rather than sneaking through at 15k.
+    assert result_store._token_count(b64) >= 38_000
+    # Repeated low-entropy ASCII stays at standard ~4 chars/token.
+    assert result_store._token_count("a" * 4_000) == 1_000
+
+
+def test_inline_base64_data_uri_is_folded_even_below_token_limit(isolated_result_store):
+    b64 = _sample_base64(8_000)
+    raw = json.dumps(
+        {
+            "exit_code": 0,
+            "stdout": (
+                f'<figure><img src="data:image/jpeg;base64,{b64}">'
+                "<figcaption>Syrian hamster</figcaption></figure>"
+            ),
+        },
+        ensure_ascii=False,
+    )
+
+    projected = result_store.project_tool_result_for_model(
+        raw,
+        tool_name="Bash",
+        tool_call_id="call-b64",
+        session_id="session-a",
+        context_limit_tokens=1_000_000,
+    )
+
+    assert projected.truncated is True
+    assert projected.content_ref is not None
+    # Folded output stays valid JSON, preserves HTML tags/caption, and omits raw base64.
+    parsed = json.loads(projected.content)
+    assert "<figcaption>Syrian hamster</figcaption>" in parsed["stdout"]
+    assert f"omitted {len(b64)} base64 chars" in parsed["stdout"]
+    assert projected.content_ref in parsed["stdout"]
+    assert b64[:128] not in projected.content
+
+    # Original unmodified payload remains recoverable via read_tool_result.
+    restored = json.loads(
+        result_store.read_tool_result(
+            projected.content_ref,
+            offset=0,
+            limit=20_000,
+            session_id="session-a",
+        )
+    )
+    assert restored["content"] == raw
+
+
+def test_large_html_with_base64_folds_before_preview_truncation(isolated_result_store):
+    b64 = _sample_base64(90_000)
+    raw = (
+        "<!DOCTYPE html><html><body>"
+        f'<img src="data:image/png;base64,{b64}">'
+        "<p>Important caption after image</p>"
+        + ("<div>prose line</div>\n" * 400)
+        + "<footer>END_MARKER</footer></body></html>"
+    )
+    token_limit = result_store.tool_result_token_limit(context_limit_tokens=20_000)
+
+    projected = result_store.project_tool_result_for_model(
+        raw,
+        tool_name="Bash",
+        tool_call_id="call-large-b64",
+        session_id="session-a",
+        context_limit_tokens=20_000,
+    )
+
+    assert projected.truncated is True
+    assert projected.content_ref is not None
+    assert result_store._token_count(projected.content) <= token_limit
+    assert b64[:128] not in projected.content
+    assert "Important caption after image" in projected.content
+    assert "END_MARKER" in projected.content

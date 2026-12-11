@@ -1,5 +1,6 @@
 import { WbcChatMenuActions } from "./chat-menu-actions.jsx"
 import { WbcRailGroupToggle, WbcRailGroupContent } from "./rail-group.jsx"
+import { WbcRailGroupDivider } from "./rail-group-divider.jsx"
 import { WbcRailToolbar } from "./rail-toolbar.jsx"
 import { useNativeWheelElement } from "../../shared/native-wheel.jsx"
 import { pluginToolKey, useRailPluginCollections } from "./rail-plugin-collections.jsx"
@@ -2318,11 +2319,12 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
             </button>
           )}
         </div>
-        {!loading && visibleGroupRailItems.length > 0 && (
+        {!loading && visibleGroupRailItems.length > 0 && (<>
+          <WbcRailGroupDivider label={wbcT("workbenchChat.groups", "Chat groups")} />
           <div className="wbc-chat-list-group-region">
             {renderRailSection("groups", wbcT("workbenchChat.groups", "Chat groups"), null, visibleGroupRailItems)}
           </div>
-        )}
+        </>)}
         <span className="wbc-sr-only" aria-live="polite">{announcement}</span>
       </div>
       )}

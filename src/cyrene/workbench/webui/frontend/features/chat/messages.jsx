@@ -9,6 +9,7 @@ import { createDisclosureSubscriptions, subscribeDisclosureUpdates } from "./dis
 import { wbcProjectTranscript } from "./runtime-timeline.jsx"
 import { presentConversationMessages } from "./message-presentation.mjs"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { WBC_QUESTION_CHEVRON, wbcQuestionHeaderMeta } from "./question-meta.jsx"
 import { WBC_ICONS, WbcVoice, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAgentErrorPresentation, wbcAttachmentTypeLabel, wbcCompactNumber, wbcErrorText, wbcFileViewKind, wbcFormatProcessingDuration, wbcFormatTime, wbcRandomThinkingPhrase, wbcRenderMarkdown, wbcRuntimeTimelineMessages, wbcT, wbcToolPresentationKind, wbcToolPresentationText, wbcToolPreviewText } from "../../workbench-chat.jsx"
 import { WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionLabel, wbcQuestionOptionValue, wbcValidateElicitationForm } from "./conversation.jsx"
 import { WbcFileVisual, wbcCanOpenExternally, wbcDownloadLink, wbcStartFileDrag } from "./file-resources.jsx"
@@ -166,21 +167,19 @@ function WbcQuestionPrompt({ pending, onAnswer, busy, trace }) {
     if (!validation.valid) return;
     onAnswer(pq.id, { __agentForm: true, values: validation.values });
   }
-  return (
-    <div className="wbc-question-group">
+  var headerMeta = wbcQuestionHeaderMeta(isPermission, isPlanConfirmation, hasSchemaForm);
+  return (<div className="wbc-question-group">
       {trace && trace.length > 0 && <WbcTraceCard trace={trace} />}
-      <div className="wbc-question">
+      <div className={"wbc-question " + headerMeta.tone}>
         <div className="wbc-question-head">
-          <span className="wbc-question-ico">{WBC_ICONS.alert}</span>
-          <b>{isPermission ? wbcT("workbenchChat.permissionTitle", "Authorization needed") : wbcT("workbenchChat.questionTitle", "Confirmation needed")}</b>
+          <span className="wbc-question-ico" aria-hidden="true">{headerMeta.icon}</span>
+          <b>{headerMeta.title}</b>
         </div>
-        <p className="wbc-question-text">{isPermission
-          ? wbcPermissionQuestionText(pq)
-          : (pq.text || wbcT("workbenchChat.questionFallback", "Agent needs your confirmation to continue."))}</p>
+        <p className="wbc-question-text">{isPermission ? wbcPermissionQuestionText(pq) : (pq.text || wbcT("workbenchChat.questionFallback", "Agent needs your confirmation to continue."))}</p>
         {isPermission ? (
-          <div className="wbc-question-options">
+          <div className="wbc-question-options is-list">
             {options.length ? options.map(function (opt, i) {
-              return <button key={wbcQuestionOptionValue(opt) || i} type="button" className={"wbc-question-opt" + (i === 0 ? " primary" : "")} disabled={busy} onClick={function () { if (!busy && onAnswer) onAnswer(pq.id, wbcQuestionOptionValue(opt)); }}><span>{wbcPermissionOptionLabel(opt, i, options.length)}</span>{opt && opt.description ? <small>{String(opt.description)}</small> : null}</button>;
+              return <button key={wbcQuestionOptionValue(opt) || i} type="button" className={"wbc-question-opt is-row" + (i === 0 ? " primary" : "")} disabled={busy} onClick={function () { if (!busy && onAnswer) onAnswer(pq.id, wbcQuestionOptionValue(opt)); }}><span className="wbc-question-opt-num" aria-hidden="true">{i + 1}</span><span className="wbc-question-opt-copy"><span>{wbcPermissionOptionLabel(opt, i, options.length)}</span>{opt && opt.description ? <small>{String(opt.description)}</small> : null}</span><span className="wbc-question-opt-arrow" aria-hidden="true">{WBC_QUESTION_CHEVRON}</span></button>;
             }) : <div className="wbc-question-protocol-error" role="alert">{wbcT("workbenchChat.permissionNoOptions", "This Agent did not provide valid permission choices. Restart the Agent or check its protocol compatibility.")}</div>}
           </div>
         ) : hasSchemaForm ? (
@@ -748,8 +747,6 @@ function WbcLiveAgentArtifacts({ files, onOpenFile }) {
   );
 }
 
-var WBC_ACTIVITY_GROUP_MIN_ITEMS = 3;
-
 function wbcIsActivityMessage(message) {
   if (!message || typeof message !== "object" || message.assistantCard) return false;
   if (message.runtimeActivity || message.activityCard) return true;
@@ -806,11 +803,6 @@ function wbcGroupConsecutiveActivityMessages(messages, runtime) {
 
   function flush(nextMessage) {
     if (!pending.length) return;
-    if (pending.length < WBC_ACTIVITY_GROUP_MIN_ITEMS) {
-      grouped.push.apply(grouped, pending);
-      pending = [];
-      return;
-    }
     var active = pending.some(function (message) {
       var view = wbcActivityMessageView(message);
       return !!(view && view.active);
@@ -836,7 +828,11 @@ function wbcGroupConsecutiveActivityMessages(messages, runtime) {
       // Tool-free completed placeholders were already visually omitted by the
       // old renderer. Keep omitting them without breaking an otherwise
       // consecutive activity run.
-      if (view.visible) pending.push(message);
+      if (view.visible) {
+        var lastRunId = pending[pending.length - 1]?.runId;
+        if (lastRunId && message.runId && lastRunId !== message.runId) flush(message);
+        pending.push(message);
+      }
       return;
     }
     flush(message);
@@ -1383,6 +1379,7 @@ function WbcAssistantMessage({ msg, liveRuntime, onOpenFile, onRetryMessage, cha
     var previousLength = Number(previousLiveVisibleTextLengthRef.current || 0);
     previousLiveVisibleTextLengthRef.current = visibleTextLength;
     var addedVisibleCharacterCount = visibleTextLength - previousLength;
+    liveFadeStateRef.current.knownLength = visibleTextLength;
     wbcFadeInStreamingTail(bodyRef.current, addedVisibleCharacterCount, liveFadeStateRef.current);
   }, [activeBodyHtml, live, renderedText.length]);
   useWbcEffect(function () {

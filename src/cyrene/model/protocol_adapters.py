@@ -21,6 +21,10 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import httpx
 
 from .http_errors import raise_for_model_status
+from .opencode_go_catalog import (
+    opencode_go_runtime_adapter,
+    parse_opencode_go_models,
+)
 from .stream_encoding import ModelStreamError, strict_utf8_lines
 from .stream_diagnostics import enrich_stream_errors, new_stream_diagnostics
 
@@ -81,11 +85,7 @@ def runtime_adapter_for_provider(
         return "openai_responses"
     if preset != "opencode_go":
         return adapter
-    if model_id.startswith(_OPENCODE_GO_ANTHROPIC_MODEL_PREFIXES):
-        return "anthropic"
-    if model_id.startswith(_OPENCODE_GO_RESPONSES_MODEL_PREFIXES):
-        return "openai_responses"
-    return "openai"
+    return opencode_go_runtime_adapter(model_id)
 
 
 def official_versioned_chat_endpoint(base_url: str) -> str | None:
@@ -300,6 +300,8 @@ def parse_discovery_response(
     preset = str(provider_preset or "").strip().lower()
     if preset == "aliyun_bailian":
         return _parse_aliyun_bailian_models(payload)
+    if preset == "opencode_go":
+        return parse_opencode_go_models(payload)
     if not isinstance(payload, dict):
         raise ValueError("invalid response: expected a model discovery object")
     source = payload
@@ -826,8 +828,8 @@ def _anthropic_output_budget(model: str, max_tokens: int | None) -> int | None:
         return None
     ceilings = (
         (("claude-fable-5", "claude-opus-5", "claude-sonnet-5",
-          "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8",
-          "claude-sonnet-4-6"), 128_000),
+          "claude-haiku-5", "claude-opus-4-6", "claude-opus-4-7",
+          "claude-opus-4-8", "claude-sonnet-4-6"), 128_000),
         (("claude-sonnet-4", "claude-haiku-4-5", "claude-opus-4-5",
           "claude-3-7-sonnet"), 64_000),
         (("claude-opus-4",), 32_000),
@@ -838,6 +840,112 @@ def _anthropic_output_budget(model: str, max_tokens: int | None) -> int | None:
         if model_id.startswith(prefixes):
             return ceiling
     raise ValueError("Unknown Claude output ceiling; specify max_tokens explicitly")
+
+
+def _extract_forced_tool_name(tool_choice: Any) -> str:
+    if not isinstance(tool_choice, dict):
+        return ""
+    fn = tool_choice.get("function")
+    if isinstance(fn, dict) and str(fn.get("name") or "").strip():
+        return str(fn.get("name") or "").strip()
+    if tool_choice.get("type") in {"function", "tool"}:
+        return str(tool_choice.get("name") or "").strip()
+    return ""
+
+
+def degrade_tool_choice(
+    tool_choice: str | dict[str, Any] | None,
+    supported: tuple[str, ...] | None,
+) -> str | dict[str, Any] | None:
+    if not supported or tool_choice is None:
+        return tool_choice
+    allowed = set(supported)
+    forced_name = _extract_forced_tool_name(tool_choice)
+    if forced_name:
+        if "tool" in allowed:
+            return tool_choice
+        if "required" in allowed:
+            return "required"
+        return "auto"
+    if isinstance(tool_choice, str):
+        normalized = tool_choice.strip().lower()
+        if normalized in allowed:
+            return normalized
+        if normalized == "required":
+            return "auto"
+        return "auto" if "auto" in allowed else normalized
+    return tool_choice
+
+
+def _anthropic_tool_choice(tool_choice: str | dict[str, Any] | None) -> dict[str, Any]:
+    forced_name = _extract_forced_tool_name(tool_choice)
+    if forced_name:
+        return {"type": "tool", "name": forced_name}
+    if isinstance(tool_choice, dict):
+        return dict(tool_choice)
+    normalized = str(tool_choice or "").strip().lower()
+    if normalized == "required":
+        return {"type": "any"}
+    return {"type": "auto"}
+
+
+def _responses_tool_choice(tool_choice: str | dict[str, Any] | None) -> str | dict[str, Any]:
+    if tool_choice is None:
+        return "auto"
+    forced_name = _extract_forced_tool_name(tool_choice)
+    if forced_name:
+        return {"type": "function", "name": forced_name}
+    return tool_choice
+
+
+def _gemini_tool_config(tool_choice: str | dict[str, Any] | None) -> dict[str, Any]:
+    forced_name = _extract_forced_tool_name(tool_choice)
+    if forced_name:
+        return {
+            "functionCallingConfig": {
+                "mode": "ANY",
+                "allowedFunctionNames": [forced_name],
+            }
+        }
+    normalized = str(tool_choice or "").strip().lower()
+    if normalized == "none":
+        mode = "NONE"
+    elif normalized == "required":
+        mode = "ANY"
+    else:
+        mode = "AUTO"
+    return {"functionCallingConfig": {"mode": mode}}
+
+
+def _apply_anthropic_reasoning(payload: dict[str, Any], reasoning_effort: str) -> None:
+    effort = str(reasoning_effort or "").strip().lower()
+    if not effort:
+        return
+    if effort == "none":
+        payload["thinking"] = {"type": "disabled"}
+        return
+    payload["output_config"] = {"effort": effort}
+
+
+def _apply_gemini_reasoning(generation: dict[str, Any], reasoning_effort: str) -> None:
+    effort = str(reasoning_effort or "").strip().lower()
+    if not effort:
+        return
+    if effort == "none":
+        generation["thinkingConfig"] = {"thinkingBudget": 0}
+        return
+    level_map = {
+        "minimal": "LOW",
+        "low": "LOW",
+        "medium": "MEDIUM",
+        "high": "HIGH",
+        "xhigh": "HIGH",
+        "max": "HIGH",
+        "ultra": "HIGH",
+    }
+    level = level_map.get(effort)
+    if level:
+        generation["thinkingConfig"] = {"thinkingLevel": level}
 
 
 def prepare_request(
@@ -852,9 +960,11 @@ def prepare_request(
     response_format: dict[str, Any] | None,
     reasoning_effort: str = "",
     tool_choice: str | dict[str, Any] | None = None,
+    supported_tool_choices: tuple[str, ...] | None = None,
 ) -> PreparedRequest:
     adapter = str(adapter_id or "").strip().lower()
     tool_defs = _tool_definitions(tools)
+    effective_choice = degrade_tool_choice(tool_choice, supported_tool_choices)
     if adapter == "anthropic":
         system, converted = _anthropic_messages(messages)
         anthropic_tools = [
@@ -881,12 +991,8 @@ def prepare_request(
             # Anthropic's native Messages API has no schema-preserving "none"
             # mode. Keep the definitions stable and rely on the explicit final
             # synthesis instruction when callers disable tool selection.
-            if isinstance(tool_choice, dict):
-                payload["tool_choice"] = tool_choice
-            elif str(tool_choice or "").strip().lower() == "required":
-                payload["tool_choice"] = {"type": "any"}
-            else:
-                payload["tool_choice"] = {"type": "auto"}
+            payload["tool_choice"] = _anthropic_tool_choice(effective_choice)
+        _apply_anthropic_reasoning(payload, reasoning_effort)
         if response_format is not None:
             raise ValueError("Anthropic adapter does not yet support response_format")
         return PreparedRequest(payload, {
@@ -900,7 +1006,7 @@ def prepare_request(
             payload["max_output_tokens"] = int(max_tokens)
         if tool_defs:
             payload["tools"] = [_openai_response_tool(item) for item in tool_defs]
-            payload["tool_choice"] = tool_choice if tool_choice is not None else "auto"
+            payload["tool_choice"] = _responses_tool_choice(effective_choice)
         if response_format is not None:
             canonical_format = dict(response_format)
             if canonical_format.get("type") == "json_schema":
@@ -929,18 +1035,12 @@ def prepare_request(
                 schema = response_format.get("json_schema")
                 if isinstance(schema, dict) and isinstance(schema.get("schema"), dict):
                     generation["responseSchema"] = schema["schema"]
+        _apply_gemini_reasoning(generation, reasoning_effort)
         if generation:
             payload["generationConfig"] = generation
         if tool_defs:
             payload["tools"] = [{"functionDeclarations": tool_defs}]
-            normalized_choice = str(tool_choice or "").strip().lower()
-            if normalized_choice == "none":
-                mode = "NONE"
-            elif normalized_choice == "required":
-                mode = "ANY"
-            else:
-                mode = "AUTO"
-            payload["toolConfig"] = {"functionCallingConfig": {"mode": mode}}
+            payload["toolConfig"] = _gemini_tool_config(effective_choice)
         return PreparedRequest(payload, {
             "Content-Type": "application/json",
             "x-goog-api-key": api_key,

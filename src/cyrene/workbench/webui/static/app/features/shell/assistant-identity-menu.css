@@ -15,7 +15,7 @@
 .aim-logo-button .wbc-side-split-grip-bar-visual {position:relative;display:grid;place-items:center;width:52px;height:52px;border:0;background:none;box-shadow:none;pointer-events:none}
 .aim-logo-button .cyrene-motion,.aim-logo-button .cyrene-icon-logo {width:36px;height:36px}
 .aim-logo-button .cyrene-icon-alignment {transform:none}
-.aim-panel {pointer-events:auto;position:absolute;left:var(--aim-left);top:var(--aim-top);width:var(--aim-width);max-height:var(--aim-max-height);overflow:hidden;background:var(--wb-card-bg,#fff);border:1px solid var(--aim-line);border-radius:18px;box-shadow:0 8px 22px #09111e0e,inset 0 0 0 1px #7884941f;opacity:0;transform:scale(.96);transform-origin:50% 0;transition:height 280ms cubic-bezier(.2,.8,.2,1),transform 220ms,opacity 180ms;overscroll-behavior:contain}
+.aim-panel {pointer-events:auto;position:absolute;left:var(--aim-left);top:var(--aim-top);width:var(--aim-width);max-height:var(--aim-max-height);overflow:hidden;background:var(--wb-flyout-bg,var(--wb-card-bg,#fff));border:1px solid var(--wb-flyout-border,var(--aim-line));border-radius:18px;box-shadow:var(--wb-flyout-shadow,0 20px 50px rgba(15,23,42,.12));opacity:0;transform:scale(.96);transform-origin:50% 0;transition:height 280ms cubic-bezier(.2,.8,.2,1),transform 220ms,opacity 180ms;overscroll-behavior:contain}
 .aim-panel.is-open {opacity:1;transform:scale(1);animation:aim-open 360ms both}
 @keyframes aim-open {0%{opacity:0;transform:scale(.96)}76%{opacity:1;transform:scale(1.008)}100%{opacity:1;transform:scale(1)}}
 .aim-content {padding:16px;max-height:calc(var(--aim-max-height) - 2px);overflow:auto;overscroll-behavior:contain;overflow-anchor:none}
@@ -41,7 +41,7 @@
 .aim-error {color:var(--wb-red,#cf5757);font-size:12px;overflow-wrap:anywhere;margin-top:12px!important}
 .aim-error button {text-decoration:underline;margin-left:8px}
 .aim-field {display:flex;flex-direction:column;gap:8px;font-size:13px;margin:18px 0}
-.aim-field textarea {width:100%;border:1px solid var(--aim-line);border-radius:9px;background:var(--wb-card-bg);padding:10px 12px}
+.aim-field textarea {width:100%;border:0;border-radius:11px;background:var(--wb-modal-surface-bg,var(--aim-soft));padding:10px 12px}
 .aim-field textarea {height:220px;min-height:160px;resize:vertical}
 .aim-setting {display:flex;justify-content:space-between;align-items:center;gap:14px;min-height:56px}
 .aim-root .wb-toggle {flex-shrink:0;background:rgba(120,134,153,.34);color:inherit}
@@ -52,7 +52,7 @@
 .aim-memory-thread {display:flex;flex-direction:column;gap:16px}
 .aim-agent-message p,.aim-user-message {white-space:pre-wrap;overflow-wrap:anywhere}
 .aim-user-message {align-self:flex-end;max-width:92%;padding:10px 12px;background:var(--aim-soft);border-radius:12px 12px 3px 12px}
-.aim-composer {display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:10px;align-items:end;padding:9px 10px;margin-top:18px;border:1px solid var(--aim-line);border-radius:12px}
+.aim-composer {display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:10px;align-items:end;padding:9px 10px;margin-top:18px;border:0;border-radius:12px;background:var(--wb-modal-surface-bg,var(--aim-soft))}
 .aim-composer textarea {align-self:center;width:100%;min-height:24px;height:24px;resize:none;overflow:hidden;border:0;background:transparent;padding:0}
 .aim-root .aim-composer button {display:grid;place-items:center;width:32px;height:32px;padding:0;background:color-mix(in srgb,var(--wb-text) 14%,transparent);color:var(--wb-text);border-radius:50%;transition:background 140ms ease,transform 140ms ease}
 .aim-root .aim-composer button:not(:disabled):hover {background:color-mix(in srgb,var(--wb-text) 21%,transparent)}
@@ -88,8 +88,8 @@
 .aim-root .aim-device-choice:disabled {cursor:not-allowed;opacity:1;color:var(--aim-muted)}
 .aim-device-choice:disabled > span,.aim-device-choice:disabled > svg {opacity:.55}
 .aim-device-choice.is-offline {color:var(--aim-muted)}
-.aim-device-light {display:block;flex:0 0 8px;width:8px;height:8px;border-radius:50%;background:#2fc98f}
-.aim-device-light.is-offline {background:#ef6060}
+.aim-device-light {display:block;flex:0 0 8px;width:8px;height:8px;border-radius:50%;background:var(--wb-green,#2fc98f)}
+.aim-device-light.is-offline {background:var(--wb-red,#ef6060)}
 .aim-device-light.is-checking {background:var(--aim-muted)}
 
 /* Keep one logo in the welcome area until the first message starts. */

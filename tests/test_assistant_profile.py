@@ -5,7 +5,7 @@ from cyrene.plugins.builtin import ask_user
 from cyrene.plugins.builtin.cyrene_content import plugin_pack as content
 from cyrene.plugins.builtin.cyrene_delivery import plugin_pack as delivery
 from cyrene.plugins.builtin.session_management import TOOL_NAMES, plugin_pack as management
-from cyrene.workbench.core_adapter.assistant_profile import personal_assistant_config, ASSISTANT_SCHEDULE_TOOL_NAMES
+from cyrene.workbench.core_adapter.assistant_profile import assistant_task_config, personal_assistant_config, ASSISTANT_SCHEDULE_TOOL_NAMES
 from cyrene.plugins.builtin.cyrene_schedule import plugin_pack as schedule
 from cyrene.plugins.builtin.cyrene_cards import TOOL_NAMES as CARD_TOOL_NAMES, plugin_pack as cards
 from cyrene.workbench.core_adapter.conversation_runtime import ConversationConfig
@@ -31,14 +31,14 @@ def test_assistant_profile_preserves_ordinary_config_and_resolves_real_tools():
     assert set(CARD_TOOL_NAMES) <= core_names
 
 
-async def _mounted_prompt(personal, *, home=False, work=False):
+async def _mounted_prompt(personal, *, home=False, work=False, assistant_task=False):
     from types import SimpleNamespace
     from pathlib import Path
     from cyrene.plugins.builtin.cyrene_system_prompt.service import setup_system_prompt
 
     handlers = []
     hooks = SimpleNamespace(list=lambda: [], register=lambda event, handler, **kwargs: handlers.append(handler))
-    setup_system_prompt(SimpleNamespace(services={"cards": object()}, data={"session_id": "work" if work else "", "personal_assistant": personal, "assistant_home_owner": "owner" if home else ""}, workspace=Path("/workspace"), hooks=hooks))
+    setup_system_prompt(SimpleNamespace(services={"cards": object()}, data={"session_id": "work" if work else "", "personal_assistant": personal, "assistant_home_owner": "owner" if home else "", "assistant_owner_session_id": "assistant_global" if assistant_task else ""}, workspace=Path("/workspace"), hooks=hooks))
     handler = handlers[0]
     mounted = await handler(None)
     assert mounted["context_position"] == "system"
@@ -48,7 +48,7 @@ async def _mounted_prompt(personal, *, home=False, work=False):
 
 def test_personal_prompt_uses_existing_hook_and_changes_fingerprint():
     import asyncio
-    from cyrene.plugins.builtin.cyrene_system_prompt.system_prompt import SYSTEM_PROMPT
+    from cyrene.plugins.builtin.cyrene_system_prompt.system_prompt import ASSISTANT_TASK_PROMPT, SYSTEM_PROMPT
     from cyrene.plugins.builtin.cyrene_system_prompt.assistant_prompt import ASSISTANT_SYSTEM_PROMPT
 
     ordinary = asyncio.run(_mounted_prompt(False))
@@ -63,6 +63,10 @@ def test_personal_prompt_uses_existing_hook_and_changes_fingerprint():
     assert asyncio.run(_mounted_prompt(False)) == ordinary
     work = asyncio.run(_mounted_prompt(False, work=True))
     assert "::card[card_id]" in work and "Welcome cards are prepared" not in work
+    task = asyncio.run(_mounted_prompt(False, work=True, assistant_task=True))
+    assert task == (SYSTEM_PROMPT + "\n\n" + ASSISTANT_TASK_PROMPT).strip()
+    assert "::card[card_id]" not in task
+    assert "HTTP 403" in task
     assert ordinary != assistant
 
 
@@ -264,3 +268,55 @@ def test_assistant_blocks_bash_and_guides_task_dispatch(tmp_path, monkeypatch):
             await service.stop()
 
     asyncio.run(scenario())
+
+
+def test_assistant_task_excludes_card_tools_and_card_context_hook(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from cyrene.core.plugin import PluginContext, PluginRuntime
+    from cyrene.core.plugin.tool_scope import ScopedPluginRegistry
+    from cyrene.plugins.builtin.cyrene_cards.context import setup as setup_cards_context
+
+    registry = PluginRegistry()
+    for pack in (management, content, delivery, schedule, cards, knowledge):
+        registry.register_pack(pack, source="test")
+
+    ordinary = ConversationConfig(session_id="managed_1", workspace_dir=str(tmp_path), db_path="")
+    task_cfg = assistant_task_config(ordinary)
+    view = ScopedPluginRegistry(registry, task_cfg.tool_scope)
+    task_direct = {d["function"]["name"] for d in view.direct_tool_definitions()}
+
+    assert {"Bash", "Read", "Write", "toolbox"} <= task_direct
+    assert not (set(CARD_TOOL_NAMES) & task_direct)
+    for name in CARD_TOOL_NAMES:
+        assert not view.plugin_accessible(name)
+
+    runtime = PluginRuntime(view)
+    en_res = asyncio.run(runtime.call("card.create", {}, PluginContext(workspace=tmp_path, data={"language": "en"})))
+    assert en_res.success is False
+    assert en_res.failure is not None
+    assert en_res.failure.error_code == "plugin_unavailable"
+    assert "main assistant conversation" in en_res.failure.message
+
+    zh_res = asyncio.run(runtime.call("card.create", {}, PluginContext(workspace=tmp_path, data={"language": "zh"})))
+    assert zh_res.success is False
+    assert zh_res.failure is not None
+    assert "主助理" in zh_res.failure.message
+
+    registered_task_hooks = []
+    setup_cards_context(SimpleNamespace(
+        agent_id="main",
+        hooks=SimpleNamespace(list=lambda: [], register=lambda *a, **k: registered_task_hooks.append(k)),
+        data={"session_id": "managed_1", "assistant_owner_session_id": "assistant_global"},
+        services={"cards": object()},
+    ))
+    assert registered_task_hooks == []
+
+    registered_normal_hooks = []
+    setup_cards_context(SimpleNamespace(
+        agent_id="main",
+        hooks=SimpleNamespace(list=lambda: [], register=lambda *a, **k: registered_normal_hooks.append(k)),
+        data={"session_id": "normal_1", "assistant_owner_session_id": ""},
+        services={"cards": object()},
+    ))
+    assert len(registered_normal_hooks) == 1

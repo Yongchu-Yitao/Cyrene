@@ -138,3 +138,31 @@ test("failed earlier-messages load keeps the retry button alongside the error st
   assert.equal(h.value.control, null);
   h.unmount();
 });
+
+test("a wheel step coalesced with a page prepend keeps reading history", async () => {
+  const React = {createElement:(type, props, ...children) => ({type, props, children})};
+  const thread = {scrollTop:940, scrollHeight:1611, clientHeight:670,
+    addEventListener(name, fn) {this[name] = fn;}, removeEventListener() {},
+    getBoundingClientRect:() => ({top:0}), querySelectorAll:() => [anchor]};
+  const anchor = {isConnected:true, getBoundingClientRect:() => ({
+    top:thread.scrollHeight - 1611 - thread.scrollTop, bottom:100
+  })};
+  const model = {getChatPage:async () => ({messages:[{id:"old"}], historyAfter:7})};
+  const h = harness("./history-window.jsx", {React, workbenchServices:{chat:() => ({Model:model})}});
+  const chat = {id:"a", messages:[{id:"new"}], historyBefore:8}, ref = {current:thread};
+  h.run(api => api.useHistoryWindow(chat, ref));
+  thread.wheel({deltaY:-1});
+  await new Promise(resolve => setImmediate(resolve));
+  thread.scrollHeight += 422;
+  h.flush();
+  assert.equal(thread.scrollTop, 1362);
+  thread.scrollTop -= 1;
+  thread.scroll();
+  h.flush();
+  assert.equal(h.value.browsing, true);
+  thread.scrollTop = 1363;
+  thread.scroll();
+  h.flush();
+  assert.equal(h.value.browsing, false);
+  h.unmount();
+});

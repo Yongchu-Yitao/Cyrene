@@ -1,15 +1,25 @@
 var WBC_LIVE_FADE_MAX_CHARACTERS = 2048;
 var WBC_LIVE_FADE_DURATION_MS = 520;
+var _wbcTrackedFadeSpans = typeof WeakMap === "function" ? new WeakMap() : null;
 
 function wbcClearStreamingFades(body) {
   if (!body || typeof document === "undefined") return;
-  Array.from(body.querySelectorAll(".wbc-stream-fade")).forEach(function (existingFade) {
-    var parent = existingFade.parentNode;
-    if (!parent) return;
+  var tracked = _wbcTrackedFadeSpans ? _wbcTrackedFadeSpans.get(body) : null;
+  if (_wbcTrackedFadeSpans) _wbcTrackedFadeSpans.delete(body);
+  var spans = (tracked && tracked.length)
+    ? tracked
+    : Array.from(body.querySelectorAll(".wbc-stream-fade"));
+  if (!spans.length) return;
+  var touchedParents = new Set();
+  for (var i = 0; i < spans.length; i++) {
+    var existingFade = spans[i];
+    var parent = existingFade && existingFade.parentNode;
+    if (!parent) continue;
     while (existingFade.firstChild) parent.insertBefore(existingFade.firstChild, existingFade);
     parent.removeChild(existingFade);
-    parent.normalize();
-  });
+    touchedParents.add(parent);
+  }
+  touchedParents.forEach(function (parent) { parent.normalize(); });
 }
 
 // Preserve each arriving batch's clock across Markdown DOM replacements.
@@ -28,12 +38,15 @@ function wbcStreamingFadeRanges(ranges, length, addedCharacterCount, now) {
 function wbcFadeInStreamingTail(body, addedCharacterCount, state) {
   if (!body || typeof document === "undefined") return;
   var current = state || { ranges: [] };
+  var knownLength = typeof current.knownLength === "number" ? current.knownLength : null;
+  if ("knownLength" in current) current.knownLength = null;
   if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     current.ranges = [];
+    if (_wbcTrackedFadeSpans) _wbcTrackedFadeSpans.delete(body);
     return;
   }
   var now = performance.now();
-  var length = String(body.textContent || "").length;
+  var length = knownLength !== null ? knownLength : String(body.textContent || "").length;
   current.ranges = wbcStreamingFadeRanges(current.ranges, length, addedCharacterCount, now);
   if (!current.ranges.length) return;
   var earliest = Math.max(0, length - WBC_LIVE_FADE_MAX_CHARACTERS, current.ranges[0].start);
@@ -49,6 +62,7 @@ function wbcFadeInStreamingTail(body, addedCharacterCount, state) {
     cursor -= value.length;
     node = walker.previousNode();
   }
+  var createdSpans = [];
   textNodes.forEach(function (item) {
     for (var index = current.ranges.length - 1; index >= 0; index -= 1) {
       var range = current.ranges[index];
@@ -64,8 +78,10 @@ function wbcFadeInStreamingTail(body, addedCharacterCount, state) {
       fade.style.animationDelay = -Math.max(0, now - range.at) + "ms";
       fragment.parentNode.insertBefore(fade, fragment);
       fade.appendChild(fragment);
+      createdSpans.push(fade);
     }
   });
+  if (_wbcTrackedFadeSpans && createdSpans.length) _wbcTrackedFadeSpans.set(body, createdSpans);
 }
 
 export { wbcClearStreamingFades, wbcFadeInStreamingTail, wbcStreamingFadeRanges }

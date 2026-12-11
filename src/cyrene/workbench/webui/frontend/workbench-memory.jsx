@@ -1,6 +1,7 @@
 import { workbenchServices } from "./shared/runtime/services.jsx"
 import { openDoctor } from "./features/doctor/doctor.jsx"
 import { createPendingMemorySelection } from "./shared/runtime/pending-module-selection.jsx"
+import { MemoryMetaSelects, MemoryModalHeader } from "./features/memory/memory-modal.jsx"
 // Workbench Memory page.
 //
 // This page owns its model, components and styles, and talks to the
@@ -214,10 +215,8 @@ import { createPendingMemorySelection } from "./shared/runtime/pending-module-se
       h("text", { x: 40, y: 50, textAnchor: "middle", className: "wb-mem-donut-cap" }, props.t ? props.t("memory.itemsUnit", "items") : "items"));
   }
 
-  // ── create / edit modal ──────────────────────────────────────────────
   function MemoryModal(props) {
-    var hookT = useMemoryT();
-    var t = props.t || hookT;
+    var t = props.t || useMemoryT();
     var init = props.draft || {};
     var contentState = useState(init.content || ""); var content = contentState[0]; var setContent = contentState[1];
     var catState = useState(init.category || "fact"); var category = catState[0]; var setCategory = catState[1];
@@ -229,56 +228,46 @@ import { createPendingMemorySelection } from "./shared/runtime/pending-module-se
     useEffect(function () { if (ref.current) ref.current.focus(); }, []);
 
     function submit() {
-      var body = {
-        content: content.trim(),
-        category: category,
-        source: source,
-        confidence: confidence,
-        tags: tags.split(/[,，;；]/).map(function (t) { return t.trim(); }).filter(Boolean),
-      };
+      var body = { content: content.trim(), category: category, source: source, confidence: confidence, tags: tags.split(/[,，;；]/).map(function (item) { return item.trim(); }).filter(Boolean) };
       if (!body.content) { if (ref.current) ref.current.focus(); return; }
       props.onSubmit(body);
     }
 
-    var sel = function (value, setter, options, label) {
-      return h("div", { className: "wb-mem-seg", role: "radiogroup", "aria-label": label, onKeyDown: function (event) {
-        if (["ArrowLeft", "ArrowRight", "Home", "End"].indexOf(event.key) < 0) return;
-        event.preventDefault();
-        var current = options.findIndex(function (option) { return option.id === value; });
-        var next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 : (current + (event.key === "ArrowLeft" ? -1 : 1) + options.length) % options.length;
-        setter(options[next].id);
-        var buttons = event.currentTarget.querySelectorAll("button");
-        if (buttons[next]) buttons[next].focus();
-      } }, options.map(function (o) {
-        return h("button", { key: o.id, type: "button", role: "radio", "aria-checked": value === o.id, className: "wb-mem-seg-btn" + (value === o.id ? " on" : ""), onClick: function () { setter(o.id); } }, o.label);
-      }));
-    };
+    var categories = CAT_ORDER.map(function (c) { var meta = catMeta(c, t); return { id: c, label: meta.label, tone: meta.tone }; });
+    var sources = ["manual", "conversation", "knowledge", "other"].map(function (id) { return { id: id, label: sourceLabel(id, t) }; });
+    var confidences = [{ id: "", label: confidenceLabel("auto", t) }, { id: "high", label: confidenceLabel("high", t) }, { id: "medium", label: confidenceLabel("medium", t) }, { id: "low", label: confidenceLabel("low", t) }];
+    var label = t("memory.type", "Type");
+    function onSegKey(event) {
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].indexOf(event.key) < 0) return;
+      event.preventDefault();
+      var current = categories.findIndex(function (o) { return o.id === category; });
+      var next = event.key === "Home" ? 0 : event.key === "End" ? categories.length - 1 : (current + (event.key === "ArrowLeft" ? -1 : 1) + categories.length) % categories.length;
+      setCategory(categories[next].id);
+      var buttons = event.currentTarget.querySelectorAll("button");
+      if (buttons[next]) buttons[next].focus();
+    }
 
-    return h("div", { className: "wb-mem-modal-scrim", onMouseDown: function (e) { if (e.target === e.currentTarget) props.onClose(); } },
+    return h("div", { className: "wb-mem-modal-scrim", onMouseDown: function (e) { if (e.target === e.currentTarget && !props.busy) props.onClose(); } },
       h("div", { className: "wb-mem-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": titleId, onKeyDown: function (event) { if (event.key === "Escape" && !props.busy) props.onClose(); } },
-        h("div", { className: "wb-mem-modal-head" },
-          h("b", { id: titleId }, props.mode === "edit" ? t("memory.edit", "Edit memory") : t("memory.new", "New memory")),
-          h("button", { type: "button", className: "wb-mem-iconbtn", onClick: props.onClose, title: t("common.close", "Close"), "aria-label": t("common.close", "Close") },
-            svg({ width: 17, height: 17 }, h("path", { d: "m6 6 12 12M18 6 6 18" })))),
-        h("div", { className: "wb-mem-modal-body" },
-          h("label", { className: "wb-mem-field-label", htmlFor: "wb-memory-content" }, t("memory.content", "Memory content")),
-          h("textarea", { id: "wb-memory-content", ref: ref, className: "wb-mem-textarea", value: content, placeholder: t("memory.contentPlaceholder", "Describe this memory…"), onChange: function (e) { setContent(e.target.value); }, rows: 4 }),
-          h("label", { className: "wb-mem-field-label" }, t("memory.type", "Type")),
-          sel(category, setCategory, CAT_ORDER.map(function (c) { return { id: c, label: catLabel(c, t) }; }), t("memory.type", "Type")),
-          h("label", { className: "wb-mem-field-label" }, t("memory.source", "Source")),
-          sel(source, setSource, [
-            { id: "manual", label: sourceLabel("manual", t) }, { id: "conversation", label: sourceLabel("conversation", t) },
-            { id: "knowledge", label: sourceLabel("knowledge", t) }, { id: "other", label: sourceLabel("other", t) },
-          ], t("memory.source", "Source")),
-          h("label", { className: "wb-mem-field-label" }, t("memory.confidence", "Confidence")),
-          sel(confidence, setConfidence, [
-            { id: "", label: confidenceLabel("auto", t) }, { id: "high", label: confidenceLabel("high", t) }, { id: "medium", label: confidenceLabel("medium", t) }, { id: "low", label: confidenceLabel("low", t) },
-          ], t("memory.confidence", "Confidence")),
-          h("label", { className: "wb-mem-field-label", htmlFor: "wb-memory-tags" }, t("memory.tags", "Tags")),
-          h("input", { id: "wb-memory-tags", className: "wb-mem-input", value: tags, placeholder: t("memory.tagsPlaceholder", "Comma-separated, e.g. preferences, communication"), onChange: function (e) { setTags(e.target.value); } })),
-        h("div", { className: "wb-mem-modal-foot" },
-          h("button", { type: "button", className: "wb-btn ghost", onClick: props.onClose }, t("common.cancel", "Cancel")),
-          h("button", { type: "button", className: "wb-btn primary", onClick: submit, disabled: props.busy }, props.busy ? t("common.saving", "Saving…") : t("common.save", "Save")))));
+        h(MemoryModalHeader, { titleId: titleId, title: props.mode === "edit" ? t("memory.edit", "Edit memory") : t("memory.new", "New memory"), closeLabel: t("common.close", "Close"), onClose: props.onClose }),
+        h("div", { className: "wb-modal-body" },
+          h("div", { className: "wb-modal-surface" },
+            h("div", { className: "wb-modal-field" },
+              h("label", { className: "wb-modal-label", htmlFor: "wb-memory-content" }, t("memory.content", "Memory content")),
+              h("textarea", { id: "wb-memory-content", ref: ref, value: content, placeholder: t("memory.contentPlaceholder", "Describe this memory…"), onChange: function (e) { setContent(e.target.value); }, rows: 3 })),
+            h("div", { className: "wb-modal-field" },
+              h("label", { className: "wb-modal-label" }, label),
+              h("div", { className: "wb-modal-seg", role: "radiogroup", "aria-label": label, onKeyDown: onSegKey }, categories.map(function (o) {
+                return h("button", { key: o.id, type: "button", role: "radio", "aria-checked": category === o.id, className: category === o.id ? "on" : "", onClick: function () { setCategory(o.id); } },
+                  h("i", { className: "wb-mem-seg-dot tone-" + (o.tone || "slate"), "aria-hidden": "true" }), h("span", null, o.label));
+              }))),
+            h(MemoryMetaSelects, { source: source, setSource: setSource, sources: sources, sourceHeading: t("memory.source", "Source"), confidence: confidence, setConfidence: setConfidence, confidences: confidences, confidenceHeading: t("memory.confidence", "Confidence") }),
+            h("div", { className: "wb-modal-field" },
+              h("label", { className: "wb-modal-label", htmlFor: "wb-memory-tags" }, t("memory.tags", "Tags")),
+              h("input", { id: "wb-memory-tags", value: tags, placeholder: t("memory.tagsPlaceholder", "Comma-separated, e.g. preferences, communication"), onChange: function (e) { setTags(e.target.value); } })))),
+        h("div", { className: "wb-modal-foot" },
+          h("button", { type: "button", className: "wb-btn ghost", onClick: props.onClose, disabled: props.busy }, t("common.cancel", "Cancel")),
+          h("button", { type: "button", className: "wb-btn primary", onClick: submit, disabled: props.busy || !content.trim() }, props.busy ? t("common.saving", "Saving…") : t("common.save", "Save")))));
   }
 
   // ── detail panel ─────────────────────────────────────────────────────

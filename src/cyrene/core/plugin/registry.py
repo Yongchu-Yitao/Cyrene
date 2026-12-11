@@ -233,6 +233,9 @@ class PluginRegistry:
         self._i18n_catalogs: dict[Path, dict[str, Any]] = {}
         self._i18n_raw_bytes: dict[Path, bytes | None] = {}
         self._i18n_raw_digests: dict[Path, str] = {}
+        self._i18n_stat_keys: dict[Path, tuple[int, int, int] | None] = {}
+        self._directory_stat_keys: dict[Path, tuple[int, int]] = {}
+        self._last_directory_had_failures: dict[Path, bool] = {}
         self._merged_i18n_catalog: dict[str, dict[str, Any]] = {
             "packs": {},
             "plugins": {},
@@ -505,15 +508,36 @@ class PluginRegistry:
             metadata=metadata,
         )
 
+    @staticmethod
+    def _file_stat_key(path: Path) -> tuple[int, int, int] | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+    @staticmethod
+    def _dir_stat_key(path: Path) -> tuple[int, int] | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns)
+
     def _reload_i18n_catalog(self, root: Path) -> PluginLoadFailure | None:
         path = root / _I18N_FILE_NAME
         previous = self._i18n_catalogs.get(root)
         previous_digest = self._i18n_raw_digests.get(root)
+        stat_key = self._file_stat_key(path)
+        if root in self._i18n_stat_keys and self._i18n_stat_keys[root] == stat_key:
+            return None
         try:
-            raw_bytes = path.read_bytes() if path.is_file() else None
+            raw_bytes = path.read_bytes() if stat_key is not None and path.is_file() else None
         except OSError as exc:
             return PluginLoadFailure(path, str(exc))
         if root in self._i18n_raw_bytes and self._i18n_raw_bytes[root] == raw_bytes:
+            with self._lock:
+                self._i18n_stat_keys[root] = stat_key
             return None
         raw_digest = ""
         try:
@@ -547,6 +571,7 @@ class PluginRegistry:
             self._i18n_catalogs[root] = catalog
             self._i18n_raw_bytes[root] = raw_bytes
             self._i18n_raw_digests[root] = raw_digest
+            self._i18n_stat_keys[root] = stat_key
             self._rebuild_merged_i18n_locked()
         if empty_catalog and not had_nonempty:
             return None
@@ -1845,6 +1870,13 @@ class PluginRegistry:
         if replace and not _retired and (loaded or failures):
             with self._lock:
                 self._directory_revision += 1
+        dir_key = self._dir_stat_key(root)
+        with self._lock:
+            if dir_key is not None:
+                self._directory_stat_keys[root] = dir_key
+            else:
+                self._directory_stat_keys.pop(root, None)
+            self._last_directory_had_failures[root] = bool(failures)
         if logger.isEnabledFor(logging.DEBUG):
             log_operation(
                 logger,
@@ -1901,6 +1933,66 @@ class PluginRegistry:
             if self._retire_loaded_entry(entry, reason="source_deleted") is not None:
                 retired = True
         return self._load_directory(root, replace=True, _retired=retired)
+
+    def refresh_for_invoke(self, name: str) -> tuple[PluginLoadFailure, ...]:
+        """Fast-path refresh for a single toolbox.invoke target.
+
+        Skips scanning all 50+ plugin packs (and avoids serializing parallel
+        invocations on ``_reload_lock``) when the target is already registered,
+        no directory gained/lost entries, ``i18n.json`` is unchanged, no prior
+        load failure exists, and the target's own Python source is unchanged.
+        """
+
+        target = str(name or "").strip()
+        if not target:
+            return self.refresh()
+        with self._lock:
+            registered = self._plugins.get(target)
+            if registered is None:
+                registered = next(
+                    (
+                        item
+                        for item in self._plugins.values()
+                        if item.plugin.canonical_name == target
+                    ),
+                    None,
+                )
+            if registered is None:
+                return self.refresh()
+            roots = tuple(self._user_directories)
+            dir_keys = {root: self._directory_stat_keys.get(root) for root in roots}
+            i18n_keys = {root: self._i18n_stat_keys.get(root) for root in roots}
+            had_failures = any(self._last_directory_had_failures.get(root) for root in roots)
+            source = registered.source
+            existing_entry = (
+                self._user_contributions.get(Path(source))
+                if source and source != "core" and not source.startswith("mcp:")
+                else None
+            )
+            catalog_digest = (
+                self._i18n_raw_digests.get(Path(source).parent, "")
+                if existing_entry is not None
+                else ""
+            )
+        if had_failures:
+            return self.refresh()
+        for root in roots:
+            expected_dir = dir_keys.get(root)
+            if expected_dir is None or self._dir_stat_key(root) != expected_dir:
+                return self.refresh()
+            if self._file_stat_key(root / _I18N_FILE_NAME) != i18n_keys.get(root):
+                return self.refresh()
+        if source and source != "core" and not source.startswith("mcp:"):
+            if existing_entry is None or existing_entry.module_name not in sys.modules:
+                return self.refresh()
+            try:
+                py_sig = _python_source_signature(Path(source)) or ""
+            except OSError:
+                return self.refresh()
+            expected_sig = f"{py_sig}:{catalog_digest}" if catalog_digest else py_sig
+            if expected_sig != existing_entry.source_signature:
+                return self.refresh()
+        return ()
 
     def refresh(self) -> tuple[PluginLoadFailure, ...]:
         """Refresh every user Plugin directory already attached to this Registry."""

@@ -404,9 +404,10 @@ export function WbcAssistantCard({ chatId, cardId, revision, onPageTitle, reserv
       } else send(kind, { ...local.current, ...next }, action);
     }} />
   </section>;
+  const cardCanFullscreen = canCardFullscreen(allowFullscreen, isHome, card);
   const content = <article ref={cardElement} className={'wbc-assistant-card density-' + card.spec.density + (inProse ? ' in-prose' : '') + (isHome ? ' wbc-home-section home-' + card.spec.home_kind : '')} data-card-id={cardId} aria-label={isHome ? homeDisplayTitle(displayCard.spec) : card.spec.title} aria-busy={busy}>
-    {allowFullscreen && !isHome && !card.spec.blocks.some(block => block.type === 'embed') && <CardFullscreenButton {...fullscreen} />}
-    {!isHome && !inProse && renderCardHeader(card, busy, togglePin, t)}
+    {cardCanFullscreen && inProse && <CardFullscreenButton {...fullscreen} />}
+    {!isHome && !inProse && renderCardHeader(card, busy, togglePin, t, cardCanFullscreen ? fullscreen : null)}
     <form ref={form} onSubmit={event => event.preventDefault()}>
       {inProse && !isHome && <InlineChecklistHeading card={card} values={values} />}
       {isHome ? <AssistantHomeLayout card={displayCard} now={displayTime} disclosure={homeDisclosure ?? localDisclosure} renderBlock={renderBlock} /> : <div className={'wbc-card-blocks layout-' + card.spec.layout}>{card.spec.blocks.map(block => renderBlock(block))}</div>}
@@ -417,7 +418,11 @@ export function WbcAssistantCard({ chatId, cardId, revision, onPageTitle, reserv
   return reservePreview ? preview(content) : content;
 }
 
-function renderCardHeader(card, busy, togglePin, t) {
+function canCardFullscreen(allowFullscreen, isHome, card) {
+  return allowFullscreen && !isHome && !card.spec.blocks.some(block => block.type === 'embed');
+}
+
+function renderCardHeader(card, busy, togglePin, t, fullscreen) {
   const isCustom = card.template === 'custom';
   const label = [!isCustom && (templateLabels[card.template] || '卡片'), card.status === 'archived' && '只读'].filter(Boolean).join(' · ');
   return <header className={isCustom ? 'wbc-card-header-custom' : undefined}>
@@ -426,7 +431,10 @@ function renderCardHeader(card, busy, togglePin, t) {
       <h3>{card.spec.title}</h3>
       {card.spec.subtitle && <p>{card.spec.subtitle}</p>}
     </div>
-    <CardPinButton pinned={card.placement === 'pinned'} busy={busy} onClick={togglePin} t={t} />
+    <div className="wbc-card-header-actions" role="group">
+      {fullscreen && <CardFullscreenButton {...fullscreen} inline={true} />}
+      <CardPinButton className="wb-btn" pinned={card.placement === 'pinned'} busy={busy} onClick={togglePin} t={t} />
+    </div>
   </header>;
 }
 
@@ -458,9 +466,9 @@ function cardPresentation(card, busy, pendingEvent) {
   return { disabled, delivery, awaitingDelivery, footerActions, isHome, displayCard };
 }
 
-export function CardPinButton({pinned, busy, onClick, t}) {
+export function CardPinButton({className = '', pinned, busy, onClick, t}) {
   const label = t(pinned ? 'workbenchChat.cardUnpin' : 'workbenchChat.cardPin');
-  return <button className={'wbc-pane-icon-action wbc-card-pin' + (pinned ? ' active' : '')}
+  return <button className={`wbc-pane-icon-action wbc-card-pin ${className}${pinned ? ' active' : ''}`.trim()}
     type="button" disabled={busy} aria-pressed={pinned} aria-label={label} title={label}
     onClick={onClick}><span aria-hidden="true">{WBC_ICONS.pin}</span></button>;
 }

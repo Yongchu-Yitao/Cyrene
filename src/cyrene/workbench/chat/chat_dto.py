@@ -14,6 +14,7 @@ class ChatMessageDTO(TypedDict, total=False):
     role: str
     content: str
     createdAt: str
+    turnUserMessageId: str
     attachments: list[dict[str, Any]]
     trace: list[dict[str, Any]]
     usage: dict[str, int]

@@ -103,6 +103,10 @@ class HookActionStore:
                     run TEXT NOT NULL, time TEXT NOT NULL, consumer TEXT)"""
                 )
                 db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_hook_messages_run "
+                    "ON user_hook_actions(run) WHERE target='message'"
+                )
+                db.execute(
                     "CREATE INDEX IF NOT EXISTS idx_hook_actions_target_consumer "
                     "ON user_hook_actions(target, consumer)"
                 )
@@ -184,10 +188,6 @@ class HookActionStore:
                 return []
             selection = "SELECT id,run,time,body FROM user_hook_actions WHERE target='message'"
             if run_id is not None:
-                db.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_hook_messages_run "
-                    "ON user_hook_actions(run) WHERE target='message'"
-                )
                 selection += " AND run=?"
             rows = db.execute(
                 selection + " ORDER BY rowid", () if run_id is None else (run_id,)

@@ -25,3 +25,18 @@ for (const side of ['left', 'right']) {
     assert.deepEqual(opened, ['task']);
   });
 }
+
+test('collapsing a task closes its conversation and resources in either column', () => {
+  const assistant = {kind: 'chat', payload: 'assistant'};
+  const task = {kind: 'chat', payload: 'task', ownerChatId: 'assistant'};
+  const browser = {kind: 'browser', ownerChatId: 'task'};
+  const other = {kind: 'browser', ownerChatId: 'other'};
+  const layout = {left: [assistant, browser], right: [task, other]};
+  const closed = [];
+  const context = {activeChatIdRef: {current: 'assistant'}, paneLayoutFor: () => layout,
+    projectId: 'p', surfaceSuppressionRef: {}, closePaneCard() {}, canClosePaneCard() {},
+    wbcClosePaneCardsWithConfirmation(_, cards, owner) { closed.push({cards, owner}); }};
+  vm.runInNewContext(handler, context);
+  context.closeTaskPanes('task');
+  assert.deepEqual(closed, [{cards: [browser, task], owner: 'assistant'}]);
+});

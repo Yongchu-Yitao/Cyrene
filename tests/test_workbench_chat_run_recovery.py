@@ -605,3 +605,64 @@ async def test_chat_run_records_server_stages_and_first_stream_delta_once():
     first_delta = next(event for event in run.events if event.get("stage") == "first_delta")
     assert first_delta["clientRequestId"] == "request_1"
     assert first_delta["serverElapsedMs"] >= 0
+
+
+async def test_llm_call_replay_strips_heavy_debug_fields_while_preserving_usage_bus(tmp_path, monkeypatch):
+    from cyrene.workbench.chat import chat_runs as chat_runs_mod
+    from cyrene.workbench.chat.chat_runs import ChatRun, ChatRunEventStore
+
+    usage_events = []
+
+    async def capture_usage(event, *, session_id=""):
+        usage_events.append((session_id, dict(event)))
+
+    monkeypatch.setattr(chat_runs_mod, "_publish_usage_event", capture_usage)
+
+    store = ChatRunEventStore(str(tmp_path / "runs.db"))
+    run = ChatRun("chat_llm_slim", {"type": "ack", "chatId": "chat_llm_slim"})
+    store.create(run)
+    await run.configure_event_store(store)
+
+    heavy_messages = [{"role": "user", "content": "x" * 10000}]
+    heavy_tools = [{"type": "function", "function": {"name": "Bash"}}]
+    heavy_trace = {"included": [{"id": "m0", "chars": 10000}]}
+    await run.publish({
+        "type": "llm_call",
+        "status": "completed",
+        "caller": "main_agent",
+        "phase": "agent",
+        "model": "deepseek-v4.1-flash",
+        "provider": "opencode_go",
+        "duration_ms": 1234.5,
+        "usage": {"prompt_tokens": 5000, "completion_tokens": 120},
+        "response": {"content": "ok", "reasoning_content": "thought"},
+        "messages": heavy_messages,
+        "tools": heavy_tools,
+        "context_trace": heavy_trace,
+    })
+    await run.flush_event_store()
+
+    # Usage/debug bus receives the complete unmodified llm_call payload.
+    assert len(usage_events) == 1
+    assert usage_events[0][0] == "chat_llm_slim"
+    assert usage_events[0][1]["messages"] == heavy_messages
+    assert usage_events[0][1]["tools"] == heavy_tools
+    assert usage_events[0][1]["context_trace"] == heavy_trace
+
+    # Replay buffer and durable SQLite store strip only messages/tools/context_trace.
+    live_event = run.events[-1]
+    for field in ("messages", "tools", "context_trace"):
+        assert field not in live_event
+    assert live_event["model"] == "deepseek-v4.1-flash"
+    assert live_event["provider"] == "opencode_go"
+    assert live_event["usage"] == {"prompt_tokens": 5000, "completion_tokens": 120}
+    assert live_event["response"] == {"content": "ok", "reasoning_content": "thought"}
+
+    restored = store.load_by_run_id(run.run_id)
+    assert restored is not None
+    persisted_event = restored.events[-1]
+    for field in ("messages", "tools", "context_trace"):
+        assert field not in persisted_event
+    assert persisted_event["response"] == {"content": "ok", "reasoning_content": "thought"}
+    assert persisted_event["usage"] == {"prompt_tokens": 5000, "completion_tokens": 120}
+    store.close()
