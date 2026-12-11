@@ -180,7 +180,7 @@
   .workbench-topbar-extra-controls .workbench-notif-anchor,
   .workbench-topbar-extra-controls .workbench-avatar-anchor { flex: 1 0 64px; min-width: 0; width: auto; }
   .workbench-topbar-extra-controls .workbench-help-anchor.is-headless { flex: 0 0 0; width: 0; min-width: 0; }
-  .workbench-topbar-extra-controls .workbench-avatar-popover { position: fixed; top: 122px; left: 8px; right: 8px; width: auto; max-width: calc(100vw - 16px); }
+  .workbench-topbar-extra-controls .workbench-avatar-popover { position: fixed; top: 122px; left: auto; right: 8px; }
   .workbench-shell[data-mobile-drawer] .workbench-topbar-extra-controls .workbench-icon-btn,
   .workbench-shell[data-mobile-drawer] .workbench-topbar-extra-controls .workbench-avatar-btn {
     display: grid; grid-template-rows: 30px 18px; justify-items: center; align-items: center;

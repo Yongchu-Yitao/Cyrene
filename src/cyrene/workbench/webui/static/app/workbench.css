@@ -7980,7 +7980,9 @@ html[data-platform="darwin"] .workbench-island-project .workbench-top-project-me
   bottom: auto;
   left: auto;
   right: 0;
-  width: 244px;
+  box-sizing: border-box;
+  width: 256px;
+  max-width: calc(100vw - 16px);
   padding: 8px;
   border: 1px solid var(--wb-flyout-border);
   border-radius: var(--wb-flyout-radius);

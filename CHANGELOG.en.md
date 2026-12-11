@@ -10,6 +10,7 @@
 
 - Update the top bar, pinned-resource area, account menu and notifications. Drag resources into the top area and manage pins together; notifications separate unread and earlier items, show unread counts and support marking items read. Theme controls offer light, dark and system options.
 - Align controls, spacing and dialogs across chat, knowledge and files, memory, schedules, settings, search and feedback. Adjust narrow layouts, context-tree and interactive-card presentation. Update tutorials and guided steps to match current entry points.
+- Adjust account-menu width and right alignment on desktop and narrow screens, keeping the popup within the viewport without spanning the entire mobile page.
 - Add Launch at login to desktop settings on supported platforms, with an explanation where unsupported.
 
 #### 2. Conversation activity and history
