@@ -13,11 +13,15 @@
 - Adjust account-menu width and right alignment on desktop and narrow screens, keeping the popup within the viewport without spanning the entire mobile page. Adjust the help center’s Customize shortcuts typography, hover and keyboard-focus styles, removing conflicting legacy styles.
 - Add Launch at login to desktop settings on supported platforms, with an explanation where unsupported.
 
-#### 2. Conversation activity and history
+#### 2. Conversation activity, history and performance
 
 - Group consecutive reasoning and tool activity from the first item, showing current activity and completed processing time. Keep records tied to their user request and run so clock differences do not place activity before the question. Preserve grouping after saving, reconnecting and reopening.
 - Adjust streamed-answer fades, history loading and positioning to preserve reading position and reduce duplicate display or jumps during saving and continuation. Context usage opens the context tree; question metadata and card actions receive matching presentation updates.
 - Reduce repeated task-context reads, continuation and history-restoration work while preserving task ownership, edited context and tool records.
+
+- Opening, inspecting and switching task context reads the content needed for the current task without expanding every inactive task. Saved contexts needed together are read in batches, reducing waits with many tasks or long histories.
+- Message appends and task-state updates avoid repeated full-history reconciliation, unchanged writes and usage calculations. Read-only searches and inspections also do less extra preparation while preserving search scope, results and history.
+- Improve waiting when concurrent operations access task context, reducing idle checks that compete with foreground work. Background learning finds the latest execution without traversing the entire history tree.
 
 #### 3. Models, permissions and tools
 
@@ -25,6 +29,8 @@
 - Improve OpenCode Go discovery of reasoning levels, context limits and vision capabilities, and model selection for auxiliary work. Fix forced tool choice, temperature and reasoning-content compatibility across model protocols.
 - Allow ready parallel tools to execute while sibling tools await permission review. Aggregate multiple invalid-argument errors, coalesce repeated array issues and bound long error lists to help the assistant correct its inputs.
 - Exclude inapplicable card tools and card context from delegated personal-assistant tasks. Fill omitted synthetic card identifiers while retaining duplicate-ID and selectable-table row checks.
+
+- Invoking loaded, unchanged tools avoids repeated scans and parsing across all plugins and translation files. File changes, additions, removals and prior load failures still trigger checks. Repeated text requires less usage estimation and fingerprinting, and large content avoids extra copies.
 
 #### 4. Attachments, cards and resource use
 
@@ -37,6 +43,7 @@
 - Reduce large intermediate files and duplicate copying during runtime extraction, image verification and disk preparation. Preserve legacy writable-disk contents and remove obsolete compressed intermediate files during upgrades.
 - Check existing service health after hibernation before restarting. Improve startup progress, service recovery and connection handling. Reduce overhead in file access, directory listing and internal request proxying while retaining scope and size checks.
 - Adjust system-edge scrims, workspace layout, browser URL checks and page commands for mobile display and embedded browsing.
+- First-time setup decompresses and verifies runtime images directly, reducing multi-gigabyte intermediate copies. Unchanged, verified resources reuse verification receipts, and disk preparation skips empty blocks. Resume reuses valid services and connections with fewer serial requests and startup-progress checks.
 
 ## [0.9.3.0] - 2026-12-10
 
