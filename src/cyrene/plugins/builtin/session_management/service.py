@@ -282,15 +282,19 @@ class SessionManagementService:
                 raise ValueError("Provide a message (at most 20000 characters) or files")
             attachments = await asyncio.to_thread(self._files, args.get("files", []), workspace)
             checkpoint = await asyncio.to_thread(self.host.checkpoint, target)
+            payload = {
+                "content": text,
+                "attachments": attachments,
+                "version": self.host.version(chat),
+            }
+            agent_message_kind = str(args.get("agent_message_kind") or "").strip()
+            if agent_message_kind:
+                payload["agent_message_kind"] = agent_message_kind
             self.store.enqueue(
                 owner,
                 target,
                 message_id,
-                {
-                    "content": text,
-                    "attachments": attachments,
-                    "version": self.host.version(chat),
-                },
+                payload,
                 retry_at=checkpoint.get("retry_at", 0),
             )
         row = self.store.message(message_id)

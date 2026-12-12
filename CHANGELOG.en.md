@@ -2,6 +2,28 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.4] - 2026-12-12
+
+### Features and interface updates
+
+#### 1. Boost coordination and task continuation
+
+- Shared constraints, targeted instructions, peer questions and retry continuations in Boost no longer interrupt an in-progress model response. They are received at normal processing boundaries, consistently across local and remote work devices. Direct user guidance can still intervene promptly.
+- Update Boost coordination to notify the leading assistant when tasks ask questions, fail, need clarification or finish, reducing repeated status checks and idle waiting. Parallel edits to shared files are instructed to prepare and check complete content before replacement, reducing exposure to unfinished files.
+
+#### 2. File editing
+
+- Edit supports multiple replacements in one file within a single request, alongside existing single replacements and replace-all behavior. Batch matches are located in the original file so earlier replacements do not affect later matches.
+- Validate every target before writing. Missing text, ambiguous multiple matches and overlapping edits produce a combined error without partial changes. Successful edits replace the file in one step and preserve permissions, reducing reads of partially written content.
+- Serialize edits targeting the same file to reduce concurrent overwrites. Invalid paths, argument combinations and text formats continue to receive specific feedback.
+
+- Refine how the assistant handles consecutive edits and repeated verification: group confirmed changes, check automatically measurable issues first, and compare multiple interface variants together where appropriate, reducing one-at-a-time adjustments, repeated checks and waiting.
+
+#### 3. Conversation content display
+
+- Fix incomplete Markdown styling in segmented messages. Code blocks, line numbers, language labels, lists, headings, quotations and links use consistent styling across ordinary and segmented messages.
+- Adjust table spacing, padding, headers, borders and row hover states while preserving explicit column alignment. Improve table and code-block widths and horizontal browsing in split views to reduce overflow outside message areas.
+
 ## [0.9.3.3] - 2026-12-12
 
 ### Features and interface updates

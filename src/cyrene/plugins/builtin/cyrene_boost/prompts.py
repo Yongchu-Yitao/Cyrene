@@ -40,6 +40,10 @@ def commander_prompt(*, is_personal_assistant: bool, active_groups: list[dict[st
         "- **Completing `self_work`**: if you declared `self_work` and downstream tasks depend on it, call "
         "`boost_steer(group_id=..., targets=[self_work_key], mark_self_completed=True, message=...)` as soon as your "
         "track finishes so dependent tasks automatically unlock.",
+        "- **Event-driven waiting (no busy-polling)**: Boost automatically wakes you when a worker asks a question, "
+        "fails, needs clarification, or when all delegated tasks converge. After calling `boost_dispatch` "
+        "(and completing your `self_work`, if any), briefly summarize current progress and end your turn instead of "
+        "busy-waiting with `sleep` or repeated `boost_inspect` loops.",
         "- **Mandatory Layout UI Task (`role=\"ui\"`)**: whenever deliverables include any page, component, "
         "or visual interface, ALWAYS dispatch a dedicated `role=\"ui\"` Layout UI task with clear file ownership. "
         "Agree on the component inputs, data contract, and key states (loading / empty / error) up front so the UI "
@@ -104,6 +108,11 @@ def worker_prompt(group: dict[str, Any], task: dict[str, Any]) -> str:
             "- When you need a clarification, field schema, or contract decision from a sibling task or the commander, "
             "call `boost_ask(target=<task_key or 'commander'>, question=...)`. Do not guess conflicting contracts.",
             "- Need extra help or a new task? Ask the commander via `boost_ask(target='commander', ...)`—never spawn subagents.",
+            "- **Keep shared files valid at all times**: sibling tasks run tests and builds against the same workspace "
+            "in parallel. Never leave a half-written, syntax-broken, or symbol-missing version of a shared target file "
+            "on disk—stage major rewrites in `.cyrene/scratch/`, verify syntax/exports, and replace the target file atomically.",
+            "- **Do not busy-wait for siblings**: avoid `sleep` polling loops waiting on sibling tasks; complete your own "
+            "scoped verification and deliver, or coordinate blockers via `boost_ask`.",
         ]
     )
 

@@ -106,8 +106,8 @@
   overflow-wrap: anywhere;
 }
 
-.wbc-chat-split-stage .wbc-msg-body.markdown pre,
-.wbc-chat-split-stage .wbc-msg-body.markdown table {
+.wbc-chat-split-stage :is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) pre,
+.wbc-chat-split-stage :is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) table {
   display: block;
   width: 100%;
   max-width: 100%;
@@ -1961,9 +1961,10 @@ button.wbc-attach-file:focus-visible {
   position: relative;
 }
 
-.wbc-msg-body.markdown p { margin: 0 0 8px; }
-.wbc-msg-body.markdown p:last-child { margin-bottom: 0; }
-.wbc-msg-body.markdown pre {
+.wbc-msg-body > .markdown + .markdown { margin-top: 8px; }
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) p { margin: 0 0 8px; }
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) p:last-child { margin-bottom: 0; }
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) pre {
   background: var(--wb-panel-2);
   border: 1px solid var(--wb-line);
   border-radius: 9px;
@@ -1971,35 +1972,84 @@ button.wbc-attach-file:focus-visible {
   overflow-x: auto;
   font-size: calc(12.5px * var(--wb-ui-font-scale, 1));
 }
-.wbc-msg-body.markdown code {
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) code {
   font-family: var(--mono, "IBM Plex Mono", monospace);
   font-size: calc(12.5px * var(--wb-ui-font-scale, 1));
   background: var(--wb-icon-bg);
   border-radius: 4px;
   padding: 1px 4px;
 }
-.wbc-msg-body.markdown pre code { background: transparent; padding: 0; }
-.wbc-msg-body.markdown ul, .wbc-msg-body.markdown ol { margin: 4px 0 8px; padding-left: 20px; }
-.wbc-msg-body.markdown h1, .wbc-msg-body.markdown h2, .wbc-msg-body.markdown h3 { font-size: calc(14.5px * var(--wb-ui-font-scale, 1)); margin: 12px 0 6px; }
-.wbc-msg-body.markdown table { border-collapse: collapse; margin: 6px 0; }
-.wbc-msg-body.markdown th, .wbc-msg-body.markdown td { border: 1px solid var(--wb-line); padding: 4px 9px; font-size: calc(12.5px * var(--wb-ui-font-scale, 1)); }
-.wbc-msg-body.markdown th { background: color-mix(in srgb, var(--wb-muted) 8%, transparent); }
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) pre code { background: transparent; padding: 0; }
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) ul,
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) ol { margin: 4px 0 8px; padding-left: 20px; }
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) h1,
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) h2,
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) h3 { font-size: calc(14.5px * var(--wb-ui-font-scale, 1)); margin: 12px 0 6px; }
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 10px 0 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--wb-panel-2) 28%, transparent);
+  font-size: calc(13px * var(--wb-ui-font-scale, 1));
+  line-height: 1.62;
+}
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) th,
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) td {
+  padding: 9px 13px;
+  vertical-align: top;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-line) 78%, transparent);
+}
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) th:not([align]),
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) td:not([align]) {
+  text-align: left;
+}
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) th {
+  background: color-mix(in srgb, var(--wb-muted) 7%, transparent);
+  color: color-mix(in srgb, var(--wb-text) 74%, var(--wb-muted));
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1.45;
+  border-bottom-color: var(--wb-line);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) th:first-child,
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) td:first-child {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  padding-right: 16px;
+}
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) tbody td:first-child {
+  font-weight: 500;
+}
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) tbody tr:last-child td,
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) table > tr:last-child td {
+  border-bottom: 0;
+}
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) tbody tr:hover td {
+  background: color-mix(in srgb, var(--wb-muted) 4%, transparent);
+}
 /* Links (citations / TOC / external refs): theme-aware blue instead of the raw
    browser default. Softened underline at rest, full-strength on hover; pin the
    visited colour so references never decay to the default purple. */
-.wbc-msg-body.markdown a {
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) a {
   color: var(--wb-link);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--wb-link) 38%, transparent);
   text-underline-offset: 2px;
   transition: color 0.12s ease, text-decoration-color 0.12s ease;
 }
-.wbc-msg-body.markdown a:hover {
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) a:hover {
   color: var(--wb-link-hover);
   text-decoration-color: var(--wb-link-hover);
 }
-.wbc-msg-body.markdown a:visited { color: var(--wb-link); }
-.wbc-msg-body.markdown blockquote {
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) a:visited { color: var(--wb-link); }
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) blockquote {
   margin: 8px 0;
   padding: 5px 14px;
   border-left: 3px solid color-mix(in srgb, var(--wb-blue) 55%, var(--wb-line-2));

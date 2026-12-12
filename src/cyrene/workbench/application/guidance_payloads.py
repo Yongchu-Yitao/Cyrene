@@ -214,12 +214,20 @@ def close_idle_inbox_writers() -> None:
 atexit.register(close_idle_inbox_writers)
 
 
+NON_INTERRUPTING_AGENT_MESSAGE_KINDS = frozenset({
+    "task_notification",
+    "boost_group_event",
+    "boost_worker_message",
+})
+
+
 def interrupting_guidance(payload: dict[str, Any]) -> bool:
-    # Status notifications wait for a normal processing boundary. Explicit
-    # task updates and peer messages still steer the running model.
+    # Status notifications and Boost coordination messages wait for a normal
+    # processing boundary so in-flight model generation is not cancelled.
+    # Direct user guidance and explicit non-Boost task updates still steer immediately.
     return not (
         payload.get("agent_originated")
-        and payload.get("agent_message_kind") in {"task_notification", "boost_group_event"}
+        and payload.get("agent_message_kind") in NON_INTERRUPTING_AGENT_MESSAGE_KINDS
     )
 
 

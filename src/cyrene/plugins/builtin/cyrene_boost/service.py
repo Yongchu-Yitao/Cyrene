@@ -22,6 +22,7 @@ DEFAULT_MAX_CONCURRENCY = 4
 MIN_CONCURRENCY = 1
 MAX_CONCURRENCY = 12
 MAX_ASKS_PER_TASK = 6
+BOOST_WORKER_MESSAGE_KIND = "boost_worker_message"
 
 VALID_ROLES = frozenset({"api", "ui", "metrics", "verify", "general"})
 
@@ -481,7 +482,11 @@ class BoostGroupService:
                 res = await sm.command(
                     group["owner_session_id"],
                     "session_send_message",
-                    {"session_id": t["session_id"], "message": message},
+                    {
+                        "session_id": t["session_id"],
+                        "message": message,
+                        "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
+                    },
                     f"{effect_prefix}:resume:{t['task_key']}:{t['retry_count']}",
                     group["workspace_path"],
                 )
@@ -578,6 +583,7 @@ class BoostGroupService:
                             {
                                 "session_id": t["session_id"],
                                 "message": f"[Shared group constraint @all v{ver}]\n{message}",
+                                "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
                             },
                             f"{effect}:all:{t['task_key']}:v{ver}",
                             group["workspace_path"] or workspace,
@@ -605,6 +611,7 @@ class BoostGroupService:
                             {
                                 "session_id": t["session_id"],
                                 "message": f"[Commander {kind}]\n{message}",
+                                "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
                             },
                             f"{effect}:steer:{key}",
                             group["workspace_path"] or workspace,
@@ -738,7 +745,11 @@ class BoostGroupService:
                     await sm.command(
                         group["owner_session_id"],
                         "session_send_message",
-                        {"session_id": target_task["session_id"], "message": peer_prompt},
+                        {
+                            "session_id": target_task["session_id"],
+                            "message": peer_prompt,
+                            "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
+                        },
                         f"boost_peer_ask:{msg['message_id']}",
                         group["workspace_path"],
                     )
@@ -1055,6 +1066,7 @@ class BoostGroupService:
                             {
                                 "session_id": t["session_id"],
                                 "message": f"[User shared constraint @all v{ver}]\n{clean}",
+                                "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
                             },
                             f"user_all:{req_id}:{t['task_key']}",
                             group["workspace_path"],
@@ -1099,7 +1111,11 @@ class BoostGroupService:
                         await sm.command(
                             owner_id,
                             "session_send_message",
-                            {"session_id": t["session_id"], "message": f"[User command in Boost group]\n{text}"},
+                            {
+                                "session_id": t["session_id"],
+                                "message": f"[User command in Boost group]\n{text}",
+                                "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
+                            },
                             f"user_target:{req_id}:{key}",
                             group["workspace_path"],
                         )
@@ -1254,6 +1270,7 @@ class BoostGroupService:
                             {
                                 "session_id": asker["session_id"],
                                 "message": f"[Answer from '{task['name']}' ({task['task_key']})]\n{reply}",
+                                "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
                             },
                             f"boost_peer_reply:{group_id}:{task['task_key']}:{asker_key}:{event_token}",
                             group["workspace_path"],

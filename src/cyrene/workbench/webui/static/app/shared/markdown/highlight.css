@@ -1,7 +1,7 @@
 /* Shared Workbench Markdown code block syntax highlighting. */
 
 /* Line numbers */
-.wbc-msg-body.markdown pre code .hljs-ln-n {
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) pre code .hljs-ln-n {
   user-select: none;
   -webkit-user-select: none;
   text-align: right;
@@ -14,7 +14,7 @@
 }
 
 /* Language tag on code blocks */
-.wbc-msg-body.markdown pre[data-language]::before {
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) pre[data-language]::before {
   content: none;
 }
 
@@ -38,7 +38,7 @@ pre[data-actions-added="1"] > code {
   transition: opacity 0.15s;
 }
 
-.wbc-msg-body.markdown pre:hover .code-block-actions,
+:is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) pre:hover .code-block-actions,
 .wbc-side-body pre:hover .code-block-actions,
 .code-block-actions:hover {
   opacity: 1;
@@ -84,13 +84,13 @@ pre[data-actions-added="1"] > code {
 /* ── Highlight.js theme overrides for Cyrene ── */
 
 /* Light theme */
-[data-theme="light"] .wbc-msg-body.markdown pre code.hljs {
+[data-theme="light"] :is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) pre code.hljs {
   color: var(--text-2);
   background: transparent;
 }
 
 /* Dark theme — use a soft dark background matching the shell bg */
-[data-theme="dark"] .wbc-msg-body.markdown pre code.hljs {
+[data-theme="dark"] :is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) pre code.hljs {
   color: var(--text-2);
   background: transparent;
 }

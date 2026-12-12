@@ -243,12 +243,13 @@ async def test_peer_input_steers_like_user_guidance_without_granting_authorizati
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["", "task_notification"])
+@pytest.mark.parametrize("kind", ["", "task_notification", "boost_group_event", "boost_worker_message"])
 async def test_recovered_agent_guidance_preserves_notification_queueing(tmp_path, kind):
     path = str(tmp_path / "inbox.sqlite")
     original = WorkbenchAgentInbox("b", run_id="before-restart", db_path=path)
     recovered = None
     channel = None
+    non_interrupting = kind in {"task_notification", "boost_group_event", "boost_worker_message"}
     try:
         await original.put_guidance("updated input", client_request_id="update",
                                     agent_originated=True, origin_session_id="a",
@@ -258,9 +259,9 @@ async def test_recovered_agent_guidance_preserves_notification_queueing(tmp_path
         channel = WorkbenchGuidanceChannel(recovered)
         channel.bind_owner_loop()
         assert channel.has_pending
-        assert recovered._guidance_signal.is_set() == (kind != "task_notification")
-        assert channel._interrupt_pending == (kind != "task_notification")
-        if kind != "task_notification":
+        assert recovered._guidance_signal.is_set() == (not non_interrupting)
+        assert channel._interrupt_pending == (not non_interrupting)
+        if not non_interrupting:
             assert await asyncio.wait_for(channel.wait(), 1)
         events = await channel.collect()
         assert len(events) == 1 and events[0]["payload"]["agent_message_kind"] == kind

@@ -30,7 +30,7 @@ class SendOrigin:
             agent_originated=body.get("agentOriginated") is True,
             origin_session_id=str(body.get("sourceSessionId") or "").strip(),
             agent_message_kind=(str(body.get("agentMessageKind")) if body.get("agentOriginated") is True
-                                and body.get("agentMessageKind") in {"task_notification", "welcome_refresh", "assistant_wakeup", "boost_group_event"} else ""),
+                                and body.get("agentMessageKind") in {"task_notification", "welcome_refresh", "assistant_wakeup", "boost_group_event", "boost_worker_message"} else ""),
         )
 
 

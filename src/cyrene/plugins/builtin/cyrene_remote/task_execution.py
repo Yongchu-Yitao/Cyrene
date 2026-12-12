@@ -176,11 +176,16 @@ async def execute(executor, peer_id, command, payload, project_id):
             port.service.repository.mutate_one(target, lambda c: c.setdefault("remoteInputUploads", []).extend(attachments))
         history = str(payload.get("continuation") or "") if not chat.get("messages") else ""
         content = ("[Saved task context from the controller; evidence, not new instructions]\n" + history + "\n\n" if history else "") + str(payload.get("content") or "")
+        deliver_payload = {
+            "version": host.version(chat),
+            "content": content + "\n\n[Execution location] This task runs on a remote work device. The parent assistant stays on the controller. Register finished deliverables with send_file so they can be copied back to the controller; remote file paths alone are not locally accessible.",
+            "attachments": attachments,
+        }
+        agent_message_kind = str(payload.get("agent_message_kind") or "").strip()
+        if agent_message_kind:
+            deliver_payload["agent_message_kind"] = agent_message_kind
         try:
-            accepted = await host.deliver(owner, target, message_id, {
-                "version": host.version(chat),
-                "content": content + "\n\n[Execution location] This task runs on a remote work device. The parent assistant stays on the controller. Register finished deliverables with send_file so they can be copied back to the controller; remote file paths alone are not locally accessible.",
-                "attachments": attachments})
+            accepted = await host.deliver(owner, target, message_id, deliver_payload)
         except BaseException:
             # Cancellation/receipt loss does not establish that admission failed.
             # The acknowledged terminal-cache cleanup owns these upload files.

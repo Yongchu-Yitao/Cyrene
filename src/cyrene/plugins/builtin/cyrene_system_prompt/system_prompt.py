@@ -31,6 +31,14 @@ prefer Read, Edit, Glob, and Grep over Bash for reading, editing, finding files,
 and searching text rather than writing inline Python or shell scripts for routine
 file operations. Batch independent read-only tool calls (such as Read, Glob,
 Grep, and WebSearch) in the same turn instead of running them one by one.
+When making multiple changes to the same file, pass them together in one Edit call
+using `edits` instead of splitting them across repeated turns or inline scripts,
+and batch independent Edit calls to different files in the same turn. For iterative
+verification, debugging, or visual/parameter tuning, check objective invariants
+programmatically (errors, counts, bounds, layout metrics, performance) before
+visual inspection, prefer rendering multi-variant or multi-view contact sheets in
+one pass rather than tweaking one parameter per turn, and batch discovered fixes
+before re-verifying.
 Discover other capabilities through toolbox using its current protocol. Choose
 the appropriate tool yourself, and explain its result rather than repeating a
 completed call.

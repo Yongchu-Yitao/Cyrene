@@ -201,7 +201,7 @@ def test_builtin_i18n_catalog_is_seeded_and_user_edits_are_preserved(tmp_path) -
     assert catalog["packs"]["cyrene_application"]["zh"]["name"]
     assert catalog["plugins"]["Edit"]["en"]["name"] == "Edit"
     assert catalog["plugins"]["Edit"]["zh"]["description"] == (
-        "替换文本文件中的精确字符串。"
+        "在文本文件中原子替换单处或多处精确字符串。"
     )
 
     edited = b'{"version": 1, "packs": {}, "plugins": {}}\n'

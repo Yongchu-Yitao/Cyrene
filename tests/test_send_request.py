@@ -39,8 +39,11 @@ def test_options_preserve_false_missing_truthiness_and_payload_identity():
 @pytest.mark.parametrize("agent,kind,expected", [
     (True, "task_notification", "task_notification"),
     (True, "welcome_refresh", "welcome_refresh"),
+    (True, "boost_group_event", "boost_group_event"),
+    (True, "boost_worker_message", "boost_worker_message"),
     (False, "welcome_refresh", ""),
     (False, "task_notification", ""),
+    (False, "boost_worker_message", ""),
     (True, "unknown", ""),
 ])
 def test_notification_type_survives_send_and_replay(agent, kind, expected):

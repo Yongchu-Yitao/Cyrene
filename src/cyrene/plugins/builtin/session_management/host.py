@@ -192,6 +192,7 @@ class WorkbenchHost:
                     "artifacts and remaining work. The parent decides the next step; its reply is not human authorization.\n\n"
                     + payload["content"]
                 )
+            agent_message_kind = str(payload.get("agent_message_kind") or "").strip()
             if run is not None:
                 from cyrene.workbench.control.control_services import ControlServiceError
 
@@ -201,6 +202,7 @@ class WorkbenchHost:
                     await port._dispatch_agent_message(
                         target, text, origin_session_id=owner,
                         client_request_id=message_id,
+                        agent_message_kind=agent_message_kind,
                         attachments=payload["attachments"],
                     )
                 except ControlServiceError as exc:
@@ -210,18 +212,18 @@ class WorkbenchHost:
                         return False
                     raise
                 return True
-            receipt = await port.send(
-                target,
-                {
-                    "message": text,
-                    "attachments": payload["attachments"],
-                    "clientRequestId": message_id,
-                    "conversationSource": "agent_session",
-                    "agentOriginated": True,
-                    "sourceSessionId": owner,
-                    "stream": True,
-                },
-            )
+            body = {
+                "message": text,
+                "attachments": payload["attachments"],
+                "clientRequestId": message_id,
+                "conversationSource": "agent_session",
+                "agentOriginated": True,
+                "sourceSessionId": owner,
+                "stream": True,
+            }
+            if agent_message_kind:
+                body["agentMessageKind"] = agent_message_kind
+            receipt = await port.send(target, body)
             await port._wait_agent_message_admission(target, message_id, receipt["run_id"])
             return True
 

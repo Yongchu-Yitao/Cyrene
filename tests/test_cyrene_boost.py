@@ -589,11 +589,20 @@ async def test_boost_review_fixes_dotfile_guard_deliver_gate_and_durable_peer_as
     # 2. Commander prompt switches away from forcing boost_dispatch when active group exists
     fresh_prompt = commander_prompt(is_personal_assistant=False, active_groups=[])
     assert "call `boost_dispatch` to launch" in fresh_prompt
+    assert "Event-driven waiting" in fresh_prompt
     active_prompt = commander_prompt(
         is_personal_assistant=False,
         active_groups=[{"group_id": "g1", "title": "T", "status": "running", "tasks": []}],
     )
     assert "do NOT call `boost_dispatch` again" in active_prompt
+
+    from cyrene.plugins.builtin.cyrene_boost.prompts import worker_prompt
+    w_prompt = worker_prompt(
+        {"group_id": "g1", "title": "T", "tasks": [{"task_key": "ui", "name": "UI", "role": "ui", "files": ["ui.js"]}]},
+        {"task_key": "ui", "name": "UI", "role": "ui", "goal": "G", "files": ["ui.js"], "deliverable": "D", "criteria": "C"},
+    )
+    assert "Keep shared files valid at all times" in w_prompt
+    assert "Do not busy-wait for siblings" in w_prompt
 
     # 3. Durable peer ask survives restart, deliver blocks while active, steer reopens completed group
     owner_chat = {"id": "chat_rev", "kind": "chat", "projectId": "p_rev", "workspaceOverride": str(tmp_path)}
@@ -657,3 +666,135 @@ async def test_boost_review_fixes_dotfile_guard_deliver_gate_and_durable_peer_as
     reopened = svc2.store.get_group_snapshot(gid)
     assert reopened["status"] == "running"
     assert next(t for t in reopened["tasks"] if t["task_key"] == "ui")["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_boost_worker_messages_are_non_preemptive_and_queued_for_next_boundary(tmp_path):
+    import asyncio
+    from cyrene.plugins.builtin.cyrene_boost.service import BOOST_WORKER_MESSAGE_KIND
+    from cyrene.plugins.builtin.session_management.host import KIND, OWNER, WorkbenchHost
+    from cyrene.workbench.application.inbox import WorkbenchAgentInbox, WorkbenchGuidanceChannel
+
+    owner_chat = {"id": "chat_np", "kind": "chat", "projectId": "p_np", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_np": owner_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost_np", lambda: sm)
+
+    dispatched = await svc.dispatch(
+        "chat_np",
+        {
+            "title": "非抢占验证",
+            "tasks": [
+                {"key": "api", "name": "接口", "role": "api", "goal": "接口"},
+                {"key": "ui", "name": "界面", "role": "ui", "goal": "界面"},
+            ],
+        },
+        effect="np_e1",
+        workspace=str(tmp_path),
+    )
+    gid = dispatched["group_id"]
+    api_sid = svc.store.get_task(gid, "api")["session_id"]
+    ui_sid = svc.store.get_task(gid, "ui")["session_id"]
+
+    # 1. Peer ask, commander steer (targeted & @all), user @all / @task, and peer answer forwarding
+    # must all tag agent_message_kind="boost_worker_message".
+    await svc.ask(ui_sid, "api", "返回结构是什么？", effect="np_ask_1")
+    await svc.steer(
+        "chat_np",
+        {"group_id": gid, "targets": ["ui"], "message": "保持统一配色", "kind": "instruction"},
+        effect="np_steer_1",
+        workspace=str(tmp_path),
+    )
+    await svc.steer(
+        "chat_np",
+        {"group_id": gid, "targets": ["all"], "message": "禁止引入外部依赖", "kind": "constraint"},
+        effect="np_steer_all",
+        workspace=str(tmp_path),
+    )
+    await svc.user_message(gid, "@全体 保持 60fps", client_request_id="np_u_all")
+    await svc.user_message(gid, "@界面 移动端按钮放大", client_request_id="np_u_ui")
+    await svc.handle_task_event(
+        "chat_np",
+        api_sid,
+        {"status": "completed", "run_id": "run_np_api", "node_id": "n_np_1", "final_reply": "结构为 { ok: true }"},
+        {"id": api_sid},
+    )
+
+    send_cmds = [args for _, op, args, _, _ in sm.commands if op == "session_send_message"]
+    assert len(send_cmds) >= 6
+    assert all(args.get("agent_message_kind") == BOOST_WORKER_MESSAGE_KIND for args in send_cmds)
+
+    # 2. Verify WorkbenchHost._deliver forwards agent_message_kind to a running worker's inbox,
+    # and WorkbenchGuidanceChannel queues it WITHOUT waking channel.wait() (no LLM preemption).
+    inbox = WorkbenchAgentInbox(ui_sid, run_id="run_ui_live", db_path=str(tmp_path / "inbox.sqlite"))
+    channel = WorkbenchGuidanceChannel(inbox)
+    channel.bind_owner_loop()
+    waiter = asyncio.create_task(channel.wait())
+    try:
+        dispatched_calls: list[dict] = []
+        ready = asyncio.Event()
+        ready.set()
+        fake_run = SimpleNamespace(status="running", ready=ready)
+        target_chat = {
+            "id": ui_sid,
+            "kind": KIND,
+            OWNER: "chat_np",
+            "boostGroupId": gid,
+            "updatedAt": "2026-12-12T00:00:00Z",
+        }
+
+        async def fake_dispatch(target, text, **kwargs):
+            dispatched_calls.append({"target": target, "text": text, **kwargs})
+            await inbox.put_guidance(
+                text,
+                client_request_id=kwargs["client_request_id"],
+                agent_originated=True,
+                origin_session_id=kwargs["origin_session_id"],
+                agent_message_kind=kwargs.get("agent_message_kind", ""),
+            )
+
+        async def fake_admitted(_target, _mid):
+            return False
+
+        fake_port = SimpleNamespace(
+            service=SimpleNamespace(repository=SimpleNamespace(_database=lambda: str(tmp_path / "app.db"))),
+            run_manager=SimpleNamespace(get=lambda sid: fake_run if sid == ui_sid else None),
+            agent_message_admitted=fake_admitted,
+            _dispatch_agent_message=fake_dispatch,
+        )
+        host = object.__new__(WorkbenchHost)
+        host.port = lambda: fake_port
+        host.chat = lambda sid: target_chat if sid == ui_sid else owner_chat
+        host.version = lambda _c: "v1"
+        host.status = lambda _sid: "running"
+
+        accepted = await host._deliver(
+            "chat_np",
+            ui_sid,
+            "managed_msg_np_1",
+            {
+                "version": "v1",
+                "content": "[Boost peer question]\n返回结构是什么？",
+                "attachments": [],
+                "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
+            },
+        )
+        assert accepted is True
+        assert dispatched_calls[-1]["agent_message_kind"] == BOOST_WORKER_MESSAGE_KIND
+
+        await asyncio.sleep(0)
+        # Must NOT interrupt an in-flight model call, yet MUST be pending for the next boundary.
+        assert channel.has_pending is True
+        assert not waiter.done()
+        assert not inbox._guidance_signal.is_set()
+
+        events = await channel.collect()
+        assert len(events) == 1
+        assert events[0]["payload"]["agent_message_kind"] == BOOST_WORKER_MESSAGE_KIND
+        assert "返回结构是什么" in events[0]["payload"]["text"]
+        await channel.acknowledge(events)
+        assert channel.has_pending is False
+    finally:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+        channel.close()
+        await inbox.close(termination_reason="completed")

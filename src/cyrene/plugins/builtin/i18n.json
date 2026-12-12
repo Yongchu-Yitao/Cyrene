@@ -936,11 +936,11 @@
     "Edit": {
       "en": {
         "name": "Edit",
-        "description": "Replace an exact string in a text file."
+        "description": "Replace one exact string (old_string/new_string) or multiple non-overlapping exact strings atomically (edits array) in a UTF-8 text file."
       },
       "zh": {
         "name": "编辑文件",
-        "description": "替换文本文件中的精确字符串。"
+        "description": "在文本文件中原子替换单处或多处精确字符串。"
       }
     },
     "FindReferences": {

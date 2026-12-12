@@ -161,6 +161,9 @@ class RemoteAwareHost(WorkbenchHost):
                 "title": chat["title"], "workspace_path": device["workspace_path"],
                 "message_id": message_id, "content": payload["content"], "attachments": attachments,
                 "continuation": json.dumps({"messages": history, "blocks": self.cached(target).get("blocks", {})}, ensure_ascii=False)}
+            agent_message_kind = str(payload.get("agent_message_kind") or "").strip()
+            if agent_message_kind:
+                transfer["agent_message_kind"] = agent_message_kind
             self.task_store.save_remote_snapshot(target, transfer, "delivery:" + message_id)
         self.port().service.repository.mutate_one(target, lambda c: c.update(workDeviceStopped=False))
         # A missing receipt is an unknown execution, including the very first dispatch.
