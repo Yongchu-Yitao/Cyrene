@@ -787,6 +787,7 @@ def test_main_chat_composer_uses_a_solid_canvas_and_readable_input_card():
     page_css = styles.split(".wbc-page {", 1)[1].split("}", 1)[0]
     topbar_css = styles.split(".workbench-topbar {", 1)[1].split("}", 1)[0]
     input_css = styles.split(".wbc-composer-box {", 1)[1].split("}", 1)[0]
+    overlay_css = styles.split(".wbc-composer-overlay {", 1)[1].split("}", 1)[0]
     scroll_css = styles.split(".wbc-scroll-to-bottom {", 1)[1].split("}", 1)[0]
     scroll_hover_css = styles.split(".wbc-scroll-to-bottom:hover {", 1)[1].split(
         "}", 1
@@ -813,6 +814,8 @@ def test_main_chat_composer_uses_a_solid_canvas_and_readable_input_card():
     assert "backdrop-filter: var(--wbc-composer-glass-filter);" in input_css
     assert "border-radius: 14px;" in input_css
     assert "padding: 10px 12px 8px;" in input_css
+    # The input's backdrop filter creates a stacking context for its menus.
+    assert "z-index: 0;" in overlay_css
     assert "bottom: calc(100% + 8px);" in scroll_css
     assert "border: var(--wbc-composer-glass-border);" in scroll_css
     assert "background: var(--wbc-composer-glass-background);" in scroll_css
@@ -1957,7 +1960,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.4">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.5">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/app.jsx"
     ).read_text(encoding="utf-8")
@@ -5099,7 +5102,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.4"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.5"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -6396,7 +6399,9 @@ def test_workbench_keeps_one_persistent_module_dock_across_workspace_switches():
     integrated_rail_css = styles.split(
         ".workbench-grid.integrated-sidebars .workbench-integrated-rail {", 1
     )[1].split("}", 1)[0]
-    assert "--wb-rail-w: 300px;" in integrated_grid_css
+    assert "--wb-expanded-rail-card-width: 284px;" in styles
+    assert "--wb-rail-w-open: calc(var(--wb-expanded-rail-card-width) + 16px);" in integrated_grid_css
+    assert "--wb-rail-w: var(--wb-rail-w-open);" in integrated_grid_css
     assert "--wb-sidebar-dock-height: 120px;" in integrated_grid_css
     assert "--wb-sidebar-motion-duration: 440ms;" in integrated_grid_css
     assert "--wb-sidebar-motion-ease: cubic-bezier(.22, 1.14, .36, 1);" in integrated_grid_css
@@ -6421,7 +6426,7 @@ def test_workbench_keeps_one_persistent_module_dock_across_workspace_switches():
     assert "width: calc(var(--wb-rail-w) - 16px);" in integrated_rail_css
     assert (
         "margin: var(--wb-floating-card-top-gap) 4px "
-        "var(--wb-floating-card-bottom-gap) 12px;" in integrated_rail_css
+        "var(--wb-floating-card-bottom-gap) var(--wb-rail-left-inset);" in integrated_rail_css
     )
     assert "border: var(--wb-floating-rail-border);" in integrated_rail_css
     assert "border-radius: var(--wb-floating-rail-radius);" in integrated_rail_css
@@ -6525,6 +6530,10 @@ def test_workbench_keeps_one_persistent_module_dock_across_workspace_switches():
         )[1].split("}", 1)[0]
         assert f"transform: translateY({y}px);" in row_rule
     project_menu_styles = styles.split(".workbench-top-project-menu {", 1)[1].split("}", 1)[0]
+    assert "width: var(--wb-expanded-rail-card-width);" in project_menu_styles
+    assert "position: fixed;" in project_menu_styles
+    assert "left: var(--wb-rail-left-inset);" in project_menu_styles
+    assert "top: calc(var(--wb-topbar-height) + var(--wb-floating-card-top-gap));" in project_menu_styles
     assert "background: var(--wb-flyout-bg);" in project_menu_styles
     assert "backdrop-filter: none;" in project_menu_styles
     assert ".workbench-top-project-menu-list:has(.workbench-top-project-row.menu-open) {" in styles
@@ -8328,7 +8337,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.3.4" in index
+    assert "workbench.css?v=0.9.3.5" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8348,7 +8357,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.4"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.5"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8795,7 +8804,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.4"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.5"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8852,7 +8861,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.4"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.5"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -10702,7 +10711,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.4">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.5">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

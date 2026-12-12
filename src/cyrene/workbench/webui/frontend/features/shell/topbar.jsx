@@ -1,4 +1,4 @@
-import { readCenteredAnchorMenuVars, readTopbarMenuTop, readTopbarPortalTheme, topbarCandidates } from "./topbar-presentation.jsx"
+import { readTopbarMenuTop, readTopbarPortalTheme, topbarCandidates } from "./topbar-presentation.jsx"
 import { WorkbenchWindowControls } from "./window-controls.jsx"
 import { useMobileTopbar } from "./mobile-topbar.jsx"
 import { ProjectActionPopover } from "./project-action-popover.jsx"
@@ -135,7 +135,8 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
     if (projectMenuCloseTimerRef.current) clearTimeout(projectMenuCloseTimerRef.current);
     projectMenuCloseTimerRef.current = 0;
     setProjectActionId("");
-    setProjectMenuStyle(readCenteredAnchorMenuVars(projectMenuRef.current, 286));
+    var anchor = projectMenuRef.current?.getBoundingClientRect();
+    setProjectMenuStyle(anchor ? { "--wb-project-anchor-center": (anchor.left + anchor.width / 2) + "px" } : undefined);
     setProjectMenuClosing(false);
     setProjectMenuOpen(true);
   }

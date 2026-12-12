@@ -21,6 +21,25 @@ function collectRunIds(item, targetSet) {
   }
 }
 
+function itemHasRunId(item, runId) {
+  if (!item || !runId) return false;
+  if (String(item.runId || "") === runId) return true;
+  if (item.activityGroup && Array.isArray(item.activities)) {
+    return item.activities.some(function (act) { return act && String(act.runId || "") === runId; });
+  }
+  return false;
+}
+
+function itemTimeMs(item) {
+  if (!item || typeof item !== "object") return NaN;
+  var direct = parseTimeMs(item.serverCreatedAt || item.createdAt);
+  if (Number.isFinite(direct)) return direct;
+  if (item.activityGroup && Array.isArray(item.activities) && item.activities.length) {
+    return parseTimeMs(item.activities[0].serverCreatedAt || item.activities[0].createdAt);
+  }
+  return NaN;
+}
+
 function findTurnAnchorIndex(items, startIdx, endIdx) {
   var idx = endIdx;
   while (idx > startIdx && items[idx] && items[idx].runtimeContinuation) {
@@ -40,41 +59,73 @@ function buildHumanTurns(items) {
     for (var j = startIdx; j <= endIdx; j += 1) {
       collectRunIds(items[j], runIds);
     }
-    var userMsg = items[startIdx] || {};
     return {
       turnIdx: turnIdx,
       startIdx: startIdx,
       endIdx: endIdx,
       anchorIdx: findTurnAnchorIndex(items, startIdx, endIdx),
       isLatestTurn: turnIdx === starts.length - 1,
-      startedAtMs: parseTimeMs(userMsg.serverCreatedAt || userMsg.createdAt),
+      startedAtMs: itemTimeMs(items[startIdx]),
       runIds: runIds,
     };
   });
 }
 
-function matchGroupToTurn(group, turns) {
+function findFirstVisibleMs(items) {
+  for (var i = 0; i < items.length; i += 1) {
+    var ms = itemTimeMs(items[i]);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return NaN;
+}
+
+function matchByRunIdInItems(items, turns, runId) {
+  var lastMatchIdx = -1;
+  for (var i = 0; i < items.length; i += 1) {
+    if (itemHasRunId(items[i], runId)) lastMatchIdx = i;
+  }
+  if (lastMatchIdx < 0) return null;
+  var nextTurn = turns.find(function (t) { return t.startIdx > lastMatchIdx; });
+  var endIdx = nextTurn ? nextTurn.startIdx - 1 : items.length - 1;
+  return {
+    anchorIdx: findTurnAnchorIndex(items, 0, endIdx),
+    isLatestTurn: !nextTurn,
+  };
+}
+
+function isActiveGroup(group) {
+  var st = String((group && group.status) || "");
+  return st === "running" || st === "blocked";
+}
+
+function matchByTimestamp(group, turns, firstVisibleMs) {
+  var createdMs = parseTimeMs(group && group.created_at);
+  if (!Number.isFinite(createdMs)) return null;
+  var matched = null;
+  for (var j = 0; j < turns.length; j += 1) {
+    var startMs = turns[j].startedAtMs;
+    if (Number.isFinite(startMs) && startMs <= createdMs + 2000) matched = turns[j];
+  }
+  if (matched) return matched;
+  if (Number.isFinite(firstVisibleMs) && createdMs + 2000 < firstVisibleMs) {
+    return isActiveGroup(group) ? { anchorIdx: -1, isLatestTurn: false } : { omit: true };
+  }
+  return null;
+}
+
+function matchGroupToTurn(group, items, turns, firstVisibleMs) {
   var runId = String((group && group.trigger_run_id) || "").trim();
   if (runId) {
-    for (var i = 0; i < turns.length; i += 1) {
-      if (turns[i].runIds.has(runId)) return turns[i];
-    }
+    var turnMatch = turns.find(function (t) { return t.runIds.has(runId); });
+    if (turnMatch) return turnMatch;
+    var itemMatch = matchByRunIdInItems(items, turns, runId);
+    if (itemMatch) return itemMatch;
   }
-  var createdMs = parseTimeMs(group && group.created_at);
-  if (Number.isFinite(createdMs)) {
-    var matched = null;
-    for (var j = 0; j < turns.length; j += 1) {
-      var startMs = turns[j].startedAtMs;
-      if (Number.isFinite(startMs) && startMs <= createdMs + 2000) {
-        matched = turns[j];
-      }
-    }
-    if (matched) return matched;
-    if (turns.length && Number.isFinite(turns[0].startedAtMs) && createdMs + 2000 < turns[0].startedAtMs) {
-      return { anchorIdx: -1, isLatestTurn: false };
-    }
-  }
-  return turns.length ? turns[turns.length - 1] : null;
+  var timeMatch = matchByTimestamp(group, turns, firstVisibleMs);
+  if (timeMatch) return timeMatch;
+  if (turns.length) return turns[turns.length - 1];
+  if (items.length) return { anchorIdx: findTurnAnchorIndex(items, 0, items.length - 1), isLatestTurn: true };
+  return isActiveGroup(group) ? { anchorIdx: -1, isLatestTurn: true } : { omit: true };
 }
 
 function sortGroupsChronologically(groups) {
@@ -88,8 +139,8 @@ function sortGroupsChronologically(groups) {
 
 /**
  * Interleave Boost group cards at the bottom of each group's originating human turn.
- * If a newer human message exists after that turn, the card stays strictly above it
- * and is marked `isHistorical: true`.
+ * Cards belonging to older turns outside the currently loaded history window are omitted
+ * until those older turns are scrolled into view.
  */
 export function insertBoostCardsIntoTimeline(items, groups) {
   var list = Array.isArray(items) ? items : [];
@@ -97,34 +148,26 @@ export function insertBoostCardsIntoTimeline(items, groups) {
   if (!validGroups.length) return list;
 
   var turns = buildHumanTurns(list);
+  var firstVisibleMs = findFirstVisibleMs(list);
   var ordered = sortGroupsChronologically(validGroups);
   var beforeStart = [];
   var afterByIndex = new Map();
 
   ordered.forEach(function (group) {
-    var turn = matchGroupToTurn(group, turns);
+    var placement = matchGroupToTurn(group, list, turns, firstVisibleMs);
+    if (!placement || placement.omit) return;
     var cardItem = {
       id: "boost-group:" + String(group.group_id || ""),
       boostGroup: group,
-      isHistorical: Boolean(turn && !turn.isLatestTurn),
+      isHistorical: !placement.isLatestTurn,
     };
-    if (!turn) {
-      var fallbackIdx = list.length - 1;
-      if (fallbackIdx < 0) beforeStart.push(cardItem);
-      else {
-        var bucket = afterByIndex.get(fallbackIdx) || [];
-        bucket.push(cardItem);
-        afterByIndex.set(fallbackIdx, bucket);
-      }
-      return;
-    }
-    if (turn.anchorIdx < 0) {
+    if (placement.anchorIdx < 0) {
       beforeStart.push(cardItem);
       return;
     }
-    var slot = afterByIndex.get(turn.anchorIdx) || [];
+    var slot = afterByIndex.get(placement.anchorIdx) || [];
     slot.push(cardItem);
-    afterByIndex.set(turn.anchorIdx, slot);
+    afterByIndex.set(placement.anchorIdx, slot);
   });
 
   var out = beforeStart.slice();

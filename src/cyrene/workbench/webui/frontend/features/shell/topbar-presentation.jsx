@@ -24,20 +24,6 @@ export function readTopbarMenuTop(rect) {
   return rect ? Math.round(rect.bottom + 8) : 58;
 }
 
-export function readCenteredAnchorMenuVars(anchorEl, menuWidth) {
-  if (!anchorEl || typeof anchorEl.getBoundingClientRect !== "function" || typeof window === "undefined") return undefined;
-  var rect = anchorEl.getBoundingClientRect();
-  if (!rect || rect.width <= 0) return undefined;
-  var width = menuWidth || 286;
-  var centerX = rect.left + rect.width / 2;
-  var viewportLeft = Math.max(8, Math.min(centerX - width / 2, window.innerWidth - width - 8));
-  var originX = Math.max(24, Math.min(width - 24, Math.round(centerX - viewportLeft)));
-  return {
-    "--wb-project-menu-left": Math.round(viewportLeft - (rect.left + 1)) + "px",
-    "--wb-project-menu-origin-x": originX + "px",
-  };
-}
-
 export function topbarCandidates(recentSessions, overflowSessions, sessionCandidates, activeTabKey, activePage, activeChatId) {
   var fallbackTabs = (Array.isArray(recentSessions) ? recentSessions : []).concat(
     Array.isArray(overflowSessions) ? overflowSessions : []

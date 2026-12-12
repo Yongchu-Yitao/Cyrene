@@ -64,3 +64,34 @@ test("falls back to created_at timestamp when trigger_run_id is missing", () => 
   assert.deepEqual(result.map(x => x.id), ["u1", "a1", "boost-group:g_legacy", "u2", "a2"]);
   assert.equal(result[2].isHistorical, true);
 });
+
+test("paginated history window omits older unloaded completed Boost card instead of stacking it on current turn", () => {
+  // Simulates a long chat (>1000 messages) where only the latest 60 messages of Turn 4 are loaded
+  // so neither Turn 1's user message nor Turn 4's user message is in the loaded slice.
+  const tailWindow = [
+    { id: "a4_1011", role: "assistant", runId: "run_audio", content: "音频引擎重构中", createdAt: "2026-12-12T17:12:55Z" },
+    { id: "a4_1063", role: "assistant", runId: "run_audio", content: "等待子任务收尾", createdAt: "2026-12-12T17:17:23Z" },
+    { id: "cont", role: "assistant", runtimeContinuation: true, runId: "run_audio" },
+  ];
+  const groups = [
+    { group_id: "g_art", trigger_run_id: "run_art", status: "completed", created_at: "2026-12-12T06:43:54Z" },
+    { group_id: "g_audio", trigger_run_id: "run_audio", status: "running", created_at: "2026-12-12T17:12:47Z" },
+  ];
+  const result = insertBoostCardsIntoTimeline(tailWindow, groups);
+  assert.deepEqual(result.map(x => x.id), ["a4_1011", "a4_1063", "boost-group:g_audio", "cont"]);
+  assert.equal(result[2].isHistorical, false);
+});
+
+test("paginated history window also omits older unloaded completed Boost card when current turn user message IS loaded", () => {
+  const windowWithCurrentUser = [
+    { id: "u4", role: "user", content: "接下来增加音效", createdAt: "2026-12-12T17:10:17Z" },
+    { id: "a4", role: "assistant", runId: "run_audio", content: "已派发音频改造", createdAt: "2026-12-12T17:12:55Z" },
+  ];
+  const groups = [
+    { group_id: "g_art", trigger_run_id: "run_art", status: "completed", created_at: "2026-12-12T06:43:54Z" },
+    { group_id: "g_audio", trigger_run_id: "run_audio", status: "running", created_at: "2026-12-12T17:12:47Z" },
+  ];
+  const result = insertBoostCardsIntoTimeline(windowWithCurrentUser, groups);
+  assert.deepEqual(result.map(x => x.id), ["u4", "a4", "boost-group:g_audio"]);
+  assert.equal(result[2].isHistorical, false);
+});

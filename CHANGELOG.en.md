@@ -2,6 +2,20 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.5] - 2026-12-13
+
+### Features and interface updates
+
+#### 1. Boost task cards and history browsing
+
+- Fix older completed Boost task cards incorrectly stacking at the end of the current conversation when only part of a long history is loaded. Cards outside the loaded history appear when their corresponding history enters the browsing window, keeping the current task view clear.
+- Place Boost cards in the correct turn using visible replies and task records even when that turn's user message is not loaded. Keep running or blocked tasks visible and place cards before subsequent continuation messages.
+
+#### 2. Workbench layout and menus
+
+- Align the project switcher menu's position and width with the expanded sidebar card, using consistent top and left spacing. Opening and closing animations continue to originate from the project button.
+- Fix stacking in the chat composer so the scroll-to-bottom button does not cover menus opened from the input area, preserving the button's position and the composer's appearance.
+
 ## [0.9.3.4] - 2026-12-12
 
 ### Features and interface updates

@@ -5,8 +5,8 @@
    =================================================================== */
 
 .workbench-grid.integrated-sidebars {
-  --wb-rail-w: 300px;
-  --wb-rail-w-open: 300px;
+  --wb-rail-w-open: calc(var(--wb-expanded-rail-card-width) + 16px);
+  --wb-rail-w: var(--wb-rail-w-open);
   --wb-rail-content-padding: 10px;
   --wb-sidebar-dock-height: 120px;
   --wb-sidebar-motion-duration: 440ms;
@@ -261,7 +261,7 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
      viewport grid applies the equivalent clearance through its own inset. */
   height: calc(100% - var(--wb-floating-card-top-gap) - var(--wb-floating-card-bottom-gap));
   max-height: calc(100% - var(--wb-floating-card-top-gap) - var(--wb-floating-card-bottom-gap));
-  margin: var(--wb-floating-card-top-gap) 4px var(--wb-floating-card-bottom-gap) 12px;
+  margin: var(--wb-floating-card-top-gap) 4px var(--wb-floating-card-bottom-gap) var(--wb-rail-left-inset);
   box-sizing: border-box;
   border: var(--wb-floating-rail-border);
   border-radius: var(--wb-floating-rail-radius);

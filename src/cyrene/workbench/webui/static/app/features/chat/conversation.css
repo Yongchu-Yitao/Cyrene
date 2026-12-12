@@ -357,7 +357,6 @@ html[data-theme="dark"] .wbc-selection-menu {
 
 .wbc-scroll-to-bottom {
   position: absolute;
-  z-index: 21;
   left: 50%;
   bottom: calc(100% + 8px);
   width: 34px;
@@ -3909,11 +3908,12 @@ html[data-theme="dark"] .wbc-command-chip {
     inset 0 0 0 1px var(--wbc-composer-glass-inner-edge);
 }
 
-/* Keep the overlay outside the input backdrop root so both sample the transcript. */
+/* Both siblings sample the transcript. Keep the overlay at level zero so
+   the following input box and its menus paint above the scroll button. */
 .wbc-composer-overlay {
   position: relative;
   height: 0;
-  z-index: 21;
+  z-index: 0;
 }
 
 .wbc-composer-box {
