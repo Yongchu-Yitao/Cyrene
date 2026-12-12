@@ -8,6 +8,7 @@ import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_ICONS, WBC_SIDE_TAB_ICONS, useWbcCallback, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserAvoidancePlan, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcBrowserWindowTitle, wbcCapabilityEnabled, wbcCapabilityStatus, wbcChatAgent, wbcClampBrowserWindowFrame, wbcConversationTabAtPoint, wbcHasAgentCapabilitySnapshot, wbcHasChatDrag, wbcIsBuiltinAgent, wbcKeepBrowserWindowClearOfComposer, wbcLoadBrowserWindowFrame, wbcMergeChronologicalMessages, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag, wbcPointInsideResourceShelf, wbcReadChatDrag, wbcReconcileLiveUserMessages, wbcRuntimeSegmentMessages, wbcRuntimeTimelineMessages, wbcSaveBrowserWindowFrame, wbcT, wbcTraceDedupeKey } from "../../workbench-chat.jsx"
 import { WbcActivityGroup, WbcAgentNotification, WbcAssistantMessage, WbcContinuationIndicator, WbcErrorNotice, WbcLiveActivityCard, WbcLiveMessage, WbcModelStatusMessage, WbcQuestionPrompt, WbcUserMessage, wbcGroupConsecutiveActivityMessages, wbcIsActivityMessage } from "./messages.jsx"
 import { WbcComposer } from "./composer.jsx"
+import { renderBoostTimelineItem, useBoostTimeline } from "../boost/boost-deck.jsx"
 import { WbcConversationNavigator } from "./conversation-navigator.jsx"
 import { useHistoryWindow } from "./history-window.jsx"
 import { useMainTranscriptResize } from "./transcript-resize-hooks.jsx"
@@ -1497,7 +1498,7 @@ function useWbcConversationProjection(chat, runtime, retryClearingMessageIds) {
 }
 
 function wbcRenderHistoryMessage(msg, context) {
-  var renderKey = String(msg && (msg.replyRenderKey || msg.id) || "");
+  var renderKey = String(msg?.replyRenderKey || msg?.id || (msg?.historyOrdinal != null ? "history-row-" + msg.historyOrdinal : ""));
   var retryClearing = msg && msg.activityGroup
     ? msg.activities.some(function (activityMessage) {
         return context.retryClearingIds.has(String(activityMessage && activityMessage.id || ""));
@@ -1767,13 +1768,14 @@ function wbcRenderConversationTimeline(renderedHistory, runtime, onOpenFile, cha
 
 // Keep token-level state below the conversation shell. This fragment adds no
 // wrapper so thread-item observers and scroll anchoring keep their DOM contract.
-function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClearingMessageIds, onAnswer, onEditMessage, onOpenFile, onRetryMessage }) {
+function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClearingMessageIds, onAnswer, onEditMessage, onOpenFile, onOpenBoost, onRetryMessage }) {
+  var chatId = chat && chat.id;
   var runtime = useWbcConversationRuntime(composerChat, runtimeEngine);
   var running = !!runtime;
   var projection = useWbcConversationProjection(chat, runtime, retryClearingMessageIds);
   var messages = projection.messages;
   var retryClearingIds = projection.retryClearingIds;
-  var displayMessages = projection.displayMessages;
+  var displayMessages = useBoostTimeline(chatId, projection.displayMessages);
   var activityTraceKeys = projection.activityTraceKeys;
   var lastAssistantId = projection.lastAssistantId;
   var lastUserId = projection.lastUserId;
@@ -1797,7 +1799,7 @@ function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClear
   }, []);
   var renderedHistory = useWbcMemo(function () {
     return displayMessages.map(function (msg) {
-      return wbcRenderHistoryMessage(msg, {
+      return renderBoostTimelineItem(msg, chatId, onOpenBoost, WbcThreadItem) || wbcRenderHistoryMessage(msg, {
         activityTraceKeys: activityTraceKeys,
         answerHistoryQuestion: answerHistoryQuestion,
         chat: chat,
@@ -1814,8 +1816,8 @@ function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClear
         running: running,
       });
     });
-  }, [displayMessages, retryClearingIds, running, lastAssistantId, lastUserId, chat, activityTraceKeys, !!onAnswer, !!onEditMessage, !!onOpenFile, !!onRetryMessage, answerHistoryQuestion, editHistoryMessage, openHistoryFile, retryHistoryMessage]);
-  var renderedTimeline = wbcRenderConversationTimeline(renderedHistory, runtime, onOpenFile, chat && chat.id);
+  }, [displayMessages, retryClearingIds, running, lastAssistantId, lastUserId, chat, chatId, activityTraceKeys, !!onAnswer, !!onEditMessage, !!onOpenFile, !!onRetryMessage, onOpenBoost, answerHistoryQuestion, editHistoryMessage, openHistoryFile, retryHistoryMessage]);
+  var renderedTimeline = wbcRenderConversationTimeline(renderedHistory, runtime, onOpenFile, chatId);
   var pendingQuestionId = String(chat && chat.pendingQuestion && chat.pendingQuestion.id || "");
   var pendingQuestionInTimeline = useWbcMemo(function () {
     if (!pendingQuestionId) return false;
@@ -1832,7 +1834,7 @@ function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClear
   </React.Fragment>;
 }
 
-function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, errorKind, onRetry, onSend, onGuidance, onInterrupt, onAnswer, onRetryMessage, onRetryClearAnimationEnd, retryClearingMessageIds, onEditMessage, onAskSelection, sideAgentCreating, onConversationContextMenu, onRename, onDelete, onOpenFile, onOpenDroppedChat, sideVisible, sidePanelTabExpanded, onToggleSide, browserState, browserSessionId, browserVisible, browserWindowMode, onBrowserMaximize, onBrowserRestore, onBrowserTakeoverComplete, splitOpen, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail }) {
+function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, errorKind, onRetry, onSend, onGuidance, onInterrupt, onAnswer, onRetryMessage, onRetryClearAnimationEnd, retryClearingMessageIds, onEditMessage, onAskSelection, sideAgentCreating, onConversationContextMenu, onRename, onDelete, onOpenFile, onOpenBoost, onOpenDroppedChat, sideVisible, sidePanelTabExpanded, onToggleSide, browserState, browserSessionId, browserVisible, browserWindowMode, onBrowserMaximize, onBrowserRestore, onBrowserTakeoverComplete, splitOpen, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail }) {
   // The lightweight list item already contains every Composer preference.
   // Keep using it while the full transcript hydrates so switching chats never
   // paints a temporary "new chat" Composer with global/default settings.
@@ -1870,18 +1872,15 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
       wbcSyncAgentCursorRunning(false);
     };
   }, []);
-  const history = useHistoryWindow(chat, scrollRef);
-  const displayedChat = useWbcMemo(() => history.browsing ? {...chat, messages:history.messages, pendingQuestion:null} : chat, [chat, history.messages, history.browsing]);
-  var projection = useWbcConversationProjection(displayedChat, history.browsing ? null : runtime, retryClearingMessageIds);
+  const history = useHistoryWindow(chat, scrollRef, stickRef, runtime?.retryTruncateAfterMessageId);
+  const visibleChat = useWbcMemo(() => chat && history.messages !== chat.messages
+    ? {...chat, messages:history.messages} : chat, [chat, history.messages]);
+  var projection = useWbcConversationProjection(visibleChat, runtime, retryClearingMessageIds);
   var messages = projection.messages;
   var latestAssistantReplyId = projection.latestAssistantReplyId;
   var latestAssistantReplyText = projection.latestAssistantReplyText;
 
   var resizeAvoidanceRef = useMainTranscriptResize(scrollRef, mainRef, stickRef, chat && chat.id);
-
-  useWbcLayoutEffect(function () {
-    if (history.browsing) stickRef.current = false;
-  }, [history.browsing]);
 
   useWbcComposerReserveHeight(mainRef, chat && chat.id);
 
@@ -2041,7 +2040,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   function onScroll() {
     var el = scrollRef.current;
     if (!el) return;
-    stickRef.current = !history.browsing && wbcShouldStickToConversationBottom(
+    stickRef.current = wbcShouldStickToConversationBottom(
       stickRef.current,
       lastObservedScrollTopRef.current,
       el.scrollTop,
@@ -2068,7 +2067,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
 
   useWbcEffect(function () {
     var el = scrollRef.current;
-    if (el && stickRef.current && !history.browsing) {
+    if (el && stickRef.current) {
       el.scrollTop = el.scrollHeight;
       scheduleStickyViewportRestore();
     }
@@ -2264,8 +2263,18 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
     onAskSelection(selectedText);
   }
 
+  function followOnSubmit(callback) {
+    return callback && ((...args) => {
+      history.followLatest();
+      setShowScrollToBottom(false);
+      return callback(...args);
+    });
+  }
+  const sendFromThread = followOnSubmit(onSend);
+  const answerFromThread = followOnSubmit(onAnswer);
+  const guideFromThread = followOnSubmit(onGuidance);
+
   function scrollToConversationBottom() {
-    if (history.browsing) history.latest();
     var el = scrollRef.current;
     if (!el) return;
     stickRef.current = true;
@@ -2353,6 +2362,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
         className={"wbc-thread" + (messages.length ? " wbc-thread-messages" : "")}
         data-cyrene-revision-volatile="true"
         ref={scrollRef}
+        tabIndex={0}
         onScroll={onScroll}
         onWheel={onWheel}
         onAnimationEnd={function (event) {
@@ -2362,7 +2372,6 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
         }}
         onContextMenu={onConversationContextMenu}
       >
-        {history.control}
         {loading && !chat && (
           <div className="wbc-empty-thread wbc-loading-thread" role="status">
             <span className="wbc-spinner" aria-hidden="true"></span>
@@ -2377,14 +2386,15 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
           </div>
         )}
         <WbcConversationMessages
-          chat={displayedChat}
+          chat={visibleChat}
           composerChat={composerChat}
-          runtimeEngine={history.browsing ? null : runtimeEngine}
+          runtimeEngine={runtimeEngine}
           retryClearingMessageIds={retryClearingMessageIds}
-          onAnswer={onAnswer}
+          onAnswer={answerFromThread}
           onEditMessage={onEditMessage}
           onOpenFile={onOpenFile}
-          onRetryMessage={history.browsing ? null : onRetryMessage}
+          onOpenBoost={onOpenBoost}
+          onRetryMessage={onRetryMessage}
         />
       </div>
       <WbcConversationNavigator threadRef={scrollRef} chatId={chat && chat.id} messagesRevision={projection.durableMessages} />
@@ -2400,8 +2410,8 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
           running={running}
           latestAssistantReplyId={latestAssistantReplyId}
           latestAssistantReplyText={latestAssistantReplyText}
-          onSend={onSend}
-          onGuidance={onGuidance}
+          onSend={sendFromThread}
+          onGuidance={guideFromThread}
           onInterrupt={onInterrupt}
           onMaximize={onBrowserMaximize}
           onRestore={onBrowserRestore}
@@ -2417,12 +2427,12 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
         running={running}
         error={error}
         errorKind={errorKind}
-        topOverlay={history.browsing || showScrollToBottom ? (
+        topOverlay={showScrollToBottom ? (
           <WbcScrollToBottomButton onClick={scrollToConversationBottom} />
         ) : null}
-        onSend={onSend}
-        onAnswer={onAnswer}
-        onGuidance={onGuidance}
+        onSend={sendFromThread}
+        onAnswer={answerFromThread}
+        onGuidance={guideFromThread}
         onInterrupt={onInterrupt}
         draftAgent={draftAgent}
         onDraftAgentChange={onDraftAgentChange}

@@ -116,7 +116,7 @@ def test_browser_manager_can_pin_pages_and_pinned_browser_keeps_its_favicon():
     assert "function browserOwnerSession(page)" in source
     assert "String(page && page.sessionId || \"\")" in source
     assert "bridge.activateTab({ sessionId: page.sessionId, tabId: page.tabId })" in source
-    assert "grid-template-columns: minmax(174px, 1fr) auto minmax(150px, 1fr);" in styles
+    assert "grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);" in styles
 
 
 def test_browser_manager_uses_packaged_tabler_icon_assets_and_i18n():

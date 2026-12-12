@@ -264,7 +264,19 @@ import { WBC_TOPBAR_INITIAL_SILENCE_MS, wbcStartVoiceRecorder } from "./voice-in
         autoStopOnSilence: true,
         maxSeconds: status.asr_provider === "deepseek" ? 120 : 0,
         initialSilenceMs: WBC_TOPBAR_INITIAL_SILENCE_MS,
+        sourceLabel: wbcT("liveStatus.mic.voiceCommandSource", "Voice command"),
         onSilence: finishRecording,
+        onExternalStop: function (activeController) {
+          if (recorder === activeController) recorder = null;
+          setPhase("");
+          if (statusToastId) {
+            try { workbenchServices.feedback().dismissToast(statusToastId); } catch (e) {}
+            statusToastId = 0;
+          }
+          if (activeController && typeof activeController.stop === "function") {
+            activeController.stop().catch(function () {});
+          }
+        },
       });
     }).then(function (controller) {
       recorder = controller;

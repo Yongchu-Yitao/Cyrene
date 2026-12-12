@@ -18,6 +18,7 @@ import { WBC_CHAT_GROUPS_PREFIX, WbcConversationStatusPreview, WbcHoverMarquee, 
 import { useWbcRailOrdering, wbcDefaultRailOrder } from "./rail-ordering.jsx"
 import { useWbcRailDropController } from "./rail-drop-controller.jsx"
 import { wbcChatRailVisualState } from "./rail-status.mjs"
+import { WbcTopbarRailBridge } from "./rail-topbar-bridge.jsx"
 
 // Workbench chat rail and project navigation.
 var WBC_PROJECT_TOOL_VIEW_STORAGE_PREFIX = "wbc-project-tool-view:";
@@ -2599,6 +2600,24 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
         </div>
       </div> : null}
       {moduleDock}
+      <WbcTopbarRailBridge
+        fileEntryAvailable={fileEntryAvailable}
+        fileToolsExpanded={fileToolsExpanded}
+        collapsed={collapsed}
+        railMode={railMode}
+        projectId={projectId}
+        terminals={terminals}
+        setFileToolsExpanded={setFileToolsExpanded}
+        setTerminalToolsExpanded={setTerminalToolsExpanded}
+        onOpenTerminal={onOpenTerminal}
+        onCreateTerminal={onCreateTerminal}
+        onDeleteTerminal={onDeleteTerminal}
+        onOpenPluginTool={function (tool, openOverride) {
+          if (String(tool && tool.presentation || "") === "collection") { setPluginToolExpanded(tool, true); return; }
+          var ctx = pluginToolRenderContext(tool);
+          if (!ctx.disabled && onOpenPluginView) onOpenPluginView(ctx.payload, Object.assign({}, ctx.openOptions, openOverride || {}));
+        }}
+      />
       <WbcRenameDialog
         chat={renameChat}
         onClose={function () { setRenameChat(null); }}

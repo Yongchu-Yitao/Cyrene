@@ -87,6 +87,7 @@ function useWbcComposerConfiguredModels(chatId, chat, managed) {
   var [reasoningEffort, setReasoningEffort] = useWbcState(function () {
     return String(chat && chat.reasoningEffort || "").trim().toLowerCase()
   })
+  var [boostActive, setBoostActive] = useWbcState(false)
 
   useWbcEffect(function () {
     if (managed) return undefined
@@ -145,8 +146,10 @@ function useWbcComposerConfiguredModels(chatId, chat, managed) {
   return {
     models: models,
     reasoningEffort: reasoningEffort,
+    boostActive: boostActive,
     selectedId: selectedId,
     setReasoningEffort: setReasoningEffort,
+    setBoostActive: setBoostActive,
     setSelectedId: setSelectedId,
   }
 }

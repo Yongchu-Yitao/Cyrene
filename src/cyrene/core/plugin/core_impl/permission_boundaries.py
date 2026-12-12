@@ -32,6 +32,21 @@ def resolved_path(raw_path: Any, context: PluginContext) -> Path:
     return (Path(context.workspace).expanduser().resolve() / candidate).resolve()
 
 
+def _workspace_session_scope(
+    operation: str,
+    context: PluginContext,
+) -> dict[str, str]:
+    workspace = (
+        str(Path(context.workspace).expanduser().resolve())
+        if context.workspace is not None
+        else str(Path.cwd().resolve())
+    )
+    return {
+        "operation": operation,
+        "workspace": workspace,
+    }
+
+
 def path_boundary(
     raw_path: Any,
     context: PluginContext,
@@ -54,6 +69,7 @@ def path_boundary(
         "reason": f"目标路径位于当前 workspace 之外：{path}",
         "scope_hint": "workspace 之外的 ",
         "requires_human": False,
+        "session_scope": _workspace_session_scope(kind, context),
     }
 
 
@@ -142,17 +158,232 @@ def _is_safe_review_directory_refresh(
     )
 
 
-def _scratch_target(token, cwd, workspace):
+_GLOB_CHARS = "*?[]"
+_DISALLOWED_BOUNDED_TOKEN_CHARS = "~$`{}<>|;\n\r\\"
+_RM_SHORT_FLAGS = frozenset({"f", "r", "R", "v", "d"})
+_RM_LONG_FLAGS = frozenset({"--force", "--recursive", "--verbose", "--dir"})
+_RMDIR_SHORT_FLAGS = frozenset({"p", "v"})
+_RMDIR_LONG_FLAGS = frozenset({"--parents", "--verbose", "--ignore-fail-on-non-empty"})
+_MKDIR_SHORT_FLAGS = frozenset({"p", "v"})
+_MKDIR_LONG_FLAGS = frozenset({"--parents", "--verbose"})
+_OVERWRITE_BOOL_SHORT_FLAGS = frozenset({"f", "n", "v", "r", "R", "a", "p", "d", "i", "u", "b", "T", "D", "C", "L", "P", "H"})
+_OVERWRITE_BOOL_LONG_FLAGS = frozenset({
+    "--force", "--verbose", "--recursive", "--archive", "--no-clobber",
+    "--update", "--parents", "--no-target-directory", "--backup", "--preserve",
+})
+_OVERWRITE_VALUE_SHORT_FLAGS = frozenset({"S", "m", "o", "g"})
+_OVERWRITE_VALUE_LONG_FLAGS = frozenset({"--suffix", "--mode", "--owner", "--group", "--backup", "--preserve"})
+_OVERWRITE_TARGET_DIR_FLAGS = frozenset({"-t", "--target-directory"})
+_SEGMENT_OPERATORS = frozenset({"&&", "||", ";", "|"})
+_REDIRECTION_TOKENS = frozenset({">", ">>", "<", "<<", ">&", "<&", "&>", "&>>", "<>"})
+_PURE_OUTPUT_COMMANDS = frozenset({
+    "echo", "printf", "true", "false", ":", "pwd", "sort", "uniq",
+    "cut", "tr", "basename", "dirname",
+})
+_PATH_READONLY_COMMANDS = frozenset({
+    "ls", "stat", "wc", "head", "tail", "cat", "grep", "rg", "test", "[",
+})
+_UNSAFE_FIND_FLAGS = frozenset({
+    "-delete", "-exec", "-execdir", "-ok", "-okdir",
+    "-fprint", "-fprint0", "-fprintf", "-fls",
+})
+
+
+def _strip_benign_redirections(tokens: list[str]) -> list[str] | None:
+    cleaned: list[str] = []
+    index = 0
+    while index < len(tokens):
+        if tokens[index:index + 3] == ["2", ">&", "1"]:
+            index += 3
+            continue
+        if tokens[index:index + 3] in (["2", ">", "/dev/null"], ["1", ">", "/dev/null"]):
+            index += 3
+            continue
+        if tokens[index:index + 2] == [">", "/dev/null"]:
+            index += 2
+            continue
+        token = tokens[index]
+        if token in _REDIRECTION_TOKENS:
+            return None
+        cleaned.append(token)
+        index += 1
+    return cleaned
+
+
+def _split_shell_segments(command: str) -> list[tuple[str, list[str]]] | None:
+    raw = str(command or "").strip()
+    if not raw:
+        return None
+    if any(marker in raw for marker in ("`", "$(", "<(", ">(", "\n", "\r")):
+        return None
+    try:
+        lexer = shlex.shlex(raw, posix=True, punctuation_chars=";&|<>")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    segments: list[tuple[str, list[str]]] = []
+    op_before = ""
+    current: list[str] = []
+    for token in tokens:
+        if token in _SEGMENT_OPERATORS:
+            if not current:
+                return None
+            cleaned = _strip_benign_redirections(current)
+            if not cleaned:
+                return None
+            segments.append((op_before, cleaned))
+            op_before = token
+            current = []
+            continue
+        if token in {"&", ";;", ";&", ";;&", "|&"}:
+            return None
+        current.append(token)
+    if current:
+        cleaned = _strip_benign_redirections(current)
+        if not cleaned:
+            return None
+        segments.append((op_before, cleaned))
+    elif op_before != ";":
+        return None
+    return segments or None
+
+
+def _tokens_have_disallowed_chars(tokens: list[str], *, allow_glob: bool) -> bool:
+    disallowed = (
+        _DISALLOWED_BOUNDED_TOKEN_CHARS
+        if allow_glob
+        else (_DISALLOWED_BOUNDED_TOKEN_CHARS + _GLOB_CHARS)
+    )
+    return any(any(char in token for char in disallowed) for token in tokens)
+
+
+def _is_within_roots(token: str, roots: tuple[Path, ...], workspace: Path) -> bool:
+    if not token or token.startswith("~") or "$" in token:
+        return False
+    candidate = Path(token)
+    for root in roots:
+        resolved = (candidate if candidate.is_absolute() else root / candidate).resolve()
+        if not _within(resolved, workspace):
+            return False
+    return True
+
+
+def _is_benign_readonly_segment(
+    tokens: list[str],
+    roots: tuple[Path, ...],
+    workspace: Path,
+) -> bool:
+    if not tokens:
+        return False
+    exe = tokens[0]
+    if exe in _PURE_OUTPUT_COMMANDS:
+        return not any("`" in token or "$(" in token for token in tokens[1:])
+    if exe == "find":
+        if any(token in _UNSAFE_FIND_FLAGS for token in tokens[1:]):
+            return False
+        path_tokens: list[str] = []
+        for token in tokens[1:]:
+            if token.startswith("-") or token in {"(", ")", "!", ","}:
+                break
+            path_tokens.append(token)
+        for path_token in path_tokens:
+            if not _is_within_roots(path_token, roots, workspace):
+                return False
+        return True
+    if exe in _PATH_READONLY_COMMANDS:
+        for token in tokens[1:]:
+            if token == "--" or token.startswith("-"):
+                continue
+            if exe in {"ls", "stat", "cat"} or (
+                token in {".", ".."} or token.startswith(("/", "~", "./", "../")) or "/" in token
+            ):
+                if not _is_within_roots(token, roots, workspace):
+                    return False
+        return True
+    return False
+
+
+def _extract_mkdir_targets(tokens: list[str]) -> list[str] | None:
+    if tokens[0] != "mkdir":
+        return None
+    targets: list[str] = []
+    options = True
+    for token in tokens[1:]:
+        if options and token == "--":
+            options = False
+            continue
+        if options and token.startswith("-"):
+            if token in _MKDIR_LONG_FLAGS or (
+                not token.startswith("--")
+                and len(token) > 1
+                and all(flag in _MKDIR_SHORT_FLAGS for flag in token[1:])
+            ):
+                continue
+            return None
+        targets.append(token)
+    return targets or None
+
+
+def _is_valid_scratch_root(root: Path, workspace: Path) -> bool:
+    return (
+        root.name == "scratch"
+        and root.parent.name == ".cyrene"
+        and workspace in root.parents
+        and not root.is_symlink()
+        and root.resolve() == root
+    )
+
+
+def _find_scratch_root(path: Path, workspace: Path) -> Path | None:
+    if _is_valid_scratch_root(path, workspace):
+        return path
+    return next(
+        (parent for parent in path.parents if _is_valid_scratch_root(parent, workspace)),
+        None,
+    )
+
+
+def _scratch_target(token: str, cwd: Path, workspace: Path) -> str | None:
+    if not token or token in {".", ".."}:
+        return None
+    if any(char in token for char in _GLOB_CHARS):
+        stripped = token.rstrip("/")
+        if not stripped:
+            return None
+        parent_text, sep, name = stripped.rpartition("/")
+        # Only allow filename-level globs inside a verified .cyrene/scratch directory.
+        if any(char in parent_text for char in _GLOB_CHARS):
+            return None
+        if not name or name in {".", ".."} or name.startswith("."):
+            return None
+        if sep:
+            raw_parent = Path(parent_text or "/")
+            base_dir = Path(os.path.abspath(raw_parent if raw_parent.is_absolute() else cwd / raw_parent))
+        else:
+            base_dir = cwd
+        root = _find_scratch_root(base_dir, workspace)
+        if root is None or base_dir.is_symlink():
+            return None
+        resolved_base = base_dir.resolve()
+        if resolved_base != root and root not in resolved_base.parents:
+            return None
+        return f"{resolved_base}/{name}"
     path = Path(token)
     target = Path(os.path.abspath(path if path.is_absolute() else cwd / path))
     if target.name == "scratch" and target.parent.name == ".cyrene":
-        return None
-    root = next((parent for parent in target.parents
-                 if parent.name == "scratch" and parent.parent.name == ".cyrene"
-                 and workspace in parent.parents), None)
+        return str(target) if _is_valid_scratch_root(target, workspace) else None
+    root = next(
+        (parent for parent in target.parents if _is_valid_scratch_root(parent, workspace)),
+        None,
+    )
     # Nested task projects may live below the shared workspace. Keep
     # both lexical and resolved ownership checks to reject symlink escapes.
-    if root is None or root.resolve() != root:
+    if root is None:
+        return None
+    resolved_parent = target.parent.resolve()
+    if resolved_parent != root and root not in resolved_parent.parents:
         return None
     resolved = target.resolve()
     if root not in resolved.parents:
@@ -160,40 +391,310 @@ def _scratch_target(token, cwd, workspace):
     return str(resolved)
 
 
+def _extract_delete_targets(tokens: list[str]) -> list[str] | None:
+    executable = tokens[0]
+    if executable not in {"rm", "rmdir", "unlink"}:
+        return None
+    targets: list[str] = []
+    options = True
+    for token in tokens[1:]:
+        if options and token == "--":
+            options = False
+            continue
+        if options and token.startswith("-"):
+            if executable == "rm":
+                if token in _RM_LONG_FLAGS or (
+                    not token.startswith("--")
+                    and len(token) > 1
+                    and all(flag in _RM_SHORT_FLAGS for flag in token[1:])
+                ):
+                    continue
+                return None
+            if executable == "rmdir":
+                if token in _RMDIR_LONG_FLAGS or (
+                    not token.startswith("--")
+                    and len(token) > 1
+                    and all(flag in _RMDIR_SHORT_FLAGS for flag in token[1:])
+                ):
+                    continue
+                return None
+            return None
+        targets.append(token)
+    return targets or None
+
+
+def _resolve_cd_segment(
+    tokens: list[str],
+    op_before: str,
+    next_op: str,
+    cwd: Path,
+    workspace: Path,
+) -> Path | None:
+    if len(tokens) != 2 or op_before not in {"", "&&"} or next_op != "&&":
+        return None
+    if _tokens_have_disallowed_chars(tokens[1:], allow_glob=False):
+        return None
+    directory = Path(tokens[1])
+    raw_dir = directory if directory.is_absolute() else cwd / directory
+    if raw_dir.is_symlink():
+        return None
+    resolved = raw_dir.resolve()
+    if not _within(resolved, workspace):
+        return None
+    return resolved
+
+
 def _scratch_cleanup(command: str, context: PluginContext) -> list[str] | None:
-    """Recognize bounded rm invocations, never interpret arbitrary shell code."""
-    if context.workspace is None or any(char in command for char in "~$`*?[]{}<>|;\n\r\\"):
+    """Recognize bounded .cyrene/scratch deletions with optional read-only inspection."""
+    if context.workspace is None:
         return None
     try:
-        # Use shell word parsing so paths with spaces and punctuation stay intact.
-        lexer = shlex.shlex(command, posix=True, punctuation_chars="&")
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        tokens = list(lexer)
         workspace = Path(context.workspace).expanduser().resolve()
-        cwd = workspace
-        if tokens[:1] == ["cd"]:
-            if len(tokens) < 4 or tokens[2] != "&&":
-                return None
-            directory = Path(tokens[1])
-            cwd = (directory if directory.is_absolute() else workspace / directory).resolve()
-            tokens = tokens[3:]
-        if not tokens or tokens[0] != "rm" or any("&" in token for token in tokens):
+        segments = _split_shell_segments(command)
+        if not segments:
             return None
-        targets = []
-        options = True
-        for token in tokens[1:]:
-            if options and token == "--":
-                options = False
-                continue
-            if options and token.startswith("-"):
-                if token not in {"-f", "-r", "-rf", "-fr", "-R", "-Rf", "-fR", "--force", "--recursive"}:
+        cwd = workspace
+        cd_used = False
+        cd_guaranteed = True
+        targets: list[str] = []
+        for idx, (op_before, tokens) in enumerate(segments):
+            if op_before in {";", "||"} and cd_used:
+                cd_guaranteed = False
+            exe = tokens[0]
+            if exe == "cd":
+                next_op = segments[idx + 1][0] if idx + 1 < len(segments) else ""
+                new_cwd = _resolve_cd_segment(tokens, op_before, next_op, cwd, workspace)
+                if new_cwd is None:
                     return None
+                cwd = new_cwd
+                cd_used = True
+                cd_guaranteed = True
                 continue
-            resolved = _scratch_target(token, cwd, workspace)
-            if resolved is None:
+            if exe in {"rm", "rmdir", "unlink"}:
+                if op_before == "|" or (cd_used and not cd_guaranteed):
+                    return None
+                if _tokens_have_disallowed_chars(tokens, allow_glob=True):
+                    return None
+                raw_targets = _extract_delete_targets(tokens)
+                if not raw_targets:
+                    return None
+                for token in raw_targets:
+                    resolved = _scratch_target(token, cwd, workspace)
+                    if resolved is None:
+                        return None
+                    targets.append(resolved)
+                continue
+            if exe == "mkdir":
+                if op_before == "|" or (cd_used and not cd_guaranteed):
+                    return None
+                if _tokens_have_disallowed_chars(tokens, allow_glob=False):
+                    return None
+                raw_dirs = _extract_mkdir_targets(tokens)
+                if not raw_dirs:
+                    return None
+                for token in raw_dirs:
+                    if _scratch_target(token, cwd, workspace) is None:
+                        return None
+                continue
+            roots = (cwd,) if cd_guaranteed else (cwd, workspace)
+            if _is_benign_readonly_segment(tokens, roots, workspace):
+                continue
+            return None
+        return targets or None
+    except (ValueError, OSError, RuntimeError):
+        return None
+
+
+def _is_protected_workspace_path(rel_parts: tuple[str, ...]) -> bool:
+    if not rel_parts:
+        return True
+    if ".git" in rel_parts:
+        return True
+    if rel_parts[0] == ".cyrene" and not (len(rel_parts) >= 2 and rel_parts[1] == "scratch"):
+        return True
+    return False
+
+
+def _workspace_mutation_target(token: str, cwd: Path, workspace: Path) -> str | None:
+    if not token or token in {".", ".."}:
+        return None
+    path = Path(token)
+    if ".." in path.parts:
+        return None
+    target = Path(os.path.abspath(path if path.is_absolute() else cwd / path))
+    if workspace not in target.parents:
+        return None
+    if _is_protected_workspace_path(target.relative_to(workspace).parts):
+        return None
+    resolved_parent = target.parent.resolve()
+    if resolved_parent != target.parent or not _within(resolved_parent, workspace):
+        return None
+    resolved = target.resolve()
+    if workspace not in resolved.parents:
+        return None
+    if _is_protected_workspace_path(resolved.relative_to(workspace).parts):
+        return None
+    return str(resolved)
+
+
+def _extract_overwrite_targets(tokens: list[str]) -> list[str] | None:
+    if tokens[0] not in {"mv", "cp", "install"}:
+        return None
+    targets: list[str] = []
+    options = True
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if options and token == "--":
+            options = False
+            continue
+        if options and token.startswith("-"):
+            if token in _OVERWRITE_TARGET_DIR_FLAGS:
+                if index >= len(tokens):
+                    return None
+                targets.append(tokens[index])
+                index += 1
+                continue
+            if token.startswith("--target-directory="):
+                value = token.split("=", 1)[1]
+                if not value:
+                    return None
+                targets.append(value)
+                continue
+            if token in _OVERWRITE_BOOL_LONG_FLAGS:
+                continue
+            if token in _OVERWRITE_VALUE_LONG_FLAGS:
+                if index >= len(tokens):
+                    return None
+                index += 1
+                continue
+            if token.startswith("--") and "=" in token:
+                flag_name = token.split("=", 1)[0]
+                if flag_name in _OVERWRITE_VALUE_LONG_FLAGS:
+                    continue
                 return None
-            targets.append(resolved)
+            if not token.startswith("--") and len(token) > 1:
+                short = token[1:]
+                if short[0] in _OVERWRITE_VALUE_SHORT_FLAGS:
+                    if len(short) == 1:
+                        if index >= len(tokens):
+                            return None
+                        index += 1
+                    continue
+                if all(flag in _OVERWRITE_BOOL_SHORT_FLAGS for flag in short):
+                    continue
+            return None
+        targets.append(token)
+    return targets if len(targets) >= 2 else None
+
+
+def _extract_truncate_targets(tokens: list[str]) -> list[str] | None:
+    if tokens[0] != "truncate":
+        return None
+    targets: list[str] = []
+    options = True
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if options and token == "--":
+            options = False
+            continue
+        if options and token.startswith("-"):
+            if token in {"-c", "--no-create", "-o", "--io-blocks"}:
+                continue
+            if token in {"-s", "--size"}:
+                if index >= len(tokens):
+                    return None
+                index += 1
+                continue
+            if token.startswith("--size=") or (token.startswith("-s") and len(token) > 2):
+                continue
+            if token in {"-r", "--reference"}:
+                if index >= len(tokens):
+                    return None
+                targets.append(tokens[index])
+                index += 1
+                continue
+            if token.startswith("--reference="):
+                value = token.split("=", 1)[1]
+                if not value:
+                    return None
+                targets.append(value)
+                continue
+            return None
+        targets.append(token)
+    return targets or None
+
+
+def _workspace_destructive_targets(
+    command: str,
+    context: PluginContext,
+    destructive_kind: str,
+) -> list[str] | None:
+    """Recognize explicit, non-sensitive delete/overwrite/truncate targets inside workspace."""
+    if context.workspace is None or destructive_kind not in {
+        "file_delete", "file_overwrite", "file_truncate",
+    }:
+        return None
+    try:
+        workspace = Path(context.workspace).expanduser().resolve()
+        segments = _split_shell_segments(command)
+        if not segments:
+            return None
+        cwd = workspace
+        cd_used = False
+        cd_guaranteed = True
+        targets: list[str] = []
+        for idx, (op_before, tokens) in enumerate(segments):
+            if op_before in {";", "||"} and cd_used:
+                cd_guaranteed = False
+            exe = tokens[0]
+            if exe == "cd":
+                next_op = segments[idx + 1][0] if idx + 1 < len(segments) else ""
+                new_cwd = _resolve_cd_segment(tokens, op_before, next_op, cwd, workspace)
+                if new_cwd is None:
+                    return None
+                cwd = new_cwd
+                cd_used = True
+                cd_guaranteed = True
+                continue
+            if exe in {"rm", "rmdir", "unlink", "mv", "cp", "install", "truncate"}:
+                if op_before == "|" or (cd_used and not cd_guaranteed):
+                    return None
+                if _tokens_have_disallowed_chars(tokens, allow_glob=False):
+                    return None
+                if exe in {"rm", "rmdir", "unlink"}:
+                    raw_targets = _extract_delete_targets(tokens)
+                elif exe in {"mv", "cp", "install"}:
+                    raw_targets = _extract_overwrite_targets(tokens)
+                else:
+                    raw_targets = _extract_truncate_targets(tokens)
+                if not raw_targets:
+                    return None
+                for token in raw_targets:
+                    resolved = _workspace_mutation_target(token, cwd, workspace)
+                    if resolved is None:
+                        return None
+                    targets.append(resolved)
+                continue
+            if exe == "mkdir":
+                if op_before == "|" or (cd_used and not cd_guaranteed):
+                    return None
+                if _tokens_have_disallowed_chars(tokens, allow_glob=False):
+                    return None
+                raw_dirs = _extract_mkdir_targets(tokens)
+                if not raw_dirs:
+                    return None
+                for token in raw_dirs:
+                    if _workspace_mutation_target(token, cwd, workspace) is None:
+                        return None
+                continue
+            roots = (cwd,) if cd_guaranteed else (cwd, workspace)
+            if _is_benign_readonly_segment(tokens, roots, workspace):
+                continue
+            return None
         return targets or None
     except (ValueError, OSError, RuntimeError):
         return None
@@ -400,17 +901,24 @@ def _destructive_boundary(command, context, destructive):
             "always_review": True,
             "single_use": True,
         }
+    workspace_targets = _workspace_destructive_targets(command, context, destructive["kind"])
+    if workspace_targets:
+        return {
+            "kind": "destructive_confirmation",
+            "operation": destructive["operation"],
+            "reason": destructive["detail"],
+            "paths": workspace_targets,
+            "requires_human": False,
+            "single_use": False,
+            "session_scope": _workspace_session_scope(destructive["kind"], context),
+        }
     return {
         "kind": "destructive_confirmation",
         "operation": destructive["operation"],
         "reason": destructive["detail"],
         "requires_human": True,
         "single_use": False,
-        "session_scope": {
-            "operation": destructive["kind"],
-            "workspace": str(Path(context.workspace).expanduser().resolve())
-            if context.workspace is not None else str(Path.cwd().resolve()),
-        },
+        "session_scope": _workspace_session_scope(destructive["kind"], context),
     }
 
 
@@ -431,9 +939,13 @@ def bash_boundary(
     if request is None:
         return {"kind": "read_elevation", "operation": "检查 workspace 之外的文件或目录",
                 "path_hint": ", ".join(outside), "reason": "Explicit file postconditions inspect these exact paths.",
-                "requires_human": False}
-    return {**request, "verification_paths": outside,
-            "reason": str(request.get("reason") or "") + "\nFile checks: " + ", ".join(outside)}
+                "requires_human": False,
+                "session_scope": _workspace_session_scope("read_elevation", context)}
+    merged = {**request, "verification_paths": outside,
+              "reason": str(request.get("reason") or "") + "\nFile checks: " + ", ".join(outside)}
+    if isinstance(merged.get("session_scope"), dict):
+        merged["session_scope"] = {**merged["session_scope"], "outside_file_checks": True}
+    return merged
 
 
 def _shell_boundary(
@@ -441,16 +953,17 @@ def _shell_boundary(
     context: PluginContext,
 ) -> dict[str, Any] | None:
     command = str(arguments.get("command") or "").strip()
+    destructive = _destructive_shell(command, context)
+    if destructive is not None:
+        return _destructive_boundary(command, context, destructive)
     if _dangerous_subshell(command):
         return {
             "kind": "subshell_elevation",
             "operation": "包含命令替换的 Shell 操作",
             "reason": f"命令包含 $() 或反引号，其展开路径无法静态验证。\n命令：{command[:240]}",
             "requires_human": False,
+            "session_scope": _workspace_session_scope("subshell_elevation", context),
         }
-    destructive = _destructive_shell(command, context)
-    if destructive is not None:
-        return _destructive_boundary(command, context, destructive)
     workspace = (
         Path(context.workspace).expanduser().resolve()
         if context.workspace is not None
@@ -482,6 +995,7 @@ def _shell_boundary(
             "path_hint": paths,
             "reason": command[:240],
             "requires_human": False,
+            "session_scope": _workspace_session_scope("read_elevation", context),
         }
     if workspace is None:
         return {
@@ -489,6 +1003,7 @@ def _shell_boundary(
             "operation": "Shell 写入/删除操作",
             "reason": command[:240],
             "requires_human": False,
+            "session_scope": _workspace_session_scope("write_permission_request", context),
         }
     try:
         targets = _write_targets(command)
@@ -511,6 +1026,7 @@ def _shell_boundary(
         "path_hint": ", ".join(outside[:5]),
         "reason": command[:240],
         "requires_human": False,
+        "session_scope": _workspace_session_scope("write_permission_request", context),
     }
 
 

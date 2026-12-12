@@ -50,6 +50,28 @@ function wbcPaneContentCard(context, type, payload, ownerChatId) {
 }
 
 
+function wbcReuseActiveContentCard(context, ownerChatId, normalizedType, payload, contentOwnerId, replaceWorkspace) {
+  var layout = wbcPaneLayoutFor(context, ownerChatId);
+  var cards = layout.left.concat(layout.right);
+  if (normalizedType === "boost" && payload && payload.groupId) {
+    var openBoost = cards.find(function (candidate) {
+      return candidate.kind === "boost";
+    });
+    if (!openBoost) return null;
+    wbcUpdatePaneCard(context, openBoost.id, function (current) {
+      return Object.assign({}, current, { payload: payload });
+    });
+    return openBoost;
+  }
+  if (normalizedType === "browser" && !replaceWorkspace) {
+    return cards.find(function (candidate) {
+      return candidate.kind === "browser" && String(candidate.payload) === String(payload)
+        && candidate.ownerChatId === contentOwnerId;
+    }) || null;
+  }
+  return null;
+}
+
 function wbcOpenPaneContent(context, type, payload, options) {
   var opts = options || {};
   var ownerChatId = String(opts.ownerChatId || context.activeChatIdRef.current || "");
@@ -74,14 +96,8 @@ function wbcOpenPaneContent(context, type, payload, options) {
   }
   var reusableId = canonicalId || (normalizedType === "plugin-view" ? baseCard.id : "");
   var existing = reusableId ? wbcPaneCardLocation(wbcPaneLayoutFor(context, ownerChatId), reusableId) : null;
-  if (normalizedType === "browser") {
-    var browser = wbcPaneLayoutFor(context, ownerChatId);
-    var mountedBrowser = browser.left.concat(browser.right).find(function (candidate) {
-      return candidate.kind === "browser" && String(candidate.payload) === String(payload)
-        && candidate.ownerChatId === contentOwnerId;
-    });
-    if (mountedBrowser && !opts.replaceWorkspace) return mountedBrowser;
-  }
+  var reusedCard = wbcReuseActiveContentCard(context, ownerChatId, normalizedType, payload, contentOwnerId, opts.replaceWorkspace);
+  if (reusedCard) return reusedCard;
   if (normalizedType === "terminal" && existing && !opts.replaceWorkspace) return existing.card;
   var card = existing
     ? wbcPaneCard(normalizedType, payload, { ownerChatId: contentOwnerId, freshInstance: true })

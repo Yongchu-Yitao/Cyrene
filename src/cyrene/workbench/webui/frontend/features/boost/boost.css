@@ -1,0 +1,1176 @@
+/* Cyrene Boost: composer armed flow, compact task-group card, and command-group split pane.
+ * Strictly aligned with approved cyrene-boost-design-mockup.html visual tokens & metrics. */
+
+/* 0. Semantic Role Palette (Light & Dark themes) */
+.workbench-shell {
+  --boost-role-api: #1d4ed8;
+  --boost-role-ui: #6d28d9;
+  --boost-role-metrics: #0369a1;
+  --boost-role-verify: #047857;
+  --boost-role-warn: #b45309;
+  --boost-role-err: #b91c1c;
+  --boost-text-2: #334155;
+}
+
+html[data-theme="dark"] .workbench-shell {
+  --boost-role-api: #60a5fa;
+  --boost-role-ui: #a78bfa;
+  --boost-role-metrics: #38bdf8;
+  --boost-role-verify: #34d399;
+  --boost-role-warn: #fbbf24;
+  --boost-role-err: #f87171;
+  --boost-text-2: #c8cad2;
+}
+
+/* 1. Slider Boost divider notch & Composer v1 flowing gradient border */
+.wbc-effort-boost-notch {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  width: 1.5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.44);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.wbc-model-button-effort.is-boost {
+  color: var(--wb-accent);
+  font-weight: 700;
+}
+
+@keyframes wbc-boost-border-flow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.wbc-composer-box.boost-flow::before {
+  content: "";
+  position: absolute;
+  inset: -1.5px;
+  z-index: 4;
+  border-radius: 15.5px;
+  padding: 1.5px;
+  pointer-events: none;
+  contain: layout paint;
+  will-change: background-position;
+  background: linear-gradient(110deg, #8b5cf6, #ec4899, #f59e0b, #8b5cf6);
+  background-size: 240% 240%;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: wbc-boost-border-flow 4.5s ease infinite;
+}
+
+/* 2. Main-thread Redesigned Boost Task Group Card */
+.wbc-boost-deck {
+  width: 100%;
+  max-width: 680px;
+  margin: 14px auto 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wbc-boost-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wbc-boost-inline-slot {
+  width: 100%;
+  max-width: 680px;
+  margin: 4px auto 2px;
+}
+
+.wbc-boost-card {
+  padding: 14px 15px;
+  border-radius: 18px;
+  border: var(--wb-card-rim-border);
+  background: var(--wb-card-bg);
+  box-shadow: var(--wb-card-rim-shadow);
+  color: var(--wb-text);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  transition: padding 180ms ease;
+}
+
+.wbc-boost-card.is-collapsed {
+  padding: 11px 14px;
+}
+
+.wbc-boost-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding-top: 11px;
+}
+
+.wbc-boost-card.is-collapsed .wbc-boost-card-body {
+  padding-top: 0;
+}
+
+.wbc-boost-card-title.is-clickable {
+  cursor: pointer;
+}
+
+.wbc-boost-card-toggle svg {
+  transition: transform 180ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+.wbc-boost-card-toggle.is-expanded svg {
+  transform: rotate(180deg);
+}
+
+.wbc-boost-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wbc-boost-card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wbc-boost-card-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wbc-boost-card-name {
+  font-size: 14px;
+  font-weight: 660;
+  line-height: 1.3;
+  color: var(--wb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-boost-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--wb-muted);
+}
+
+.wbc-boost-card-ratio {
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--wb-modal-soft);
+  color: var(--wb-text);
+  font-size: 10.5px;
+  font-weight: 620;
+}
+
+@keyframes wbc-boost-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(340%); }
+}
+
+.wbc-boost-progress-track {
+  position: relative;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--wb-modal-soft);
+  overflow: hidden;
+}
+
+.wbc-boost-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--wb-accent);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wbc-boost-progress-fill.is-done {
+  background: var(--boost-role-verify);
+}
+
+.wbc-boost-progress-fill.is-failed {
+  background: var(--boost-role-err);
+}
+
+.wbc-boost-progress-fill.is-indeterminate {
+  width: 32%;
+  background: linear-gradient(90deg, transparent, var(--wb-accent), transparent);
+  animation: wbc-boost-progress-slide 1.8s ease-in-out infinite;
+}
+
+.wbc-boost-card-rows {
+  padding: 4px;
+  border-radius: 13px;
+  background: var(--wb-flyout-surface-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wbc-boost-card-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--wb-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.wbc-boost-card-row:hover {
+  background: var(--wb-card-bg);
+}
+
+.wbc-boost-card-row-main {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wbc-boost-card-row-name {
+  font-size: 12.5px;
+  font-weight: 580;
+  color: var(--wb-text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wbc-boost-card-self-tag {
+  font-size: 10px;
+  font-weight: 620;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--wb-modal-soft);
+  color: var(--wb-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wbc-boost-card-row-goal {
+  font-size: 11.5px;
+  color: var(--wb-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.wbc-boost-card-row-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--wb-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wbc-boost-card-row-state.st-completed { color: var(--boost-role-verify); }
+.wbc-boost-card-row-state.st-running { color: var(--wb-accent); }
+.wbc-boost-card-row-state.st-failed { color: var(--boost-role-err); }
+.wbc-boost-card-row-state.st-waiting_deps,
+.wbc-boost-card-row-state.st-queued,
+.wbc-boost-card-row-state.st-awaiting_user { color: var(--boost-role-warn); }
+
+.wbc-boost-card-row-arrow {
+  display: inline-flex;
+  color: var(--wb-faint);
+  opacity: 0;
+  transform: translateX(-2px);
+  transition: opacity 140ms ease, transform 140ms ease;
+  flex-shrink: 0;
+}
+
+.wbc-boost-card-row:hover .wbc-boost-card-row-arrow {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.wbc-boost-btn.is-open-indicator {
+  background: color-mix(in srgb, var(--wb-accent) 12%, transparent);
+  color: var(--wb-accent);
+  font-weight: 600;
+}
+
+.wbc-boost-btn.is-open-indicator:hover {
+  background: color-mix(in srgb, var(--wb-accent) 18%, transparent);
+}
+
+.wbc-boost-open-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--wb-accent);
+  flex-shrink: 0;
+}
+
+.wbc-boost-badge.is-lg {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+
+@media (max-width: 520px) {
+  .wbc-boost-card-row-goal { display: none; }
+}
+
+/* 3. Semantic rounded-square role badges & status dots (never circular badges) */
+.wbc-boost-role-api { --bc: var(--boost-role-api); }
+.wbc-boost-role-ui { --bc: var(--boost-role-ui); }
+.wbc-boost-role-metrics { --bc: var(--boost-role-metrics); }
+.wbc-boost-role-verify { --bc: var(--boost-role-verify); }
+.wbc-boost-role-commander { --bc: var(--wb-accent); }
+.wbc-boost-role-general { --bc: var(--wb-accent); }
+.wbc-boost-role-warn { --bc: var(--boost-role-warn); }
+.wbc-boost-role-err { --bc: var(--boost-role-err); }
+
+.wbc-boost-badge {
+  --bc: var(--wb-accent);
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--bc);
+  background: color-mix(in srgb, var(--bc) 14%, transparent);
+  flex-shrink: 0;
+}
+
+.wbc-boost-badge.is-md {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.wbc-boost-badge.is-sm {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+.wbc-boost-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--boost-role-warn);
+  flex-shrink: 0;
+}
+.wbc-boost-dot.st-completed { background: var(--boost-role-verify); }
+.wbc-boost-dot.st-running { background: var(--wb-accent); }
+.wbc-boost-dot.st-failed { background: var(--boost-role-err); }
+.wbc-boost-dot.st-cancelled { background: var(--wb-faint); }
+.wbc-boost-dot.st-waiting_deps,
+.wbc-boost-dot.st-queued,
+.wbc-boost-dot.st-awaiting_user { background: var(--boost-role-warn); }
+
+.wbc-boost-status-text {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--boost-role-warn);
+  flex-shrink: 0;
+}
+.wbc-boost-status-text.st-completed { color: var(--boost-role-verify); }
+.wbc-boost-status-text.st-running { color: var(--wb-accent); }
+.wbc-boost-status-text.st-failed { color: var(--boost-role-err); }
+.wbc-boost-status-text.st-cancelled { color: var(--wb-faint); }
+
+@keyframes wbc-boost-spin { to { transform: rotate(360deg); } }
+.wbc-boost-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 1.8px solid color-mix(in srgb, var(--wb-accent) 26%, transparent);
+  border-top-color: var(--wb-accent);
+  animation: wbc-boost-spin 0.85s linear infinite;
+  flex-shrink: 0;
+}
+
+/* 4. Simplified Command Group Split Pane (mockup lines 687-757) */
+.wbc-boost-pane {
+  border-radius: 18px;
+  border: var(--wb-card-rim-border);
+  background: var(--wb-card-bg);
+  box-shadow: var(--wb-card-rim-shadow);
+  color: var(--wb-text);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.wbc-boost-pane.is-split {
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding-top: 26px;
+  box-sizing: border-box;
+}
+
+.wbc-boost-split-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wbc-boost-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 16px 8px;
+  flex-shrink: 0;
+}
+
+.wbc-boost-pane.is-split .wbc-boost-pane-head {
+  padding-top: 4px;
+}
+
+.wbc-boost-pane-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wbc-boost-pane-title h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-boost-time-badge {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--wb-faint);
+  flex-shrink: 0;
+}
+
+/* Exact Cyrene .wbc-card-header-actions pill box (mockup lines 145-171) */
+.wbc-boost-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--wb-text) 11%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--wb-text) 3.5%, transparent);
+  flex: 0 0 auto;
+}
+
+.wbc-boost-header-actions.is-compact {
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--wb-card-bg);
+}
+
+.wbc-boost-act-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wb-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.wbc-boost-act-btn.is-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.wbc-boost-act-btn:hover {
+  background: var(--wb-modal-soft-hover);
+  color: var(--wb-text);
+}
+
+.wbc-boost-act-btn.is-accent {
+  color: var(--wb-accent);
+}
+
+.wbc-boost-act-btn.is-accent:hover {
+  background: var(--wb-modal-primary-bg);
+  color: var(--wb-accent);
+}
+
+.wbc-boost-act-btn.is-active {
+  background: var(--wb-modal-primary-bg);
+  color: var(--wb-accent);
+}
+
+.wbc-boost-act-btn.danger:hover {
+  background: color-mix(in srgb, var(--boost-role-err) 15%, transparent);
+  color: var(--boost-role-err);
+}
+
+/* Top Controls: single-row task pills + smooth in-place accordion + 1-line @全体 */
+.wbc-boost-top-controls {
+  padding: 0 14px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.wbc-boost-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 0;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.wbc-boost-pill-row::-webkit-scrollbar,
+.wbc-boost-mention-row::-webkit-scrollbar {
+  display: none;
+}
+
+.wbc-boost-task-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--wb-flyout-surface-bg);
+  color: var(--wb-text);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.wbc-boost-task-pill .wbc-boost-spinner {
+  width: 10px;
+  height: 10px;
+  border-width: 1.6px;
+}
+
+.wbc-boost-task-pill .wbc-boost-dot {
+  width: 5.5px;
+  height: 5.5px;
+}
+
+.wbc-boost-task-pill:hover {
+  background: var(--wb-modal-soft-hover);
+}
+
+.wbc-boost-task-pill.active {
+  background: color-mix(in srgb, var(--bc, var(--wb-accent)) 15%, var(--wb-flyout-surface-bg));
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--bc, var(--wb-accent)) 50%, transparent);
+}
+
+.wbc-boost-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 200ms cubic-bezier(0.2, 0.9, 0.25, 1), opacity 160ms ease;
+}
+.wbc-boost-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.wbc-boost-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wbc-boost-detail-box {
+  padding: 12px;
+  border-radius: 13px;
+  background: var(--wb-flyout-surface-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.wbc-boost-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wbc-boost-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wbc-boost-detail-title strong {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-boost-detail-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wbc-boost-detail-goal {
+  font-size: 11.5px;
+  color: var(--boost-text-2);
+  line-height: 1.55;
+}
+
+.wbc-boost-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 11px;
+  color: var(--wb-faint);
+}
+
+.wbc-boost-detail-meta .mono {
+  font-family: var(--wb-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--wb-muted);
+}
+
+.wbc-boost-constraint-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--wb-modal-primary-bg);
+  color: var(--wb-modal-primary-text);
+  font-size: 11.5px;
+}
+
+.wbc-boost-constraint-bar strong {
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.wbc-boost-constraint-bar span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 5. Calm Chat-First Stream (mockup lines 726, 1231-1382) */
+.wbc-boost-stream {
+  padding: 4px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  font-size: 12.5px;
+}
+
+.wbc-boost-stream::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.wbc-boost-stream::-webkit-scrollbar-thumb {
+  background: var(--wb-line-2);
+  border-radius: 99px;
+}
+
+.wbc-boost-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wbc-boost-msg.is-user {
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.wbc-boost-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.wbc-boost-msg-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wbc-boost-sender {
+  font-weight: 600;
+  color: var(--wb-text);
+  white-space: nowrap;
+}
+
+.wbc-boost-tag {
+  font-size: 12px;
+  color: var(--wb-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-boost-msg-time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--wb-faint);
+  flex-shrink: 0;
+}
+
+/* Flat .m-surface bubble (mockup lines 124-128) */
+.wbc-boost-surface-bubble {
+  padding: 10px;
+  border: 0;
+  border-radius: 13px;
+  background: var(--wb-flyout-surface-bg);
+  color: var(--boost-text-2);
+  font-size: 12px;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wbc-boost-surface-bubble.is-card {
+  padding: 12px;
+  color: var(--wb-text);
+}
+
+.wbc-boost-surface-bubble.is-error {
+  padding: 12px;
+  color: var(--wb-text);
+  background: color-mix(in srgb, var(--boost-role-err) 10%, var(--wb-flyout-surface-bg));
+}
+
+.wbc-boost-card-alert-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+/* Nested .m-subitem inside Q&A or collapsible contract (mockup lines 130-134) */
+.wbc-boost-subitem {
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--wb-card-bg);
+  color: var(--boost-text-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.wbc-boost-subitem strong {
+  color: var(--wb-text);
+}
+
+/* Structured Dispatch assignment list (mockup lines 1288-1305) */
+.wbc-boost-dispatch-lead {
+  color: var(--wb-text);
+}
+
+.wbc-boost-dispatch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 2px;
+  color: var(--boost-text-2);
+}
+
+.wbc-boost-dispatch-row {
+  line-height: 1.55;
+}
+
+.wbc-boost-dispatch-mention {
+  font-weight: 700;
+  color: var(--bc, var(--wb-accent));
+  margin-right: 4px;
+}
+
+.wbc-boost-dispatch-dep {
+  color: var(--wb-faint);
+  font-size: 11px;
+  margin-left: 4px;
+}
+
+.wbc-boost-contract-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wbc-boost-contract-toggle {
+  width: 100%;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--wb-text) 4%, transparent);
+  color: var(--wb-faint);
+  cursor: pointer;
+  outline: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.wbc-boost-contract-toggle:hover {
+  background: var(--wb-modal-soft-hover);
+  color: var(--wb-text);
+}
+
+.wbc-boost-contract-toggle:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wb-accent) 40%, transparent);
+}
+
+.wbc-boost-contract-chevron {
+  display: inline-flex;
+  align-items: center;
+  transition: transform 180ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+.wbc-boost-contract-toggle.is-open .wbc-boost-contract-chevron {
+  transform: rotate(180deg);
+}
+
+.wbc-boost-contract-body {
+  font-size: 11.5px;
+}
+
+/* Plain & Markdown body inside stream (NEVER pre-wrap on markdown!) */
+.wbc-boost-msg-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wbc-boost-md {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.wbc-boost-md > :first-child { margin-top: 0; }
+.wbc-boost-md > :last-child { margin-bottom: 0; }
+.wbc-boost-md p { margin: 0 0 6px; }
+.wbc-boost-md ul, .wbc-boost-md ol { margin: 4px 0 6px; padding-left: 18px; }
+.wbc-boost-md li { margin: 2px 0; }
+.wbc-boost-md strong { color: var(--wb-text); }
+.wbc-boost-md code {
+  font-family: var(--wb-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: var(--wb-modal-soft);
+  color: var(--wb-text);
+}
+
+/* User bubble (mockup lines 1352-1359) */
+.wbc-boost-user-bubble {
+  max-width: 85%;
+  padding: 8px 12px;
+  border-radius: 14px 4px 14px 14px;
+  background: var(--wb-accent);
+  color: var(--wb-accent-text);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wbc-boost-receipt {
+  font-size: 11px;
+  color: var(--wb-faint);
+  padding: 0 2px;
+}
+
+.wbc-boost-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* UI Deliverable Preview (mockup lines 1178-1203) */
+.wbc-boost-preview-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wbc-boost-preview-stage {
+  border-radius: 12px;
+  padding: 8px;
+  background: var(--wb-surface);
+  display: flex;
+  justify-content: center;
+}
+
+.wbc-boost-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.wbc-boost-preview-img.is-mobile {
+  max-width: 210px;
+}
+
+.wbc-boost-preview-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--wb-faint);
+}
+
+.wbc-boost-preview-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-boost-preview-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.wbc-boost-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--wb-accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wbc-boost-link:hover {
+  text-decoration: underline;
+}
+
+.wbc-boost-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--wb-modal-seg-bg);
+}
+
+.wbc-boost-seg button {
+  border: 0;
+  border-radius: 7px;
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.wbc-boost-seg button:hover { color: var(--wb-text); }
+.wbc-boost-seg button.on {
+  background: var(--wb-modal-seg-active);
+  color: var(--wb-text);
+}
+
+/* 6. Flat Buttons & Single-Bar Composer (mockup lines 446-459, 728-756) */
+.wbc-boost-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 140ms ease;
+}
+
+.wbc-boost-btn.is-sm {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.wbc-boost-btn.soft {
+  background: var(--wb-modal-soft);
+  color: var(--wb-text);
+}
+
+.wbc-boost-btn.soft:hover {
+  background: var(--wb-modal-soft-hover);
+}
+
+.wbc-boost-btn.primary {
+  background: var(--wb-modal-primary-bg);
+  color: var(--wb-modal-primary-text);
+  font-weight: 640;
+}
+
+.wbc-boost-btn.primary:hover {
+  background: var(--wb-modal-primary-bg-hover, color-mix(in srgb, var(--wb-accent) 24%, var(--wb-card-bg)));
+}
+
+.wbc-boost-composer-wrap {
+  padding: 8px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wbc-boost-mention-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.wbc-boost-composer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 12px;
+  background: var(--wb-flyout-surface-bg);
+}
+
+.wbc-boost-at-btn {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--wb-modal-soft);
+  color: var(--wb-muted);
+  display: inline-grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.wbc-boost-at-btn:hover {
+  background: var(--wb-modal-soft-hover);
+  color: var(--wb-text);
+}
+
+.wbc-boost-composer input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-text);
+  font-size: 12.5px;
+  font-weight: 420;
+  line-height: 1.4;
+  outline: none;
+  padding: 2px 4px;
+}
+
+.wbc-boost-composer input::placeholder {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--wb-faint);
+  opacity: 0.85;
+}
+
+.wbc-boost-send {
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--wb-accent);
+  color: var(--wb-accent-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 140ms ease, opacity 140ms ease, transform 140ms ease;
+}
+
+.wbc-boost-send:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.wbc-boost-send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wbc-composer-box.boost-flow::before,
+  .wbc-boost-spinner {
+    animation: none !important;
+  }
+}

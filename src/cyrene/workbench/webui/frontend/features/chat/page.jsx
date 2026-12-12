@@ -1,5 +1,6 @@
 import { paneMenuContributions } from "./pane-menu-contributions.jsx"
 import { HomeResultPane } from "./home-result-pane.jsx"
+import { renderBoostOrHomePaneCard } from "../boost/boost-command-pane.jsx"
 import { PinnedAssistantCard, unpinConversationCards, usePinnedAssistantCards } from "./pinned-assistant-cards.jsx"
 import { restoreConversationPaneLayout } from "./pane-layout-transforms.jsx"
 import { acceptsAssistantScope } from "./assistant-scope.mjs"
@@ -233,7 +234,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   function openTerminal(terminalId, side) { return wbcOpenTerminal(terminalActionContext(), terminalId, side); }
   function showAgentTerminal(terminalId, preferredSide) { return wbcShowAgentTerminal(terminalActionContext(), terminalId, preferredSide); }
   function replaceWithTerminal(terminalId, options) { return wbcReplaceWithTerminal(terminalActionContext(), terminalId, options); }
-  function createTerminal() { return wbcCreateTerminal(terminalActionContext()); }
+  function createTerminal(options) { return wbcCreateTerminal(terminalActionContext(), options); }
 
   function renameTerminal(terminalId, title) {
     return terminalCatalog.rename(terminalId, title);
@@ -2254,7 +2255,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       sessionId: String(card.payload || activeChatId || requestedChatId),
       chatCache: chatCache,
       gripActions: gripActions,
-      onOpenResult: result => openContentFromPaneCard(card, "home-result", result),
+      onOpenResult: result => openContentFromPaneCard(card, "home-result", result), onOpenBoost: payload => openContentFromPaneCard(card, "boost", payload),
       onOpenFile: function (file, side) {
         if (side === "right") return openContentFromPaneCard(card, "file", file);
         openPaneContent("file", file, { sourceCardId: card.id });
@@ -2286,7 +2287,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onOpenFile={function (file, side) {
           if (side === "right") return openContentFromPaneCard(card, "file", file);
           openPaneContent("file", file, { sourceCardId: card.id });
-        }}
+        }} onOpenBoost={payload => openContentFromPaneCard(card, "boost", payload)}
         onOpenDroppedChat={function (chatId) {
           if ((chatsRef.current || []).some(function (item) {
             return String(item && item.id || "") === String(chatId || "");
@@ -2645,8 +2646,8 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onSplitDragStart={dragStart}
         onSplitDragEnd={handlePaneCardDragEnd}
       />;
-      if (card.kind === "home-result") {
-        content = <HomeResultPane key={card.id} result={card.payload} onClose={close} />;
+      content = renderBoostOrHomePaneCard(card, close, openContentFromPaneCard, HomeResultPane);
+      if (content) {
       } else if (card.kind === "file" || card.kind === "viewer") {
         var file = card.payload;
         var fileItems = file && file.source === "project"
@@ -2888,7 +2889,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onTogglePinned={onTogglePinnedChat}
         onOpenFile={function (entry) { activateWorkspace(); return openProjectFile(entry); }}
         onOpenTerminal={function (terminalId, side) { activateWorkspace(); return openTerminal(terminalId, side); }}
-        onCreateTerminal={function () { activateWorkspace(); return createTerminal(); }}
+        onCreateTerminal={function (options) { activateWorkspace(); return createTerminal(options); }}
         onRenameTerminal={renameTerminal}
         onDeleteTerminal={deleteTerminal}
         onUpdateTerminalLayout={updateTerminalLayout}

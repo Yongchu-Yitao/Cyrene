@@ -62,7 +62,7 @@ function WorkbenchAvatarMenu({ user, activePage, theme, onToggleTheme, onOpenPag
   var profileSvc = workbenchServices.profile();
   var userName = String(user && user.name || t("rail.profile"));
   var avatarNode = profileSvc && profileSvc.Avatar
-    ? React.createElement(profileSvc.Avatar, { user: user, size: 26 })
+    ? React.createElement(profileSvc.Avatar, { user: user, size: 32 })
     : <span className="workbench-avatar">{model.initials(user && user.name)}</span>;
   var visible = menuState !== "closed";
   var isOpen = menuState === "open";

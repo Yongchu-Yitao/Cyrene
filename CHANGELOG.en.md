@@ -2,6 +2,37 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.2] - 2026-12-12
+
+### Features and interface updates
+
+#### 1. Boost parallel task groups
+
+- Add Boost to the reasoning-effort selector for a single turn. It uses the selected model's highest supported effort and asks the assistant to split work, coordinate dependencies and run tasks in parallel. The previous effort returns after sending.
+- Add task-group and command-group views for queued, running, dependency-waiting, approval, completed and failed states. Address individual tasks, view their conversations and previews, and stop a task or the whole group. Retry a failed task without discarding completed work.
+- Configure maximum Boost concurrency from 1 to 12, defaulting to 4. Tasks retain their assigned responsibilities, interface deliverables can expose desktop and mobile previews, and permissions retain their respective scopes.
+
+#### 2. History and conversation continuation
+
+- Update history loading in main chat, personal-assistant and split views. Older-message browsing continues receiving current updates while preserving reading position where possible. Merging history handles duplicates, deletions and retries to reduce reappearing or missing messages and retain run ownership.
+- Side-assistant lists and synchronization read only the message ranges they need. First-turn naming begins when a reply starts, with a completion fallback for runs without text, avoiding duplicate naming requests.
+- Refine model, reasoning-effort, permission and Boost controls while preserving the choices for the submitted turn. Improve voice-input and voice-command status handling.
+
+#### 3. Top bar, terminals and resource status
+
+- Update the top bar and resource area with conversation/file switching and centralized terminal and plugin views. Terminal lists show status and support creating, opening and closing terminals. Opening a terminal preserves its workspace and target instead of creating duplicates.
+- Add active sensitive-resource status, including integrated screen and microphone usage. Inspect sources, invoke the corresponding stop action or open privacy settings.
+- Refine pinned resources, model menus, history areas and memory-page styles, including interface changes made after the previous release, with narrow-layout and alignment adjustments.
+
+#### 4. Permissions and task execution
+
+- Refine deletion, overwrite and cleanup classification. Clearly scoped workspace operations follow the selected permission policy; broad or high-risk deletion still requires human confirmation. Mixed temporary and deliverable files are not treated as simple scratch cleanup.
+- Show session-wide permission choices only when the request supports that scope. Improve instruction and execution-state continuation between the main assistant, remote work devices and delegated tasks.
+
+#### 5. Android runtime
+
+- Fix verification of compressed and unpacked runtime-image content, consuming and verifying the full compressed asset while preserving sparse-disk writes and progress reporting to reduce first-time setup failures.
+
 ## [0.9.3.1] - 2026-12-12
 
 ### Features and interface updates

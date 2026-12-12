@@ -195,6 +195,34 @@ def _merge_context_activity_messages(
     return result
 
 
+def project_chat_window(service, chat):
+    # Projection can hide protocol records and combine activity cards. Carry
+    # the SQLite positions through it so the client can stitch overlapping reads.
+    rows = [{**message, "_windowOrdinal": ordinal}
+            for message, ordinal in zip(chat["messages"], chat["_historyOrdinals"], strict=True)]
+    return service.public_chat_full({**chat, "messages": rows})
+
+
+def finish_chat_window(public_chat, chat):
+    ordinals = chat["_historyOrdinals"]
+    position = ordinals[0] if ordinals else 0
+    positions = []
+    for message in public_chat["messages"]:
+        # Derived activity cards share the position of their neighbouring row.
+        position = message.pop("_windowOrdinal", position)
+        positions.append(position)
+    public_chat["historyOrdinals"] = positions
+    public_chat["historyEnd"] = ordinals[-1] + 1 if ordinals else 0
+    public_chat["historyBefore"] = chat["historyBefore"]
+    public_chat["historyAfter"] = chat["historyAfter"]
+    public_chat["messageGeneration"] = chat.get("messageGeneration", 0)
+    public_chat["messageCount"] = chat["_messageProjection"].get("messageCount", len(public_chat["messages"]))
+    if anchor := chat.get("_historyAnchor"):
+        public_chat["historyAnchor"] = public_message(anchor)
+        public_chat["historyAnchorOrdinal"] = chat["_historyAnchorOrdinal"]
+    return public_chat
+
+
 def _register_chat_status_route(router, service):
     @router.get("/api/workbench/chats/{chat_id}/status")
     async def api_workbench_chat_status(chat_id: str):
@@ -315,8 +343,12 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
                     exc_info=True,
                 )
 
-        asyncio.create_task(prewarm_opened_workspace())
-        public_chat = await asyncio.to_thread(_public_chat_full, chat)
+        if before is None and after is None:
+            asyncio.create_task(prewarm_opened_workspace())
+        if window is None:
+            public_chat = await asyncio.to_thread(_public_chat_full, chat)
+        else:
+            public_chat = await asyncio.to_thread(project_chat_window, service, chat)
         try:
             if window is None:
                 activity_messages = await context.conversation_context.activity_messages(chat_id)
@@ -337,12 +369,7 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
                 activity_messages,
             )
         if window is not None:
-            if anchor := chat.get("_historyAnchor"):
-                public_chat["historyAnchor"] = public_message(anchor)
-            public_chat["historyBefore"] = chat["historyBefore"]
-            public_chat["historyAfter"] = chat["historyAfter"]
-            public_chat["messageGeneration"] = chat.get("messageGeneration", 0)
-            public_chat["messageCount"] = chat["_messageProjection"].get("messageCount", len(public_chat["messages"]))
+            finish_chat_window(public_chat, chat)
         elapsed_ms = (time.monotonic() - started) * 1000
         if elapsed_ms >= 1000:
             logger.warning("Slow Workbench chat detail load [chat_id=%s duration_ms=%.1f]", chat_id, elapsed_ms)

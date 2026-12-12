@@ -8,6 +8,7 @@ import { snapshotStaticMessage, equalAssistantProps } from "./message-memo.mjs"
 import { createDisclosureSubscriptions, subscribeDisclosureUpdates } from "./disclosure-subscriptions.mjs"
 import { wbcProjectTranscript } from "./runtime-timeline.jsx"
 import { presentConversationMessages } from "./message-presentation.mjs"
+import { WbcBoostInlineCard, useBoostTimeline } from "../boost/boost-deck.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_QUESTION_CHEVRON, wbcQuestionHeaderMeta } from "./question-meta.jsx"
 import { WBC_ICONS, WbcVoice, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAgentErrorPresentation, wbcAttachmentTypeLabel, wbcCompactNumber, wbcErrorText, wbcFileViewKind, wbcFormatProcessingDuration, wbcFormatTime, wbcRandomThinkingPhrase, wbcRenderMarkdown, wbcRuntimeTimelineMessages, wbcT, wbcToolPresentationKind, wbcToolPresentationText, wbcToolPreviewText } from "../../workbench-chat.jsx"
@@ -1723,7 +1724,7 @@ function WbcLiveMessage({ runtime, onOpenFile }) {
   return <WbcAssistantMessageBoundary msg={{ role: "assistant" }} liveRuntime={runtime} onOpenFile={onOpenFile} />;
 }
 
-function WbcTranscript({ messages, runtime, onOpenFile, chatId, pendingQuestion, onAnswer, homeInsertion }) {
+function WbcTranscript({ messages, runtime, onOpenFile, onOpenBoost, chatId, pendingQuestion, onAnswer, homeInsertion }) {
   var projected = wbcProjectTranscript(messages || [], runtime);
   const legacy = runtime?.text?.includes("::card[") && legacyCardReply(runtime);
   if (legacy) projected = [...projected, ...wbcRuntimeTimelineMessages(runtime), legacy];
@@ -1731,8 +1732,10 @@ function WbcTranscript({ messages, runtime, onOpenFile, chatId, pendingQuestion,
     var boundary = homeInsertionIndex(projected, homeInsertion.position);
     projected = [...projected.slice(0, boundary), { id: "assistant-home:" + chatId, homeSurface: true }, ...projected.slice(boundary)];
   }
-  var timeline = wbcGroupConsecutiveActivityMessages(presentConversationMessages(projected, chatId || runtime?.chatId, runtime?.timeline), runtime);
+  var resolvedChatId = chatId || runtime?.chatId;
+  var timeline = (typeof useBoostTimeline === "function" ? useBoostTimeline : function (_, items) { return items; })(resolvedChatId, wbcGroupConsecutiveActivityMessages(presentConversationMessages(projected, resolvedChatId, runtime?.timeline), runtime));
   return <React.Fragment>{timeline.map(function (message) {
+    if (message.boostGroup) return <WbcThreadItem key={message.id}><WbcBoostInlineCard group={message.boostGroup} sessionId={resolvedChatId} isHistorical={message.isHistorical} onOpenBoost={onOpenBoost} /></WbcThreadItem>;
     if (message.pluginView) return <WbcInlinePluginView key={message.id} view={message.pluginView} />;
     if (message.homeSurface) return <React.Fragment key={message.id}>{homeInsertion.content}</React.Fragment>;
     if (message.questionPrompt && pendingQuestion && message.questionId === pendingQuestion.id) return <WbcThreadItem key={message.id}><WbcQuestionPrompt pending={pendingQuestion} onAnswer={onAnswer} busy={false} /></WbcThreadItem>;
@@ -1740,7 +1743,7 @@ function WbcTranscript({ messages, runtime, onOpenFile, chatId, pendingQuestion,
     if (message.activityGroup) return <WbcThreadItem key={message.id}><WbcActivityGroup group={message} /></WbcThreadItem>;
     if (message.notificationCard) return <WbcThreadItem key={message.id}><WbcAgentNotification notice={message.notification} /></WbcThreadItem>;
     if (message.modelStatusCard) return <WbcThreadItem key={message.id}><WbcModelStatusMessage msg={message} /></WbcThreadItem>;
-    return <WbcThreadItem key={message.id}>{message.role === "user"
+    return <WbcThreadItem key={message.id ?? message.historyOrdinal}>{message.role === "user"
       ? <WbcUserMessage msg={message} onOpenFile={onOpenFile} />
       : <WbcAssistantMessageBoundary msg={message} onOpenFile={onOpenFile} chatId={chatId || runtime?.chatId} />}</WbcThreadItem>;
   })}</React.Fragment>;

@@ -12,28 +12,19 @@ export function useMainTranscriptResize(scrollRef, mainRef, stickRef, chatId) {
   return resizeAvoidanceRef;
 }
 
-export function useSplitTranscriptResize(scrollRef, splitRef, chatId, loading, messageCount, running, streamText) {
-  const sticking = useWbcRef(true);
+export function useSplitTranscriptResize(scrollRef, splitRef, sticking, chatId, loading, messages, running, streamText) {
   useWbcLayoutEffect(function () {
     var thread = scrollRef.current;
     var page = splitRef.current && splitRef.current.closest(".wbc-page");
     if (!thread) return undefined;
     sticking.current = true;
-    function trackPosition() {
-      if (!thread.wbcResizeActive) sticking.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 48;
-    }
-    thread.addEventListener("scroll", trackPosition, { passive: true });
-    var release = page && protectTranscriptResize(thread, page, function () { return sticking.current; }, undefined, chatId);
-    return function () {
-      thread.removeEventListener("scroll", trackPosition);
-      if (release) release();
-    };
-  }, [chatId, loading]);
+    return page ? protectTranscriptResize(thread, page, function () { return sticking.current; }, undefined, chatId) : undefined;
+  }, [chatId]);
 
   useWbcLayoutEffect(function () {
     var el = scrollRef.current;
     if (el && sticking.current) el.scrollTop = el.scrollHeight;
-  }, [messageCount, loading, running, streamText]);
+  }, [messages, loading, running, streamText]);
 
 
 }

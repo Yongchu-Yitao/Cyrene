@@ -214,6 +214,14 @@ def test_legacy_exact_session_grants_do_not_expand_and_single_use_has_no_scope(t
     "rm -f .cyrene/scratch/check.mjs .cyrene/scratch/screenshot.png",
     "cd '{scratch}' && rm -f check.mjs screenshot.png",
     "rm -rf .cyrene/scratch/temporary-preview",
+    "rm -rf .cyrene/scratch",
+    "cd .cyrene/scratch && rm -f *.png",
+    "cd '{workspace}' && rm -f .cyrene/scratch/shot.py .cyrene/scratch/0*.png",
+    "rm -rfv .cyrene/scratch/tmp 2>/dev/null || true",
+    "rmdir .cyrene/scratch/empty-dir",
+    "cd '{scratch}' && rm -rf snake_smoke layout dead.png 2>&1 | tail -5; echo '--- remaining:'; find . -maxdepth 1 -newermt \"2026-12-12 10:36\" -print | sort",
+    "cd '{scratch}' && rm -rf snake_smoke layout; echo 'exit='$?; find . -maxdepth 1 | sort",
+    "cd '{scratch}' && rm -rf preview && mkdir -p preview && ls -la preview",
 ])
 def test_scratch_cleanup_routes_to_automatic_review(tmp_path, command):
     from datetime import datetime, timezone
@@ -222,33 +230,46 @@ def test_scratch_cleanup_routes_to_automatic_review(tmp_path, command):
 
     scratch = tmp_path / ".cyrene" / "scratch"
     scratch.mkdir(parents=True)
-    command = command.format(scratch=scratch)
+    command = command.format(scratch=scratch, workspace=tmp_path)
     request = bash_boundary({"command": command}, PluginContext(workspace=tmp_path))
     assert request["kind"] == "scratch_cleanup"
     assert request["requires_human"] is False
     assert command in request["reason"]
     session = make_session(tmp_path)
     try:
-        session._plugin_context_data["run_context"] = {"permission_mode": "auto"}
-        requirement = session._permission_requirement(HookEvent(
-            PRE_TOOL_USE, session.tree.id, datetime.now(timezone.utc),
-            payload={"tool": {"name": "Bash", "arguments": {"command": command}}, "permission": request},
-        ))
-        assert requirement.action == "review"
+        for mode in ("default", "auto", "full_access"):
+            session._plugin_context_data["run_context"] = {"permission_mode": mode}
+            requirement = session._permission_requirement(HookEvent(
+                PRE_TOOL_USE, session.tree.id, datetime.now(timezone.utc),
+                payload={"tool": {"name": "Bash", "arguments": {"command": command}}, "permission": request},
+            ))
+            assert requirement.action == "review"
     finally:
         session.close()
 
 
 @pytest.mark.parametrize("command", [
-    "rm -f .cyrene/scratch/check.mjs index.html",
-    "rm -rf .cyrene/scratch",
     "rm -f .cyrene/scratch/../../index.html",
+    "rm -f .cyrene/scratch/../*.html",
+    "rm -f .cyrene/scratch/*/important.txt",
+    "rm -f .cyrene/scratch/.*",
+    "rm -f .cyrene/scratch/link/*.txt",
     "cd .cyrene/scratch && rm -f ~/important.txt",
-    "cd .cyrene/scratch && rm -f *.png",
     "cd .cyrene/scratch && rm -f check.mjs; rm index.html",
+    "rm -f .cyrene/scratch/a.py; find / -name foo",
+    "rm -f .cyrene/scratch/a.py; find . -delete",
+    "rm -f .cyrene/scratch/a.py | xargs rm",
+    "rm -f .cyrene/scratch/a.py; echo hi > /tmp/pwn",
     "rm -f .cyrene/scratch/link/important.txt",
+    "rm -rf *",
+    "rm -rf .",
+    "rm -rf .git",
+    "rm -rf .cyrene",
+    "rm -rf $(echo .cyrene/scratch/tmp)",
+    "git reset --hard",
+    "git clean -fd",
 ])
-def test_unbounded_or_deliverable_deletions_still_require_confirmation(tmp_path, command):
+def test_unbounded_or_high_risk_deletions_still_require_human_confirmation(tmp_path, command):
     scratch = tmp_path / ".cyrene" / "scratch"
     scratch.mkdir(parents=True)
     outside = tmp_path / "user-files"
@@ -259,7 +280,38 @@ def test_unbounded_or_deliverable_deletions_still_require_confirmation(tmp_path,
     assert request["requires_human"] is True
 
 
-@pytest.mark.parametrize("style", ["absolute_cd", "relative", "absolute"])
+@pytest.mark.parametrize("command", [
+    "rm -f .cyrene/scratch/check.mjs index.html",
+    "rm -f build/temp.js",
+    "rm -rf dist",
+    "rm -rf dist && mkdir -p dist && ls -la dist",
+    "mv -f draft.txt final.txt",
+    "cp -f a.txt b.txt",
+    "truncate -s 0 app.log",
+])
+def test_scoped_workspace_delete_and_overwrite_route_to_review_in_auto_and_full_access(tmp_path, command):
+    from datetime import datetime, timezone
+    from cyrene.core.hook import HookEvent, PRE_TOOL_USE
+    from test_task_contexts import make_session
+
+    request = bash_boundary({"command": command}, PluginContext(workspace=tmp_path))
+    assert request["kind"] == "destructive_confirmation"
+    assert request["requires_human"] is False
+    assert request["session_scope"]["workspace"] == str(tmp_path.resolve())
+    session = make_session(tmp_path)
+    try:
+        for mode, expected in (("auto", "review"), ("full_access", "review"), ("default", "confirm")):
+            session._plugin_context_data["run_context"] = {"permission_mode": mode}
+            requirement = session._permission_requirement(HookEvent(
+                PRE_TOOL_USE, session.tree.id, datetime.now(timezone.utc),
+                payload={"tool": {"name": "Bash", "arguments": {"command": command}}, "permission": request},
+            ))
+            assert requirement.action == expected
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("style", ["absolute_cd", "relative", "absolute", "scratch_root", "glob"])
 def test_nested_project_scratch_cleanup_matches_installed_task_layout(tmp_path, style):
     workspace = tmp_path / "Application Support" / "Cyrene" / "workspace"
     scratch = workspace / "split-bill" / ".cyrene" / "scratch"
@@ -268,6 +320,8 @@ def test_nested_project_scratch_cleanup_matches_installed_task_layout(tmp_path, 
         "absolute_cd": f'cd "{scratch}" && rm -f capture-final.mjs final-numbers.mjs desktop-1280.png',
         "relative": "rm -f split-bill/.cyrene/scratch/capture-final.mjs",
         "absolute": f'rm -f "{scratch}/capture-final.mjs"',
+        "scratch_root": "rm -rf split-bill/.cyrene/scratch",
+        "glob": "rm -f split-bill/.cyrene/scratch/*.png",
     }
     request = bash_boundary({"command": commands[style]}, PluginContext(workspace=workspace))
     assert request["kind"] == "scratch_cleanup"
@@ -275,7 +329,7 @@ def test_nested_project_scratch_cleanup_matches_installed_task_layout(tmp_path, 
     assert all(str(scratch) in path for path in request["paths"])
 
 
-@pytest.mark.parametrize("escape", ["symlink_project", "outside_workspace", "scratch_root", "mixed_deliverable"])
+@pytest.mark.parametrize("escape", ["symlink_project", "symlink_scratch_root", "outside_workspace"])
 def test_nested_scratch_cleanup_keeps_ownership_boundary(tmp_path, escape):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -284,12 +338,71 @@ def test_nested_scratch_cleanup_keeps_ownership_boundary(tmp_path, escape):
     (workspace / "linked-project").symlink_to(outside, target_is_directory=True)
     commands = {
         "symlink_project": "rm -f linked-project/.cyrene/scratch/test.mjs",
+        "symlink_scratch_root": "rm -rf linked-project/.cyrene/scratch",
         "outside_workspace": f'rm -f "{outside}/.cyrene/scratch/test.mjs"',
-        "scratch_root": "rm -rf split-bill/.cyrene/scratch",
-        "mixed_deliverable": "rm -f split-bill/.cyrene/scratch/test.mjs split-bill/index.html",
     }
     request = bash_boundary({"command": commands[escape]}, PluginContext(workspace=workspace))
+    assert request["kind"] == "destructive_confirmation"
     assert request["requires_human"] is True
+
+
+def test_mixed_scratch_and_deliverable_does_not_classify_as_scratch_cleanup(tmp_path):
+    workspace = tmp_path / "workspace"
+    (workspace / "split-bill" / ".cyrene" / "scratch").mkdir(parents=True)
+    request = bash_boundary(
+        {"command": "rm -f split-bill/.cyrene/scratch/test.mjs split-bill/index.html"},
+        PluginContext(workspace=workspace),
+    )
+    assert request["kind"] == "destructive_confirmation"
+    assert request["requires_human"] is False
+
+
+def test_elevation_boundaries_declare_session_scope_and_unscoped_hides_session_option(tmp_path):
+    from cyrene.core.plugin.core_impl.permission_boundaries import path_boundary
+    from cyrene.core.plugin.permission_grants import permission_question
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside_a = tmp_path / "outside-a.txt"
+    outside_b = tmp_path / "outside-b.txt"
+    context = PluginContext(workspace=workspace)
+    grants = PermissionGrants(threading.RLock())
+
+    read_a = path_boundary(str(outside_a), context, kind="read_elevation", operation="读取文件")
+    read_b = path_boundary(str(outside_b), context, kind="read_elevation", operation="读取文件")
+    write_a = path_boundary(str(outside_a), context, kind="write_permission_request", operation="写入文件")
+    subshell_a = bash_boundary({"command": "echo $(date)"}, context)
+    subshell_b = bash_boundary({"command": "echo $(uname)"}, context)
+    assert read_a["session_scope"] == read_b["session_scope"]
+    assert read_a["session_scope"] != write_a["session_scope"]
+    assert subshell_a["session_scope"] == subshell_b["session_scope"]
+
+    read_scope = grants.session_fingerprint("Read", read_a)
+    assert read_scope
+    grants.session.add(read_scope)
+    assert grants.consume(
+        grants.fingerprint("Read", {"path": str(outside_b)}, read_b),
+        grants.session_fingerprint("Read", read_b),
+    )
+    assert not grants.consume(
+        grants.fingerprint("Write", {"path": str(outside_a)}, write_a),
+        grants.session_fingerprint("Write", write_a),
+    )
+
+    unscoped = permission_question(
+        {"kind": "custom_elevation", "reason": "no scope"},
+        tool_name="Custom", operation="custom", kind="custom_elevation",
+        requires_human=False, fingerprint="fp", session_fingerprint="",
+        round_id="r1", client_request_id="c1",
+    )
+    assert [opt["id"] for opt in unscoped["options"]] == ["allow_once", "deny"]
+    scoped = permission_question(
+        read_a,
+        tool_name="Read", operation="读取文件", kind="read_elevation",
+        requires_human=False, fingerprint="fp", session_fingerprint=read_scope,
+        round_id="r1", client_request_id="c1",
+    )
+    assert [opt["id"] for opt in scoped["options"]] == ["allow_once", "allow_session", "deny"]
 
 
 def test_task_human_permission_is_blocked_without_pausing_or_deleting(tmp_path):

@@ -201,3 +201,54 @@ def test_cursor_route_round_trip_uses_only_one_window(sync_app):
     assert first["historyBefore"] is None and latest["historyAfter"] is None
     assert first["messages"] + middle["messages"] + latest["messages"] == messages
     assert page(after=middle["historyAfter"])["messages"] == latest["messages"]
+
+
+def test_window_positions_follow_filtered_rows_and_context_activity(sync_app):
+    f = sync_app
+    rows = [
+        {"id": str(i), "role": "user", "content": str(i), "createdAt": f"2026-01-01T00:00:{i:02d}Z"}
+        for i in range(8)
+    ]
+    del rows[6]["id"]  # Legacy persisted rows can be unkeyed.
+    f.repo.mutate_one("a", lambda chat: chat.update(messages=rows))
+    f.service.public_chat_full.side_effect = lambda chat: {
+        "id": chat["id"], "messages": [dict(row) for row in chat["messages"] if row.get("id") != "5"]
+    }
+    f.context.conversation_context.page_activity = Mock(return_value=[
+        {"id": "activity", "role": "assistant", "content": "working", "createdAt": "2026-01-01T00:00:06.500Z"}
+    ])
+    result = f.client.get("/api/workbench/chats/a", params={"window": 4}).json()["chat"]
+    assert [row.get("id") for row in result["messages"]] == ["4", None, "activity", "7"]
+    assert result["historyOrdinals"] == [4, 6, 6, 7]
+    assert (result["historyBefore"], result["historyEnd"]) == (4, 8)
+    assert all("_windowOrdinal" not in row for row in result["messages"])
+
+
+def test_opening_side_agent_list_reads_only_matching_message_windows(sync_app):
+    from cyrene.workbench.http.workbench.chat_routes.side_agents_routes import register_side_agents_routes
+
+    f = sync_app
+    rows = [{"id": str(i), "role": "user" if i == 0 else "assistant", "content": str(i)} for i in range(170)]
+    for chat_id, parent in [("side", "a"), ("unrelated", "b")]:
+        f.repo.insert({"id": chat_id, "parentChatId": parent, "kind": "side-agent", "messages": rows})
+    f.repo.read = Mock(side_effect=AssertionError("Full store read"))
+    f.repo.message_window = Mock(wraps=f.repo.message_window)
+    for name in ["chat_soul_active", "chat_workspace_active", "chat_short_term_memory_active",
+                 "chat_project_memory_active", "create_chat"]:
+        setattr(f.service, name, Mock())
+    router = APIRouter()
+    register_side_agents_routes(router, f.context)
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.get("/api/workbench/chats/a/side-agents", params={"window": 64})
+        assert response.status_code == 200
+        agent, = response.json()["agents"]
+        assert agent["id"] == "side"
+        assert agent["messages"] == rows[-64:]
+        assert agent["historyOrdinals"] == list(range(106, 170))
+        assert agent["historyAnchor"] == rows[0]
+        assert agent["historyAnchorOrdinal"] == 0
+        f.repo.message_window.assert_called_once_with("side", 64)
+        f.repo.get.assert_not_called()
+        assert client.get("/api/workbench/chats/a/side-agents").json()["agents"][0]["messages"] == rows

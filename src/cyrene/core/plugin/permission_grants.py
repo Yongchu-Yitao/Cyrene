@@ -153,7 +153,7 @@ def permission_question(
     reason = str(request.get("reason") or "").strip()
     detail = f"\n📂 目标：{path_hint}" if path_hint else ""
     why = f"\n💡 原因：{reason}" if reason else ""
-    options = permission_options(allow_session=True)
+    options = permission_options(allow_session=bool(session_fingerprint))
     authored_options = request.get("options")
     if isinstance(authored_options, list) and authored_options:
         # Custom labels are display-only. Old untyped choices cannot grant access.
@@ -166,7 +166,7 @@ def permission_question(
         ]
         if not options:
             options = [{"id": "deny", "label": "拒绝", "decision": "deny", "scope": "none"}]
-    if request.get("single_use"):
+    if request.get("single_use") or not session_fingerprint:
         options = [item for item in options if item["scope"] != "session"]
     scope_hint = str(request.get("scope_hint") or "").strip()
     session_hint = (

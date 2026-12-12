@@ -191,11 +191,13 @@ function wbcReplaceWithTerminal(context, terminalId, options) {
   });
 }
 
-function wbcCreateTerminal(context) {
+function wbcCreateTerminal(context, options) {
   context.setTerminalsLoading(true);
   return context.terminalClient.create(context.projectId).then(function (terminal) {
     context.updateTerminalSummary(terminal);
-    context.replaceWithTerminal(terminal.id);
+    var side = options && options.side;
+    if (side === "left" || side === "right") wbcOpenTerminal(context, terminal.id, side);
+    else context.replaceWithTerminal(terminal.id);
     return terminal;
   }).catch(function (err) {
     workbenchServices.feedback().showToast(wbcErrorText(err), "error");
@@ -203,10 +205,45 @@ function wbcCreateTerminal(context) {
   }).finally(function () { context.setTerminalsLoading(false); });
 }
 
-function wbcDeleteTerminal(context, terminalId) {
-  var terminal = context.terminals.find(function (item) {
-    return String(item.id) === String(terminalId);
+function pruneDeletedTerminalFromLayouts(current, terminalId, restoreMap) {
+  var id = String(terminalId || "");
+  var next = {};
+  Object.keys(current).forEach(function (ownerId) {
+    var ownerChatId = ownerId.indexOf("project:") === 0 ? "" : ownerId;
+    var layout = wbcNormalizePaneLayout(current[ownerId], ownerChatId);
+    var cards = layout.left.concat(layout.right);
+    if (cards.length === 1 && cards[0].kind === "terminal" && String(cards[0].payload) === id) {
+      var restored = restoreMap && restoreMap[cards[0].id];
+      if (restoreMap) delete restoreMap[cards[0].id];
+      next[ownerId] = restored
+        ? wbcNormalizePaneLayout(restored, ownerChatId)
+        : wbcNormalizePaneLayout({ left: [], right: [], leftRatio: layout.leftRatio, rightRatio: layout.rightRatio }, ownerChatId);
+      return;
+    }
+    var left = layout.left.filter(function (card) { return !(card.kind === "terminal" && String(card.payload) === id); });
+    var right = layout.right.filter(function (card) { return !(card.kind === "terminal" && String(card.payload) === id); });
+    if (!left.length && right.length) { left = right; right = []; }
+    next[ownerId] = wbcNormalizePaneLayout(Object.assign({}, layout, { left: left, right: right }), ownerChatId);
   });
+  return next;
+}
+
+function finalizeDeletedTerminalState(context, terminalId) {
+  var id = String(terminalId || "");
+  context.setTerminals(function (current) {
+    return current.filter(function (item) { return String(item.id) !== id; });
+  });
+  context.setActiveTerminalId(function (current) {
+    return String(current) === id ? "" : current;
+  });
+  context.setPaneLayoutsByChat(function (current) {
+    return pruneDeletedTerminalFromLayouts(current, id, context.paneLayoutRestoreRef && context.paneLayoutRestoreRef.current);
+  });
+}
+
+function wbcDeleteTerminal(context, terminalId) {
+  var id = String(terminalId || "");
+  var terminal = context.terminals.find(function (item) { return String(item.id) === id; });
   var feedback = workbenchServices.feedback();
   var confirmation = feedback.confirmModal ? feedback.confirmModal({
     title: wbcT("terminal.deleteTitle", "Delete terminal"),
@@ -216,31 +253,14 @@ function wbcDeleteTerminal(context, terminalId) {
   }) : Promise.resolve(window.confirm(wbcT("terminal.deleteBody", "This will stop the running process and remove this terminal.")));
   return confirmation.then(function (confirmed) {
     if (!confirmed) return null;
-    return context.terminalClient.remove(terminalId);
-  }).then(function (result) {
-    if (!result) return null;
-    context.setTerminals(function (current) {
-      return current.filter(function (item) { return String(item.id) !== String(terminalId); });
+    window.dispatchEvent(new CustomEvent("workbench:terminal-deleting", { detail: { terminalId: id } }));
+    finalizeDeletedTerminalState(context, id);
+    return context.terminalClient.remove(id).catch(function (err) {
+      var msg = String(err && err.message || "");
+      if (/not found|未找到/i.test(msg)) return { deleted: true };
+      workbenchServices.feedback().showToast(wbcErrorText(err), "error");
+      return null;
     });
-    context.setActiveTerminalId(function (current) {
-      return String(current) === String(terminalId) ? "" : current;
-    });
-    context.setPaneLayoutsByChat(function (current) {
-      var next = {};
-      Object.keys(current).forEach(function (ownerId) {
-        var layout = wbcNormalizePaneLayout(current[ownerId], ownerId.indexOf("project:") === 0 ? "" : ownerId);
-        next[ownerId] = Object.assign({}, layout, {
-          left: layout.left.filter(function (card) {
-            return !(card.kind === "terminal" && String(card.payload) === String(terminalId));
-          }),
-          right: layout.right.filter(function (card) {
-            return !(card.kind === "terminal" && String(card.payload) === String(terminalId));
-          }),
-        });
-      });
-      return next;
-    });
-    return result;
   });
 }
 

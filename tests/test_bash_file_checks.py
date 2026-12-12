@@ -88,8 +88,11 @@ def test_file_check_permission_scope_and_shell_review_are_preserved(tmp_path):
     request = bash_boundary({'command': 'echo ok', 'file_checks': [outside]}, context)
     assert request['kind'] == 'read_elevation' and request['path_hint'] == outside['path']
     request = bash_boundary({'command': 'rm output', 'file_checks': [outside]}, context)
-    assert request['kind'] == 'destructive_confirmation' and request['requires_human']
+    assert request['kind'] == 'destructive_confirmation' and request['requires_human'] is False
     assert request['verification_paths'] == [outside['path']]
+    outside_delete = bash_boundary({'command': f"rm {outside['path']}", 'file_checks': [outside]}, context)
+    assert outside_delete['kind'] == 'destructive_confirmation' and outside_delete['requires_human'] is True
+    assert outside_delete['verification_paths'] == [outside['path']]
 
 
 def test_file_checks_review_symlink_parent_escape(tmp_path):

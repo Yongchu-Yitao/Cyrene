@@ -60,6 +60,15 @@ class SessionManagementService:
         self.notification_lock = None
         self.worker = None
         self._notification_failures = {}
+        self._task_event_observers = []
+
+    def add_task_event_observer(self, observer):
+        if observer not in self._task_event_observers:
+            self._task_event_observers.append(observer)
+
+    def remove_task_event_observer(self, observer):
+        if observer in self._task_event_observers:
+            self._task_event_observers.remove(observer)
 
     _NOTIFICATION_RETRY_BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0)
 
@@ -180,13 +189,18 @@ class SessionManagementService:
                 self.store.reserve(key, fingerprint)
                 if operation == "session_create":
                     target = "managed_" + digest(key)[:24]
-                    task_workspace = str(args.get("workspace_path") or "").strip()
-                    if not (self.host.chat(owner) or {}).get("workDevice"):
+                    owner_chat = self.host.chat(owner) or {}
+                    task_workspace = str(args.get("workspace_path") or owner_chat.get("workspaceOverride") or workspace or "").strip()
+                    if not owner_chat.get("workDevice"):
                         from cyrene.workbench.chat.chat_application import normalize_workspace_override
                         task_workspace = normalize_workspace_override(task_workspace)
                     if not task_workspace:
                         raise ValueError("workspace_path is required")
-                    await asyncio.to_thread(self.host.create, owner, target, args["title"], task_workspace)
+                    create_kwargs = {}
+                    for opt_key in ("permission_mode", "reasoning_effort", "boost_group_id", "boost_task_key"):
+                        if args.get(opt_key):
+                            create_kwargs[opt_key] = args[opt_key]
+                    await asyncio.to_thread(self.host.create, owner, target, args["title"], task_workspace, **create_kwargs)
                     self.store.register(target, owner)
                     result = {"session_id": target, "status": "idle",
                               "work_device": (self.host.chat(target) or {}).get("workDevice") or {"device_id": "local"}}
@@ -420,6 +434,25 @@ class SessionManagementService:
         event = await asyncio.to_thread(self.host.notification, target, node_id)
         if event and self.store.session(target) == record and self.host.chat_metadata(target):
             event = {**event, "session_id": target}
+            observers = list(self._task_event_observers)
+            try:
+                from cyrene.core.plugin import application_plugin_service
+
+                boost_svc = application_plugin_service("boost")
+                boost_handler = getattr(boost_svc, "handle_task_event", None)
+                if callable(boost_handler) and boost_handler not in observers:
+                    observers.append(boost_handler)
+            except Exception:
+                pass
+            handled_by_observer = False
+            for observer in tuple(observers):
+                try:
+                    if await observer(owner, target, event, chat):
+                        handled_by_observer = True
+                except Exception:
+                    logger.exception("Task event observer failed for %s", target)
+            if handled_by_observer:
+                return
             event_id = "managed_event_" + digest([target, self.host.version(chat), event.get("run_id"), event.get("node_id"), event["status"]])
             self.store.notify(
                 event_id,

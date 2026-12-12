@@ -663,12 +663,19 @@ class AgentSession:
         mode = str(run_context.get("permission_mode") or "default").strip().lower()
         temporary_full_access = bool(run_context.get("temporary_full_access"))
         kind = str(request.get("kind") or "scope_elevation")
-        requires_human = bool(request.get("requires_human")) or kind in {
-            "destructive_confirmation",
+        always_human_kinds = {
             "external_upload_confirmation",
             "self_configuration_confirmation",
             "host_lifecycle_confirmation",
         }
+        if "requires_human" in request:
+            requires_human = (
+                bool(request.get("requires_human")) or kind in always_human_kinds
+            )
+        else:
+            requires_human = (
+                kind in always_human_kinds or kind == "destructive_confirmation"
+            )
         always_review = bool(request.get("always_review")) or kind == "extension_change"
         if bool(run_context.get("bounded_remote_authorization")) and not requires_human:
             return PermissionRequirement(
@@ -683,6 +690,22 @@ class AgentSession:
                 global_full_path_access = get_write_permission_mode() == "full_access"
             except Exception:
                 global_full_path_access = False
+        if (
+            self._plugin_context_data.get("assistant_owner_session_id")
+            and kind == "destructive_confirmation"
+        ):
+            return PermissionRequirement(
+                "deny",
+                "Task permission request denied by default. Do not ask the user for approval "
+                "or retry the same action through another tool. Continue using permitted alternatives; "
+                "skip optional cleanup and preserve existing files. Only if the requested result "
+                "cannot be completed within current permissions, report the blocked action, denial "
+                "reason, alternatives tried and remaining work to the parent assistant. "
+                f"Blocked operation: {operation}. Reason: {request.get('reason', '')}",
+            )
+        if kind == "destructive_confirmation" and not requires_human:
+            if mode in {"auto", "full_access"} or temporary_full_access:
+                return PermissionRequirement("review")
         if (mode == "full_access" or temporary_full_access) and not (
             requires_human or always_review
         ):

@@ -2,167 +2,174 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {harness} from "./hook-harness.test.mjs";
 
-function findNodes(node, predicate, out = []) {
-  if (!node || typeof node !== "object") return out;
-  if (predicate(node)) out.push(node);
-  for (const child of node.children || []) findNodes(child, predicate, out);
-  return out;
+const flushPromises = () => new Promise(resolve => setImmediate(resolve));
+
+function page(start, end, extra = {}) {
+  const messages = Array.from({length:end - start}, (_, i) => {
+    const ordinal = start + i;
+    return {id:String(ordinal), historyOrdinal:ordinal, role:"assistant", content:"Message " + ordinal};
+  });
+  return {id:"a", messageGeneration:1, historyBefore:start || null, historyEnd:end, messages, ...extra};
 }
 
-test("reading older history retains the adjacent page and returning to latest resumes live updates", async () => {
-  const React = {createElement:(type, props, ...children) => ({type, props, children})};
-  let chat = {id:"a", messages:[{id:"new"}], historyBefore:8, messageGeneration:1};
-  const models = {getChatPage:async () => ({messages:[{id:"old"}], historyBefore:null, historyAfter:7, messageGeneration:1})};
-  const h = harness("./history-window.jsx", {React, workbenchServices:{chat:() => ({Model:models})}});
-  const thread = {scrollTop:400, clientHeight:500, addEventListener(name, fn) {this[name] = fn;},
-    removeEventListener() {}, getBoundingClientRect:() => ({top:0}), querySelectorAll:() => []};
-  const ref = {current:thread};
-  h.run(api => api.useHistoryWindow(chat, ref));
-  assert.equal(findNodes(h.value.control, node => node.type === "button").length, 1);
-  thread.wheel({deltaY:-10});
-  await new Promise(resolve => setImmediate(resolve));
-  h.flush();
-  assert.equal(h.value.control, null);
-  assert.deepEqual(Array.from(h.value.messages, m => m.id), ["old","new"]);
-  chat = {...chat, messages:[{id:"newer"}]};
-  h.flush();
-  assert.deepEqual(Array.from(h.value.messages, m => m.id), ["old","new"]);
-  h.value.latest();
-  h.flush();
-  assert.equal(h.value.messages, chat.messages);
-  h.unmount();
-});
-
-test("scrolling at the top loads older rows once and bounds the mounted pages", async () => {
-  const React = {createElement:(type, props, ...children) => ({type, props, children})};
-  const listeners = {};
-  const thread = {scrollTop:0, scrollHeight:1000, clientHeight:100,
-    addEventListener:(name, fn) => listeners[name] = fn, removeEventListener() {},
-    getBoundingClientRect:() => ({top:0}), querySelectorAll:() => []};
-  let reads = 0;
-  const page = i => ({id:"a", messages:[{id:String(i)}], historyBefore:i || null, historyAfter:i+1});
-  const models = {async getChatPage(id, before) { reads++; return page(before - 1); }};
-  const h = harness("./history-window.jsx", {React, workbenchServices:{chat:() => ({Model:models})}});
-  const chat = page(5), ref = {current:thread};
-  h.run(api => api.useHistoryWindow(chat, ref));
-  for (let i = 0; i < 4; i++) {
-    listeners.wheel({deltaY:-10});
-    listeners.wheel({deltaY:-10});
-    await new Promise(resolve => setImmediate(resolve));
-    h.flush();
-  }
-  assert.equal(reads, 5); // Four visible loads plus one prefetched page.
-  assert.deepEqual(Array.from(h.value.messages, m => m.id), ["1","2","3"]);
-  h.unmount();
-});
-
-test("short history fitting in one screen exposes a focusable earlier-messages button for keyboard and touch users", async () => {
-  const React = {createElement:(type, props, ...children) => ({type, props, children})};
-  let resolvePage;
-  let reads = 0;
-  const pagesByBefore = {
-    2: () => new Promise(resolve => { resolvePage = resolve; }),
-    1: () => Promise.resolve({messages:[{id:"oldest"}], historyBefore:null, historyAfter:2, messageGeneration:1}),
+// Model keyed DOM rows with a real scroll range. React commits the rows before
+// the hook's layout effect, so a missing or doubled scroll correction is observable.
+function mount(initial, height = 200) {
+  const reads = [];
+  const stick = {current:true};
+  const listeners = new Map();
+  const nodes = new Map();
+  let chat = initial;
+  let top = 0;
+  const thread = {
+    children:[], clientHeight:height,
+    get scrollHeight() { return Math.max(height, this.children.length * 25); },
+    get scrollTop() { return top; },
+    set scrollTop(value) { top = Math.max(0, Math.min(value, this.scrollHeight - height)); },
+    addEventListener(name, listener) { listeners.set(name, listener); },
+    removeEventListener(name, listener) { if (listener === listeners.get(name)) listeners.delete(name); },
+    getBoundingClientRect:() => ({top:0, bottom:height}),
   };
-  const models = {getChatPage(id, before) { reads++; return pagesByBefore[before](); }};
-  const chat = {id:"short", messages:[{id:"latest"}], historyBefore:2, messageGeneration:1};
-  // Content fits within a single viewport (scrollHeight <= clientHeight), so scroll events never fire.
-  const thread = {scrollTop:0, scrollHeight:180, clientHeight:600,
-    addEventListener() {}, removeEventListener() {},
-    getBoundingClientRect:() => ({top:0}), querySelectorAll:() => []};
-  const ref = {current:thread};
-  const h = harness("./history-window.jsx", {React, workbenchServices:{chat:() => ({Model:models})}});
-  h.run(api => api.useHistoryWindow(chat, ref));
-
-  assert.equal(h.value.control?.type, "nav");
-  const initialButtons = findNodes(h.value.control, node => node.type === "button");
-  assert.equal(initialButtons.length, 1);
-  assert.equal(initialButtons[0].props.type, "button");
-  assert.equal(initialButtons[0].props.disabled, false);
-  assert.deepEqual(initialButtons[0].children, ["Load earlier messages"]);
-
-  // Activating the button (keyboard Enter/Space or touch tap) loads the prefetched page without duplicate fetches.
-  const loadPromise = initialButtons[0].props.onClick();
-  h.flush();
-  assert.equal(findNodes(h.value.control, node => node.type === "button")[0].props.disabled, true);
-  assert.equal(reads, 1);
-
-  resolvePage({messages:[{id:"middle"}], historyBefore:1, historyAfter:3, messageGeneration:1});
-  await loadPromise;
-  h.flush();
-  assert.deepEqual(Array.from(h.value.messages, m => m.id), ["middle", "latest"]);
-  assert.equal(reads, 2); // Includes eager prefetch of the next older page.
-
-  const nextButtons = findNodes(h.value.control, node => node.type === "button");
-  assert.equal(nextButtons.length, 1);
-  assert.equal(nextButtons[0].props.disabled, false);
-
-  await nextButtons[0].props.onClick();
-  h.flush();
-  assert.deepEqual(Array.from(h.value.messages, m => m.id), ["oldest", "middle", "latest"]);
-  assert.equal(h.value.control, null);
-  assert.equal(reads, 2);
-  h.unmount();
-});
-
-test("failed earlier-messages load keeps the retry button alongside the error status and omits control when no history exists", async () => {
-  const React = {createElement:(type, props, ...children) => ({type, props, children})};
-  let attempts = 0;
-  const models = {
-    async getChatPage() {
-      attempts++;
-      if (attempts === 1) throw new Error("Network offline");
-      return {messages:[{id:"old"}], historyBefore:null, historyAfter:2, messageGeneration:1};
+  const model = {
+    getChatPage(id, before, options, limit = 64) {
+      return new Promise((resolve, reject) => reads.push({id, before, options, limit, resolve, reject}));
     },
   };
-  let chat = {id:"err", messages:[{id:"new"}], historyBefore:1, messageGeneration:1};
-  const h = harness("./history-window.jsx", {React, workbenchServices:{chat:() => ({Model:models})}});
-  h.run(api => api.useHistoryWindow(chat));
+  const api = harness("./history-window.jsx", {
+    CHAT_HISTORY_PAGE_SIZE:64, workbenchServices:{chat:() => ({Model:model})},
+  });
+  const ref = {current:thread};
+  api.run(mod => {
+    const value = mod.useHistoryWindow(chat, ref, stick);
+    for (const node of thread.children) node.parentElement = null;
+    thread.children = Array.from(value.messages, row => {
+      const key = row.id || String(row.historyOrdinal);
+      let node = nodes.get(key);
+      if (!node) {
+        node = {getBoundingClientRect() {
+          const y = thread.children.indexOf(node) * 25 - thread.scrollTop;
+          return {top:y, bottom:y + 25};
+        }};
+        nodes.set(key, node);
+      }
+      node.parentElement = thread;
+      return node;
+    });
+    thread.scrollTop = top;
+    return value;
+  });
+  api.value.followLatest();
+  const fire = (type, event = {}) => listeners.get(type)?.({...event, target:thread});
+  return {
+    api, stick, reads, thread, fire, listeners,
+    ids:() => Array.from(api.value.messages, row => row.id),
+    offset:id => nodes.get(String(id)).getBoundingClientRect().top,
+    update(next) { chat = next; api.flush(); },
+    scroll(y) { thread.scrollTop = y; fire("scroll"); },
+    async respond(index, result) { reads[index].resolve(result); await flushPromises(); api.flush(); },
+  };
+}
 
-  // Initial prefetch fails; clicking the button surfaces the error and allows retrying.
-  await findNodes(h.value.control, node => node.type === "button")[0].props.onClick();
-  h.flush();
-  const statusNodes = findNodes(h.value.control, node => node.props?.role === "status");
-  assert.equal(statusNodes.length, 1);
-  assert.deepEqual(statusNodes[0].children, ["Network offline"]);
-  const retryButton = findNodes(h.value.control, node => node.type === "button")[0];
-  assert.equal(retryButton.props.disabled, false);
-
-  await retryButton.props.onClick();
-  h.flush();
-  assert.deepEqual(Array.from(h.value.messages, m => m.id), ["old", "new"]);
-  assert.equal(h.value.control, null);
-
-  chat = {id:"single", messages:[{id:"only"}], historyBefore:null, messageGeneration:1};
-  h.flush();
-  assert.equal(h.value.control, null);
-  h.unmount();
+test("upward motion requests one page, anchors the current row and keeps the live tail updating", async () => {
+  const f = mount(page(86, 150));
+  f.fire("wheel", {deltaY:200});
+  f.fire("wheel", {deltaY:-200, ctrlKey:true});
+  assert.equal(f.reads.length, 0);
+  f.scroll(80);
+  f.fire("wheel", {deltaY:-10});
+  assert.equal(f.reads.length, 1);
+  assert.equal(f.reads[0].before, 86);
+  f.scroll(43);
+  const y = f.offset(88);
+  // A saved reply rolls the latest page while the earlier read is in flight.
+  f.update(page(87, 151));
+  assert.equal(f.offset(88), y);
+  await f.respond(0, page(22, 86));
+  assert.equal(f.offset(88), y);
+  assert.deepEqual(f.ids(), page(22, 151).messages.map(row => row.id));
+  const edited = page(88, 152);
+  edited.messages[0].content = "Updated";
+  f.update(edited);
+  assert.equal(f.api.value.messages.find(row => row.id === "88").content, "Updated");
+  assert.equal(f.ids().at(-1), "151");
+  assert.equal(f.offset(88), y);
+  assert.equal(f.stick.current, false);
+  assert.equal(f.reads.length, 1);
+  f.api.unmount();
 });
 
-test("a wheel step coalesced with a page prepend keeps reading history", async () => {
-  const React = {createElement:(type, props, ...children) => ({type, props, children})};
-  const thread = {scrollTop:940, scrollHeight:1611, clientHeight:670,
-    addEventListener(name, fn) {this[name] = fn;}, removeEventListener() {},
-    getBoundingClientRect:() => ({top:0}), querySelectorAll:() => [anchor]};
-  const anchor = {isConnected:true, getBoundingClientRect:() => ({
-    top:thread.scrollHeight - 1611 - thread.scrollTop, bottom:100
-  })};
-  const model = {getChatPage:async () => ({messages:[{id:"old"}], historyAfter:7})};
-  const h = harness("./history-window.jsx", {React, workbenchServices:{chat:() => ({Model:model})}});
-  const chat = {id:"a", messages:[{id:"new"}], historyBefore:8}, ref = {current:thread};
-  h.run(api => api.useHistoryWindow(chat, ref));
-  thread.wheel({deltaY:-1});
-  await new Promise(resolve => setImmediate(resolve));
-  thread.scrollHeight += 422;
-  h.flush();
-  assert.equal(thread.scrollTop, 1362);
-  thread.scrollTop -= 1;
-  thread.scroll();
-  h.flush();
-  assert.equal(h.value.browsing, true);
-  thread.scrollTop = 1363;
-  thread.scroll();
-  h.flush();
-  assert.equal(h.value.browsing, false);
-  h.unmount();
+test("a tail refresh more than a page ahead fills only the missing interval in bounded reads", async () => {
+  const f = mount(page(64, 128));
+  f.scroll(500); // Reading above the bottom, far from the older-history threshold.
+  assert.equal(f.reads.length, 0);
+  const y = f.offset(85);
+  f.update(page(270, 334));
+  assert.equal(f.ids().at(-1), "333");
+  for (const [i, [start, end]] of [[206,270], [142,206], [128,142]].entries()) {
+    assert.equal(f.reads[i].before, end);
+    assert.equal(f.reads[i].limit, end - start);
+    await f.respond(i, page(start, end));
+  }
+  assert.deepEqual(f.ids(), page(64, 334).messages.map(row => row.id));
+  assert.equal(f.offset(85), y);
+  assert.equal(f.reads.length, 3);
+  f.api.unmount();
+});
+
+test("following after a send wins over an older request already in flight", async () => {
+  const f = mount(page(64, 128));
+  f.scroll(35);
+  f.api.value.followLatest();
+  assert.equal(f.thread.scrollTop, f.thread.scrollHeight - f.thread.clientHeight);
+  await f.respond(0, page(0, 64));
+  assert.equal(f.thread.scrollTop, f.thread.scrollHeight - f.thread.clientHeight);
+  assert.equal(f.stick.current, true);
+  f.api.unmount();
+});
+
+test("short windows can read with the keyboard or touch, retry after a failure and cross hidden pages", async () => {
+  const f = mount(page(192, 193));
+  f.fire("keydown", {key:"PageUp"});
+  assert.equal(f.reads[0].before, 192);
+  f.reads[0].reject(new Error("Offline"));
+  await flushPromises();
+  f.api.flush();
+  assert.deepEqual(f.ids(), ["192"]);
+  f.fire("touchstart", {touches:[{clientY:50}]});
+  f.fire("touchmove", {touches:[{clientY:65}]});
+  assert.equal(f.reads[1].before, 192);
+  await f.respond(1, page(128, 192, {messages:[]}));
+  assert.equal(f.reads[2].before, 128);
+  await f.respond(2, page(64, 128));
+  assert.deepEqual(f.ids(), [...page(64, 128).messages.map(row => row.id), "192"]);
+  assert.equal(f.api.value.control, undefined);
+  f.api.unmount();
+});
+
+test("a borrowed user stays above a long tool turn until its actual row is loaded", async () => {
+  const borrowed = {id:"4", role:"user", content:"Request", historyOrdinal:4};
+  const tail = page(130, 194);
+  const f = mount({...tail, historyAnchorId:borrowed.id, messages:[borrowed, ...tail.messages]});
+  f.scroll(5);
+  await f.respond(0, page(66, 130));
+  assert.equal(f.ids()[0], "4");
+  f.update(page(131, 195));
+  assert.equal(f.ids()[0], "4");
+  f.scroll(0);
+  await f.respond(1, page(2, 66));
+  assert.deepEqual(f.ids(), page(2, 195).messages.map(row => row.id));
+  f.api.unmount();
+});
+
+test("changing conversations or clearing history cancels late reads and discards the old cursor", async () => {
+  for (const next of [page(0, 2, {id:"b"}), page(0, 1, {messageGeneration:2})]) {
+    const f = mount(page(64, 128));
+    f.scroll(25);
+    f.update(next);
+    assert.equal(f.reads[0].options.signal.aborted, true);
+    await f.respond(0, page(0, 64));
+    assert.deepEqual(f.ids(), next.messages.map(row => row.id));
+    f.api.unmount();
+    assert.equal(f.listeners.size, 0);
+  }
 });

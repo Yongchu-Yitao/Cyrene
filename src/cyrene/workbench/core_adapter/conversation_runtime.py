@@ -134,6 +134,7 @@ class ConversationConfig:
     chat_metadata: Mapping[str, Any] | None = None
     keep_warm_for_commit: bool = False
     workspace_baseline_ready: Callable[[], Awaitable[Any]] | None = None
+    boost_active: bool = False
 
 
 def _make_baseline_barrier(
@@ -200,6 +201,17 @@ class ConversationRuntime:
         self._shutting_down = False
         self._stopping = False
 
+    @staticmethod
+    def _has_active_boost_group(config: ConversationConfig) -> bool:
+        app_host = application_plugin_scope()
+        boost_service = app_host.active_services.get("boost") if app_host else None
+        if boost_service is None:
+            return False
+        chat_meta = config.chat_metadata if isinstance(config.chat_metadata, Mapping) else None
+        if chat_meta and chat_meta.get("kind") == "assistant-task" and chat_meta.get("boostGroupId"):
+            return False
+        return bool(boost_service.store.list_groups_for_owner(str(config.session_id), active_only=True))
+
     def _idle_bridge_key(self, config: ConversationConfig) -> tuple[Any, ...]:
         chat_meta = config.chat_metadata if isinstance(config.chat_metadata, Mapping) else None
         return (
@@ -223,6 +235,9 @@ class ConversationRuntime:
             bool(config.memory_project_enabled),
             str(chat_meta.get("kind") or "") if chat_meta else "",
             str(chat_meta.get("remoteControllerDeviceId") or "") if chat_meta else "",
+            bool(config.boost_active),
+            self._has_active_boost_group(config),
+            str(chat_meta.get("boostGroupId") or "") if chat_meta else "",
         )
 
     def _pop_idle_bridge(self, chat_id: str) -> _IdleBridge | None:
@@ -627,6 +642,60 @@ class ConversationRuntime:
             config = personal_assistant_config(config)
         elif chat and chat.get('kind') == 'assistant-task' and config.tool_scope is None:
             config = assistant_task_config(config)
+        boost_service = application_host.active_services.get("boost") if application_host else None
+        is_boost_worker = bool(chat and chat.get("kind") == "assistant-task" and chat.get("boostGroupId"))
+        has_active_boost = bool(
+            boost_service is not None
+            and not is_boost_worker
+            and boost_service.store.list_groups_for_owner(str(config.session_id), active_only=True)
+        )
+        is_boost_commander = bool((config.boost_active or has_active_boost) and not is_boost_worker and not config.assistant_home_owner)
+        if is_boost_worker:
+            from cyrene.plugins.builtin.cyrene_boost import BOOST_WORKER_TOOL_NAMES
+            base_scope = config.tool_scope or PluginToolScope(include_all_tools=True)
+            config = replace(
+                config,
+                extra_direct_tool_names=tuple(dict.fromkeys((*config.extra_direct_tool_names, *BOOST_WORKER_TOOL_NAMES))),
+                tool_scope=replace(
+                    base_scope,
+                    visible_tool_names=base_scope.visible_tool_names | frozenset(BOOST_WORKER_TOOL_NAMES),
+                ),
+            )
+        elif is_boost_commander:
+            from cyrene.plugins.builtin.cyrene_boost import BOOST_COMMANDER_TOOL_NAMES
+            logger.info(
+                "Boost commander mode active [session=%s personal_assistant=%s boost_turn=%s active_groups=%s]",
+                config.session_id,
+                personal_assistant,
+                bool(config.boost_active),
+                bool(has_active_boost),
+            )
+            base_scope = config.tool_scope or PluginToolScope(include_all_tools=True)
+            boost_subagent_msg = (
+                "spawn_subagent",
+                "Boost mode orchestrates parallel work through the assistant task system, not subagents. Use boost_dispatch / boost_steer instead.",
+                "Boost 模式通过助理任务组协同并行工作，不创建子代理。请改用 boost_dispatch / boost_steer。",
+            )
+            extra_excluded = {"spawn_subagent"}
+            extra_messages = [boost_subagent_msg]
+            if personal_assistant and config.boost_active:
+                extra_excluded.add("task_start")
+                extra_messages.append((
+                    "task_start",
+                    "Boost mode is active for this turn. Use boost_dispatch to create a Boost task group and command group instead of standalone task_start.",
+                    "本轮已开启 Boost 模式，请使用 boost_dispatch 提交 Boost 任务组并创建指挥群，不要改用单独的 task_start。",
+                ))
+            config = replace(
+                config,
+                extra_direct_tool_names=tuple(dict.fromkeys((*config.extra_direct_tool_names, *BOOST_COMMANDER_TOOL_NAMES))),
+                tool_scope=replace(
+                    base_scope,
+                    tool_names=(base_scope.tool_names | frozenset(BOOST_COMMANDER_TOOL_NAMES)) if not base_scope.include_all_tools else base_scope.tool_names,
+                    visible_tool_names=base_scope.visible_tool_names | frozenset(BOOST_COMMANDER_TOOL_NAMES),
+                    excluded_tool_names=base_scope.excluded_tool_names | frozenset(extra_excluded),
+                    excluded_tool_messages=(*base_scope.excluded_tool_messages, *extra_messages),
+                ),
+            )
         if config.assistant_home_owner:
             from cyrene.plugins.builtin.cyrene_cards.home_preparation import HOME_CARD_TOOLS, home_tool_scope
             source = read_metadata(config.assistant_home_owner) if (management and read_metadata is not None) else None
@@ -757,6 +826,8 @@ class ConversationRuntime:
             "run_context": run_context,
         }
         plugin_context_data.update(_assistant_context_data(config, personal_assistant))
+        plugin_context_data["boost_active"] = bool(is_boost_commander)
+        plugin_context_data["boost_group_id"] = str(chat.get("boostGroupId") or "") if chat else ""
         plugin_context_data["assistant_owner_session_id"] = (
             str(chat.get("assistantOwnerSessionId") or "")
             if chat and chat.get("kind") == "assistant-task" else ""
@@ -962,78 +1033,97 @@ class ConversationRuntime:
         async with self._chat_lock(chat_id):
             reuse_idle = publish is None and chat_id in self._in_outbox_drain
             idle = self._pop_idle_bridge(chat_id)
-            bridge_key = self._idle_bridge_key(config)
-            current_app_host = application_plugin_scope()
-            can_reuse_base = (
-                idle is not None
-                and idle.key == bridge_key
-                and idle.tool_scope == config.tool_scope
-                and idle.application_host is current_app_host
-                and not getattr(idle.bridge.session._transitions, "closed", True)
-                and getattr(idle.bridge.session._transitions.thread, "is_alive", lambda: False)()
-            )
-            can_reuse_for_turn = (
-                can_reuse_base
-                and not reuse_idle
-                and config.keep_warm_for_commit
-                and idle is not None
-                and idle.loop is owner_loop
-                and getattr(idle.bridge, "_reusable_across_turns", False)
-                and callable(getattr(idle.bridge, "_rebind_for_turn", None))
-            )
-            can_reuse_for_outbox = can_reuse_base and reuse_idle
-            checkpoint = None
-            if expected_run_id is not None:
-                if (can_reuse_for_turn or can_reuse_for_outbox) and idle is not None and "context_checkpoint" not in self.__dict__:
-                    checkpoint = await asyncio.to_thread(self._checkpoint_with_router, idle.bridge.router, chat_id)
-                else:
-                    checkpoint = await asyncio.to_thread(self.context_checkpoint, chat_id, config)
-                if (checkpoint and checkpoint.get("status") == "running"
-                    and checkpoint.get("run_id") != expected_run_id
-                    and not replace_interrupted_run):
-                    if idle is not None:
-                        await asyncio.to_thread(idle.bridge.close)
-                    raise UnfinishedRunError(checkpoint.get("run_id"))
-            replace_running = bool(
-                replace_interrupted_run
-                and checkpoint
-                and checkpoint.get("status") == "running"
-                and checkpoint.get("run_id") != expected_run_id
-            )
-            reused_bridge = False
-            if (
-                idle is not None
-                and not replace_running
-                and (can_reuse_for_outbox or can_reuse_for_turn)
-            ):
-                bridge = idle.bridge
-                if can_reuse_for_turn:
-                    bridge._rebind_for_turn(config, owner_loop, publish)  # type: ignore[attr-defined]
-                open_duration_ms = 0.0
-                reused_bridge = True
-            else:
-                if idle is not None:
-                    await asyncio.to_thread(idle.bridge.close)
-                open_started = time.perf_counter()
-                open_options = {}
-                if replace_running:
-                    open_options["resume_on_restore"] = False
-                opening = asyncio.create_task(asyncio.to_thread(
-                    self._open_bridge, config, owner_loop=owner_loop, raw_publisher=publish,
-                    **open_options,
-                ))
-                try:
-                    bridge = await asyncio.shield(opening)
-                except asyncio.CancelledError:
-                    # Cancelling to_thread cannot stop the worker. The operation
-                    # retains the lock and owns the acquired bridge through close.
-                    bridge = await opening
-                    await asyncio.to_thread(bridge.close)
-                    raise
-                open_duration_ms = max(
-                    0.0,
-                    (time.perf_counter() - open_started) * 1000,
+            try:
+                bridge_key = self._idle_bridge_key(config)
+                current_app_host = application_plugin_scope()
+                can_reuse_base = (
+                    idle is not None
+                    and idle.key == bridge_key
+                    and idle.tool_scope == config.tool_scope
+                    and idle.application_host is current_app_host
+                    and not getattr(idle.bridge.session._transitions, "closed", True)
+                    and getattr(idle.bridge.session._transitions.thread, "is_alive", lambda: False)()
                 )
+                can_reuse_for_turn = (
+                    can_reuse_base
+                    and not reuse_idle
+                    and config.keep_warm_for_commit
+                    and idle is not None
+                    and idle.loop is owner_loop
+                    and getattr(idle.bridge, "_reusable_across_turns", False)
+                    and callable(getattr(idle.bridge, "_rebind_for_turn", None))
+                )
+                can_reuse_for_outbox = can_reuse_base and reuse_idle
+                checkpoint = None
+                if expected_run_id is not None:
+                    idle_router = (
+                        getattr(getattr(idle.bridge, "session", None), "store", None)
+                        if idle is not None
+                        else None
+                    )
+                    if (
+                        (can_reuse_for_turn or can_reuse_for_outbox)
+                        and isinstance(idle_router, ContextStoreRouter)
+                        and "context_checkpoint" not in self.__dict__
+                    ):
+                        checkpoint = await asyncio.to_thread(
+                            self._checkpoint_with_router, idle_router, chat_id
+                        )
+                    else:
+                        checkpoint = await asyncio.to_thread(self.context_checkpoint, chat_id, config)
+                    if (checkpoint and checkpoint.get("status") == "running"
+                        and checkpoint.get("run_id") != expected_run_id
+                        and not replace_interrupted_run):
+                        raise UnfinishedRunError(checkpoint.get("run_id"))
+                replace_running = bool(
+                    replace_interrupted_run
+                    and checkpoint
+                    and checkpoint.get("status") == "running"
+                    and checkpoint.get("run_id") != expected_run_id
+                )
+                reused_bridge = False
+                if (
+                    idle is not None
+                    and not replace_running
+                    and (can_reuse_for_outbox or can_reuse_for_turn)
+                ):
+                    bridge = idle.bridge
+                    if can_reuse_for_turn:
+                        bridge._rebind_for_turn(config, owner_loop, publish)  # type: ignore[attr-defined]
+                    idle = None
+                    open_duration_ms = 0.0
+                    reused_bridge = True
+                else:
+                    if idle is not None:
+                        stale_idle = idle
+                        idle = None
+                        await asyncio.to_thread(stale_idle.bridge.close)
+                    open_started = time.perf_counter()
+                    open_options = {}
+                    if replace_running:
+                        open_options["resume_on_restore"] = False
+                    opening = asyncio.create_task(asyncio.to_thread(
+                        self._open_bridge, config, owner_loop=owner_loop, raw_publisher=publish,
+                        **open_options,
+                    ))
+                    try:
+                        bridge = await asyncio.shield(opening)
+                    except asyncio.CancelledError:
+                        # Cancelling to_thread cannot stop the worker. The operation
+                        # retains the lock and owns the acquired bridge through close.
+                        bridge = await opening
+                        await asyncio.to_thread(bridge.close)
+                        raise
+                    open_duration_ms = max(
+                        0.0,
+                        (time.perf_counter() - open_started) * 1000,
+                    )
+            except BaseException:
+                if idle is not None:
+                    stale_idle = idle
+                    idle = None
+                    await asyncio.to_thread(stale_idle.bridge.close)
+                raise
             with self._active_lock:
                 self._configs[chat_id] = config
                 self._active[chat_id] = bridge

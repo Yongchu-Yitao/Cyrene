@@ -22,9 +22,9 @@ function renderPane(chat, loading = true, error = "") {
       return [stateIndex < values.length ? values[stateIndex++] : initial, () => {}]
     },
     useWbcRef: current => ({ current }),
-    useHistoryWindow: value => ({ messages: value?.messages || [], browsing: false, control: null }),
     useWbcEffect: () => {},
     useWbcLayoutEffect: () => {},
+    useHistoryWindow: chat => ({messages: chat?.messages || [], followLatest() {}}),
     wbcT: (_key, fallback) => fallback,
     wbcReconcileLiveUserMessages: messages => messages,
     wbcGroupConsecutiveActivityMessages: messages => messages,

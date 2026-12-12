@@ -53,11 +53,11 @@ def test_macos_traffic_lights_are_centered_in_workbench_topbar():
     assert traffic_light_y == (topbar_height - 14) // 2 - 1
     assert "transform: translateY(-1px)" in brand_wordmark.group(1)
     topbar_styles = css_source.split(".workbench-topbar {", 1)[1].split("}", 1)[0]
-    assert "grid-template-columns: minmax(174px, 1fr) auto minmax(150px, 1fr)" in topbar_styles
+    assert "grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr)" in topbar_styles
     darwin_topbar_styles = css_source.split(
         'html[data-platform="darwin"] .workbench-topbar {', 1
     )[1].split("}", 1)[0]
-    assert "grid-template-columns: minmax(236px, 1fr) auto minmax(150px, 1fr)" in darwin_topbar_styles
+    assert "grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr)" in darwin_topbar_styles
 
 
 def test_workbench_modal_scrim_covers_the_fixed_titlebar():

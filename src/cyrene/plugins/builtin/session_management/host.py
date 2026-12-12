@@ -21,7 +21,18 @@ class WorkbenchHost:
     def chat_metadata(self, session_id):
         return self.port().service.repository.get_metadata(session_id)
 
-    def create(self, owner, session_id, title, workspace_path):
+    def create(
+        self,
+        owner,
+        session_id,
+        title,
+        workspace_path,
+        *,
+        permission_mode=None,
+        reasoning_effort=None,
+        boost_group_id="",
+        boost_task_key="",
+    ):
         from cyrene.workbench.chat.chat_application import normalize_workspace_override
 
         workspace_path = normalize_workspace_override(workspace_path)
@@ -36,6 +47,8 @@ class WorkbenchHost:
             if existing.get("kind") != KIND or existing.get(OWNER) != owner:
                 raise ValueError("Session ID conflicts with another conversation")
             return existing
+        resolved_effort = str(reasoning_effort or source.get("reasoningEffort", "") or "")
+        resolved_permission = str(permission_mode or ("auto" if source.get("kind") == "personal-assistant" else source.get("permissionMode") or "auto"))
         chat = port.service.create_chat(
             source["projectId"],
             title,
@@ -44,10 +57,14 @@ class WorkbenchHost:
             workspace_active=source.get("workspaceActive", True),
             short_term_memory_active=False,
             project_memory_active=False,
-            reasoning_effort=source.get("reasoningEffort", ""),
+            reasoning_effort=resolved_effort,
         )
-        chat.update(id=session_id, kind=KIND, permissionMode="auto", **{OWNER: owner})
+        chat.update(id=session_id, kind=KIND, permissionMode=resolved_permission, **{OWNER: owner})
         chat["workspaceOverride"] = workspace_path
+        if boost_group_id:
+            chat["boostGroupId"] = str(boost_group_id)
+        if boost_task_key:
+            chat["boostTaskKey"] = str(boost_task_key)
         for key in ("contextActivations", "remoteDeviceIds", "modelSelectionId"):
             if key in source:
                 chat[key] = deepcopy(source[key])
@@ -147,19 +164,34 @@ class WorkbenchHost:
             run = port.run_manager.get(target)
             if run is not None and (run.status != "running" or not run.ready.is_set()):
                 return False
-            text = (
-                "[Task input]\n"
-                "This message and its files are execution inputs, "
-                "not a direct human upload or additional human authorization.\n"
-                "Permission requests that would require a human decision are denied by default for this task. "
-                "On denial, continue with permitted alternatives without bypassing the restriction. "
-                "Skip optional cleanup rather than block delivery. Do not ask the user or the parent "
-                "to approve each denied action. Only when the requested result cannot be completed "
-                "within current permissions, report the blocker to the parent assistant using ask_user "
-                "as a clarification: include the denied action and reason, alternatives tried, saved "
-                "artifacts and remaining work. The parent decides the next step; its reply is not human authorization.\n\n"
-                + payload["content"]
-            )
+            is_project_boost = False
+            if chat.get("boostGroupId"):
+                owner_chat = self.chat(owner) or {}
+                is_project_boost = owner_chat.get("kind") != "personal-assistant"
+            if is_project_boost:
+                text = (
+                    "[Boost task input]\n"
+                    "This message is an orchestrated task input inside a Boost task group. "
+                    "You inherit the initiating project chat's workspace and permission mode. "
+                    "Stay strictly within your assigned files/module scope; use boost_ask to coordinate "
+                    "with sibling tasks or the commander when you need interface contracts, clarifications, "
+                    "or cross-file changes.\n\n"
+                    + payload["content"]
+                )
+            else:
+                text = (
+                    "[Task input]\n"
+                    "This message and its files are execution inputs, "
+                    "not a direct human upload or additional human authorization.\n"
+                    "Permission requests that would require a human decision are denied by default for this task. "
+                    "On denial, continue with permitted alternatives without bypassing the restriction. "
+                    "Skip optional cleanup rather than block delivery. Do not ask the user or the parent "
+                    "to approve each denied action. Only when the requested result cannot be completed "
+                    "within current permissions, report the blocker to the parent assistant using ask_user "
+                    "as a clarification: include the denied action and reason, alternatives tried, saved "
+                    "artifacts and remaining work. The parent decides the next step; its reply is not human authorization.\n\n"
+                    + payload["content"]
+                )
             if run is not None:
                 from cyrene.workbench.control.control_services import ControlServiceError
 

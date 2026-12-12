@@ -1,4 +1,8 @@
 // Bounds match the subagent plugin's execution and discussion settings.
+export const boostLimits = [
+  { key: "boost_max_concurrency", label: "settings.boostMaxConcurrency", min: 1, max: 12, defaultValue: 4 },
+];
+
 export const executionLimits = [
   { key: "subagent_execution_max_tool_calls", label: "settings.executionSafetyToolCalls", min: 1, max: 5000 },
   { key: "subagent_execution_max_wall_seconds", label: "settings.executionSafetyWallTime", min: 30, max: 86400 },
@@ -28,6 +32,9 @@ export function agentSettingsPayload(config, modules) {
     for (const field of [...executionLimits, ...discussionLimits]) {
       payload[field.key] = Number(config[field.key]);
     }
+  }
+  if (modules.includes("boost") && config.boost_max_concurrency != null) {
+    payload.boost_max_concurrency = Number(config.boost_max_concurrency);
   }
   if (modules.includes("skills")) payload.background_skill_learning = config.background_skill_learning === true;
   return payload;

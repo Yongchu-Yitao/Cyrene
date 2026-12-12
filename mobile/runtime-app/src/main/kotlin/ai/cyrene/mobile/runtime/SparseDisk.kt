@@ -5,12 +5,31 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.DigestInputStream
 import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
 
 /** Preserve zero-filled disk regions as holes, including trailing free space. */
 internal object SparseDisk {
     private const val BUFFER_BYTES = 256 * 1024
     private const val PROGRESS_STRIDE_BYTES = 4L * 1024 * 1024
+
+    fun copyGzip(
+        asset: InputStream,
+        destination: File,
+        compressedDigest: MessageDigest,
+        unpackedDigest: MessageDigest,
+        onProgress: (Long) -> Unit,
+    ) {
+        DigestInputStream(asset, compressedDigest).use { compressed ->
+            GZIPInputStream(compressed, BUFFER_BYTES).use { unpacked ->
+                copy(unpacked, destination, unpackedDigest, onProgress)
+                // Hash any trailing asset bytes before closing gzip closes its source.
+                val buffer = ByteArray(4096)
+                while (compressed.read(buffer) >= 0) { /* drain */ }
+            }
+        }
+    }
 
     fun copy(input: InputStream, destination: File, digest: MessageDigest? = null, onProgress: (Long) -> Unit = {}) {
         RandomAccessFile(destination, "rw").use { output ->

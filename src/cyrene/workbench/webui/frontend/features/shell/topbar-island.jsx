@@ -8,6 +8,11 @@ import {
   WorkbenchNotifPopoverPortal,
   useIslandNotifController,
 } from "./topbar-notifications.jsx"
+import {
+  WorkbenchStatusDropletSatellite,
+  WorkbenchStatusPopoverPortal,
+  useIslandStatusController,
+} from "./topbar-status.jsx"
 
 var useWbEffect = React.useEffect;
 var useWbLayoutEffect = React.useLayoutEffect || React.useEffect;
@@ -257,24 +262,26 @@ function wbMeasureRect(ref, minVal, fallback) {
   return ref && ref.current ? Math.max(minVal, Math.ceil(ref.current.getBoundingClientRect().width)) : fallback;
 }
 
-function useMeasuredWidths(mainCoreRef, satMeasureRef, browserMeasureRef, notifMeasureRef, depsKey) {
-  var [sizes, setSizes] = useWbState({ mainCore: 0, satExpanded: 136, browserExpanded: 36, notifExpanded: 54 });
+function useMeasuredWidths(refs, depsKey) {
+  var [sizes, setSizes] = useWbState({ mainCore: 0, satExpanded: 136, browserExpanded: 36, notifExpanded: 54, statusExpanded: 36 });
   useWbLayoutEffect(function () {
     function measure() {
       var next = {
-        mainCore: wbMeasureRect(mainCoreRef, 0, 0),
-        satExpanded: wbMeasureRect(satMeasureRef, 36, 136),
-        browserExpanded: wbMeasureRect(browserMeasureRef, 36, 36),
-        notifExpanded: wbMeasureRect(notifMeasureRef, 36, 54),
+        mainCore: wbMeasureRect(refs.mainCore, 0, 0),
+        satExpanded: wbMeasureRect(refs.sat, 36, 136),
+        browserExpanded: wbMeasureRect(refs.browser, 36, 36),
+        notifExpanded: wbMeasureRect(refs.notif, 36, 54),
+        statusExpanded: wbMeasureRect(refs.status, 36, 36),
       };
       setSizes(function (cur) {
-        return cur.mainCore === next.mainCore && cur.satExpanded === next.satExpanded && cur.browserExpanded === next.browserExpanded && cur.notifExpanded === next.notifExpanded ? cur : next;
+        var same = cur.mainCore === next.mainCore && cur.satExpanded === next.satExpanded && cur.browserExpanded === next.browserExpanded && cur.notifExpanded === next.notifExpanded && cur.statusExpanded === next.statusExpanded;
+        return same ? cur : next;
       });
     }
     measure();
     if (typeof ResizeObserver === "undefined") return undefined;
     var ro = new ResizeObserver(measure);
-    [mainCoreRef, satMeasureRef, browserMeasureRef, notifMeasureRef].forEach(function (ref) {
+    [refs.mainCore, refs.sat, refs.browser, refs.notif, refs.status].forEach(function (ref) {
       if (ref && ref.current) ro.observe(ref.current);
     });
     return function () { ro.disconnect(); };
@@ -282,7 +289,7 @@ function useMeasuredWidths(mainCoreRef, satMeasureRef, browserMeasureRef, notifM
   return sizes;
 }
 
-function WorkbenchIslandGooStage({ notifWidth, notifGap, hasBrowser, browserWidth, browserGap, sideGap, mainWidth, satWidth, satGap, ready }) {
+function WorkbenchIslandGooStage({ notifWidth, notifGap, hasBrowser, browserWidth, browserGap, statusWidth, statusGap, sideGap, mainWidth, satWidth, satGap, ready }) {
   if (!ready) return null;
   return (
     <div className="workbench-island-goo-stage" aria-hidden="true">
@@ -299,6 +306,7 @@ function WorkbenchIslandGooStage({ notifWidth, notifGap, hasBrowser, browserWidt
         <span className="workbench-island-goo-blob is-main" style={{ width: mainWidth + "px" }} />
         <span className="workbench-island-goo-blob is-sat" style={{ width: satWidth + "px", marginLeft: satGap + "px" }} />
         {hasBrowser ? <span className="workbench-island-goo-blob is-browser" style={{ width: browserWidth + "px", marginLeft: browserGap + "px" }} /> : null}
+        <span className="workbench-island-goo-blob is-status" style={{ width: statusWidth + "px", marginLeft: statusGap + "px" }} />
         <span className="workbench-island-goo-blob is-side" style={{ width: "36px", marginLeft: sideGap + "px" }} />
       </div>
       <div className="workbench-island-goo-layer is-fill">
@@ -306,6 +314,7 @@ function WorkbenchIslandGooStage({ notifWidth, notifGap, hasBrowser, browserWidt
         <span className="workbench-island-goo-blob is-main" style={{ width: Math.max(0, mainWidth - 2) + "px" }} />
         <span className="workbench-island-goo-blob is-sat" style={{ width: Math.max(0, satWidth - 2) + "px", marginLeft: (satGap + 2) + "px" }} />
         {hasBrowser ? <span className="workbench-island-goo-blob is-browser" style={{ width: Math.max(0, browserWidth - 2) + "px", marginLeft: (browserGap + 2) + "px" }} /> : null}
+        <span className="workbench-island-goo-blob is-status" style={{ width: Math.max(0, statusWidth - 2) + "px", marginLeft: (statusGap + 2) + "px" }} />
         <span className="workbench-island-goo-blob is-side" style={{ width: "34px", marginLeft: (sideGap + 2) + "px" }} />
       </div>
     </div>
@@ -519,11 +528,12 @@ function wbIslandTopology(candidates, selectedTabKey, resources, browserManager,
   }, wbBrowserTopology(browserManager, isNarrow, isMedium));
 }
 
-function wbClusterClass(pinSplit, browserSplit, notifSplit, sideSplit, ready) {
+function wbClusterClass(pinSplit, browserSplit, notifSplit, statusSplit, sideSplit, ready) {
   return "workbench-island-cluster"
     + (pinSplit ? " has-pin-split" : " is-merged")
     + (browserSplit ? " has-browser-split" : " is-browser-merged")
     + (notifSplit ? " has-notif-split" : " is-notif-merged")
+    + (statusSplit ? " has-status-split" : " is-status-merged")
     + (sideSplit ? " has-side-split" : " is-side-merged")
     + (ready ? " is-goo-ready" : "");
 }
@@ -532,7 +542,7 @@ function wbDropletSpan(split, expandedW, collapsedW) {
   return split ? { width: expandedW, gap: 12 } : { width: collapsedW, gap: -collapsedW };
 }
 
-function wbIslandGeometry(topo, sizes, notifSplit, sideSplit) {
+function wbIslandGeometry(topo, sizes, notifSplit, statusSplit, sideSplit) {
   var ready = sizes.mainCore > 0;
   var leftSlot = notifSplit ? 0 : 36;
   var rightSlot = topo.pinSplit ? 0 : topo.mergedSlotW;
@@ -540,6 +550,7 @@ function wbIslandGeometry(topo, sizes, notifSplit, sideSplit) {
   var notif = wbDropletSpan(notifSplit, sizes.notifExpanded, 36);
   var browser = wbDropletSpan(topo.browserSplit, sizes.browserExpanded, 36);
   var pin = wbDropletSpan(topo.pinSplit, sizes.satExpanded, topo.mergedSlotW);
+  var status = wbDropletSpan(statusSplit, sizes.statusExpanded, 36);
   var side = wbDropletSpan(sideSplit, 36, 36);
   return {
     ready: ready,
@@ -548,12 +559,14 @@ function wbIslandGeometry(topo, sizes, notifSplit, sideSplit) {
     hasBrowser: topo.hasBrowser,
     browserWidth: browser.width,
     browserGap: browser.gap,
+    statusWidth: status.width,
+    statusGap: status.gap,
     sideGap: side.gap,
     mainWidth: mainWidth,
     mainStyle: ready ? { width: mainWidth + "px" } : undefined,
     satWidth: pin.width,
     satGap: pin.gap,
-    clusterCls: wbClusterClass(topo.pinSplit, topo.browserSplit, notifSplit, sideSplit, ready),
+    clusterCls: wbClusterClass(topo.pinSplit, topo.browserSplit, notifSplit, statusSplit, sideSplit, ready),
     notifSlotCls: "workbench-island-notif-slot" + (notifSplit ? " is-collapsed" : ""),
     notifSepCls: "workbench-island-sep workbench-island-notif-sep" + (notifSplit ? " is-hidden" : ""),
     sepCls: "workbench-island-sep workbench-island-pin-sep" + (topo.pinSplit ? " is-hidden" : ""),
@@ -612,26 +625,25 @@ function WorkbenchTopbarIsland(props) {
   var dragInFlight = useResourceDragInFlight();
   var pinnedPop = usePinnedPopoverState();
   var notifCtrl = useIslandNotifController({ notifications: props.notifications, onReload: props.onReloadNotifications, onOpenNotification: props.onOpenNotification, onSettings: props.onSettings });
+  var statusCtrl = useIslandStatusController({ onStopSession: props.onStopSession, onSettings: props.onSettings, t: props.t });
   var unreadCount = Number(props.notifications && props.notifications.unreadCount || 0);
   var notifSplit = unreadCount > 0 || !!notifCtrl.toastTitle;
+  var statusSplit = statusCtrl.activeKinds.length > 0;
   var sideSplit = !!props.showExpandChatSide;
-  var mainCoreRef = useWbRef(null);
-  var satMeasureRef = useWbRef(null);
-  var browserMeasureRef = useWbRef(null);
-  var notifMeasureRef = useWbRef(null);
+  var measureRefs = { mainCore: useWbRef(null), sat: useWbRef(null), browser: useWbRef(null), notif: useWbRef(null), status: useWbRef(null) };
   var topo = wbIslandTopology(props.candidates, props.selectedTabKey, props.resources, props.browserManager, dragInFlight, props.resourceDropActive, isNarrow, isMedium);
-  var depsKey = [topo.pinSplit, topo.browserSplit, notifSplit, sideSplit, unreadCount, notifCtrl.toastTitle, topo.visibleBrowserPages.length, dragInFlight, props.resourceDropActive, props.resources.length, topo.showSearchLabel, topo.activeItem && topo.activeItem.id].join(":");
-  var sizes = useMeasuredWidths(mainCoreRef, satMeasureRef, browserMeasureRef, notifMeasureRef, depsKey);
-  var geo = wbIslandGeometry(topo, sizes, notifSplit, sideSplit);
+  var depsKey = [topo.pinSplit, topo.browserSplit, notifSplit, statusSplit, sideSplit, unreadCount, notifCtrl.toastTitle, statusCtrl.activeKinds.join(","), statusCtrl.broadcastText, topo.visibleBrowserPages.length, dragInFlight, props.resourceDropActive, props.resources.length, topo.showSearchLabel, topo.activeItem && topo.activeItem.id].join(":");
+  var sizes = useMeasuredWidths(measureRefs, depsKey);
+  var geo = wbIslandGeometry(topo, sizes, notifSplit, statusSplit, sideSplit);
 
   return (
     <div className={geo.clusterCls}>
-      <WorkbenchIslandGooStage notifWidth={geo.notifWidth} notifGap={geo.notifGap} hasBrowser={geo.hasBrowser} browserWidth={geo.browserWidth} browserGap={geo.browserGap} sideGap={geo.sideGap} mainWidth={geo.mainWidth} satWidth={geo.satWidth} satGap={geo.satGap} ready={geo.ready} />
-      <WorkbenchNotifDropletSatellite notifSplit={notifSplit} unreadCount={unreadCount} toastTitle={notifCtrl.toastTitle} ringKey={notifCtrl.ringKey} menuOpen={notifCtrl.isOpen} notifWidth={geo.notifWidth} notifGap={geo.notifGap} ready={geo.ready} notifMeasureRef={notifMeasureRef} onToggleMenu={notifCtrl.toggle} onKeyDown={props.onKeyDown} t={props.t} />
+      <WorkbenchIslandGooStage notifWidth={geo.notifWidth} notifGap={geo.notifGap} hasBrowser={geo.hasBrowser} browserWidth={geo.browserWidth} browserGap={geo.browserGap} statusWidth={geo.statusWidth} statusGap={geo.statusGap} sideGap={geo.sideGap} mainWidth={geo.mainWidth} satWidth={geo.satWidth} satGap={geo.satGap} ready={geo.ready} />
+      <WorkbenchNotifDropletSatellite notifSplit={notifSplit} unreadCount={unreadCount} toastTitle={notifCtrl.toastTitle} ringKey={notifCtrl.ringKey} menuOpen={notifCtrl.isOpen} notifWidth={geo.notifWidth} notifGap={geo.notifGap} ready={geo.ready} notifMeasureRef={measureRefs.notif} onToggleMenu={notifCtrl.toggle} onKeyDown={props.onKeyDown} t={props.t} />
       <div className="workbench-island workbench-island-main" style={geo.mainStyle}>
         <span className={geo.notifSlotCls} aria-hidden="true" />
         <span className={geo.notifSepCls} aria-hidden="true" />
-        <div ref={mainCoreRef} className="workbench-island-main-core">
+        <div ref={measureRefs.mainCore} className="workbench-island-main-core">
           <WorkbenchIslandContextButton activeItem={topo.activeItem} totalCount={props.candidates.length} overflowOpen={props.overflowOpen} renderKindIcon={props.renderKindIcon} t={props.t} onOpenTabCenter={props.onOpenTabCenter} onOpenSessionMenu={props.onOpenSessionMenu} onSchedulePreview={props.onSchedulePreview} onClosePreview={props.onClosePreview} onStartTabDrag={props.onStartTabDrag} onFinishTabDrag={props.onFinishTabDrag} onKeyDown={props.onKeyDown} onDropResourceToItem={props.onDropResourceToItem} />
           <span className="workbench-island-sep" aria-hidden="true" />
           <button type="button" data-cyrene-node-id="open_search" className="workbench-island-inner workbench-island-search workbench-search-btn" onClick={props.onSearch} title={props.t("workbench.search")} aria-label={props.t("workbench.search")}>
@@ -641,11 +653,13 @@ function WorkbenchTopbarIsland(props) {
         </div>
         <span className={geo.sepCls} aria-hidden="true" />
       </div>
-      <WorkbenchDropletSatellite pinSplit={topo.pinSplit} dragInFlight={dragInFlight} resourceDropActive={props.resourceDropActive} count={props.resources.length} visiblePins={topo.visiblePins} extraPins={topo.extraPins} pinnedMenuOpen={pinnedPop.isOpen} satWidth={geo.satWidth} satGap={geo.satGap} ready={geo.ready} satMeasureRef={satMeasureRef} shelfDragHandlers={props.shelfDragHandlers} onToggleMenu={pinnedPop.toggle} onOpenPinnedResource={props.onOpenPinnedResource} onUnpinResource={props.onUnpinResource} onOpenResourceMenu={props.onOpenResourceMenu} onKeyDown={props.onKeyDown} t={props.t} />
-      <WorkbenchBrowserDropletSatellite browserManager={props.browserManager} browserSplit={topo.browserSplit} visiblePages={topo.visibleBrowserPages} browserWidth={geo.browserWidth} browserGap={geo.browserGap} ready={geo.ready} browserMeasureRef={browserMeasureRef} onKeyDown={props.onKeyDown} t={props.t} />
+      <WorkbenchDropletSatellite pinSplit={topo.pinSplit} dragInFlight={dragInFlight} resourceDropActive={props.resourceDropActive} count={props.resources.length} visiblePins={topo.visiblePins} extraPins={topo.extraPins} pinnedMenuOpen={pinnedPop.isOpen} satWidth={geo.satWidth} satGap={geo.satGap} ready={geo.ready} satMeasureRef={measureRefs.sat} shelfDragHandlers={props.shelfDragHandlers} onToggleMenu={pinnedPop.toggle} onOpenPinnedResource={props.onOpenPinnedResource} onUnpinResource={props.onUnpinResource} onOpenResourceMenu={props.onOpenResourceMenu} onKeyDown={props.onKeyDown} t={props.t} />
+      <WorkbenchBrowserDropletSatellite browserManager={props.browserManager} browserSplit={topo.browserSplit} visiblePages={topo.visibleBrowserPages} browserWidth={geo.browserWidth} browserGap={geo.browserGap} ready={geo.ready} browserMeasureRef={measureRefs.browser} onKeyDown={props.onKeyDown} t={props.t} />
+      <WorkbenchStatusDropletSatellite activeKinds={statusCtrl.activeKinds} broadcastText={statusCtrl.broadcastText} menuOpen={statusCtrl.isOpen} statusWidth={geo.statusWidth} statusGap={geo.statusGap} ready={geo.ready} statusMeasureRef={measureRefs.status} onToggleMenu={statusCtrl.toggle} onKeyDown={props.onKeyDown} t={props.t} />
       <WorkbenchSideRestoreDroplet sideSplit={sideSplit} sideGap={geo.sideGap} ready={geo.ready} onExpandChatSide={props.onExpandChatSide} onKeyDown={props.onKeyDown} t={props.t} />
       <WorkbenchPinnedPopover menu={pinnedPop.menu} resources={props.resources} t={props.t} onClose={pinnedPop.close} onOpenPinnedResource={props.onOpenPinnedResource} onUnpinResource={props.onUnpinResource} onCopyReference={props.onCopyResourceReference} />
       <WorkbenchNotifPopoverPortal menu={notifCtrl.menu} notifications={props.notifications} tab={notifCtrl.tab} busy={notifCtrl.busy} onTabChange={notifCtrl.setTab} onMarkAllRead={notifCtrl.markAllRead} onMarkOneRead={notifCtrl.markOneRead} onOpenItem={notifCtrl.openItem} onSettings={notifCtrl.openSettings} onClose={notifCtrl.close} t={props.t} />
+      <WorkbenchStatusPopoverPortal menu={statusCtrl.menu} snap={statusCtrl.snap} onStopKind={statusCtrl.stopKind} onStopAll={statusCtrl.stopAll} onSettings={statusCtrl.openSettings} onClose={statusCtrl.close} t={props.t} />
     </div>
   );
 }

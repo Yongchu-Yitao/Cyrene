@@ -35,7 +35,18 @@ class RemoteAwareHost(WorkbenchHost):
                 raise ValueError("请先停止远程子任务，再清空助理。")
         return super().reset_assistant(owner, store)
 
-    def create(self, owner, session_id, title, workspace_path):
+    def create(
+        self,
+        owner,
+        session_id,
+        title,
+        workspace_path,
+        *,
+        permission_mode=None,
+        reasoning_effort=None,
+        boost_group_id="",
+        boost_task_key="",
+    ):
         existing = self.chat(session_id)
         if existing:
             if existing.get("kind") != KIND or existing.get(OWNER) != owner:
@@ -44,14 +55,29 @@ class RemoteAwareHost(WorkbenchHost):
         source = self.chat(owner) or {}
         device = source.get("workDevice")
         if not device or not device.get("device_id"):
-            return super().create(owner, session_id, title, workspace_path)
+            return super().create(
+                owner,
+                session_id,
+                title,
+                workspace_path,
+                permission_mode=permission_mode,
+                reasoning_effort=reasoning_effort,
+                boost_group_id=boost_group_id,
+                boost_task_key=boost_task_key,
+            )
         chosen = select_workspace(device, workspace_path)
         port = self.port()
+        resolved_effort = str(reasoning_effort or source.get("reasoningEffort", "") or "")
+        resolved_permission = str(permission_mode or "auto")
         chat = port.service.create_chat(source["projectId"], title, source.get("model", ""),
             soul_active=False, workspace_active=True, short_term_memory_active=False,
-            project_memory_active=False, reasoning_effort=source.get("reasoningEffort", ""))
-        chat.update(id=session_id, kind=KIND, permissionMode="auto", workDevice=chosen,
+            project_memory_active=False, reasoning_effort=resolved_effort)
+        chat.update(id=session_id, kind=KIND, permissionMode=resolved_permission, workDevice=chosen,
                     workspaceOverride=workspace_path, **{OWNER: owner})
+        if boost_group_id:
+            chat["boostGroupId"] = str(boost_group_id)
+        if boost_task_key:
+            chat["boostTaskKey"] = str(boost_task_key)
         return port.service.repository.insert(chat)
 
     def remote(self, target):

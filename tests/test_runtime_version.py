@@ -35,7 +35,7 @@ from cyrene.platform import version
     ("0.9.2.9", "0.9.2.9"),
     ("0.9.2.10", "0.9.2.10"),
     ("0.9.2.11", "0.9.2.11"),
-    ("0.9.3.1", "0.9.3.1"),
+    ("0.9.3.2", "0.9.3.2"),
 ])
 def test_package_metadata_keeps_public_release_label(monkeypatch, metadata, label):
     monkeypatch.setattr(version, "_pyproject_candidates", lambda: [])

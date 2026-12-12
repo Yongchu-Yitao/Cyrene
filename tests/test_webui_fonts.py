@@ -41,9 +41,9 @@ def test_font_assets_are_preloaded_hashed_and_copied_to_static_output():
     build_script = (ROOT / "src/cyrene/workbench/webui/build-jsx.mjs").read_text(encoding="utf-8")
     base_css = (FRONTEND / "shared/theme/base.css").read_text(encoding="utf-8")
 
-    assert 'href="assets/fonts/manrope-variable.woff2?v=0.9.3.1" as="font"' in index
+    assert 'href="assets/fonts/manrope-variable.woff2?v=0.9.3.2" as="font"' in index
     assert 'assets/fonts/noto-sans-sc-variable.woff2' not in index
-    assert 'href="fonts.css?v=0.9.3.1"' in index
+    assert 'href="fonts.css?v=0.9.3.2"' in index
     assert "document.fonts.load('560 16px \"Manrope\"'" in index
     assert "document.fonts.load('560 16px \"Noto Sans SC\"'" not in index
     assert "font-size: 34px" in index

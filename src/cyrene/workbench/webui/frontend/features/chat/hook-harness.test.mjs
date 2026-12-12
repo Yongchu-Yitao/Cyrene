@@ -42,9 +42,10 @@ export function harness(file, extras = {}) {
   dependencies.useWbcLayoutEffect ||= dependencies.useWbcEffect;
   const context = {module:{exports:{}}, require: () => dependencies, window:eventTarget, React:extras.React,
     document:{...eventTarget, visibilityState:'visible'}, AbortController, localStorage:extras.localStorage};
-  if (file.endsWith("assistant-chat.jsx")) {
+  if (file.endsWith("assistant-chat.jsx") && !dependencies.useHistoryWindow) {
     const historyContext = {...context, module:{exports:{}}};
     const source = readFileSync(new URL("./history-window.jsx", import.meta.url), "utf8");
+    dependencies.CHAT_HISTORY_PAGE_SIZE = 64;
     vm.runInNewContext(transformSync(source, {loader:"jsx", format:"cjs"}).code, historyContext);
     dependencies.useHistoryWindow = historyContext.module.exports.useHistoryWindow;
   }

@@ -1,5 +1,7 @@
 import { WBC_ICONS, wbcT } from "../../workbench-chat.jsx"
 
+var { useEffect, useRef, useState } = React;
+
 var WBC_MODEL_MENU_ICONS = {
   agent: (
     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -140,16 +142,116 @@ function WbcEffortSliderLabels(props) {
   );
 }
 
+function sliderBoostEfforts(baseEfforts, boostEnabled) {
+  if (!boostEnabled || baseEfforts.indexOf("boost") >= 0) return baseEfforts;
+  return baseEfforts.concat(["boost"]);
+}
+
+function sliderFillWidth(m) {
+  if (m.isOff) return "0px";
+  if (m.idx === 0) return "26px";
+  return "calc(13px + (100% - 26px) * " + m.ratio + " + 13px)";
+}
+
+function sliderNotchLeft(m, boostEnabled, count) {
+  if (!boostEnabled || count < 2) return "";
+  return "calc(13px + (100% - 26px) * " + ((m.maxIdx - 0.5) / m.maxIdx) + ")";
+}
+
+function resolveSliderActiveValue(props, boostEnabled, dragId) {
+  if (dragId) return dragId;
+  return boostEnabled && props.boostActive ? "boost" : props.value;
+}
+
+function computeSliderBoostView(props, dragId) {
+  var baseEfforts = Array.isArray(props.efforts) ? props.efforts : [];
+  if (!baseEfforts.length) return null;
+  var boostEnabled = Boolean(props.boostEnabled);
+  var efforts = sliderBoostEfforts(baseEfforts, boostEnabled);
+  var activeValue = resolveSliderActiveValue(props, boostEnabled, dragId);
+  var m = computeEffortMetrics(efforts, activeValue);
+  var isBoost = boostEnabled && m.currentId === "boost";
+  var maxNativeLabel = wbcEffortStopLabel(baseEfforts[baseEfforts.length - 1]);
+  return {
+    efforts: efforts,
+    m: m,
+    isBoost: isBoost,
+    fillWidth: sliderFillWidth(m),
+    thumbLeft: "calc(13px + (100% - 26px) * " + m.ratio + ")",
+    notchLeft: sliderNotchLeft(m, boostEnabled, efforts.length),
+    labelText: isBoost ? ("Boost · " + maxNativeLabel + "+") : wbcEffortStopLabel(m.currentId),
+  };
+}
+
+function useEffortSliderDrag(commit, onBoostPreview) {
+  var [dragId, setDragId] = useState("");
+  var draggingRef = useRef(false);
+  var pendingRef = useRef("");
+  var commitRef = useRef(commit);
+  commitRef.current = commit;
+
+  function finishDrag() {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    var finalId = pendingRef.current;
+    pendingRef.current = "";
+    setDragId("");
+    if (finalId && finalId !== "boost") commitRef.current(finalId);
+  }
+
+  useEffect(function () {
+    function onWindowUp() { finishDrag(); }
+    window.addEventListener("pointerup", onWindowUp);
+    window.addEventListener("pointercancel", onWindowUp);
+    return function () {
+      window.removeEventListener("pointerup", onWindowUp);
+      window.removeEventListener("pointercancel", onWindowUp);
+      finishDrag();
+    };
+  }, []);
+
+  function onPointerDown() {
+    draggingRef.current = true;
+    pendingRef.current = "";
+  }
+
+  function onRangeChange(next) {
+    if (!next) return;
+    if (next === "boost") {
+      pendingRef.current = "boost";
+      setDragId(draggingRef.current ? "boost" : "");
+      if (onBoostPreview) onBoostPreview(true);
+      return;
+    }
+    if (onBoostPreview) onBoostPreview(false);
+    if (!draggingRef.current) {
+      commitRef.current(next);
+      return;
+    }
+    pendingRef.current = next;
+    setDragId(next);
+  }
+
+  return { dragId: dragId, onPointerDown: onPointerDown, onRangeChange: onRangeChange, onDragEnd: finishDrag };
+}
+
 function WbcReasoningEffortSlider(props) {
-  var efforts = Array.isArray(props.efforts) ? props.efforts : [];
-  if (!efforts.length) return null;
-  var m = computeEffortMetrics(efforts, props.value);
-  var fillWidth = m.isOff ? "0px" : (m.idx === 0 ? "26px" : "calc(13px + (100% - 26px) * " + m.ratio + " + 13px)");
-  var thumbLeft = "calc(13px + (100% - 26px) * " + m.ratio + ")";
-  var labelText = wbcEffortStopLabel(m.currentId);
+  function handleSelect(nextId) {
+    if (nextId === "boost") {
+      if (props.onBoostChange) props.onBoostChange(true);
+      return;
+    }
+    if (props.onBoostChange) props.onBoostChange(false);
+    if (props.onChange && nextId !== props.value) props.onChange(nextId);
+  }
+
+  var drag = useEffortSliderDrag(handleSelect, props.onBoostChange);
+  var view = computeSliderBoostView(props, drag.dragId);
+  if (!view) return null;
+  var { efforts, m, isBoost, fillWidth, thumbLeft, notchLeft, labelText } = view;
 
   return (
-    <div className={effortBlockClass(m)} style={effortBlockStyle(m)}>
+    <div className={effortBlockClass(m) + (isBoost ? " is-boost" : "")} style={effortBlockStyle(m)}>
       <div className="wbc-model-block-head">
         <span className="wbc-model-block-title">
           <span className="wbc-effort-bolt">{WBC_MODEL_MENU_ICONS.effort}</span>
@@ -167,6 +269,7 @@ function WbcReasoningEffortSlider(props) {
             <div className="wbc-effort-sheen wbc-effort-sheen-2" />
             <WbcEffortFibers isOff={m.isOff} level={m.level} />
           </div>
+          {notchLeft ? <span className="wbc-effort-boost-notch" style={{ left: notchLeft }} aria-hidden="true" /> : null}
           <div className="wbc-effort-slider-dots" aria-hidden="true">
             {efforts.map(function (effort, i) {
               return <i key={effort} className={i === m.idx ? "current" : (i < m.idx && !m.isOff ? "passed" : "")} />;
@@ -183,13 +286,16 @@ function WbcReasoningEffortSlider(props) {
           value={m.idx}
           aria-label={wbcT("workbenchChat.reasoningEffort", "Reasoning effort")}
           aria-valuetext={labelText}
+          onPointerDown={drag.onPointerDown}
+          onPointerUp={drag.onDragEnd}
+          onPointerCancel={drag.onDragEnd}
+          onBlur={drag.onDragEnd}
           onChange={function (event) {
-            var next = efforts[Number(event.target.value)];
-            if (next && props.onChange) props.onChange(next);
+            drag.onRangeChange(efforts[Number(event.target.value)]);
           }}
         />
       </div>
-      <WbcEffortSliderLabels efforts={efforts} idx={m.idx} maxIdx={m.maxIdx} onChange={props.onChange} />
+      <WbcEffortSliderLabels efforts={efforts} idx={m.idx} maxIdx={m.maxIdx} onChange={handleSelect} />
     </div>
   );
 }

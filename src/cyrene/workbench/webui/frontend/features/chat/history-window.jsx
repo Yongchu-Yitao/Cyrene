@@ -1,143 +1,233 @@
-import { workbenchServices } from "../../shared/runtime/services.jsx";
-import { useWbcState, useWbcRef, useWbcMemo, useWbcLayoutEffect, useWbcEffect, wbcT } from "../../workbench-chat.jsx";
+import {workbenchServices} from "../../shared/runtime/services.jsx";
+import {useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState} from "./core.jsx";
+import {CHAT_HISTORY_PAGE_SIZE} from "./model-api.jsx";
+import {wbcTruncateMessagesAfterUser} from "./runtime-timeline.jsx";
 
 const EMPTY = [];
 
-function mergeHistoryPages(pages, fallback) {
-  if (!pages) return fallback || EMPTY;
-  const known = new Set();
-  return pages
-    .flatMap(page => (page.messages || EMPTY).filter(message => message.id !== page.historyAnchorId || !message.id))
-    .filter(message => {
-      if (!message.id) return true;
-      if (known.has(message.id)) return false;
-      known.add(message.id);
-      return true;
-    });
+function messagePage(chat) {
+  if (!chat || !Object.hasOwn(chat, "historyBefore")) return null;
+  return {
+    start:chat.historyBefore ?? 0,
+    end:chat.historyEnd ?? (chat.historyAfter != null ? chat.historyAfter + 1 : chat.messageCount),
+    rows:chat.messages || EMPTY,
+    borrowedId:chat.historyAnchorId,
+    positioned:chat.historyEnd != null,
+  };
 }
 
-function captureAnchor(thread, key) {
-  if (!thread) return null;
-  const top = thread.getBoundingClientRect().top;
-  const anchor = [...thread.querySelectorAll("[data-wbc-thread-item]")].find(
-    node => node.getBoundingClientRect().bottom > top);
-  return {key, anchor, y:anchor?.getBoundingClientRect().top};
-}
-
-function renderHistoryControl(hasEarlier, busy, error, onLoadEarlier) {
-  if (!hasEarlier && !error) return null;
-  const label = wbcT("workbenchChat.earlierMessages", "Load earlier messages");
-  const errorNode = error ? <span className="wbc-history-error" role="status">{error}</span> : null;
-  if (!hasEarlier) return <div className="wbc-history-control">{errorNode}</div>;
-  return (
-    <nav className="wbc-history-control" aria-label={label}>
-      <button type="button" className="wbc-history-load-btn" disabled={busy} onClick={onLoadEarlier}>
-        {label}
-      </button>
-      {errorNode}
-    </nav>
-  );
-}
-
-// Keep a neighbouring page on each side of the reader. A fresh live page may
-// move while history is open, so keep the cursors with their original rows.
-export function useHistoryWindow(chat, scrollRef) {
-  const key = JSON.stringify([chat?.id, chat?.messageGeneration || 0]);
-  const [state, setState] = useWbcState(null);
-  const request = useWbcRef(null);
-  const adjustedTop = useWbcRef(null);
-  const restore = useWbcRef(null);
-  const prefetched = useWbcRef(null);
-  const current = state?.key === key ? state : null;
-  const pages = current?.pages;
-  const first = pages?.[0] || chat;
-  const last = pages?.[pages.length - 1] || chat;
-  const messages = useWbcMemo(() => mergeHistoryPages(pages, chat?.messages), [pages, chat?.messages]);
-
-  function olderPage(cursor) {
-    const cached = prefetched.current;
-    if (cached?.key === key && cached.cursor === cursor) return cached.promise;
-    const promise = workbenchServices.chat().Model.getChatPage(chat.id, cursor);
-    prefetched.current = {key, cursor, promise};
-    promise.catch(() => {
-      if (prefetched.current?.promise === promise) prefetched.current = null;
-    });
-    return promise;
+// Refreshes own the entire latest interval, including deletions and retries.
+// Keep only the part of a previously read page that falls before that interval.
+function clipBefore(page, tail) {
+  if (page.start >= tail.start || page.start >= page.end) return null;
+  const end = Math.min(page.end, tail.start);
+  let rows = page.rows;
+  if (page.positioned) {
+    const retained = row => !row.optimistic && ((row.historyOrdinal != null && row.historyOrdinal < end) ||
+      (row.id && row.id === page.borrowedId));
+    if (rows.some(row => !retained(row))) rows = rows.filter(retained);
+  } else if (end < page.end) {
+    // An older server supplies row IDs and cursors without projection ordinals.
+    const boundaryId = tail.rows.find(row => row.id !== tail.borrowedId)?.id;
+    const boundary = boundaryId ? page.rows.findIndex(row => row.id === boundaryId) : -1;
+    if (boundary < 0) return null;
+    rows = rows.slice(0, boundary);
   }
-  useWbcEffect(() => {
-    if (first?.historyBefore != null) olderPage(first.historyBefore);
-    else prefetched.current = null;
-  }, [key, first?.historyBefore]);
+  return page.end === end && rows === page.rows ? page : {...page, end, rows};
+}
 
-  function latest() {
-    request.current = null;
-    restore.current = {key, bottom:true};
-    setState(null);
-  }
-  async function load(older) {
-    const cursor = older ? first?.historyBefore : last?.historyAfter;
-    if (cursor == null || request.current?.key === key) return;
-    const ticket = {key};
-    request.current = ticket;
-    setState({...current, key, busy:true, error:null});
-    try {
-      const page = await (older ? olderPage(cursor) :
-        workbenchServices.chat().Model.getChatPage(chat.id, null, undefined, cursor));
-      if (request.current !== ticket) return;
-      if ((page.messageGeneration || 0) !== (chat.messageGeneration || 0)) {
-        latest();
-        return;
-      }
-      restore.current = captureAnchor(scrollRef?.current, key);
-      const previous = pages || [chat];
-      const next = older ? [page, ...previous.slice(0, 2)] : [...previous.slice(-2), page];
-      setState({key, pages:next});
-    } catch (error) {
-      if (request.current === ticket) setState({...current, key, busy:false, error:error.message});
-    } finally {
-      if (request.current === ticket) request.current = null;
+function updateTail(previous, key, tail, following) {
+  let past = EMPTY;
+  if (tail && previous?.key === key && previous.tail) {
+    if (previous.tail.start === tail.start) past = previous.past;
+    else if (previous.past.length || !following) {
+      past = [...previous.past, previous.tail].map(page => clipBefore(page, tail)).filter(Boolean);
     }
   }
+  return {key, tail, past};
+}
+
+function joinedRows(past, tail) {
+  if (!past.length) return tail.rows;
+  const rows = [];
+  const indices = new Map();
+  const borrowed = new Map();
+  for (const page of [...past, tail]) {
+    for (const row of page.rows) {
+      if (row.id && row.id === page.borrowedId) borrowed.set(row.id, row);
+      else if (row.id && indices.has(row.id)) rows[indices.get(row.id)] = row;
+      else {
+        if (row.id) indices.set(row.id, rows.length);
+        rows.push(row);
+      }
+    }
+  }
+  // A tool-heavy turn can borrow its initiating user row from outside the
+  // window. Keep it until its actual page arrives, then use the real row once.
+  for (const [id, anchor] of borrowed) {
+    if (indices.has(id)) continue;
+    const index = rows.findIndex(row => row.historyOrdinal >= anchor.historyOrdinal);
+    rows.splice(index < 0 && anchor.historyOrdinal != null ? rows.length : Math.max(0, index), 0, anchor);
+  }
+  return rows;
+}
+
+function missingInterval(past, tail) {
+  let before = tail?.start;
+  for (let i = past.length - 1; i >= 0; i--) {
+    if (past[i].end < before) return {before, limit:Math.min(CHAT_HISTORY_PAGE_SIZE, before - past[i].end)};
+    before = past[i].start;
+  }
+  return null;
+}
+
+function capturePosition(thread) {
+  if (!thread) return null;
+  const viewport = thread.getBoundingClientRect();
+  const anchors = [];
+  for (const node of thread.children) {
+    const rect = node.getBoundingClientRect();
+    if (rect.bottom <= viewport.top) continue;
+    anchors.push({node, y:rect.top});
+    if (rect.top > viewport.bottom) break;
+  }
+  return {anchors, height:thread.scrollHeight, top:thread.scrollTop};
+}
+
+function restorePosition(thread, position) {
+  const anchor = position.anchors.find(({node}) => node.parentElement === thread);
+  if (anchor) thread.scrollTop += anchor.node.getBoundingClientRect().top - anchor.y;
+  else thread.scrollTop = position.top + thread.scrollHeight - position.height;
+}
+
+function observeReading(thread, stick, observedTop, readEarlier) {
+  observedTop.current = thread.scrollTop;
+  let touchY = null;
+  function earlier() {
+    if (thread.wbcResizeActive) return;
+    stick.current = false;
+    readEarlier(thread);
+  }
+  function scroll() {
+    const top = thread.scrollTop;
+    if (!thread.wbcResizeActive) {
+      if (top < observedTop.current && thread.scrollHeight - thread.clientHeight > top) earlier();
+      if (top > observedTop.current && thread.scrollHeight - thread.clientHeight - top <= 1) stick.current = true;
+    }
+    observedTop.current = top;
+  }
+  function wheel(event) {
+    if (!event.ctrlKey && event.deltaY < 0 && Math.abs(event.deltaX || 0) < -event.deltaY) earlier();
+  }
+  function keydown(event) {
+    if (event.target === thread && ["ArrowUp", "PageUp", "Home"].includes(event.key)) earlier();
+  }
+  function touchstart(event) { touchY = event.touches.length === 1 ? event.touches[0].clientY : null; }
+  function touchmove(event) {
+    const y = event.touches.length === 1 ? event.touches[0].clientY : null;
+    if (y != null && touchY != null && y > touchY + 2) earlier();
+    touchY = y;
+  }
+  const events = {scroll, wheel, keydown, touchstart, touchmove};
+  for (const [name, listener] of Object.entries(events)) thread.addEventListener(name, listener, {passive:true});
+  return () => {
+    for (const [name, listener] of Object.entries(events)) thread.removeEventListener(name, listener);
+  };
+}
+
+// Each mounted transcript owns its requested history. Its live tail continues
+// to come from the normal sync/stream path while the reader scrolls elsewhere.
+export function useHistoryWindow(chat, scrollRef, stick, retryAfter) {
+  const key = JSON.stringify([chat?.id, chat?.messageGeneration ?? 0]);
+  const tail = useWbcMemo(() => messagePage(chat), [key, chat?.messages, chat?.historyBefore, chat?.historyEnd, chat?.historyAnchorId, chat?.messageCount]);
+  const [stored, setStored] = useWbcState(null);
+  let history = stored;
+  if (stored?.key !== key || stored.tail !== tail) {
+    history = updateTail(stored, key, tail, stick.current);
+    setStored(history);
+  }
+  const {past} = history;
+  const messages = useWbcMemo(() => {
+    const rows = tail ? joinedRows(past, tail) : chat?.messages || EMPTY;
+    return retryAfter && past.length ? wbcTruncateMessagesAfterUser(rows, retryAfter) : rows;
+  }, [past, tail, chat?.messages, retryAfter]);
+  const before = past[0]?.start ?? tail?.start;
+  const gap = useWbcMemo(() => missingInterval(past, tail), [past, tail]);
+  const request = useWbcRef(null);
+  const restore = useWbcRef(null);
+  const loadRef = useWbcRef(null);
+  const observedTop = useWbcRef(0);
+
+  async function load(cursor, limit) {
+    if (!cursor || request.current || restore.current?.cursor === cursor) return;
+    const requestedBefore = cursor;
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      let page;
+      let end;
+      do {
+        const result = await workbenchServices.chat().Model.getChatPage(chat.id, cursor, {signal:controller.signal, toast:true}, limit);
+        if (controller.signal.aborted || (result.messageGeneration ?? 0) !== (chat.messageGeneration ?? 0)) return;
+        page = messagePage(result);
+        if (!page || page.end <= page.start || page.end > cursor) return;
+        end ??= page.end;
+        cursor = page.start;
+        // A page consisting entirely of hidden protocol records has no row
+        // to scroll past. Continue the same reading gesture across it.
+      } while (!page.rows.length && cursor && !limit && !stick.current);
+      if (page.end !== end) page = {...page, end};
+      restore.current = {key, cursor:requestedBefore, start:page.start, position:stick.current ? null : capturePosition(scrollRef.current)};
+      setStored(current => {
+        if (current.key !== key || !current.tail) return current;
+        const addition = clipBefore(page, current.tail);
+        if (!addition || current.past.some(item => addition.start < item.end && addition.end > item.start)) return current;
+        return {...current, past:[...current.past, addition].sort((a, b) => a.start - b.start)};
+      });
+    } catch {
+      // The shared API reports the failure. The next upward gesture retries
+      // the same cursor and leaves the visible transcript in place.
+    } finally {
+      if (request.current === controller) request.current = null;
+    }
+  }
+  loadRef.current = thread => {
+    if (gap) load(gap.before, gap.limit);
+    else if (thread.scrollTop <= Math.max(240, thread.clientHeight * 0.75)) load(before);
+  };
+  useWbcEffect(() => {
+    if (gap) load(gap.before, gap.limit);
+  }, [key, past, gap?.before, gap?.limit]);
+
   useWbcLayoutEffect(() => {
     const entry = restore.current;
-    const thread = scrollRef?.current;
     restore.current = null;
-    if (!thread || entry?.key !== key) return;
-    if (entry.bottom) thread.scrollTop = thread.scrollHeight;
-    else if (entry.anchor?.isConnected) thread.scrollTop += entry.anchor.getBoundingClientRect().top - entry.y;
-    adjustedTop.current = thread.scrollTop;
-  }, [pages, key]);
-  const handlers = useWbcRef(null);
-  handlers.current = (thread, direction) => {
-    const threshold = Math.max(320, (thread.clientHeight || 0) * 1.5);
-    if (direction < 0 && thread.scrollTop <= threshold) load(true);
-    if (direction > 0 && pages && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= threshold) {
-      if (last.historyAfter != null) load(false);
-      else if (thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 1) latest();
-    }
-  };
-  const canBrowse = chat?.historyBefore != null || !!pages;
+    const thread = scrollRef.current;
+    if (!thread || entry?.key !== key || !past.some(page => page.start === entry.start)) return;
+    if (stick.current) thread.scrollTop = thread.scrollHeight;
+    else if (entry.position) restorePosition(thread, entry.position);
+    observedTop.current = thread.scrollTop;
+  }, [key, past]);
+
   useWbcLayoutEffect(() => {
-    const thread = scrollRef?.current;
-    if (!thread || !canBrowse) return;
-    let top = thread.scrollTop;
-    function scroll() {
-      // A page prepend and the next wheel step can share one scroll event.
-      // Measure the reader's motion from the restored anchor in that case.
-      const previous = adjustedTop.current ?? top;
-      adjustedTop.current = null;
-      top = thread.scrollTop;
-      if (top !== previous) handlers.current(thread, top - previous);
+    const thread = scrollRef.current;
+    if (!thread || !chat?.id) return;
+    return observeReading(thread, stick, observedTop, viewport => loadRef.current(viewport));
+  }, [key, scrollRef, stick]);
+
+  useWbcLayoutEffect(() => () => {
+    request.current?.abort();
+    request.current = null;
+    restore.current = null;
+  }, [key]);
+
+  function followLatest() {
+    stick.current = true;
+    const thread = scrollRef.current;
+    if (thread) {
+      thread.scrollTop = thread.scrollHeight;
+      observedTop.current = thread.scrollTop;
     }
-    function wheel(event) { handlers.current(thread, event.deltaY); }
-    thread.addEventListener("scroll", scroll, {passive:true});
-    thread.addEventListener("wheel", wheel, {passive:true});
-    return () => {
-      request.current = null;
-      thread.removeEventListener("scroll", scroll);
-      thread.removeEventListener("wheel", wheel);
-    };
-  }, [key, scrollRef, canBrowse]);
-  const control = renderHistoryControl(first?.historyBefore != null, Boolean(current?.busy), current?.error, () => load(true));
-  return {messages, control, browsing:!!pages, latest};
+  }
+  return {messages, followLatest};
 }

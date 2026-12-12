@@ -1,0 +1,659 @@
+"""Tests for Cyrene Boost: DAG scheduler, concurrency cap, command group routing, guard, and per-turn effort."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from types import SimpleNamespace
+import pytest
+
+from cyrene.core.plugin import Plugin, PluginPack, PluginRegistry, PluginUnavailableError
+from cyrene.core.plugin.tool_scope import PluginToolScope, ScopedPluginRegistry
+from cyrene.platform import settings_store
+from cyrene.plugins.builtin.cyrene_boost import (
+    BOOST_COMMANDER_TOOL_NAMES,
+    BOOST_WORKER_TOOL_NAMES,
+    plugin_pack as boost_plugin_pack,
+)
+from cyrene.plugins.builtin.cyrene_boost.guard import review_worker_tool
+from cyrene.plugins.builtin.cyrene_boost.service import BoostGroupService
+
+
+class _FakeSM:
+    """Minimal in-memory fake for SessionManagementService + WorkbenchHost."""
+
+    def __init__(self, chats: dict[str, dict], workspace: str):
+        self.chats = chats
+        self.workspace = workspace
+        self.commands: list[tuple] = []
+        self.owner_wakeups: list[dict] = []
+        self.answers: list[dict] = []
+
+        async def dispatch_agent_message(owner, message, **kwargs):
+            self.owner_wakeups.append({"owner": owner, "message": message, **kwargs})
+
+        async def answer(target, body):
+            self.answers.append({"target": target, "body": body})
+            return {"ok": True}
+
+        self._port = SimpleNamespace(
+            dispatch_agent_message=dispatch_agent_message,
+            answer=answer,
+            service=SimpleNamespace(projects={}),
+        )
+        self.host = SimpleNamespace(
+            chat=lambda sid: deepcopy(self.chats.get(sid)),
+            chat_metadata=lambda sid: deepcopy(self.chats.get(sid)),
+            version=lambda c: f"v:{c.get('id')}",
+            port=lambda: self._port,
+        )
+
+    async def command(self, owner, operation, args, effect, workspace):
+        self.commands.append((owner, operation, deepcopy(args), effect, workspace))
+        if operation == "session_create":
+            sid = f"managed_{len(self.commands)}_{args.get('boost_task_key', 't')}"
+            self.chats[sid] = {
+                "id": sid,
+                "kind": "assistant-task",
+                "assistantOwnerSessionId": owner,
+                "title": args["title"],
+                "permissionMode": args.get("permission_mode", "auto"),
+                "reasoningEffort": args.get("reasoning_effort", ""),
+                "boostGroupId": args.get("boost_group_id", ""),
+                "boostTaskKey": args.get("boost_task_key", ""),
+                "workspaceOverride": args.get("workspace_path", workspace),
+            }
+            return {"session_id": sid, "status": "queued"}
+        if operation == "session_send_message":
+            return {"session_id": args["session_id"], "status": "delivered"}
+        if operation == "session_stop":
+            return {"session_id": args["session_id"], "status": "stopped"}
+        return {"ok": True}
+
+    async def blocks(self, owner, args):
+        return {"session_id": args["session_id"], "status": "completed", "content": "latest result"}
+
+
+@pytest.mark.asyncio
+async def test_dispatch_concurrency_clamped_by_user_setting_and_dag_progression(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings_store, "get", lambda key, default=None: 2 if key == "boost_max_concurrency" else default)
+    owner_chat = {
+        "id": "chat_proj_1",
+        "kind": "chat",
+        "projectId": "proj_1",
+        "permissionMode": "default",
+        "reasoningEffort": "medium",
+        "workspaceOverride": str(tmp_path),
+    }
+    sm = _FakeSM({"chat_proj_1": owner_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost", lambda: sm)
+
+    # Agent requests concurrency=5, user setting caps at 2
+    res = await svc.dispatch(
+        "chat_proj_1",
+        {
+            "title": "统计页",
+            "contract": "{ empty_state, series }",
+            "concurrency": 5,
+            "self_work": {"key": "api", "name": "数据接口", "role": "api", "files": ["src/api/stats.py"]},
+            "tasks": [
+                {"key": "ui", "name": "版面 UI", "role": "ui", "goal": "做桌面和手机版面", "files": ["src/ui/Stats.jsx"]},
+                {"key": "metrics", "name": "指标口径", "role": "metrics", "goal": "核对指标", "files": ["docs/metrics.md"]},
+                {"key": "docs", "name": "文档", "role": "general", "goal": "写说明", "files": ["docs/readme.md"]},
+                {"key": "verify", "name": "联调验证", "role": "verify", "goal": "跑双端回归", "depends_on": ["ui", "metrics"]},
+            ],
+        },
+        effect="call_1",
+        workspace=str(tmp_path),
+    )
+
+    assert res["effective_concurrency"] == 2
+    assert res["user_max_concurrency"] == 2
+    # Only 2 non-self-work tasks start immediately; docs is queued; verify waits on deps
+    assert res["started_tasks"] == ["ui", "metrics"]
+    snap = svc.store.get_group_snapshot(res["group_id"])
+    by_key = {t["task_key"]: t for t in snap["tasks"]}
+    assert by_key["api"]["is_self_work"] is True
+    assert by_key["ui"]["status"] == "running"
+    assert by_key["metrics"]["status"] == "running"
+    assert by_key["docs"]["status"] == "queued"
+    assert by_key["verify"]["status"] == "waiting_deps"
+    # Project chat child tasks inherit permissionMode="default" and highest effort
+    ui_chat = sm.chats[by_key["ui"]["session_id"]]
+    assert ui_chat["permissionMode"] == "default"
+    assert ui_chat["reasoningEffort"] == "high"
+    # Commander kickoff dispatch turn recorded in command group
+    assert any(m["msg_kind"] == "dispatch" and m["sender_kind"] == "commander" for m in snap["messages"])
+
+    # Idempotent replay returns exact same result without creating extra sessions
+    cmd_count_before = len(sm.commands)
+    replay = await svc.dispatch(
+        "chat_proj_1",
+        {
+            "title": "统计页",
+            "contract": "{ empty_state, series }",
+            "concurrency": 5,
+            "self_work": {"key": "api", "name": "数据接口", "role": "api", "files": ["src/api/stats.py"]},
+            "tasks": [
+                {"key": "ui", "name": "版面 UI", "role": "ui", "goal": "做桌面和手机版面", "files": ["src/ui/Stats.jsx"]},
+                {"key": "metrics", "name": "指标口径", "role": "metrics", "goal": "核对指标", "files": ["docs/metrics.md"]},
+                {"key": "docs", "name": "文档", "role": "general", "goal": "写说明", "files": ["docs/readme.md"]},
+                {"key": "verify", "name": "联调验证", "role": "verify", "goal": "跑双端回归", "depends_on": ["ui", "metrics"]},
+            ],
+        },
+        effect="call_1",
+        workspace=str(tmp_path),
+    )
+    assert replay["group_id"] == res["group_id"]
+    assert len(sm.commands) == cmd_count_before
+
+    # Complete ui -> docs starts (fills freed concurrency slot); commander not woken yet
+    handled = await svc.handle_task_event(
+        "chat_proj_1",
+        by_key["ui"]["session_id"],
+        {"status": "completed", "node_id": "n1", "final_reply": "Delivered previews/desktop.png and previews/mobile_390.png"},
+        sm.chats[by_key["ui"]["session_id"]],
+    )
+    assert handled is True
+    assert len(sm.owner_wakeups) == 0
+    snap = svc.store.get_group_snapshot(res["group_id"])
+    by_key = {t["task_key"]: t for t in snap["tasks"]}
+    assert by_key["ui"]["preview"]["latest"] == "v1"
+    assert by_key["docs"]["status"] == "running"
+    assert by_key["verify"]["status"] == "waiting_deps"
+
+    # Complete metrics -> verify becomes ready and starts (slot freed)
+    await svc.handle_task_event(
+        "chat_proj_1",
+        by_key["metrics"]["session_id"],
+        {"status": "completed", "node_id": "n2", "final_reply": "Metrics confirmed."},
+        sm.chats[by_key["metrics"]["session_id"]],
+    )
+    snap = svc.store.get_group_snapshot(res["group_id"])
+    by_key = {t["task_key"]: t for t in snap["tasks"]}
+    assert by_key["verify"]["status"] == "running"
+    assert any(m["msg_kind"] == "handoff" and "verify" in m["target_keys"] for m in snap["messages"])
+    assert len(sm.owner_wakeups) == 0
+
+    # Complete docs & verify -> group converges and wakes commander once!
+    await svc.handle_task_event("chat_proj_1", by_key["docs"]["session_id"], {"status": "completed", "node_id": "n3", "final_reply": "Docs done"}, sm.chats[by_key["docs"]["session_id"]])
+    assert len(sm.owner_wakeups) == 0
+    await svc.handle_task_event("chat_proj_1", by_key["verify"]["session_id"], {"status": "completed", "node_id": "n4", "final_reply": "All E2E green"}, sm.chats[by_key["verify"]["session_id"]])
+    assert len(sm.owner_wakeups) == 1
+    assert "ready for review" in sm.owner_wakeups[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_personal_assistant_forbids_self_work_and_uses_auto_permission(tmp_path):
+    pa_chat = {"id": "assistant_main", "kind": "personal-assistant", "projectId": "pa", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"assistant_main": pa_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost", lambda: sm)
+
+    with pytest.raises(ValueError, match="self_work"):
+        await svc.dispatch(
+            "assistant_main",
+            {"title": "T", "self_work": {"name": "API"}, "tasks": [{"name": "UI", "goal": "UI"}]},
+            effect="e1",
+            workspace=str(tmp_path),
+        )
+
+    res = await svc.dispatch(
+        "assistant_main",
+        {"title": "统计页", "tasks": [{"key": "api", "name": "数据接口", "goal": "接口"}]},
+        effect="e2",
+        workspace=str(tmp_path),
+    )
+    snap = svc.store.get_group_snapshot(res["group_id"])
+    api_sid = snap["tasks"][0]["session_id"]
+    assert sm.chats[api_sid]["permissionMode"] == "auto"
+
+
+@pytest.mark.asyncio
+async def test_boost_ask_routing_user_mentions_constraints_and_partial_retry(tmp_path):
+    owner_chat = {"id": "chat_1", "kind": "chat", "projectId": "p1", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_1": owner_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost", lambda: sm)
+
+    res = await svc.dispatch(
+        "chat_1",
+        {
+            "title": "统计页",
+            "self_work": {"key": "api", "name": "数据接口", "role": "api"},
+            "tasks": [
+                {"key": "ui", "name": "版面 UI", "role": "ui", "goal": "页面"},
+                {"key": "verify", "name": "联调验证", "role": "verify", "goal": "验证"},
+            ],
+        },
+        effect="e1",
+        workspace=str(tmp_path),
+    )
+    gid = res["group_id"]
+    snap = svc.store.get_group_snapshot(gid)
+    by_key = {t["task_key"]: t for t in snap["tasks"]}
+
+    # 1. Worker asks self_work track ('api') -> routes to commander!
+    ask_res = await svc.ask(by_key["ui"]["session_id"], "api", "空列表会返回哪些字段？", effect="ask1")
+    assert ask_res["routed_to"] == "commander"
+    assert len(sm.owner_wakeups) == 1
+
+    # 2. User targets @版面 UI -> only wakes ui session, NOT commander!
+    wake_before = len(sm.owner_wakeups)
+    umsg = await svc.user_message(gid, "@版面 UI 手机上把趋势图放第一屏", client_request_id="req_u1")
+    assert "版面 UI" in umsg["message"]["receipt_text"]
+    assert len(sm.owner_wakeups) == wake_before
+    assert any(op == "session_send_message" and a["session_id"] == by_key["ui"]["session_id"] for _, op, a, _, _ in sm.commands)
+
+    # 3. User posts @全体 constraint -> updates pinned constraint & wakes running tasks
+    await svc.user_message(gid, "@全体 日期统一按本地时区", client_request_id="req_all1")
+    snap = svc.store.get_group_snapshot(gid)
+    assert snap["active_constraint"]["text"] == "日期统一按本地时区"
+    assert snap["active_constraint"]["version"] == 1
+
+    # 4. Complete ui, fail verify -> partial retry keeps ui completed!
+    await svc.handle_task_event("chat_1", by_key["ui"]["session_id"], {"status": "completed", "node_id": "n_ui", "final_reply": "UI done"}, sm.chats[by_key["ui"]["session_id"]])
+    await svc.handle_task_event("chat_1", by_key["verify"]["session_id"], {"status": "failed", "node_id": "n_v", "error": "timeout"}, sm.chats[by_key["verify"]["session_id"]])
+    snap = svc.store.get_group_snapshot(gid)
+    assert {t["task_key"]: t["status"] for t in snap["tasks"]}["verify"] == "failed"
+
+    retry_res = await svc.control("chat_1", {"group_id": gid, "action": "retry", "task_key": "verify"}, effect="retry1", workspace=str(tmp_path))
+    assert retry_res["retry_count"] == 1
+    assert "verify" in retry_res["started_tasks"]
+    snap = svc.store.get_group_snapshot(gid)
+    statuses = {t["task_key"]: t["status"] for t in snap["tasks"]}
+    assert statuses["ui"] == "completed"
+    assert statuses["verify"] == "running"
+
+    # 5. Stop group cancels running & marks group cancelled
+    stop_res = await svc.control("chat_1", {"group_id": gid, "action": "stop_group"}, effect="stop1", workspace=str(tmp_path))
+    assert stop_res["status"] == "cancelled"
+    assert svc.store.get_group(gid)["status"] == "cancelled"
+
+
+def test_file_ownership_soft_guard(tmp_path):
+    group = {
+        "tasks": [
+            {"task_key": "api", "name": "数据接口", "files": ["src/api/"]},
+            {"task_key": "ui", "name": "版面 UI", "files": ["src/ui/Stats.jsx"]},
+        ]
+    }
+    ui_task = group["tasks"][1]
+    assert review_worker_tool(group, ui_task, "Write", {"file_path": "src/ui/Stats.jsx"}, tmp_path)["decision"] == "allow"
+    assert review_worker_tool(group, ui_task, "Write", {"file_path": ".cyrene/scratch/preview.html"}, tmp_path)["decision"] == "allow"
+    blocked = review_worker_tool(group, ui_task, "Edit", {"file_path": "src/api/stats.py"}, tmp_path)
+    assert blocked["decision"] == "block"
+    assert "boost_ask" in blocked["reason"]
+    assert review_worker_tool(group, ui_task, "Read", {"file_path": "src/api/stats.py"}, tmp_path)["decision"] == "allow"
+
+
+def test_tool_scope_isolates_boost_tools_and_blocks_subagents():
+    reg = PluginRegistry()
+    reg.register_pack(boost_plugin_pack, source="builtin")
+    sub_pack = PluginPack(
+        id="cyrene_subagent",
+        description="sub",
+        plugins=(Plugin(name="spawn_subagent", description="sub", input_schema={"type": "object"}, handler=lambda a, c: {}),),
+    )
+    reg.register_pack(sub_pack, source="builtin")
+
+    # Normal session: boost tools hidden
+    normal_defs = {d["function"]["name"] for d in reg.tool_definitions()}
+    assert not (normal_defs & set(BOOST_COMMANDER_TOOL_NAMES))
+    assert "boost_ask" not in normal_defs
+
+    # Boost commander scope: 5 commander tools visible, boost_ask hidden, spawn_subagent excluded
+    cmd_scope = PluginToolScope(
+        include_all_tools=True,
+        visible_tool_names=frozenset(BOOST_COMMANDER_TOOL_NAMES),
+        excluded_tool_names=frozenset({"spawn_subagent"}),
+    )
+    cmd_reg = ScopedPluginRegistry(reg, cmd_scope)
+    cmd_defs = {d["function"]["name"] for d in cmd_reg.tool_definitions()}
+    assert set(BOOST_COMMANDER_TOOL_NAMES).issubset(cmd_defs)
+    assert "boost_ask" not in cmd_defs
+    assert "spawn_subagent" not in cmd_defs
+    with pytest.raises(PluginUnavailableError):
+        cmd_reg.resolve("spawn_subagent")
+
+    # Boost worker scope: only boost_ask visible
+    worker_scope = PluginToolScope(
+        include_all_tools=True,
+        visible_tool_names=frozenset(BOOST_WORKER_TOOL_NAMES),
+    )
+    worker_reg = ScopedPluginRegistry(reg, worker_scope)
+    worker_defs = {d["function"]["name"] for d in worker_reg.tool_definitions()}
+    assert "boost_ask" in worker_defs
+    assert not (worker_defs & set(BOOST_COMMANDER_TOOL_NAMES))
+
+
+@pytest.mark.asyncio
+async def test_per_turn_boost_clamps_effort_preserves_preference_and_rejects_external_agent(monkeypatch):
+    from cyrene.plugins import model_catalog
+    from cyrene.workbench.http.workbench.chat_routes.run_send_routes import _SendOperation
+    from cyrene.workbench.http.workbench.chat_routes.send_request import SendOptions
+
+    recorded = {}
+    monkeypatch.setattr(
+        model_catalog,
+        "set_session_model_preference",
+        lambda sid, cand, effort: recorded.update({"sid": sid, "effort": effort}),
+    )
+
+    # 1. Built-in Cyrene agent with Boost: sends highest effort ('xhigh'), preserves persisted 'medium'
+    op = object.__new__(_SendOperation)
+    op.chat_id = "c1"
+    op.chat = {"id": "c1", "reasoningEffort": "medium"}
+    op.is_external_agent = False
+    op.options = SendOptions.parse({"message": "hi", "boost": True})
+    cand = {"id": "gpt5", "model": "gpt-5.4", "supportedReasoningEfforts": ["low", "medium", "high", "xhigh"]}
+    op._persist_model_selection(cand, "gpt5", False)
+    assert recorded["effort"] == "xhigh"
+    assert op.chat["reasoningEffort"] == "medium"
+
+    # 2. External agent with Boost -> rejected 400
+    op_ext = object.__new__(_SendOperation)
+    op_ext.chat_id = "c2"
+    op_ext.chat = {"id": "c2"}
+    op_ext.is_external_agent = True
+    op_ext.options = SendOptions.parse({"message": "hi", "boost": True, "lang": "zh"})
+    op_ext.service = SimpleNamespace(run_manager=SimpleNamespace(get=lambda _: None))
+    selected, err = await op_ext._select_model()
+    assert selected is None
+    assert err.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_boost_http_routes_and_builtin_discovery(tmp_path):
+    from pathlib import Path
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from cyrene.plugins.builtin.cyrene_boost.routes import register_routes
+
+    reg = PluginRegistry()
+    builtin_dir = Path(__file__).parents[1] / "src" / "cyrene" / "plugins" / "builtin"
+    reg.load_directory(builtin_dir)
+    assert reg.get_pack("cyrene_boost") is not None
+
+    # Verify application_setup attaches cleanly via PluginApplicationHost
+    from cyrene.plugins.application import PluginApplicationHost
+    from cyrene.plugins.builtin.cyrene_boost import application_setup as boost_app_setup
+
+    provided = {}
+    exposed = []
+    fake_ctx = SimpleNamespace(
+        router=APIRouter(),
+        data_directory=tmp_path / "app_data",
+        expose_frontend=lambda name: exposed.append(name),
+        provide=lambda key, val: provided.__setitem__(key, val),
+        on_startup=lambda fn: None,
+        on_shutdown=lambda fn: None,
+    )
+    boost_app_setup(fake_ctx)
+    assert "boost" in exposed
+    assert "boost" in provided
+    assert "boost_settings" in provided
+    assert any(s.key == "boost_max_concurrency" for s in provided["boost_settings"].specs)
+    assert PluginApplicationHost is not None
+
+    owner_chat = {"id": "chat_http", "kind": "chat", "projectId": "p_http", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_http": owner_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost_http", lambda: sm)
+    res = await svc.dispatch(
+        "chat_http",
+        {"title": "HTTP 统计页", "tasks": [{"key": "ui", "name": "版面 UI", "role": "ui", "goal": "界面"}]},
+        effect="http_e1",
+        workspace=str(tmp_path),
+    )
+    gid = res["group_id"]
+
+    app = FastAPI()
+    router = APIRouter()
+    register_routes(SimpleNamespace(router=router), svc)
+    app.include_router(router)
+    client = TestClient(app)
+
+    listed = client.get("/api/workbench/boost/groups", params={"owner_session_id": "chat_http"})
+    assert listed.status_code == 200
+    assert listed.json()["groups"][0]["group_id"] == gid
+
+    fetched = client.get(f"/api/workbench/boost/groups/{gid}")
+    assert fetched.status_code == 200
+    assert fetched.json()["group"]["title"] == "HTTP 统计页"
+
+    posted = client.post(
+        f"/api/workbench/boost/groups/{gid}/messages",
+        json={"content": "@版面 UI 手机先看趋势图", "client_request_id": "req_http_1"},
+    )
+    assert posted.status_code == 200
+    assert "版面 UI" in posted.json()["message"]["receipt_text"]
+
+    stopped = client.post(f"/api/workbench/boost/groups/{gid}/stop", json={})
+    assert stopped.status_code == 200
+    assert stopped.json()["group"]["status"] == "cancelled"
+
+
+def test_idle_bridge_key_separates_boost_and_non_boost_turns(tmp_path):
+    from cyrene.workbench.core_adapter.conversation_runtime import ConversationConfig, ConversationRuntime
+    from cyrene.workbench.http import schemas as api_models
+
+    parsed = api_models.body_dict(api_models.ChatMessageBody(message="hi", boost=True))
+    assert parsed["boost"] is True
+
+    runtime = ConversationRuntime(str(tmp_path / "workbench.sqlite3"))
+    base = ConversationConfig(
+        session_id="assistant_global",
+        workspace_dir=str(tmp_path),
+        db_path=str(tmp_path / "workbench.sqlite3"),
+        boost_active=False,
+    )
+    boosted = ConversationConfig(
+        session_id="assistant_global",
+        workspace_dir=str(tmp_path),
+        db_path=str(tmp_path / "workbench.sqlite3"),
+        boost_active=True,
+    )
+    assert runtime._idle_bridge_key(base) != runtime._idle_bridge_key(boosted)
+
+
+@pytest.mark.asyncio
+async def test_boost_observer_lazy_attach_and_reconcile_advances_dag(tmp_path):
+    owner_chat = {"id": "chat_rec", "kind": "chat", "projectId": "p_rec", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_rec": owner_chat}, str(tmp_path))
+    attached = []
+    sm.add_task_event_observer = lambda fn: attached.append(fn) if fn not in attached else None
+    svc = BoostGroupService(tmp_path / "boost_rec", lambda: sm)
+
+    res = await svc.dispatch(
+        "chat_rec",
+        {
+            "title": "自动同步",
+            "tasks": [
+                {"key": "core", "name": "核心", "role": "api", "goal": "写核心"},
+                {"key": "verify", "name": "验收", "role": "verify", "goal": "验收", "depends_on": ["core"]},
+            ],
+        },
+        effect="rec_e1",
+        workspace=str(tmp_path),
+    )
+    gid = res["group_id"]
+    assert svc.handle_task_event in attached
+
+    snap = svc.store.get_group_snapshot(gid)
+    core_sid = next(t["session_id"] for t in snap["tasks"] if t["task_key"] == "core")
+    assert core_sid
+
+    # Simulate core session completing while observer missed the live event
+    sm.host.status = lambda sid: "idle" if sid == core_sid else "running"
+    sm.host.checkpoint = lambda sid: {"status": "completed", "run_id": "run_rec", "node_id": "node_rec_1"} if sid == core_sid else {}
+    sm.host.notification = lambda sid, nid: {
+        "status": "completed",
+        "run_id": "run_rec",
+        "node_id": nid,
+        "final_reply": "核心模块与单测均已通过。",
+    }
+
+    reconciled = await svc.reconcile_group(gid)
+    by_key = {t["task_key"]: t for t in reconciled["tasks"]}
+    assert by_key["core"]["status"] == "completed"
+    assert "单测均已通过" in by_key["core"]["latest_summary"]
+    assert by_key["verify"]["status"] == "running"
+    assert by_key["verify"]["session_id"]
+
+
+@pytest.mark.asyncio
+async def test_boost_cross_event_loop_marshaling_prevents_loop_mismatch(tmp_path):
+    """Worker hooks & tool calls execute on transient worker loops; Boost must marshal onto its owner loop."""
+    import asyncio
+    import threading
+
+    main_loop = asyncio.get_running_loop()
+    wake_loops = []
+    owner_chat = {"id": "chat_loop", "kind": "chat", "projectId": "p_loop", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_loop": owner_chat}, str(tmp_path))
+
+    port_obj = sm.host.port()
+    orig_dispatch = port_obj.dispatch_agent_message
+
+    async def recording_dispatch(owner, message, **kwargs):
+        wake_loops.append(asyncio.get_running_loop())
+        return await orig_dispatch(owner, message, **kwargs)
+
+    port_obj.dispatch_agent_message = recording_dispatch
+
+    svc = BoostGroupService(tmp_path / "boost_loop", lambda: sm)
+    await svc.start()
+    try:
+        res = await svc.dispatch(
+            "chat_loop",
+            {"title": "跨事件循环测试", "tasks": [{"key": "ui", "name": "版面 UI", "role": "ui", "goal": "做页面"}]},
+            effect="loop_e1",
+            workspace=str(tmp_path),
+        )
+        gid = res["group_id"]
+        ui_sid = svc.store.get_task(gid, "ui")["session_id"]
+
+        # Invoke handle_task_event from a separate worker thread with its own transient event loop
+        errors = []
+
+        def worker_thread():
+            transient_loop = asyncio.new_event_loop()
+            try:
+                asyncio.set_event_loop(transient_loop)
+                transient_loop.run_until_complete(
+                    svc.handle_task_event(
+                        "chat_loop",
+                        ui_sid,
+                        {"status": "completed", "node_id": "node_cross_1", "final_reply": "页面已完成"},
+                        {"id": ui_sid},
+                    )
+                )
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                transient_loop.close()
+
+        t = threading.Thread(target=worker_thread)
+        t.start()
+        # Yield control so main_loop processes run_coroutine_threadsafe callbacks while thread waits
+        while t.is_alive():
+            await asyncio.sleep(0.01)
+        t.join()
+
+        assert not errors, f"Unexpected cross-loop error: {errors}"
+        assert svc.store.get_task(gid, "ui")["status"] == "completed"
+        assert wake_loops == [main_loop]
+    finally:
+        await svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_boost_review_fixes_dotfile_guard_deliver_gate_and_durable_peer_ask(tmp_path):
+    from cyrene.plugins.builtin.cyrene_boost.guard import review_worker_tool
+    from cyrene.plugins.builtin.cyrene_boost.prompts import commander_prompt
+
+    # 1. Dotfile ownership must not be stripped by .strip("./")
+    group_mock = {
+        "tasks": [
+            {"task_key": "ci", "name": "CI", "files": [".github/workflows/ci.yml"]},
+            {"task_key": "app", "name": "App", "files": ["src/app.py"]},
+        ]
+    }
+    res = review_worker_tool(
+        group_mock,
+        group_mock["tasks"][1],
+        "Write",
+        {"file_path": ".github/workflows/ci.yml"},
+        tmp_path,
+    )
+    assert res["decision"] == "block"
+
+    # 2. Commander prompt switches away from forcing boost_dispatch when active group exists
+    fresh_prompt = commander_prompt(is_personal_assistant=False, active_groups=[])
+    assert "call `boost_dispatch` to launch" in fresh_prompt
+    active_prompt = commander_prompt(
+        is_personal_assistant=False,
+        active_groups=[{"group_id": "g1", "title": "T", "status": "running", "tasks": []}],
+    )
+    assert "do NOT call `boost_dispatch` again" in active_prompt
+
+    # 3. Durable peer ask survives restart, deliver blocks while active, steer reopens completed group
+    owner_chat = {"id": "chat_rev", "kind": "chat", "projectId": "p_rev", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_rev": owner_chat}, str(tmp_path))
+    data_dir = tmp_path / "boost_rev"
+    svc1 = BoostGroupService(data_dir, lambda: sm)
+
+    dispatched = await svc1.dispatch(
+        "chat_rev",
+        {
+            "title": "Review 验证",
+            "tasks": [
+                {"key": "api", "name": "接口", "role": "api", "goal": "接口"},
+                {"key": "ui", "name": "界面", "role": "ui", "goal": "界面"},
+            ],
+        },
+        effect="rev_e1",
+        workspace=str(tmp_path),
+    )
+    gid = dispatched["group_id"]
+    api_sid = svc1.store.get_task(gid, "api")["session_id"]
+    ui_sid = svc1.store.get_task(gid, "ui")["session_id"]
+
+    # Premature deliver must fail while delegated tasks are running
+    with pytest.raises(ValueError, match="still active"):
+        await svc1.deliver("chat_rev", {"group_id": gid, "summary": "过早交付"}, effect="del_early")
+
+    # Peer ask persisted to SQLite
+    await svc1.ask(ui_sid, "api", "字段是什么？", effect="ask_rev_1")
+
+    # Simulate server restart with a brand-new BoostGroupService reading the same SQLite store
+    svc2 = BoostGroupService(data_dir, lambda: sm)
+    await svc2.handle_task_event(
+        "chat_rev",
+        api_sid,
+        {"status": "completed", "run_id": "run_api_1", "node_id": "n1", "final_reply": "返回 { items: [] }"},
+        {"id": api_sid},
+    )
+    # Answer was forwarded back to ui even after restart!
+    assert any(
+        op == "session_send_message" and args["session_id"] == ui_sid and "{ items: [] }" in args["message"]
+        for _, op, args, *_ in sm.commands
+    )
+
+    # Complete ui, deliver succeeds, then boost_steer reopens group to running
+    await svc2.handle_task_event(
+        "chat_rev",
+        ui_sid,
+        {"status": "completed", "run_id": "run_ui_1", "node_id": "n2", "final_reply": "界面已完成"},
+        {"id": ui_sid},
+    )
+    delivered = await svc2.deliver("chat_rev", {"group_id": gid, "summary": "全部交付"}, effect="del_ok")
+    assert delivered["status"] == "completed"
+
+    await svc2.steer(
+        "chat_rev",
+        {"group_id": gid, "targets": ["ui"], "message": "调整移动端间距", "kind": "instruction"},
+        effect="steer_reopen",
+        workspace=str(tmp_path),
+    )
+    reopened = svc2.store.get_group_snapshot(gid)
+    assert reopened["status"] == "running"
+    assert next(t for t in reopened["tasks"] if t["task_key"] == "ui")["status"] == "running"

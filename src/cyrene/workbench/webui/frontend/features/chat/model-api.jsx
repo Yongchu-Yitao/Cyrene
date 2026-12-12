@@ -3,6 +3,21 @@ import { wbcT } from "./core.jsx"
 import { wbcAgentToolPayload, wbcRouteAgentEvent } from "./agent-events.jsx"
 import { wbcErrorText } from "./errors.jsx"
 
+export const CHAT_HISTORY_PAGE_SIZE = 64;
+
+function unpackChatWindow(chat) {
+  if (!chat || !Object.hasOwn(chat, "historyBefore")) return chat;
+  const {historyOrdinals, ...detail} = chat;
+  // Keep positions on their rows across optimistic appends and replacements.
+  const rows = historyOrdinals
+    ? chat.messages.map((row, index) => ({...row, historyOrdinal:historyOrdinals[index]}))
+    : chat.messages;
+  const anchor = chat.historyAnchor;
+  const borrowed = anchor?.id && !rows.some(row => row.id === anchor.id);
+  return {...detail, historyAnchorId:borrowed ? anchor.id : null, messages:borrowed
+    ? [{...anchor, historyOrdinal:chat.historyAnchorOrdinal}, ...rows] : rows};
+}
+
 // Route ordinary JSON calls through the shared wrapper (workbench-api.jsx):
   // a 30s AbortController timeout so a stalled backend no longer spins forever,
   // plus normalized errors. toast:false keeps this conversation's own inline
@@ -60,9 +75,9 @@ import { wbcErrorText } from "./errors.jsx"
       return Promise.resolve([]);
     }
     return apiJson(
-      "/api/workbench/chats/" + encodeURIComponent(chatId) + "/side-agents"
+      "/api/workbench/chats/" + encodeURIComponent(chatId) + "/side-agents?window=" + CHAT_HISTORY_PAGE_SIZE
     ).then(function (payload) {
-      return Array.isArray(payload.agents) ? payload.agents : [];
+      return Array.isArray(payload.agents) ? payload.agents.map(unpackChatWindow) : [];
     });
   }
 
@@ -78,19 +93,13 @@ import { wbcErrorText } from "./errors.jsx"
   }
 
   function getChat(chatId, options) {
-    return getChatPage(chatId, null, options).then(withHistoryAnchor);
+    return getChatPage(chatId, null, options);
   }
 
-  function withHistoryAnchor(chat) {
-    const anchor = chat?.historyAnchor;
-    if (!anchor?.id || chat.messages.some(message => message.id === anchor.id)) return chat;
-    return {...chat, historyAnchorId:anchor.id, messages:[anchor, ...chat.messages]};
-  }
-
-  function getChatPage(chatId, before, options, after) {
-    const cursor = after != null ? "&after=" + encodeURIComponent(after) : before != null ? "&before=" + encodeURIComponent(before) : "";
-    return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "?window=64" + cursor, options)
-      .then(payload => payload.chat);
+  function getChatPage(chatId, before, options, limit = CHAT_HISTORY_PAGE_SIZE) {
+    const cursor = before == null ? "" : "&before=" + encodeURIComponent(before);
+    return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "?window=" + limit + cursor, options)
+      .then(payload => unpackChatWindow(payload.chat));
   }
 
   function getChatStatus(chatId) {
@@ -98,10 +107,10 @@ import { wbcErrorText } from "./errors.jsx"
       .then(function (payload) { return payload.chat; });
   }
 
-  function syncChat(chatId, revision, windowed = true) {
+  function syncChat(chatId, revision) {
     return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId)
-      + "?sync_revision=" + encodeURIComponent(revision || "") + (windowed ? "&window=64" : ""), { cache: "no-store" })
-      .then(result => result.chat ? {...result, chat:withHistoryAnchor(result.chat)} : result);
+      + "?sync_revision=" + encodeURIComponent(revision || "") + "&window=" + CHAT_HISTORY_PAGE_SIZE, { cache: "no-store" })
+      .then(result => result.chat ? {...result, chat:unpackChatWindow(result.chat)} : result);
   }
 
   function getSubagents(chatId, roundId, options) {
@@ -393,7 +402,8 @@ import { wbcErrorText } from "./errors.jsx"
       command: input.command || "",
       model: input.model || "",
       reasoningEffort: input.reasoningEffort || "",
-      retry: !!input.retry,
+      boost: Boolean(input.boost),
+      retry: Boolean(input.retry),
       forkReplay: !!input.forkReplay,
       stream: true,
       lang: workbenchServices.i18n().getLang(),

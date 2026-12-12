@@ -824,7 +824,7 @@ def test_main_chat_composer_uses_a_solid_canvas_and_readable_input_card():
     assert "border-color:" not in scroll_hover_css
     assert "background:" not in scroll_hover_css
     assert "position: relative;" in input_css
-    assert "topOverlay={history.browsing || showScrollToBottom ? (" in source
+    assert "topOverlay={showScrollToBottom ? (" in source
     assert "{topOverlay}" in source
 
 
@@ -1957,7 +1957,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.1">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.2">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/app.jsx"
     ).read_text(encoding="utf-8")
@@ -2266,12 +2266,12 @@ def test_memory_detail_uses_shared_floating_card_and_animated_accordion():
     assert "blur(34px) saturate(128%)" in dark_filterbar_css
     assert "#000 84%" in dark_filterbar_css
     assert "transparent 100%" in dark_filterbar_css
-    assert "inset: 0 0 -6px;" in library_glass_css
+    assert "inset: 0;" in library_glass_css
     assert "border-radius: 0;" in library_glass_css
     assert "mask-image: linear-gradient(to bottom" in library_glass_css
     assert "radial-gradient" not in library_glass_css
     assert "var(--wb-card-bg)" not in dark_library_glass_css
-    assert "inset: 0 0 -10px;" in dark_library_glass_css
+    assert "inset: 0;" in dark_library_glass_css
     assert "var(--wb-main-bg, var(--wb-surface)) 96%" in dark_library_glass_css
     assert "blur(40px) saturate(138%)" in dark_library_glass_css
     assert ".wb-lib-search," in styles
@@ -5099,7 +5099,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.1"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.2"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -7662,7 +7662,7 @@ def test_workbench_activity_group_has_live_and_completed_disclosure_states():
     assert "{renderedTimeline}" in chat
     assert "if (msg.activityGroup)" in chat
     assert "wbcGroupConsecutiveActivityMessages(messages, streamRuntime)" in split
-    assert "<WbcTranscript messages={messages} runtime={history.browsing ? null : streamRuntime}" in split
+    assert "<WbcTranscript messages={messages} runtime={streamRuntime}" in split
     assert 'className="wbc-activity-group-summary"' in group_component
     assert "aria-expanded={expanded}" in group_component
     assert 'aria-busy={active ? "true" : undefined}' in group_component
@@ -8328,7 +8328,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.3.1" in index
+    assert "workbench.css?v=0.9.3.2" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8348,7 +8348,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.1"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.2"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8795,7 +8795,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.1"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.2"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8852,7 +8852,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.1"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.2"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -10218,8 +10218,9 @@ def test_compact_chat_surfaces_share_capability_driven_agent_runtime_ui():
     quick = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-quick-chat.jsx").read_text(encoding="utf-8")
 
     assert "function wbcReduceDetachedRuntime" in chat
-    assert "<WbcTranscript messages={messages} runtime={history.browsing ? null : streamRuntime}" in chat
-    assert "<WbcTranscript messages={messages} runtime={agentHistory.browsing ? null : streamRuntime}" in chat
+    assert "<WbcTranscript messages={messages} runtime={streamRuntime} onOpenFile={openFile}" in chat
+    assert 'onOpenBoost={function (payload) { openContent("boost", payload); }} chatId={chatId}' in chat
+    assert "<WbcTranscript messages={messages} runtime={streamRuntime} onOpenFile={onOpenFile} chatId={agent && agent.id}" in chat
     assert "onToolStarted:" in chat
     assert "onArtifactEvent:" in chat
     assert "WorkbenchChatModel.answerAgentRequest(current, questionId, response)" in chat
@@ -10701,7 +10702,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.1">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.2">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

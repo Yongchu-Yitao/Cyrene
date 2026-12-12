@@ -1,4 +1,5 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { wbLiveStatus } from "../../shared/runtime/live-status.jsx"
 import { wbcT } from "./core.jsx"
 
 function wbcResampleVoice(samples, sourceRate, targetRate) {
@@ -237,10 +238,12 @@ function wbcStartVoiceRecorder(options) {
     source.connect(processor);
     processor.connect(silent);
     silent.connect(context.destination);
+    var releaseMicLease = null;
     controller = {
       stop: function () {
         if (stopPromise) return stopPromise;
         stopped = true;
+        if (releaseMicLease) { releaseMicLease(true); releaseMicLease = null; }
         processor.onaudioprocess = null;
         try { source.disconnect(); processor.disconnect(); silent.disconnect(); } catch (e) {}
         stream.getTracks().forEach(function (track) { track.stop(); });
@@ -252,6 +255,26 @@ function wbcStartVoiceRecorder(options) {
         return stopPromise;
       },
     };
+    releaseMicLease = wbLiveStatus.acquire({
+      kind: "mic",
+      source: String(recorderOptions.sourceLabel || wbcT("liveStatus.mic.defaultSource", "Voice input listening")),
+      detail: String(recorderOptions.detail || ""),
+      minDwellMs: 0,
+      onStop: function () {
+        if (typeof recorderOptions.onExternalStop === "function") {
+          recorderOptions.onExternalStop(controller);
+        } else {
+          controller.stop().catch(function () {});
+        }
+      },
+    });
+    stream.getTracks().forEach(function (track) {
+      if (track && typeof track.addEventListener === "function") {
+        track.addEventListener("ended", function () {
+          if (releaseMicLease) { releaseMicLease(true); releaseMicLease = null; }
+        }, { once: true });
+      }
+    });
     return controller;
   });
 }

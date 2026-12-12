@@ -11,6 +11,7 @@ from cyrene.workbench.chat.chat_events import publish_chat_changed
 from cyrene.workbench.http import schemas as api_models
 from cyrene.workbench.http.errors import localized_error_response
 from cyrene.workbench.http.workbench.chat_routes.context import ChatRouteContext
+from cyrene.workbench.http.workbench.chat_routes.detail_routes import finish_chat_window, project_chat_window
 
 
 def register_side_agents_routes(router: APIRouter, context: ChatRouteContext) -> None:
@@ -26,16 +27,26 @@ def register_side_agents_routes(router: APIRouter, context: ChatRouteContext) ->
     _write_chats_store = service.repository.write
 
     @router.get("/api/workbench/chats/{chat_id}/side-agents")
-    async def api_workbench_list_side_agents(chat_id: str):
-        payload = await asyncio.to_thread(_read_chats_store)
+    async def api_workbench_list_side_agents(chat_id: str, window: int | None = None):
+        payload = await asyncio.to_thread(service.repository.read_summaries)
         parent = _find_chat(payload, chat_id)
         if not parent:
             return localized_error_response(
                 "Chat not found.", "未找到对话。", 404, "chat_not_found"
             )
-        agents = [_public_chat_full(item) for item in payload.get("chats", []) if str(item.get("kind") or "") == "side-agent" and str(item.get("parentChatId") or "") == chat_id]
-        agents.sort(key=lambda item: str(item.get("createdAt") or ""))
-        return {"agents": agents}
+        def read_agents():
+            agents = []
+            for item in payload.get("chats", []):
+                if item.get("kind") != "side-agent" or item.get("parentChatId") != chat_id:
+                    continue
+                if window is None:
+                    if chat := service.repository.get(item["id"]):
+                        agents.append(_public_chat_full(chat))
+                elif chat := service.repository.message_window(item["id"], min(200, max(1, window))):
+                    agents.append(finish_chat_window(project_chat_window(service, chat), chat))
+            return sorted(agents, key=lambda agent: str(agent.get("createdAt") or ""))
+
+        return {"agents": await asyncio.to_thread(read_agents)}
 
     @router.post("/api/workbench/chats/{chat_id}/side-agents")
     async def api_workbench_create_side_agent(chat_id: str, body_model: api_models.SideAgentCreateBody):

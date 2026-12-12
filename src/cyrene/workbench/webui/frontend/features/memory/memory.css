@@ -363,7 +363,7 @@ html[data-theme="dark"] .wb-workbench-filterbar::before {
   mask-image: linear-gradient(to bottom, #000 0%, #000 84%, rgba(0, 0, 0, .94) 94%, transparent 100%);
 }
 .wb-lib-commandbar::before {
-  inset: 0 0 -6px;
+  inset: 0;
   border-radius: 0;
   background: linear-gradient(
     to bottom,
@@ -378,7 +378,7 @@ html[data-theme="dark"] .wb-workbench-filterbar::before {
   mask-image: linear-gradient(to bottom, #000 0%, #000 66%, rgba(0, 0, 0, .88) 78%, transparent 100%);
 }
 html[data-theme="dark"] .wb-lib-commandbar::before {
-  inset: 0 0 -10px;
+  inset: 0;
   background: color-mix(in srgb, var(--wb-main-bg, var(--wb-surface)) 96%, transparent);
   -webkit-backdrop-filter: blur(40px) saturate(138%);
   backdrop-filter: blur(40px) saturate(138%);

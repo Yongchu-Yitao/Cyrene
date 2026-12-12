@@ -478,7 +478,7 @@ def test_tab_center_supports_grid_cards_context_actions_and_dragging():
     assert "display: grid" in grid
     assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in grid
     topbar_css = css.split(".workbench-topbar {", 1)[1].split("}", 1)[0]
-    assert "grid-template-columns: minmax(174px, 1fr) auto minmax(150px, 1fr)" in topbar_css
+    assert "grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr)" in topbar_css
     overflow_opener = shell.split("function openOverflowMenu", 1)[1].split(
         "function closeOverflowMenu", 1
     )[0]

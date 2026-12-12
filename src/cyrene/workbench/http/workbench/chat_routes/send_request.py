@@ -30,7 +30,7 @@ class SendOrigin:
             agent_originated=body.get("agentOriginated") is True,
             origin_session_id=str(body.get("sourceSessionId") or "").strip(),
             agent_message_kind=(str(body.get("agentMessageKind")) if body.get("agentOriginated") is True
-                                and body.get("agentMessageKind") in {"task_notification", "welcome_refresh", "assistant_wakeup"} else ""),
+                                and body.get("agentMessageKind") in {"task_notification", "welcome_refresh", "assistant_wakeup", "boost_group_event"} else ""),
         )
 
 
@@ -45,6 +45,7 @@ class SendOptions:
     requested_effort: str
     lang: str
     voice_command: bool
+    boost: bool = False
 
     @classmethod
     def parse(cls, body: dict[str, Any]) -> SendOptions:
@@ -58,6 +59,7 @@ class SendOptions:
             requested_effort=str(body.get("reasoningEffort") or "").strip().lower(),
             lang=str(body.get("lang") or "").strip().lower(),
             voice_command=body.get("voiceCommand") is True,
+            boost=body.get("boost") is True,
         )
 
 

@@ -197,7 +197,7 @@
     "decisions": 27
   },
   "src/cyrene/core/session.py": {
-    "module_lines": 5319
+    "module_lines": 5342
   },
   "src/cyrene/core/session.py::AgentSession": {
     "methods": 138,
@@ -236,7 +236,7 @@
     "decisions": 41
   },
   "src/cyrene/core/session.py::AgentSession._permission_requirement": {
-    "lines": 125,
+    "lines": 135,
     "decisions": 49
   },
   "src/cyrene/core/session.py::AgentSession._postprocess_terminal": {
@@ -632,7 +632,7 @@
     "decisions": 24
   },
   "src/cyrene/plugins/builtin/cyrene_code/terminal_routes.py::register_terminal_routes": {
-    "lines": 100
+    "lines": 108
   },
   "src/cyrene/plugins/builtin/cyrene_code/terminal_wake.py::TerminalWakeBridge._daemon_poll_loop": {
     "decisions": 25
@@ -1592,10 +1592,10 @@
     "decisions": 21
   },
   "src/cyrene/workbench/chat/chat_runs.py": {
-    "module_lines": 2058
+    "module_lines": 2085
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRun": {
-    "fields": 38
+    "fields": 40
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRunManager._drive": {
     "lines": 178,
@@ -1698,16 +1698,16 @@
     "decisions": 21
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py": {
-    "module_lines": 1469
+    "module_lines": 1559
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge": {
-    "lines": 311,
-    "decisions": 62
+    "lines": 367,
+    "decisions": 79
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._own_bridge": {
-    "decisions": 64,
+    "decisions": 66,
     "nesting": 7,
-    "lines": 196
+    "lines": 215
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime.fork_context": {
     "lines": 126,
@@ -1775,11 +1775,11 @@
     "fields": 35
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py": {
-    "module_lines": 1748
+    "module_lines": 1807
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation": {
-    "methods": 36,
-    "fields": 30
+    "methods": 38,
+    "fields": 31
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation._dispatch_builtin": {
     "lines": 116
@@ -1792,10 +1792,10 @@
     "lines": 104
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation._run_builtin": {
-    "lines": 200
+    "lines": 202
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation._select_model": {
-    "decisions": 23
+    "decisions": 25
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_stream_routes.py::register_run_stream_routes": {
     "lines": 142
@@ -1875,10 +1875,10 @@
     "decisions": 38
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime": {
-    "methods": 35
+    "methods": 36
   },
   "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService": {
-    "methods": 29
+    "methods": 31
   },
   "src/cyrene/core/context/body.py::sync_bodies": {
     "decisions": 24
@@ -2080,13 +2080,14 @@
     "decisions": 22
   },
   "src/cyrene/workbench/http/workbench/chat_routes/detail_routes.py::_register_get_route.api_workbench_get_chat": {
-    "decisions": 23
+    "decisions": 25
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_answer_routes.py::_AnswerOperation._run": {
     "decisions": 24
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation._run_turn": {
-    "decisions": 21
+    "decisions": 21,
+    "lines": 100
   },
   "src/cyrene/workbench/persistence/chat_append.py::write_append": {
     "decisions": 27
@@ -2143,5 +2144,72 @@
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRun.restore": {
     "decisions": 23
+  },
+  "src/cyrene/core/plugin/core_impl/permission_boundaries.py": {
+    "module_lines": 1033
+  },
+  "src/cyrene/core/plugin/core_impl/permission_boundaries.py::_is_benign_readonly_segment": {
+    "decisions": 21
+  },
+  "src/cyrene/core/plugin/core_impl/permission_boundaries.py::_scratch_target": {
+    "decisions": 27
+  },
+  "src/cyrene/core/plugin/core_impl/permission_boundaries.py::_scratch_cleanup": {
+    "decisions": 28
+  },
+  "src/cyrene/core/plugin/core_impl/permission_boundaries.py::_extract_overwrite_targets": {
+    "decisions": 24,
+    "nesting": 6
+  },
+  "src/cyrene/core/plugin/core_impl/permission_boundaries.py::_workspace_destructive_targets": {
+    "decisions": 31
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/routes.py::register_routes": {
+    "lines": 105
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py": {
+    "module_lines": 1459
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService": {
+    "methods": 29
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._resolve_highest_effort": {
+    "decisions": 31
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.dispatch": {
+    "lines": 168,
+    "decisions": 65
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._schedule_locked": {
+    "lines": 106,
+    "decisions": 32
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.steer": {
+    "lines": 115,
+    "decisions": 31,
+    "nesting": 6
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.ask": {
+    "lines": 105
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.control": {
+    "lines": 156,
+    "decisions": 50,
+    "nesting": 6
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.user_message": {
+    "lines": 145,
+    "decisions": 26,
+    "nesting": 7
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._apply_task_event_locked": {
+    "lines": 155,
+    "decisions": 42
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.reconcile_group": {
+    "decisions": 26
+  },
+  "src/cyrene/workbench/persistence/history_window.py::chat_window": {
+    "decisions": 21
   }
 }

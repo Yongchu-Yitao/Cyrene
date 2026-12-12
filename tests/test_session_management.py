@@ -551,9 +551,9 @@ async def test_context_inspection_and_load_into_active_assistant_task(tmp_path):
         assert "SOURCE_EVIDENCE" in await projected()
         # Loading reference evidence must not modify task documents.
         await session.task_contexts.execute("append_context", {"context_id": active, "content": "Keep the user's requirements."}, "checkpoint")
-        documents_before = deepcopy(session.task_contexts.read()["documents"])
+        documents_before = deepcopy(session.task_contexts._stored()["documents"])
         await load_blocks({"session_id": target, "block_ids": ["task:two"]}, ctx, "a", "load-2")
-        assert session.task_contexts.read()["documents"] == documents_before
+        assert session.task_contexts._stored()["documents"] == documents_before
         text = await projected()
         assert "OTHER_BLOCK" in text and "SOURCE_EVIDENCE" not in text
         assert session.task_contexts.read()["active"] == active

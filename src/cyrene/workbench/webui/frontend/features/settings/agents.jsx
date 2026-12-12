@@ -1,6 +1,18 @@
 import { ReplyStyleFields } from "./reply-style.jsx"
-import { executionLimits, discussionLimits } from "./agent-limits.jsx"
+import { boostLimits, executionLimits, discussionLimits } from "./agent-limits.jsx"
 import { FieldRow, Toggle } from "./shared.jsx"
+
+function hasSaveableAgentSection(flags) {
+  return flags.some(Boolean);
+}
+
+function BoostLimitsSection({ show, t, limitRows }) {
+  if (!show) return null;
+  return <section>
+    <h2 className="settings-heading">{t("settings.boostLimits")}</h2>
+    {limitRows(boostLimits)}
+  </section>;
+}
 
 function AgentsPanel({ t, config, setConfig, configLoading, soulDraft, setSoulDraft,
   soulStatus, saveSoul, saveAgents, pluginModules = [] }) {
@@ -9,6 +21,7 @@ function AgentsPanel({ t, config, setConfig, configLoading, soulDraft, setSoulDr
   const hasSoul = pluginModules.includes("soul");
   const hasSoulSwitch = hasSoul && typeof config.soul_active === "boolean";
   const hasSubagent = pluginModules.includes("subagent");
+  const hasBoost = pluginModules.includes("boost");
   const hasSkills = pluginModules.includes("skills");
   function change(key, value) {
     setConfig(previous => ({ ...previous, [key]: value }));
@@ -60,6 +73,7 @@ function AgentsPanel({ t, config, setConfig, configLoading, soulDraft, setSoulDr
         </select>, undefined, "setting-spawn-policy")}
       {limitRows(executionLimits)}
     </section>}
+    <BoostLimitsSection show={hasBoost} t={t} limitRows={limitRows} />
     {hasSubagent && <section>
       <h2 className="settings-heading">{t("settings.discussionLimits")}</h2>
       {limitRows(discussionLimits)}
@@ -78,7 +92,7 @@ function AgentsPanel({ t, config, setConfig, configLoading, soulDraft, setSoulDr
           () => change("background_skill_learning", config.background_skill_learning !== true),
           configLoading, t("settings.backgroundSkillLearning")), undefined, "setting-background-skill-learning")}
     </section>}
-    {(hasReplyStyle || hasProactive || hasSoulSwitch || hasSubagent || hasSkills) && <div className="wb-save-actions">
+    {hasSaveableAgentSection([hasReplyStyle, hasProactive, hasSoulSwitch, hasBoost, hasSubagent, hasSkills]) && <div className="wb-save-actions">
       <button className="wb-btn primary" type="submit" disabled={configLoading || config.revision == null}>
         {t("settings.saveApply")}
       </button>

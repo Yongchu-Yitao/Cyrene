@@ -1,0 +1,1459 @@
+"""BoostGroupService: DAG task-group scheduler, concurrency pool, command-group router, and recovery."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import hashlib
+import json
+import logging
+from pathlib import Path
+import re
+from typing import Any
+
+from cyrene.platform import settings_store
+from cyrene.workbench.chat.chat_events import publish_chat_changed
+
+from .store import BoostStore, utc_now_iso
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MAX_CONCURRENCY = 4
+MIN_CONCURRENCY = 1
+MAX_CONCURRENCY = 12
+MAX_ASKS_PER_TASK = 6
+
+VALID_ROLES = frozenset({"api", "ui", "metrics", "verify", "general"})
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def configured_max_concurrency() -> int:
+    try:
+        raw = int(settings_store.get("boost_max_concurrency", DEFAULT_MAX_CONCURRENCY))
+    except (TypeError, ValueError):
+        raw = DEFAULT_MAX_CONCURRENCY
+    return max(MIN_CONCURRENCY, min(MAX_CONCURRENCY, raw))
+
+
+def _sanitize_key(raw: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(raw or "").strip().lower()).strip("_")
+    return (cleaned or fallback)[:48]
+
+
+def _validate_dag(task_specs: list[dict[str, Any]], known_keys: set[str]) -> None:
+    adj: dict[str, list[str]] = {}
+    for spec in task_specs:
+        key = spec["task_key"]
+        deps = [d for d in spec.get("depends_on") or [] if d != key]
+        for dep in deps:
+            if dep not in known_keys:
+                raise ValueError(f"Task '{key}' depends on unknown task '{dep}'")
+        adj[key] = deps
+
+    state: dict[str, int] = {}
+
+    def visit(node: str) -> None:
+        st = state.get(node, 0)
+        if st == 1:
+            raise ValueError(f"Dependency cycle detected involving task '{node}'")
+        if st == 2:
+            return
+        state[node] = 1
+        for dep in adj.get(node, []):
+            if dep in adj:
+                visit(dep)
+        state[node] = 2
+
+    for key in adj:
+        visit(key)
+
+
+def _extract_preview_paths(text: str) -> dict[str, Any]:
+    """Extract desktop/mobile preview paths or HTML preview references from a UI task reply."""
+    if not text:
+        return {}
+    paths = re.findall(r"(?:[A-Za-z0-9_./-]+\.(?:png|jpg|jpeg|webp|html))", text)
+    if not paths:
+        return {}
+    desktop = next((p for p in paths if any(k in p.lower() for k in ("desktop", "1280", "wide"))), "")
+    mobile = next((p for p in paths if any(k in p.lower() for k in ("mobile", "390", "narrow", "phone"))), "")
+    if not desktop and paths:
+        desktop = paths[0]
+    return {"desktop": desktop, "mobile": mobile, "artifacts": list(dict.fromkeys(paths))[:6]}
+
+
+def _run_on_owner_loop(method):
+    """Marshal Boost service operations onto the long-lived application event loop."""
+
+    @functools.wraps(method)
+    async def wrapper(self: "BoostGroupService", *args, **kwargs):
+        target_loop = self._resolve_owner_loop()
+        if target_loop is None or asyncio.get_running_loop() is target_loop:
+            return await method(self, *args, **kwargs)
+        return await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(method(self, *args, **kwargs), target_loop)
+        )
+
+    return wrapper
+
+
+class BoostGroupService:
+    def __init__(self, directory: str | Path, session_management_provider):
+        self.store = BoostStore(Path(directory) / "boost.sqlite3")
+        self._sm_provider = session_management_provider
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self._lock: asyncio.Lock | None = None
+        self._lock_loop: asyncio.AbstractEventLoop | None = None
+
+    async def start(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self._lock = asyncio.Lock()
+        self._lock_loop = self.loop
+
+    async def stop(self) -> None:
+        self.loop = None
+        self._lock = None
+        self._lock_loop = None
+
+    def _resolve_owner_loop(self) -> asyncio.AbstractEventLoop | None:
+        if self.loop is not None and not self.loop.is_closed():
+            return self.loop
+        try:
+            sm = self._sm_provider() if callable(self._sm_provider) else self._sm_provider
+            sm_loop = getattr(sm, "loop", None)
+            if sm_loop is not None and not sm_loop.is_closed():
+                return sm_loop
+        except Exception:
+            pass
+        return None
+
+    def _get_lock(self) -> asyncio.Lock:
+        running = asyncio.get_running_loop()
+        if self._lock is None or self._lock_loop is not running:
+            self._lock = asyncio.Lock()
+            self._lock_loop = running
+        return self._lock
+
+    def _sm(self):
+        sm = self._sm_provider() if callable(self._sm_provider) else self._sm_provider
+        if sm is None:
+            raise RuntimeError("session_management service is unavailable")
+        if hasattr(sm, "add_task_event_observer"):
+            sm.add_task_event_observer(self.handle_task_event)
+        return sm
+
+    def _port(self):
+        return self._sm().host.port()
+
+    def _owner_chat(self, owner_session_id: str) -> dict[str, Any]:
+        sm = self._sm()
+        chat = sm.host.chat(owner_session_id)
+        if not chat:
+            raise ValueError(f"Owner session not found: {owner_session_id}")
+        return chat
+
+    def _commander_label(self, owner_kind: str) -> str:
+        return "主助理" if owner_kind == "personal-assistant" else "当前 Agent"
+
+    async def _publish(self, group: dict[str, Any], change: str = "boost_group_updated") -> None:
+        try:
+            await publish_chat_changed(
+                group["owner_session_id"],
+                group.get("project_id", ""),
+                change,
+                group_id=group["group_id"],
+            )
+        except Exception:
+            logger.exception("Failed to publish Boost SSE event for %s", group.get("group_id"))
+
+    def _add_pending_peer_asker(self, group_id: str, target_key: str, asker_key: str) -> None:
+        target = self.store.get_task(group_id, target_key)
+        if not target:
+            return
+        usage = dict(target.get("usage") or {})
+        pending = list(usage.get("pending_peer_askers") or [])
+        if asker_key not in pending:
+            pending.append(asker_key)
+            usage["pending_peer_askers"] = pending
+            self.store.update_task(group_id, target_key, usage=usage)
+
+    def _clear_pending_peer_asker(self, group_id: str, target_key: str, asker_key: str) -> None:
+        target = self.store.get_task(group_id, target_key)
+        if not target:
+            return
+        usage = dict(target.get("usage") or {})
+        pending = [k for k in (usage.get("pending_peer_askers") or []) if k != asker_key]
+        if pending != list(usage.get("pending_peer_askers") or []):
+            usage["pending_peer_askers"] = pending
+            self.store.update_task(group_id, target_key, usage=usage)
+
+    def _pop_pending_peer_askers(self, group_id: str, target_key: str) -> list[str]:
+        target = self.store.get_task(group_id, target_key)
+        if not target:
+            return []
+        usage = dict(target.get("usage") or {})
+        pending = list(usage.get("pending_peer_askers") or [])
+        if pending:
+            usage["pending_peer_askers"] = []
+            self.store.update_task(group_id, target_key, usage=usage)
+        return pending
+
+    def _resolve_highest_effort(self, owner_chat: dict[str, Any]) -> str:
+        """Return the highest legal reasoning effort for the owner's selected model."""
+        from cyrene.core.plugin import application_plugin_service
+
+        model_catalog = application_plugin_service("model_catalog")
+        candidates = []
+        if model_catalog is not None and callable(getattr(model_catalog, "selectable_model_candidates", None)):
+            try:
+                candidates = list(model_catalog.selectable_model_candidates() or [])
+            except Exception:
+                candidates = []
+        sel_id = str(owner_chat.get("modelSelectionId") or "").strip()
+        sel_model = str(owner_chat.get("model") or "").strip()
+        match = None
+        for cand in candidates:
+            if sel_id and str(cand.get("id") or "") == sel_id:
+                match = cand
+                break
+            if sel_model and str(cand.get("model") or cand.get("name") or "") == sel_model:
+                match = cand
+                break
+        raw_efforts = (match or {}).get("supportedReasoningEfforts") if match else None
+        if raw_efforts is None and match:
+            raw_efforts = match.get("supported_reasoning_efforts")
+        efforts: list[str] = []
+        for item in (raw_efforts or []):
+            val = item if isinstance(item, str) else (item.get("reasoningEffort") or item.get("reasoning_effort") or "")
+            val = str(val).strip().lower()
+            if val and val != "none":
+                efforts.append(val)
+        if efforts:
+            return efforts[-1]
+        if match is not None and isinstance(raw_efforts, list) and len(raw_efforts) == 0:
+            return ""
+        existing = str(owner_chat.get("reasoningEffort") or "").strip().lower()
+        return existing if existing in {"high", "xhigh", "max"} else "high"
+
+    def _resolve_workspace(self, owner_chat: dict[str, Any], fallback_workspace: str) -> str:
+        override = str(owner_chat.get("workspaceOverride") or "").strip()
+        if override:
+            return override
+        project_id = str(owner_chat.get("projectId") or "").strip()
+        if project_id:
+            try:
+                port = self._port()
+                project = port.service.projects.get(project_id) if hasattr(port.service, "projects") else None
+                if isinstance(project, dict) and project.get("workspacePath"):
+                    return str(project["workspacePath"]).strip()
+            except Exception:
+                pass
+        return str(fallback_workspace or "").strip()
+
+    @_run_on_owner_loop
+    async def dispatch(
+        self,
+        owner_session_id: str,
+        args: dict[str, Any],
+        *,
+        effect: str,
+        workspace: str,
+        trigger_run_id: str = "",
+    ) -> dict[str, Any]:
+        async with self._get_lock():
+            receipt_key = f"boost_dispatch:{owner_session_id}:{effect}"
+            fingerprint = _digest(args)
+            replayed = self.store.replay_receipt(receipt_key, fingerprint)
+            if replayed is not None:
+                return replayed
+
+            owner_chat = self._owner_chat(owner_session_id)
+            owner_kind = str(owner_chat.get("kind") or "chat")
+            title = str(args.get("title") or "").strip()
+            if not title:
+                raise ValueError("Boost group title is required")
+            raw_tasks = list(args.get("tasks") or [])
+            if not raw_tasks:
+                raise ValueError("Provide at least one task to dispatch")
+
+            user_limit = configured_max_concurrency()
+            requested_conc = int(args.get("concurrency") or 0)
+            if requested_conc < 0:
+                raise ValueError("concurrency must be >= 0")
+            effective_conc = min(requested_conc, user_limit) if requested_conc > 0 else user_limit
+
+            group_id = "boost_" + _digest([owner_session_id, effect])[:16]
+            resolved_workspace = str(args.get("workspace_path") or self._resolve_workspace(owner_chat, workspace)).strip()
+            resolved_effort = self._resolve_highest_effort(owner_chat)
+            permission_mode = (
+                "auto"
+                if owner_kind == "personal-assistant"
+                else str(owner_chat.get("permissionMode") or "default")
+            )
+
+            task_rows: list[dict[str, Any]] = []
+            seen_keys: set[str] = set()
+
+            self_work = args.get("self_work")
+            if isinstance(self_work, dict) and str(self_work.get("name") or "").strip():
+                if owner_kind == "personal-assistant":
+                    raise ValueError("Personal assistant must delegate execution work instead of declaring self_work")
+                sw_key = _sanitize_key(self_work.get("key") or self_work.get("name"), "self_work")
+                seen_keys.add(sw_key)
+                task_rows.append(
+                    {
+                        "task_id": f"{group_id}:{sw_key}",
+                        "task_key": sw_key,
+                        "name": str(self_work["name"]).strip()[:60],
+                        "role": str(self_work.get("role") or "api").strip().lower()
+                        if str(self_work.get("role") or "api").strip().lower() in VALID_ROLES
+                        else "general",
+                        "is_self_work": True,
+                        "goal": str(self_work.get("goal") or "").strip(),
+                        "files": [str(f).strip() for f in (self_work.get("files") or []) if str(f).strip()],
+                        "deliverable": str(self_work.get("deliverable") or "").strip(),
+                        "criteria": str(self_work.get("criteria") or "").strip(),
+                        "depends_on": [_sanitize_key(d, "") for d in (self_work.get("depends_on") or []) if str(d).strip()],
+                        "brief": str(self_work.get("brief") or "").strip(),
+                        "status": "running",
+                    }
+                )
+
+            for idx, item in enumerate(raw_tasks):
+                name = str(item.get("name") or "").strip()
+                if not name:
+                    raise ValueError(f"Task #{idx + 1} requires a nonempty name")
+                key = _sanitize_key(item.get("key") or name, f"task_{idx + 1}")
+                if key in seen_keys:
+                    raise ValueError(f"Duplicate task key: '{key}'")
+                seen_keys.add(key)
+                role = str(item.get("role") or "general").strip().lower()
+                if role not in VALID_ROLES:
+                    role = "general"
+                deps = [_sanitize_key(d, "") for d in (item.get("depends_on") or []) if str(d).strip()]
+                task_rows.append(
+                    {
+                        "task_id": f"{group_id}:{key}",
+                        "task_key": key,
+                        "name": name[:60],
+                        "role": role,
+                        "is_self_work": False,
+                        "goal": str(item.get("goal") or "").strip(),
+                        "files": [str(f).strip() for f in (item.get("files") or []) if str(f).strip()],
+                        "deliverable": str(item.get("deliverable") or "").strip(),
+                        "criteria": str(item.get("criteria") or "").strip(),
+                        "depends_on": deps,
+                        "brief": str(item.get("brief") or item.get("goal") or "").strip(),
+                        "status": "waiting_deps" if deps else "queued",
+                    }
+                )
+
+            _validate_dag(task_rows, seen_keys)
+
+            group_data = {
+                "group_id": group_id,
+                "owner_session_id": owner_session_id,
+                "trigger_run_id": trigger_run_id,
+                "owner_kind": owner_kind,
+                "project_id": str(owner_chat.get("projectId") or ""),
+                "workspace_path": resolved_workspace,
+                "work_device": owner_chat.get("workDevice") or {"device_id": "local"},
+                "permission_mode": permission_mode,
+                "reasoning_effort": resolved_effort,
+                "title": title[:120],
+                "contract": str(args.get("contract") or "").strip(),
+                "self_work": self_work if isinstance(self_work, dict) else {},
+                "status": "running",
+                "requested_concurrency": requested_conc,
+                "effective_concurrency": effective_conc,
+            }
+            self.store.create_group(group_data, task_rows)
+
+            # Record concise commander dispatch turn in Command Group stream
+            # (full technical contract lives on group.contract and renders collapsible in UI).
+            by_key_local = {t["task_key"]: t for t in task_rows}
+            delegated_rows = [t for t in task_rows if not t["is_self_work"]]
+            dispatch_lines = []
+            if group_data["self_work"]:
+                dispatch_lines.append(f"我亲自实现 **{group_data['self_work'].get('name')}**，按约定契约并行推进：")
+            else:
+                dispatch_lines.append(f"拆分为 {len(delegated_rows)} 项任务并约定契约，并行推进：")
+            for t in delegated_rows:
+                dep_names = [by_key_local[d]["name"] if d in by_key_local else d for d in t["depends_on"]]
+                dep_note = f"（等待：{' + '.join(dep_names)}）" if dep_names else ""
+                dispatch_lines.append(f"@{t['name']} {t['goal'] or t['brief'][:80]}{dep_note}")
+            self.store.append_message(
+                group_id,
+                message_id=f"boost_msg_{_digest([group_id, 'dispatch'])[:16]}",
+                sender_kind="commander",
+                sender_key="commander",
+                sender_name=self._commander_label(owner_kind),
+                msg_kind="dispatch",
+                target_keys=[t["task_key"] for t in delegated_rows],
+                content="\n".join(dispatch_lines),
+                receipt_text="",
+                metadata={"is_initial_dispatch": True},
+            )
+
+            started = await self._schedule_locked(group_id, effect_prefix=effect)
+            snapshot = self.store.get_group_snapshot(group_id) or {}
+            response = {
+                "group_id": group_id,
+                "status": snapshot.get("status", "running"),
+                "effective_concurrency": effective_conc,
+                "user_max_concurrency": user_limit,
+                "reasoning_effort": resolved_effort,
+                "started_tasks": started,
+                "tasks": [
+                    {
+                        "key": t["task_key"],
+                        "name": t["name"],
+                        "role": t["role"],
+                        "status": t["status"],
+                        "is_self_work": t["is_self_work"],
+                        "session_id": t["session_id"],
+                    }
+                    for t in snapshot.get("tasks", [])
+                ],
+            }
+            self.store.save_receipt(receipt_key, fingerprint, response)
+            await self._publish(snapshot)
+            return response
+
+    async def _schedule_locked(self, group_id: str, *, effect_prefix: str = "sched") -> list[str]:
+        """Promote ready DAG tasks and start queued tasks up to effective_concurrency."""
+        group = self.store.get_group_snapshot(group_id)
+        if not group or group["status"] in {"cancelled", "completed"}:
+            return []
+
+        tasks = group["tasks"]
+        by_key = {t["task_key"]: t for t in tasks}
+        completed_keys = {t["task_key"] for t in tasks if t["status"] == "completed"}
+
+        # 1. Promote waiting_deps -> queued when all upstream deps are completed
+        newly_ready: list[dict[str, Any]] = []
+        for t in tasks:
+            if t["is_self_work"] or t["status"] != "waiting_deps":
+                continue
+            if all(dep in completed_keys for dep in t["depends_on"]):
+                self.store.update_task(group_id, t["task_key"], status="queued")
+                t["status"] = "queued"
+                newly_ready.append(t)
+
+        # 2. Count active non-self-work workers
+        running_count = sum(
+            1 for t in tasks if not t["is_self_work"] and t["status"] in {"running", "awaiting_user"}
+        )
+        cap = min(int(group.get("effective_concurrency") or DEFAULT_MAX_CONCURRENCY), configured_max_concurrency())
+        slots = max(0, cap - running_count)
+        if slots <= 0:
+            return []
+
+        started_keys: list[str] = []
+        active_constraint = group.get("active_constraint")
+        constraint_ver = int(active_constraint["version"]) if active_constraint else 0
+        sm = self._sm()
+
+        for t in tasks:
+            if slots <= 0:
+                break
+            if t["is_self_work"] or t["status"] != "queued":
+                continue
+
+            # Assemble kickoff prompt with upstream summaries & latest @all constraint
+            parts = [t["brief"] or t["goal"]]
+            if t["depends_on"]:
+                upstream_notes = []
+                for dep_key in t["depends_on"]:
+                    dep = by_key.get(dep_key)
+                    if dep and dep.get("latest_summary"):
+                        upstream_notes.append(f"- {dep['name']} ({dep_key}): {dep['latest_summary']}")
+                if upstream_notes:
+                    parts.append("Upstream completed results:\n" + "\n".join(upstream_notes))
+            if active_constraint:
+                parts.append(f"Active shared constraint (@all v{constraint_ver}): {active_constraint['text']}")
+            message = "\n\n".join(p for p in parts if p)
+
+            if t["session_id"]:
+                res = await sm.command(
+                    group["owner_session_id"],
+                    "session_send_message",
+                    {"session_id": t["session_id"], "message": message},
+                    f"{effect_prefix}:resume:{t['task_key']}:{t['retry_count']}",
+                    group["workspace_path"],
+                )
+                session_id = t["session_id"]
+            else:
+                res = await sm.command(
+                    group["owner_session_id"],
+                    "session_create",
+                    {
+                        "title": f"[{group['title']}] {t['name']}"[:80],
+                        "workspace_path": group["workspace_path"],
+                        "message": message,
+                        "permission_mode": group["permission_mode"],
+                        "reasoning_effort": group["reasoning_effort"],
+                        "boost_group_id": group_id,
+                        "boost_task_key": t["task_key"],
+                    },
+                    f"{effect_prefix}:start:{group_id}:{t['task_key']}",
+                    group["workspace_path"],
+                )
+                session_id = str(res.get("session_id") or "")
+
+            self.store.update_task(
+                group_id,
+                t["task_key"],
+                session_id=session_id,
+                status="running",
+                error="",
+                constraint_version_applied=constraint_ver,
+            )
+            started_keys.append(t["task_key"])
+            slots -= 1
+
+            if t in newly_ready:
+                self.store.append_message(
+                    group_id,
+                    message_id=f"boost_msg_{_digest([group_id, 'handoff', t['task_key'], utc_now_iso()])[:16]}",
+                    sender_kind="commander",
+                    sender_key="commander",
+                    sender_name=self._commander_label(group["owner_kind"]),
+                    msg_kind="handoff",
+                    target_keys=[t["task_key"]],
+                    content=f"上游依赖已就绪，启动 @{t['name']}。",
+                    receipt_text=f"已唤醒「{t['name']}」",
+                )
+
+        return started_keys
+
+    @_run_on_owner_loop
+    async def steer(
+        self,
+        owner_session_id: str,
+        args: dict[str, Any],
+        *,
+        effect: str,
+        workspace: str,
+    ) -> dict[str, Any]:
+        async with self._get_lock():
+            receipt_key = f"boost_steer:{owner_session_id}:{effect}"
+            fingerprint = _digest(args)
+            replayed = self.store.replay_receipt(receipt_key, fingerprint)
+            if replayed is not None:
+                return replayed
+
+            group_id = str(args.get("group_id") or "").strip()
+            group = self.store.get_group_snapshot(group_id)
+            if not group or group["owner_session_id"] != owner_session_id:
+                raise ValueError(f"Boost group not found: {group_id}")
+            message = str(args.get("message") or "").strip()
+            if not message:
+                raise ValueError("Steer message cannot be empty")
+            kind = str(args.get("kind") or "instruction").strip().lower()
+            raw_targets = args.get("targets") or []
+            if isinstance(raw_targets, str):
+                raw_targets = [raw_targets]
+            targets = [str(t).strip() for t in raw_targets if str(t).strip()]
+            if not targets:
+                raise ValueError("Specify at least one target task key or 'all'")
+
+            by_key = {t["task_key"]: t for t in group["tasks"]}
+            sm = self._sm()
+            woken: list[str] = []
+
+            if "all" in targets or kind == "constraint":
+                constraint = self.store.add_constraint(group_id, message, updated_by="commander")
+                ver = constraint["version"]
+                for t in group["tasks"]:
+                    if t["is_self_work"]:
+                        continue
+                    if t["status"] in {"running", "awaiting_user"} and t["session_id"]:
+                        await sm.command(
+                            owner_session_id,
+                            "session_send_message",
+                            {
+                                "session_id": t["session_id"],
+                                "message": f"[Shared group constraint @all v{ver}]\n{message}",
+                            },
+                            f"{effect}:all:{t['task_key']}:v{ver}",
+                            group["workspace_path"] or workspace,
+                        )
+                        self.store.update_task(group_id, t["task_key"], constraint_version_applied=ver)
+                        woken.append(t["task_key"])
+                receipt_text = f"已更新置顶 @全体 约束（v{ver}），通知 {len(woken)} 项运行中任务"
+                target_keys = ["all"]
+            else:
+                target_keys = []
+                for key in targets:
+                    t = by_key.get(key)
+                    if t is None:
+                        raise ValueError(f"Unknown task key '{key}' in group '{group_id}'")
+                    target_keys.append(key)
+                    if t["is_self_work"]:
+                        # Commander marking its own self_work progress/completion
+                        if args.get("mark_self_completed"):
+                            self.store.update_task(group_id, key, status="completed", latest_summary=message[:400])
+                        continue
+                    if t["session_id"]:
+                        await sm.command(
+                            owner_session_id,
+                            "session_send_message",
+                            {
+                                "session_id": t["session_id"],
+                                "message": f"[Commander {kind}]\n{message}",
+                            },
+                            f"{effect}:steer:{key}",
+                            group["workspace_path"] or workspace,
+                        )
+                        if t["status"] in {"completed", "failed", "cancelled"}:
+                            self.store.update_task(group_id, key, status="running", error="")
+                            if group["status"] in {"completed", "blocked", "cancelled"}:
+                                self.store.update_group(group_id, status="running")
+                        woken.append(key)
+                    else:
+                        # Append instruction to brief for queued / waiting task
+                        updated_brief = (t["brief"] + f"\n\n[Additional instruction]\n{message}").strip()
+                        self.store.update_task(group_id, key, brief=updated_brief)
+                names = "、".join(by_key[k]["name"] for k in target_keys if k in by_key)
+                receipt_text = f"已送达「{names}」"
+
+            self.store.append_message(
+                group_id,
+                message_id=f"boost_msg_{_digest([group_id, 'steer', effect])[:16]}",
+                sender_kind="commander",
+                sender_key="commander",
+                sender_name=self._commander_label(group["owner_kind"]),
+                msg_kind=kind,
+                target_keys=target_keys,
+                content=message,
+                receipt_text=receipt_text,
+            )
+
+            # Re-run scheduler in case self_work completed and unlocked downstream tasks
+            started_downstream = await self._schedule_locked(group_id, effect_prefix=f"{effect}:sched")
+            response = {
+                "group_id": group_id,
+                "targets": target_keys,
+                "woken_tasks": woken,
+                "started_downstream": started_downstream,
+                "receipt": receipt_text,
+            }
+            self.store.save_receipt(receipt_key, fingerprint, response)
+            updated = self.store.get_group_snapshot(group_id) or group
+            await self._publish(updated)
+            return response
+
+    @_run_on_owner_loop
+    async def ask(
+        self,
+        worker_session_id: str,
+        target: str,
+        question: str,
+        *,
+        effect: str,
+    ) -> dict[str, Any]:
+        async with self._get_lock():
+            receipt_key = f"boost_ask:{worker_session_id}:{effect}"
+            fingerprint = _digest({"target": target, "question": question})
+            replayed = self.store.replay_receipt(receipt_key, fingerprint)
+            if replayed is not None:
+                return replayed
+
+            sender_task = self.store.find_task_by_session(worker_session_id)
+            if not sender_task:
+                raise ValueError("boost_ask can only be called from an active Boost task session")
+            group_id = sender_task["group_id"]
+            group = self.store.get_group_snapshot(group_id)
+            if not group:
+                raise ValueError("Boost group no longer exists")
+
+            question_text = str(question or "").strip()
+            if not question_text:
+                raise ValueError("Question cannot be empty")
+
+            ask_count = int(sender_task.get("ask_count") or 0) + 1
+            self.store.update_task(group_id, sender_task["task_key"], ask_count=ask_count)
+
+            by_key = {t["task_key"]: t for t in group["tasks"]}
+            norm_target = str(target or "commander").strip()
+            if ask_count > MAX_ASKS_PER_TASK:
+                norm_target = "commander"
+
+            target_task = by_key.get(norm_target)
+            route_to_commander = norm_target == "commander" or target_task is None or target_task.get("is_self_work")
+
+            target_label = (
+                target_task["name"]
+                if target_task is not None
+                else self._commander_label(group["owner_kind"])
+            )
+            msg = self.store.append_message(
+                group_id,
+                message_id=f"boost_msg_{_digest([group_id, 'ask', worker_session_id, effect])[:16]}",
+                sender_kind="task",
+                sender_key=sender_task["task_key"],
+                sender_name=sender_task["name"],
+                msg_kind="question",
+                target_keys=["commander" if route_to_commander else target_task["task_key"]],
+                content=question_text,
+                receipt_text=f"定向提问 @{target_label}",
+            )
+
+            sm = self._sm()
+            if route_to_commander:
+                note = (
+                    f"[Boost task question in group {group_id}]\n"
+                    f"From task '{sender_task['name']}' (key={sender_task['task_key']}) targeting '{target_label}':\n"
+                    f"{question_text}\n\n"
+                    f"Answer via boost_steer(group_id='{group_id}', targets=['{sender_task['task_key']}'], "
+                    f"kind='answer', message=...) so the task can continue."
+                )
+                await self._wake_owner(group, note, f"boost_ask_owner_{msg['message_id']}")
+                routed = "commander"
+            else:
+                if not target_task["session_id"]:
+                    # Target hasn't started yet; escalate to commander instead of deadlocking
+                    note = (
+                        f"[Boost task question in group {group_id}]\n"
+                        f"Task '{sender_task['name']}' asked '{target_task['name']}' (not yet running):\n"
+                        f"{question_text}\n\n"
+                        f"Please answer '{sender_task['task_key']}' via boost_steer."
+                    )
+                    await self._wake_owner(group, note, f"boost_ask_owner_{msg['message_id']}")
+                    routed = "commander"
+                else:
+                    peer_prompt = (
+                        f"[Boost peer question from '{sender_task['name']}' (key={sender_task['task_key']})]\n"
+                        f"{question_text}\n\n"
+                        "Reply concisely with the exact fields/contract/decision needed. "
+                        "Your reply will be forwarded back to the asking task in the command group."
+                    )
+                    # If sender was already answering a pending ask from target, clear that pending entry to avoid ping-pong
+                    self._clear_pending_peer_asker(group_id, sender_task["task_key"], target_task["task_key"])
+                    self._add_pending_peer_asker(group_id, target_task["task_key"], sender_task["task_key"])
+                    await sm.command(
+                        group["owner_session_id"],
+                        "session_send_message",
+                        {"session_id": target_task["session_id"], "message": peer_prompt},
+                        f"boost_peer_ask:{msg['message_id']}",
+                        group["workspace_path"],
+                    )
+                    routed = target_task["task_key"]
+
+            response = {
+                "group_id": group_id,
+                "message_id": msg["message_id"],
+                "routed_to": routed,
+                "status": "sent",
+            }
+            self.store.save_receipt(receipt_key, fingerprint, response)
+            await self._publish(group)
+            return response
+
+    @_run_on_owner_loop
+    async def inspect(self, owner_session_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        group_id = str(args.get("group_id") or "").strip()
+        if not group_id:
+            groups = self.store.list_groups_for_owner(owner_session_id)
+            return {
+                "groups": [
+                    {
+                        "group_id": g["group_id"],
+                        "title": g["title"],
+                        "status": g["status"],
+                        "tasks": [
+                            {"key": t["task_key"], "name": t["name"], "role": t["role"], "status": t["status"]}
+                            for t in g["tasks"]
+                        ],
+                    }
+                    for g in groups[:10]
+                ]
+            }
+        group = self.store.get_group_snapshot(group_id)
+        if not group or group["owner_session_id"] != owner_session_id:
+            raise ValueError(f"Boost group not found: {group_id}")
+        task_key = str(args.get("task_key") or "").strip()
+        if task_key:
+            task = next((t for t in group["tasks"] if t["task_key"] == task_key), None)
+            if task is None:
+                raise ValueError(f"Unknown task key '{task_key}'")
+            result = {"group_id": group_id, "task": task}
+            if task["session_id"] and args.get("view") in {"latest_result", "directory", "content"}:
+                evidence = await self._sm().blocks(
+                    owner_session_id,
+                    {"session_id": task["session_id"], "view": args["view"]},
+                )
+                result["evidence"] = evidence
+            return result
+        return {
+            "group_id": group["group_id"],
+            "title": group["title"],
+            "status": group["status"],
+            "effective_concurrency": group["effective_concurrency"],
+            "active_constraint": group.get("active_constraint"),
+            "tasks": group["tasks"],
+            "recent_messages": group["messages"][-12:],
+        }
+
+    @_run_on_owner_loop
+    async def control(
+        self,
+        owner_session_id: str,
+        args: dict[str, Any],
+        *,
+        effect: str,
+        workspace: str,
+    ) -> dict[str, Any]:
+        async with self._get_lock():
+            receipt_key = f"boost_control:{owner_session_id}:{effect}"
+            fingerprint = _digest(args)
+            replayed = self.store.replay_receipt(receipt_key, fingerprint)
+            if replayed is not None:
+                return replayed
+
+            group_id = str(args.get("group_id") or "").strip()
+            group = self.store.get_group_snapshot(group_id)
+            if not group or group["owner_session_id"] != owner_session_id:
+                raise ValueError(f"Boost group not found: {group_id}")
+
+            action = str(args.get("action") or "").strip().lower()
+            task_key = str(args.get("task_key") or "").strip()
+            sm = self._sm()
+
+            if action == "stop_group":
+                stopped_tasks: list[str] = []
+                for t in group["tasks"]:
+                    if t["is_self_work"]:
+                        if t["status"] == "running":
+                            self.store.update_task(group_id, t["task_key"], status="cancelled")
+                        continue
+                    if t["status"] in {"waiting_deps", "queued"}:
+                        self.store.update_task(group_id, t["task_key"], status="cancelled")
+                        stopped_tasks.append(t["task_key"])
+                    elif t["status"] in {"running", "awaiting_user"} and t["session_id"]:
+                        try:
+                            await sm.command(
+                                owner_session_id,
+                                "session_stop",
+                                {"session_id": t["session_id"]},
+                                f"{effect}:stop:{t['task_key']}",
+                                group["workspace_path"] or workspace,
+                            )
+                        except Exception:
+                            logger.exception("Failed stopping Boost task %s", t["session_id"])
+                        self.store.update_task(group_id, t["task_key"], status="cancelled")
+                        stopped_tasks.append(t["task_key"])
+                self.store.update_group(group_id, status="cancelled")
+                self.store.append_message(
+                    group_id,
+                    message_id=f"boost_msg_{_digest([group_id, 'stop_group', effect])[:16]}",
+                    sender_kind="system",
+                    sender_name="调度器",
+                    msg_kind="ruling",
+                    content="已停止整组任务，取消排队项与在途任务。",
+                )
+                response = {"group_id": group_id, "status": "cancelled", "stopped_tasks": stopped_tasks}
+
+            elif action == "stop_task":
+                t = self.store.get_task(group_id, task_key)
+                if not t:
+                    raise ValueError(f"Unknown task key '{task_key}'")
+                if t["session_id"] and not t["is_self_work"]:
+                    await sm.command(
+                        owner_session_id,
+                        "session_stop",
+                        {"session_id": t["session_id"]},
+                        f"{effect}:stop:{task_key}",
+                        group["workspace_path"] or workspace,
+                    )
+                self.store.update_task(group_id, task_key, status="cancelled")
+                started = await self._schedule_locked(group_id, effect_prefix=f"{effect}:after_stop")
+                response = {"group_id": group_id, "task_key": task_key, "status": "cancelled", "started_tasks": started}
+
+            elif action == "retry":
+                t = self.store.get_task(group_id, task_key)
+                if not t:
+                    raise ValueError(f"Unknown task key '{task_key}'")
+                if t["is_self_work"]:
+                    raise ValueError("Cannot retry commander self_work via worker retry")
+                next_retry = int(t.get("retry_count") or 0) + 1
+                extra = str(args.get("message") or "").strip()
+                retry_brief = extra or f"Retry task '{t['name']}'. Previous error: {t.get('error') or 'execution interrupted'}. Preserve existing valid work and complete the remaining deliverable."
+                self.store.update_task(
+                    group_id,
+                    task_key,
+                    status="queued",
+                    error="",
+                    retry_count=next_retry,
+                    brief=retry_brief,
+                )
+                self.store.update_group(group_id, status="running")
+                self.store.append_message(
+                    group_id,
+                    message_id=f"boost_msg_{_digest([group_id, 'retry', task_key, next_retry])[:16]}",
+                    sender_kind="commander",
+                    sender_key="commander",
+                    sender_name=self._commander_label(group["owner_kind"]),
+                    msg_kind="instruction",
+                    target_keys=[task_key],
+                    content=f"保留已完成产物，仅局部重试 @{t['name']}。",
+                    receipt_text=f"已局部重试「{t['name']}」（第 {next_retry} 次）",
+                )
+                started = await self._schedule_locked(group_id, effect_prefix=f"{effect}:retry")
+                response = {"group_id": group_id, "task_key": task_key, "retry_count": next_retry, "started_tasks": started}
+
+            elif action == "add_task":
+                item = args.get("task") or {}
+                name = str(item.get("name") or "").strip()
+                if not name:
+                    raise ValueError("task.name is required")
+                key = _sanitize_key(item.get("key") or name, f"extra_{len(group['tasks']) + 1}")
+                existing_keys = {t["task_key"] for t in group["tasks"]}
+                if key in existing_keys:
+                    raise ValueError(f"Duplicate task key: '{key}'")
+                deps = [_sanitize_key(d, "") for d in (item.get("depends_on") or []) if str(d).strip()]
+                role = str(item.get("role") or "general").strip().lower()
+                if role not in VALID_ROLES:
+                    role = "general"
+                new_task = {
+                    "task_id": f"{group_id}:{key}",
+                    "task_key": key,
+                    "name": name[:60],
+                    "role": role,
+                    "is_self_work": False,
+                    "goal": str(item.get("goal") or "").strip(),
+                    "files": [str(f).strip() for f in (item.get("files") or []) if str(f).strip()],
+                    "deliverable": str(item.get("deliverable") or "").strip(),
+                    "criteria": str(item.get("criteria") or "").strip(),
+                    "depends_on": deps,
+                    "brief": str(item.get("brief") or item.get("goal") or "").strip(),
+                    "status": "waiting_deps" if deps else "queued",
+                }
+                _validate_dag([*group["tasks"], new_task], existing_keys | {key})
+                self.store.add_task(group_id, new_task)
+                self.store.update_group(group_id, status="running")
+                self.store.append_message(
+                    group_id,
+                    message_id=f"boost_msg_{_digest([group_id, 'add', key])[:16]}",
+                    sender_kind="commander",
+                    sender_key="commander",
+                    sender_name=self._commander_label(group["owner_kind"]),
+                    msg_kind="dispatch",
+                    target_keys=[key],
+                    content=f"补派任务 @{name}：{new_task['goal'] or new_task['brief'][:100]}",
+                )
+                started = await self._schedule_locked(group_id, effect_prefix=f"{effect}:add")
+                response = {"group_id": group_id, "added_task": key, "started_tasks": started}
+
+            else:
+                raise ValueError(f"Unknown boost_control action: {action!r}")
+
+            self.store.save_receipt(receipt_key, fingerprint, response)
+            updated = self.store.get_group_snapshot(group_id) or group
+            await self._publish(updated)
+            return response
+
+    @_run_on_owner_loop
+    async def deliver(self, owner_session_id: str, args: dict[str, Any], *, effect: str) -> dict[str, Any]:
+        async with self._get_lock():
+            receipt_key = f"boost_deliver:{owner_session_id}:{effect}"
+            fingerprint = _digest(args)
+            replayed = self.store.replay_receipt(receipt_key, fingerprint)
+            if replayed is not None:
+                return replayed
+
+            group_id = str(args.get("group_id") or "").strip()
+            group = self.store.get_group_snapshot(group_id)
+            if not group or group["owner_session_id"] != owner_session_id:
+                raise ValueError(f"Boost group not found: {group_id}")
+
+            active_delegated = [
+                f"{t['name']}({t['status']})"
+                for t in group["tasks"]
+                if not t["is_self_work"] and t["status"] in {"running", "queued", "waiting_deps", "awaiting_user"}
+            ]
+            if active_delegated:
+                raise ValueError(
+                    "Cannot deliver Boost group while delegated tasks are still active: "
+                    + ", ".join(active_delegated)
+                    + ". Wait for completion or stop unneeded tasks via boost_control first."
+                )
+
+            summary = str(args.get("summary") or "").strip()
+            for t in group["tasks"]:
+                if t["is_self_work"] and t["status"] == "running":
+                    self.store.update_task(group_id, t["task_key"], status="completed")
+            self.store.update_group(
+                group_id,
+                status="completed",
+                delivery_summary=summary,
+                delivered_at=utc_now_iso(),
+            )
+            self.store.append_message(
+                group_id,
+                message_id=f"boost_msg_{_digest([group_id, 'deliver', effect])[:16]}",
+                sender_kind="commander",
+                sender_key="commander",
+                sender_name=self._commander_label(group["owner_kind"]),
+                msg_kind="handoff",
+                content=summary or "整组任务已按最新要求完成验收并交付。",
+            )
+            response = {"group_id": group_id, "status": "completed", "summary": summary}
+            self.store.save_receipt(receipt_key, fingerprint, response)
+            updated = self.store.get_group_snapshot(group_id) or group
+            await self._publish(updated)
+            return response
+
+    @_run_on_owner_loop
+    async def user_message(
+        self,
+        group_id: str,
+        content: str,
+        *,
+        targets: list[str] | None = None,
+        client_request_id: str = "",
+    ) -> dict[str, Any]:
+        async with self._get_lock():
+            group = self.store.get_group_snapshot(group_id)
+            if not group:
+                raise ValueError(f"Boost group not found: {group_id}")
+            text = str(content or "").strip()
+            if not text:
+                raise ValueError("Message cannot be empty")
+            req_id = client_request_id or _digest([group_id, text, utc_now_iso()])[:18]
+            receipt_key = f"boost_user_msg:{group_id}:{req_id}"
+            fingerprint = _digest({"content": text, "targets": targets or []})
+            replayed = self.store.replay_receipt(receipt_key, fingerprint)
+            if replayed is not None:
+                return replayed
+
+            resolved_targets = list(targets or [])
+            if not resolved_targets:
+                resolved_targets = self._parse_mentions(text, group["tasks"])
+
+            by_key = {t["task_key"]: t for t in group["tasks"]}
+            sm = self._sm()
+            owner_id = group["owner_session_id"]
+
+            if "all" in resolved_targets:
+                clean = re.sub(r"^@(?:全体|all)\s*[,，:：]?\s*", "", text, flags=re.IGNORECASE).strip() or text
+                constraint = self.store.add_constraint(group_id, clean, updated_by="user")
+                ver = constraint["version"]
+                woken = []
+                completed_affected = []
+                for t in group["tasks"]:
+                    if t["is_self_work"]:
+                        continue
+                    if t["status"] in {"running", "awaiting_user"} and t["session_id"]:
+                        await sm.command(
+                            owner_id,
+                            "session_send_message",
+                            {
+                                "session_id": t["session_id"],
+                                "message": f"[User shared constraint @all v{ver}]\n{clean}",
+                            },
+                            f"user_all:{req_id}:{t['task_key']}",
+                            group["workspace_path"],
+                        )
+                        self.store.update_task(group_id, t["task_key"], constraint_version_applied=ver)
+                        woken.append(t["name"])
+                    elif t["status"] == "completed":
+                        completed_affected.append(t["task_key"])
+                receipt_text = f"已更新置顶 @全体 约束，通知 {len(woken)} 项运行中任务"
+                msg = self.store.append_message(
+                    group_id,
+                    message_id=f"boost_umsg_{req_id}",
+                    sender_kind="user",
+                    sender_name="用户",
+                    msg_kind="constraint",
+                    target_keys=["all"],
+                    content=text,
+                    receipt_text=receipt_text,
+                )
+                if completed_affected:
+                    await self._wake_owner(
+                        group,
+                        (
+                            f"[Boost @all constraint v{ver} in group {group_id}]\n"
+                            f"User updated shared constraint: {clean}\n"
+                            f"Already-completed tasks ({', '.join(completed_affected)}) may need revision; "
+                            f"use boost_steer on affected original tasks if their deliverables must be updated."
+                        ),
+                        f"boost_all_owner_{req_id}",
+                    )
+            elif resolved_targets:
+                woken_names: list[str] = []
+                wake_commander = False
+                for key in resolved_targets:
+                    t = by_key.get(key)
+                    if t is None:
+                        continue
+                    woken_names.append(t["name"])
+                    if t["is_self_work"]:
+                        wake_commander = True
+                    elif t["session_id"]:
+                        await sm.command(
+                            owner_id,
+                            "session_send_message",
+                            {"session_id": t["session_id"], "message": f"[User command in Boost group]\n{text}"},
+                            f"user_target:{req_id}:{key}",
+                            group["workspace_path"],
+                        )
+                        if t["status"] in {"completed", "failed", "cancelled"}:
+                            self.store.update_task(group_id, key, status="running", error="")
+                            self.store.update_group(group_id, status="running")
+                    else:
+                        self.store.update_task(
+                            group_id,
+                            key,
+                            brief=(t["brief"] + f"\n\n[User requirement]\n{text}").strip(),
+                        )
+                receipt_text = f"已送达原「{'、'.join(woken_names)}」任务" if woken_names else "已送达发起者统筹"
+                msg = self.store.append_message(
+                    group_id,
+                    message_id=f"boost_umsg_{req_id}",
+                    sender_kind="user",
+                    sender_name="用户",
+                    msg_kind="instruction",
+                    target_keys=resolved_targets,
+                    content=text,
+                    receipt_text=receipt_text,
+                )
+                if wake_commander:
+                    await self._wake_owner(
+                        group,
+                        f"[Boost command-group message to your self-owned track in {group_id}]\n{text}",
+                        f"boost_self_owner_{req_id}",
+                    )
+            else:
+                receipt_text = "已送达发起者统筹"
+                msg = self.store.append_message(
+                    group_id,
+                    message_id=f"boost_umsg_{req_id}",
+                    sender_kind="user",
+                    sender_name="用户",
+                    msg_kind="instruction",
+                    target_keys=["commander"],
+                    content=text,
+                    receipt_text=receipt_text,
+                )
+                await self._wake_owner(
+                    group,
+                    (
+                        f"[Boost command-group user message in {group_id}]\n{text}\n\n"
+                        "Adjust priorities or steer relevant subtasks via boost_steer / boost_control."
+                    ),
+                    f"boost_cmd_owner_{req_id}",
+                )
+
+            response = {"group_id": group_id, "message": msg, "snapshot": self.store.get_group_snapshot(group_id)}
+            self.store.save_receipt(receipt_key, fingerprint, response)
+            await self._publish(response["snapshot"] or group)
+            return response
+
+    @_run_on_owner_loop
+    async def answer_approval(
+        self,
+        group_id: str,
+        task_key: str,
+        *,
+        question_id: str,
+        answer: str,
+        client_request_id: str = "",
+    ) -> dict[str, Any]:
+        async with self._get_lock():
+            group = self.store.get_group_snapshot(group_id)
+            if not group:
+                raise ValueError(f"Boost group not found: {group_id}")
+            task = next((t for t in group["tasks"] if t["task_key"] == task_key), None)
+            if not task or not task.get("session_id"):
+                raise ValueError(f"Task '{task_key}' has no active session")
+            port = self._port()
+            res = await port.answer(
+                task["session_id"],
+                {
+                    "question_id": question_id,
+                    "answer": answer,
+                    "clientRequestId": client_request_id or f"boost_ans_{_digest([group_id, task_key, question_id])[:16]}",
+                    "background": True,
+                },
+            )
+            self.store.update_task(group_id, task_key, status="running", pending_question={})
+            if group["status"] == "blocked":
+                self.store.update_group(group_id, status="running")
+            self.store.append_message(
+                group_id,
+                message_id=f"boost_msg_{_digest([group_id, 'approval', task_key, question_id])[:16]}",
+                sender_kind="user",
+                sender_name="用户",
+                msg_kind="answer",
+                target_keys=[task_key],
+                content=f"审批回复 @{task['name']}：{answer}",
+                receipt_text=f"已送达「{task['name']}」继续执行",
+            )
+            updated = self.store.get_group_snapshot(group_id) or group
+            await self._publish(updated)
+            return {"ok": True, "result": res, "snapshot": updated}
+
+    async def _apply_task_event_locked(
+        self,
+        owner_session_id: str,
+        task: dict[str, Any],
+        event: dict[str, Any],
+        *,
+        wake_owner: bool = True,
+    ) -> dict[str, Any] | None:
+        group_id = task["group_id"]
+        group = self.store.get_group_snapshot(group_id)
+        if not group:
+            return None
+        status = str(event.get("status") or "")
+        reply = str(event.get("final_reply") or "").strip()
+
+        if status == "completed":
+            summary = reply[:500] if reply else f"任务「{task['name']}」已完成。"
+            updates: dict[str, Any] = {"status": "completed", "latest_summary": summary, "error": "", "pending_question": {}}
+
+            if task.get("role") == "ui":
+                preview_found = _extract_preview_paths(reply)
+                if preview_found:
+                    prev = task.get("preview") or {}
+                    versions = list(prev.get("versions") or [])
+                    ver_label = f"v{len(versions) + 1}"
+                    versions.append({"version": ver_label, **preview_found, "created_at": utc_now_iso()})
+                    updates["preview"] = {"latest": ver_label, "versions": versions}
+
+            self.store.update_task(group_id, task["task_key"], **updates)
+
+            # Forward answer if this task was answering a peer boost_ask (persisted across restarts)
+            waiting_askers = self._pop_pending_peer_askers(group_id, task["task_key"])
+            event_token = str(event.get("run_id") or event.get("node_id") or "")
+            if waiting_askers and reply:
+                self.store.append_message(
+                    group_id,
+                    message_id=f"boost_msg_{_digest([group_id, 'done', task['task_key'], event_token])[:16]}",
+                    sender_kind="task",
+                    sender_key=task["task_key"],
+                    sender_name=task["name"],
+                    msg_kind="answer",
+                    target_keys=waiting_askers,
+                    content=reply[:1200],
+                    receipt_text="已答复并回传提问任务",
+                )
+                sm = self._sm()
+                for asker_key in waiting_askers:
+                    asker = self.store.get_task(group_id, asker_key)
+                    if asker and asker.get("session_id"):
+                        await sm.command(
+                            owner_session_id,
+                            "session_send_message",
+                            {
+                                "session_id": asker["session_id"],
+                                "message": f"[Answer from '{task['name']}' ({task['task_key']})]\n{reply}",
+                            },
+                            f"boost_peer_reply:{group_id}:{task['task_key']}:{asker_key}:{event_token}",
+                            group["workspace_path"],
+                        )
+            else:
+                msg_kind = "preview" if (task.get("role") == "ui" and updates.get("preview")) else "answer"
+                self.store.append_message(
+                    group_id,
+                    message_id=f"boost_msg_{_digest([group_id, 'done', task['task_key'], event_token])[:16]}",
+                    sender_kind="task",
+                    sender_key=task["task_key"],
+                    sender_name=task["name"],
+                    msg_kind=msg_kind,
+                    content=summary,
+                    metadata={"preview": updates.get("preview") or task.get("preview") or {}},
+                )
+
+            # Advance DAG downstream automatically
+            await self._schedule_locked(group_id, effect_prefix=f"done_{task['task_key']}")
+
+            # Wake commander only when all delegated tasks have converged (anti-wakeup-storm)
+            refreshed = self.store.get_group_snapshot(group_id) or group
+            delegated = [t for t in refreshed["tasks"] if not t["is_self_work"]]
+            still_active = any(t["status"] in {"waiting_deps", "queued", "running", "awaiting_user"} for t in delegated)
+            if wake_owner and not still_active and refreshed["status"] == "running":
+                summary_lines = [
+                    f"- {t['name']} ({t['task_key']}): {t['status']} — {t['latest_summary'][:240]}"
+                    for t in delegated
+                ]
+                await self._wake_owner(
+                    refreshed,
+                    (
+                        f"[Boost task group {group_id} ready for review]\n"
+                        "All delegated tasks have finished:\n"
+                        + "\n".join(summary_lines)
+                        + f"\n\nInspect evidence if needed, verify against latest constraints, "
+                        f"call boost_deliver(group_id='{group_id}', summary=...) and deliver the final response to the user."
+                    ),
+                    f"boost_converged_{group_id}_{event.get('node_id')}",
+                )
+
+        elif status == "failed":
+            err = str(event.get("error") or "Task execution failed")
+            self.store.update_task(group_id, task["task_key"], status="failed", error=err[:1000])
+            self.store.update_group(group_id, status="blocked")
+            self.store.append_message(
+                group_id,
+                message_id=f"boost_msg_{_digest([group_id, 'fail', task['task_key'], event.get('node_id')])[:16]}",
+                sender_kind="task",
+                sender_key=task["task_key"],
+                sender_name=task["name"],
+                msg_kind="error",
+                content=f"执行失败：{err[:360]}（已完成的其他任务产物已保留，可局部重试）",
+            )
+            if wake_owner:
+                await self._wake_owner(
+                    group,
+                    (
+                        f"[Boost task failed in group {group_id}]\n"
+                        f"Task '{task['name']}' (key={task['task_key']}) failed: {err[:500]}\n"
+                        "Other completed tasks remain preserved. Use boost_control(action='retry', task_key=...) "
+                        "to retry locally, adjust dependencies, or report the blocker."
+                    ),
+                    f"boost_failed_{group_id}_{task['task_key']}_{event.get('node_id')}",
+                )
+
+        elif status == "awaiting_user":
+            pq = event.get("pending_question") or {}
+            self.store.update_task(group_id, task["task_key"], status="awaiting_user", pending_question=pq)
+            self.store.update_group(group_id, status="blocked")
+            pq_kind = str(pq.get("kind") or "clarification")
+            prompt_text = str(pq.get("question") or pq.get("prompt") or pq.get("title") or "需要确认")
+            self.store.append_message(
+                group_id,
+                message_id=f"boost_msg_{_digest([group_id, 'ask_user', task['task_key'], pq.get('id')])[:16]}",
+                sender_kind="task",
+                sender_key=task["task_key"],
+                sender_name=task["name"],
+                msg_kind="question",
+                content=prompt_text,
+                metadata={"pending_question": pq, "needs_human_approval": pq_kind != "clarification"},
+            )
+            if wake_owner and pq_kind == "clarification":
+                await self._wake_owner(
+                    group,
+                    (
+                        f"[Boost task clarification in group {group_id}]\n"
+                        f"Task '{task['name']}' (key={task['task_key']}) asks: {prompt_text}\n"
+                        f"Answer via boost_steer or task_answer_question if you know the answer, otherwise ask the user."
+                    ),
+                    f"boost_clarify_{group_id}_{task['task_key']}_{pq.get('id')}",
+                )
+
+        elif status == "cancelled":
+            if task["status"] != "cancelled":
+                self.store.update_task(group_id, task["task_key"], status="cancelled")
+
+        updated = self.store.get_group_snapshot(group_id) or group
+        await self._publish(updated)
+        return updated
+
+    @_run_on_owner_loop
+    async def handle_task_event(
+        self,
+        owner_session_id: str,
+        target_session_id: str,
+        event: dict[str, Any],
+        chat: dict[str, Any],
+    ) -> bool:
+        """Observer registered on SessionManagementService; handles Boost worker lifecycle events."""
+        task = self.store.find_task_by_session(target_session_id)
+        if task is None:
+            return False
+
+        async with self._get_lock():
+            await self._apply_task_event_locked(owner_session_id, task, event, wake_owner=True)
+            return True
+
+    @_run_on_owner_loop
+    async def reconcile_group(self, group_id: str) -> dict[str, Any] | None:
+        """Sync any active delegated tasks whose live session already reached a terminal state."""
+        group = self.store.get_group_snapshot(group_id)
+        if not group or group["status"] in {"completed", "cancelled"}:
+            return group
+        try:
+            sm = self._sm()
+        except Exception:
+            return group
+        host = getattr(sm, "host", None)
+        if host is None or not hasattr(host, "checkpoint"):
+            return group
+
+        async with self._get_lock():
+            group = self.store.get_group_snapshot(group_id)
+            if not group or group["status"] in {"completed", "cancelled"}:
+                return group
+            for task in list(group.get("tasks") or []):
+                if task.get("is_self_work") or not task.get("session_id"):
+                    continue
+                if task.get("status") not in {"running", "awaiting_user"}:
+                    continue
+                sid = task["session_id"]
+                try:
+                    live_status = host.status(sid) if callable(getattr(host, "status", None)) else ""
+                    if live_status in {"running", "resumed", "queued", "starting"}:
+                        continue
+                    cp = await asyncio.to_thread(host.checkpoint, sid)
+                    cp_status = str((cp or {}).get("status") or "")
+                    if cp_status not in {"completed", "failed", "awaiting_user", "cancelled"}:
+                        continue
+                    if cp_status == task.get("status"):
+                        continue
+                    node_id = str((cp or {}).get("node_id") or "")
+                    event = None
+                    if node_id and callable(getattr(host, "notification", None)):
+                        event = await asyncio.to_thread(host.notification, sid, node_id)
+                    if not event:
+                        event = {
+                            "status": cp_status,
+                            "run_id": str((cp or {}).get("run_id") or ""),
+                            "node_id": node_id,
+                            "final_reply": "",
+                            "error": "",
+                        }
+                    await self._apply_task_event_locked(
+                        group["owner_session_id"],
+                        task,
+                        event,
+                        wake_owner=False,
+                    )
+                except Exception:
+                    logger.debug("Boost reconcile skipped for task %s (%s)", task.get("task_key"), sid, exc_info=True)
+            return self.store.get_group_snapshot(group_id)
+
+    async def _wake_owner(self, group: dict[str, Any], message: str, request_id: str) -> None:
+        port = self._port()
+        owner_id = group["owner_session_id"]
+        chat = self._sm().host.chat(owner_id)
+        if not chat:
+            return
+        try:
+            await port.dispatch_agent_message(
+                owner_id,
+                message,
+                origin_session_id=group["group_id"],
+                client_request_id=request_id,
+                agent_message_kind="boost_group_event",
+                expected_version=self._sm().host.version(chat),
+            )
+        except Exception:
+            logger.exception("Failed waking Boost commander %s for %s", owner_id, group["group_id"])
+
+    @staticmethod
+    def _parse_mentions(text: str, tasks: list[dict[str, Any]]) -> list[str]:
+        if re.search(r"@(?:全体|all)\b", text, flags=re.IGNORECASE):
+            return ["all"]
+        matched: list[str] = []
+        for t in tasks:
+            name = re.escape(t["name"])
+            key = re.escape(t["task_key"])
+            if re.search(rf"@{name}(?:\s|[,，:：]|$)", text) or re.search(rf"@{key}\b", text, flags=re.IGNORECASE):
+                matched.append(t["task_key"])
+        return matched

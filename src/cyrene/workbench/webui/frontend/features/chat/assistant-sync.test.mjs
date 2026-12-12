@@ -153,6 +153,35 @@ test('failed answers refresh unconditionally and retain the pending question for
   f.h.unmount();
 });
 
+test('opening reads only the recent window and older reads use its exclusive cursor', async () => {
+  const messages = Array.from({length: 150}, (_, index) => ({
+    id: String(index), role: 'user', content: String(index),
+  }));
+  const urls = [];
+  const modelHarness = harness('./model-api.jsx', {workbenchServices: {api: () => ({
+    json: async url => {
+      urls.push(url);
+      const query = new URL(url, 'http://localhost').searchParams;
+      const end = Number(query.get('before') || messages.length);
+      const start = Math.max(0, end - Number(query.get('window')));
+      return {chat: {...idle, historyBefore:start || null, historyEnd:end,
+        historyOrdinals:messages.slice(start, end).map(row => Number(row.id)), messages:messages.slice(start, end)}};
+    },
+  })}});
+  const model = modelHarness.run(mod => mod.WorkbenchChatModel);
+  const f = mount();
+  const recent = await model.getChat('a');
+  await f.respond(0, {chat:recent, revision:'v1'});
+  assert.equal(f.element('transcript').props.messages.length, 64);
+  assert.equal(f.element('transcript').props.messages[0].id, '86');
+  assert.deepEqual(urls, ['/api/workbench/chats/a?window=64']);
+  const older = await model.getChatPage('a', recent.historyBefore);
+  assert.equal(older.messages.at(-1).historyOrdinal, 85);
+  assert.equal(urls.at(-1), '/api/workbench/chats/a?window=64&before=86');
+  f.h.unmount();
+  modelHarness.unmount();
+});
+
 test('sync API encodes the revision and bypasses browser response caching', async () => {
   const calls = [];
   const h = harness('./model-api.jsx', {workbenchServices: {api: () => ({json: async (...args) => {

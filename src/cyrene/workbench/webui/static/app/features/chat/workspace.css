@@ -1522,6 +1522,33 @@ html[data-performance-mode="on"] .wbc-composer .wb-chip:first-child {
     margin-top 320ms cubic-bezier(.22, 1, .36, 1);
 }
 
+/* On desktop, Files/Chats switching lives in the top-left switcher droplet and
+   Terminals/Plugins live in the persistent top-right runtime dock, so hide the
+   collapsed bottom launcher rows in the left rail while preserving expanded
+   file/collection views and mobile drawer fallback. */
+@media (min-width: 761px) {
+  /* The chat list already supplies the bottom inset. Reserve the visible
+     56px switcher here, excluding its wrapper's two 8px padding bands. */
+  .workbench-grid.integrated-sidebars.is-chat .wbc-rail:not(.is-collapsed):not(.workbench-cyrene-rail) > .workbench-sidebar-dock-slot {
+    flex-basis: 56px;
+    height: 56px;
+    min-height: 56px;
+  }
+
+  .wbc-project-tools:not(.has-expanded-tool) {
+    display: none;
+  }
+
+  .wbc-project-tools.wbc-plugin-project-tools:not(:has(.wbc-plugin-tool-collection.is-expanded)) {
+    display: none;
+  }
+
+  .wbc-rail.has-expanded-project-tool > .wbc-project-tools.has-expanded-tool {
+    border-top: 0;
+    padding-top: 4px;
+  }
+}
+
 .wbc-rail.has-expanded-project-tool > .wbc-conversation-status-track {
   opacity: 0;
   visibility: hidden;

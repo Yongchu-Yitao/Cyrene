@@ -217,7 +217,10 @@ atexit.register(close_idle_inbox_writers)
 def interrupting_guidance(payload: dict[str, Any]) -> bool:
     # Status notifications wait for a normal processing boundary. Explicit
     # task updates and peer messages still steer the running model.
-    return not (payload.get("agent_originated") and payload.get("agent_message_kind") == "task_notification")
+    return not (
+        payload.get("agent_originated")
+        and payload.get("agent_message_kind") in {"task_notification", "boost_group_event"}
+    )
 
 
 def guidance_interrupt(event: dict[str, Any] | None) -> bool:

@@ -55,7 +55,7 @@ function prepareSubmissionContext(options, submittedDescriptor, activateContext)
 }
 
 function submissionPayload(options, text, submittedCommand, submittedContextActivations) {
-    var { attachments, mode, agentManagedModels, selectedModelId, reasoningEffort, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef } = options;
+    var { attachments, mode, agentManagedModels, selectedModelId, reasoningEffort, boostActive, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef } = options;
     var payload = {
       message: text,
       attachments: attachments,
@@ -64,6 +64,7 @@ function submissionPayload(options, text, submittedCommand, submittedContextActi
       model: agentManagedModels ? "" : selectedModelId,
       reasoningEffort: agentManagedModels ? "" : reasoningEffort,
     };
+    if (boostActive && !agentManagedModels) payload.boost = true;
     if (soulAvailable) payload.soulActive = personaOn;
     if (workspaceAvailable) {
       payload.workspaceOverride = workspaceOverride;

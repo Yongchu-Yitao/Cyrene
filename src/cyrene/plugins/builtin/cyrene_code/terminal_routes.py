@@ -155,6 +155,20 @@ def _register_terminal_history_routes(router: APIRouter, client) -> None:
         return await _terminal_history_export(client, terminal_id)
 
 
+def _publish_terminal_list_change(project_id: str, change: str, terminal_id: str = "") -> None:
+    try:
+        from cyrene.observability.debug import publish_event_sync
+
+        publish_event_sync({
+            "type": "terminal_list_changed",
+            "change": change,
+            "project_id": str(project_id or ""),
+            "terminal_id": str(terminal_id or ""),
+        })
+    except Exception:
+        pass
+
+
 def register_terminal_routes(router: APIRouter) -> None:
     client = get_terminal_daemon_client()
     _register_terminal_history_routes(router, client)
@@ -182,7 +196,9 @@ def register_terminal_routes(router: APIRouter) -> None:
             )
         except Exception as exc:
             raise _http_error(exc) from exc
-        return {"terminal": result["terminal"]}
+        terminal = result["terminal"]
+        _publish_terminal_list_change(payload.projectId, "created", str(terminal.get("id") or ""))
+        return {"terminal": terminal}
 
     @router.patch("/api/terminals/{terminal_id}")
     async def rename_terminal(terminal_id: str, payload: TerminalRenameRequest):
@@ -190,14 +206,20 @@ def register_terminal_routes(router: APIRouter) -> None:
             result = await client.rename(terminal_id, payload.title)
         except Exception as exc:
             raise _http_error(exc) from exc
-        return {"terminal": result["terminal"]}
+        terminal = result["terminal"]
+        _publish_terminal_list_change(str(terminal.get("projectId") or ""), "renamed", terminal_id)
+        return {"terminal": terminal}
 
     @router.delete("/api/terminals/{terminal_id}")
     async def delete_terminal(terminal_id: str):
         try:
-            return await client.remove(terminal_id)
+            result = await client.remove(terminal_id)
         except Exception as exc:
             raise _http_error(exc) from exc
+        terminal = result.get("terminal") if isinstance(result, dict) else {}
+        project_id = str((terminal or {}).get("projectId") or "")
+        _publish_terminal_list_change(project_id, "deleted", terminal_id)
+        return result
 
     @router.post("/api/terminals/{terminal_id}/restart")
     async def restart_terminal(terminal_id: str):

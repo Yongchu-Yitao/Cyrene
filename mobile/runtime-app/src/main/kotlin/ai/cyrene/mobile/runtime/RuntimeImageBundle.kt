@@ -10,7 +10,6 @@ import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
-import java.util.zip.GZIPInputStream
 
 data class RuntimeImageBundle(
     val directory: File,
@@ -178,17 +177,8 @@ class RuntimeImageVerifier(private val context: Context) {
             report(StartupProgress("unpack", 0, size))
             // Stream directly from the APK asset through gzip decompression into
             // the sparse image in a single pass, avoiding a multi-GB intermediate copy.
-            context.assets.open("runtime/$name").use { raw ->
-                DigestInputStream(raw, compressedDigest).use { compressedStream ->
-                    GZIPInputStream(compressedStream, IO_BUFFER_BYTES).use { input ->
-                        SparseDisk.copy(input, temp, unpackedDigest) { done ->
-                            report(StartupProgress("unpack", done, size))
-                        }
-                    }
-                    // Consume any trailing bytes so compressedDigest covers the whole asset.
-                    val drain = ByteArray(4096)
-                    while (compressedStream.read(drain) >= 0) { /* drain */ }
-                }
+            SparseDisk.copyGzip(context.assets.open("runtime/$name"), temp, compressedDigest, unpackedDigest) { done ->
+                report(StartupProgress("unpack", done, size))
             }
             check(hex(compressedDigest.digest()) == expectedCompressed) { "Runtime asset digest mismatch: $name" }
             check(temp.length() == size && hex(unpackedDigest.digest()) == expected) { "Runtime unpacked digest mismatch: $installedName" }

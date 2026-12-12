@@ -510,6 +510,16 @@
         "name": "当前时间",
         "description": "在模型调用前按五分钟间隔更新用户所设时区的当前时间。"
       }
+    },
+    "cyrene_boost": {
+      "en": {
+        "name": "Cyrene Boost",
+        "description": "Parallel task-group orchestration and command group for Cyrene Boost mode."
+      },
+      "zh": {
+        "name": "Boost 并行任务调度",
+        "description": "提供按次生效的并行任务组、指挥群、DAG 依赖调度与文件归属软保护。"
+      }
     }
   },
   "plugins": {
@@ -3561,6 +3571,66 @@
       "zh": {
         "name": "安排内部检查",
         "description": "为当前工作安排带时区的内部检查，可替换或取消；原有事件足以接续时优先使用事件。"
+      }
+    },
+    "boost_dispatch": {
+      "en": {
+        "name": "Dispatch Boost task group",
+        "description": "Create a Boost task group and submit all parallel/dependent task cards in one call. Tasks without dependencies start immediately up to min(concurrency, user_limit); dependent tasks wait until upstream deliverables complete. Whenever deliverables include a page, component, or visual UI, always include a dedicated role='ui' task."
+      },
+      "zh": {
+        "name": "派发 Boost 任务组",
+        "description": "提交一个 Boost 并行任务组，声明依赖关系、文件归属与组内并发度。"
+      }
+    },
+    "boost_steer": {
+      "en": {
+        "name": "Steer Boost tasks",
+        "description": "Send a targeted instruction, answer, conflict ruling, or @all shared constraint in the Boost command group. Wakes only targeted tasks (reusing their existing sessions) or updates pinned @all constraints."
+      },
+      "zh": {
+        "name": "定向更新 Boost 任务",
+        "description": "向已有 Boost 任务会话追加指示，或向任务组广播新的共同约束。"
+      }
+    },
+    "boost_inspect": {
+      "en": {
+        "name": "Inspect Boost task group",
+        "description": "Inspect Boost task groups, live task statuses, constraints, recent command-group messages, or a task's latest result/evidence."
+      },
+      "zh": {
+        "name": "查看 Boost 任务组",
+        "description": "查看 Boost 任务组的当前状态、群消息、共同约束与各项任务产物。"
+      }
+    },
+    "boost_control": {
+      "en": {
+        "name": "Control Boost tasks",
+        "description": "Control tasks inside a Boost group: retry a single failed task (preserving all completed work), add a follow-up task, stop one task, or stop the entire group."
+      },
+      "zh": {
+        "name": "控制 Boost 任务",
+        "description": "重试失败项、补派新任务、停止单项任务或取消整个 Boost 任务组。"
+      }
+    },
+    "boost_deliver": {
+      "en": {
+        "name": "Deliver Boost group",
+        "description": "Mark a Boost task group as verified and delivered once all tasks satisfy the latest requirements and shared constraints."
+      },
+      "zh": {
+        "name": "交付 Boost 任务组",
+        "description": "标记 Boost 任务组已验收交付，并将最终总结写入指挥群。"
+      }
+    },
+    "boost_ask": {
+      "en": {
+        "name": "Ask in Boost command group",
+        "description": "Ask a sibling task (by task key) or the commander ('commander') a concise question in the Boost command group. Use this to clarify data contracts, fields, or cross-file dependencies without modifying sibling-owned files."
+      },
+      "zh": {
+        "name": "在 Boost 指挥群提问",
+        "description": "在指挥群中向同组任务或发起者提出定向问题并等待回复。"
       }
     }
   }

@@ -539,7 +539,6 @@ body.wb-col-resizing .wbc-page {
   overflow-y: auto;
   scrollbar-width: none;
   box-sizing: border-box;
-  padding-bottom: 4px;
   scroll-padding-block: 10px;
 }
 

@@ -18,6 +18,7 @@ class PluginToolScope:
     excluded_tool_messages: tuple[tuple[str, str, str], ...] = ()
     model_audience: str = "default"
     include_all_tools: bool = False
+    visible_tool_names: frozenset[str] = frozenset()
 
     def unavailable_message(self, name: str) -> tuple[str, str] | None:
         for tool_name, english, chinese in self.excluded_tool_messages:
@@ -36,6 +37,7 @@ class PluginToolScope:
                 and registered.plugin.metadata.get("model_visible") is False)
             or (self.include_core and registered.source == "core")
             or registered.plugin.name in self.tool_names
+            or registered.plugin.name in self.visible_tool_names
             or registered.pack_id in self.pack_ids
         )
 
@@ -61,7 +63,10 @@ class ScopedPluginRegistry:
         return getattr(self._registry, name)
 
     def _bind(self, registered):
-        if registered.plugin.metadata.get("model_visible") == "assistant" and self.scope.model_audience == "assistant":
+        if (
+            (registered.plugin.metadata.get("model_visible") == "assistant" and self.scope.model_audience == "assistant")
+            or registered.plugin.name in self.scope.visible_tool_names
+        ):
             registered = replace(registered, plugin=replace(registered.plugin, metadata={
                 **registered.plugin.metadata, "model_visible": True,
             }))

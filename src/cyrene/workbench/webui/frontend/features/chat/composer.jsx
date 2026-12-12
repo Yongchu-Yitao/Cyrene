@@ -53,6 +53,36 @@ function wbcTranslateSlashCommand(declared) {
   return { ...declared, label: label, desc: desc };
 }
 
+function wbcComposerBoostState(compact, builtin, agentManaged, modelState) {
+  var supported = Boolean(!compact && builtin && !agentManaged);
+  return { supported: supported, active: Boolean(supported && modelState.boostActive) };
+}
+
+function wbcComposerEffortLabel(boostActive, effort) {
+  if (boostActive) return "Boost";
+  if (!effort) return "";
+  return wbcT("settings.reasoningEffortValue." + effort, effort);
+}
+
+function wbcComposerBoxClass(agentFlow, boostActive) {
+  var cls = "wbc-composer-box";
+  if (agentFlow) cls += " agent-flow agent-flow-" + agentFlow;
+  if (boostActive) cls += " boost-flow";
+  return cls;
+}
+
+function wbcEffortChipClass(boostActive) {
+  return boostActive ? "wbc-model-button-effort is-boost" : "wbc-model-button-effort";
+}
+
+function wbcResetBoostAfterRun(saved, isSendError, setBoostActive) {
+  if (!isSendError && saved && saved.boost) setBoostActive(false);
+}
+
+function wbcResetBoostIfNonClearing(shouldClearOnSend, payload, setBoostActive) {
+  if (!shouldClearOnSend && payload && payload.boost) setBoostActive(false);
+}
+
 // Workbench chat feature module with explicit ESM dependencies.
 function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuidance, onInterrupt, draftNamespace, autoFocus, clearOnSend, error, errorKind, compact, hideToolsButton = false, placeholder, runningPlaceholder, topOverlay, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail }) {
   var model = WorkbenchChatModel;
@@ -203,6 +233,10 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   var configuredModelState = useWbcComposerConfiguredModels(chatId, chat, agentManagedModels);
   var configuredModels = configuredModelState.models;
   var reasoningEffort = configuredModelState.reasoningEffort;
+  var boostView = wbcComposerBoostState(compact, builtinContextCapabilities, agentManagedModels, configuredModelState);
+  var boostSupported = boostView.supported;
+  var effectiveBoostActive = boostView.active;
+  var setBoostActive = configuredModelState.setBoostActive;
   var selectedModelId = configuredModelState.selectedId;
   var setReasoningEffort = configuredModelState.setReasoningEffort;
   var setSelectedModelId = configuredModelState.setSelectedId;
@@ -375,6 +409,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
       });
       composerSettings.actions.restore(nextSettings);
       setReasoningEffort(String(chat && chat.reasoningEffort || "").trim().toLowerCase());
+      setBoostActive(false);
       contextActivationsRef.current = nextSettings.contextActivations;
       setContextCatalogPanel("");
       setFailedImagePreviews({});
@@ -412,6 +447,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
         setAttachments(saved.attachments || []);
         if (saved.command) setCommand(saved.command);
       }
+      wbcResetBoostAfterRun(lastSentRef.current, isSendError, setBoostActive);
       lastSentRef.current = null;
     }
   }, [running, error, errorKind]);
@@ -446,7 +482,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
       });
       return;
     }
-    var payload = prepareComposerSubmission(text, { command, slashPool, attachments, attachmentBlocked, contextActivationsRef, mcpAvailable, skillsAvailable, pluginPacksAvailable, contextCatalog, mode, agentManagedModels, selectedModelId, reasoningEffort, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef }, function (activations) {
+    var payload = prepareComposerSubmission(text, { command, slashPool, attachments, attachmentBlocked, contextActivationsRef, mcpAvailable, skillsAvailable, pluginPacksAvailable, contextCatalog, mode, agentManagedModels, selectedModelId, reasoningEffort, boostActive: effectiveBoostActive, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef }, function (activations) {
       contextActivationsRef.current = activations;
       setContextActivations(activations);
     });
@@ -462,6 +498,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
       setAttachments([]);
       setCommand("");
     }
+    wbcResetBoostIfNonClearing(shouldClearOnSend, payload, setBoostActive);
     onSend(payload);
   }
 
@@ -604,9 +641,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
         : wbcT("workbenchChat.agentModelUnavailable", "Agent did not provide model choices"));
   }
   var effectiveReasoningEffort = agentManagedModels ? agentReasoningValue : reasoningEffort;
-  var effortLabel = effectiveReasoningEffort
-    ? wbcT("settings.reasoningEffortValue." + effectiveReasoningEffort, effectiveReasoningEffort)
-    : "";
+  var effortLabel = wbcComposerEffortLabel(effectiveBoostActive, effectiveReasoningEffort);
   var modelButtonLabel = wbcT("workbenchChat.chooseModel", "Choose model")
     + ": " + modelName + (effortLabel ? " · " + effortLabel : "");
   var supportedReasoningEfforts = agentManagedModels
@@ -962,7 +997,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
       <WbcComposerTopOverlay>{topOverlay}</WbcComposerTopOverlay>
       <div
         ref={composerBoxRef}
-        className={"wbc-composer-box" + (agentFlow ? (" agent-flow agent-flow-" + agentFlow) : "")}
+        className={wbcComposerBoxClass(agentFlow, effectiveBoostActive)}
         data-agent-flow={agentFlow || undefined}
       >
         <WbcVisionModelNotice blocked={imageModelBlocked} />
@@ -1205,7 +1240,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
               >
                 <span className="wbc-model-button-icon" aria-hidden="true">{WBC_ICONS.model}</span>
                 <span className="wbc-model-button-name">{modelName}</span>
-                {!agentManagedModels && effortLabel ? <span className="wbc-model-button-effort">{effortLabel}</span> : null}
+                {!agentManagedModels && effortLabel ? <span className={wbcEffortChipClass(effectiveBoostActive)}>{effortLabel}</span> : null}
                 <span className="wbc-model-button-chevron">{WBC_ICONS.chevronDown}</span>
               </button>
               {modelOpen && !awaitingAnswer && (
@@ -1306,6 +1341,9 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
                     <WbcReasoningEffortSlider
                       efforts={supportedReasoningEfforts}
                       value={effectiveReasoningEffort}
+                      boostEnabled={boostSupported}
+                      boostActive={effectiveBoostActive}
+                      onBoostChange={setBoostActive}
                       onChange={function (effort) {
                         if (agentManagedModels && agentReasoningConfig) {
                           var previousValues = agentConfigValues;

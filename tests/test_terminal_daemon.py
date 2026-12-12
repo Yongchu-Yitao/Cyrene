@@ -475,7 +475,7 @@ def test_terminal_frontend_exposes_recovery_controls_and_input_cursor() -> None:
     assert 'actionLabel = notice.reconnect' in source
     assert 'function TerminalSessionPane({ terminalId, onState, active })' in source
     assert 'cachedTerminalIdsRef.current.concat(activeTerminalId)' in source
-    assert 'active={cachedTerminalId === activeTerminalId}' in source
+    assert 'active={id === activeTerminalId}' in source
     assert '.wbc-terminal-pane.is-cached-hidden {' in terminal_styles
     assert 'display: none !important;' in terminal_styles
     assert 'var paneFrameKey = card.kind === "terminal" && singlePane' in chat_source

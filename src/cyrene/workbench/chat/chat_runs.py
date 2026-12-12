@@ -642,6 +642,8 @@ class ChatRun:
             ack.pop("_latencyStartedMonotonic", time.monotonic())
         )
         self._first_delta_timed = False
+        self._first_delta_seen = False
+        self._first_delta_listeners: list[Callable[[], Any]] = []
         self.chat_id = str(chat_id)
         self.run_id = f"run_{uuid4().hex}"
         self.created_at = datetime.now(timezone.utc).isoformat()
@@ -774,7 +776,19 @@ class ChatRun:
         run._latency_started_monotonic = time.monotonic()
         run._timing_enabled = False
         run._first_delta_timed = True
+        run._first_delta_seen = True
+        run._first_delta_listeners = []
         return run
+
+    def add_first_delta_listener(self, callback: Callable[[], Any]) -> None:
+        """Invoke ``callback`` once when the run emits its first visible or reasoning delta."""
+        if self._first_delta_seen:
+            try:
+                callback()
+            except Exception:
+                logger.exception("first_delta listener failed for %s", self.run_id)
+            return
+        self._first_delta_listeners.append(callback)
 
     def _timing_event(self, stage: str, **attributes: Any) -> dict[str, Any]:
         return {
@@ -1079,18 +1093,31 @@ class ChatRun:
             value["executionRunId"] = execution_run_id
         value["runId"] = self.run_id
         needs_checkpoint_flush = False
+        first_delta_callbacks: list[Callable[[], Any]] = []
         async with self._publish_lock:
             if value.get("type") == "chat_timing" and "serverElapsedMs" not in value:
                 value = self._timing_event(str(value.get("stage") or "unknown"),
                                           **{key: item for key, item in value.items()
                                              if key not in {"type", "stage", "source", "serverElapsedMs"}})
-            if (not self._first_delta_timed and self._timing_enabled
-                and (self._visible_reply_delta(value)
-                     or value.get("type") == "reasoning_delta" and value.get("delta"))):
+            is_first_delta = (
+                self._visible_reply_delta(value)
+                or bool(value.get("type") == "reasoning_delta" and value.get("delta"))
+            )
+            if not self._first_delta_seen and is_first_delta:
+                self._first_delta_seen = True
+                if self._first_delta_listeners:
+                    first_delta_callbacks = list(self._first_delta_listeners)
+                    self._first_delta_listeners.clear()
+            if not self._first_delta_timed and self._timing_enabled and is_first_delta:
                 self._first_delta_timed = True
                 await self._publish_one(self._timing_event("first_delta"))
             value["timeline"] = self.timeline.apply(value)
             needs_checkpoint_flush = await self._publish_one(value)
+        for callback in first_delta_callbacks:
+            try:
+                callback()
+            except Exception:
+                logger.exception("first_delta listener failed for %s", self.run_id)
         if needs_checkpoint_flush:
             await self.flush_live_checkpoints()
 

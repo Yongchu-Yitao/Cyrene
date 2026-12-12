@@ -1113,25 +1113,19 @@ function TerminalSessionPane({ terminalId, onState, active }) {
 function TerminalPane({ terminalId, onState }) {
   var activeTerminalId = String(terminalId || "");
   var cachedTerminalIdsRef = React.useRef([]);
-  if (
-    activeTerminalId
-    && cachedTerminalIdsRef.current.indexOf(activeTerminalId) < 0
-  ) {
-    cachedTerminalIdsRef.current = cachedTerminalIdsRef.current.concat(activeTerminalId);
-  }
-  return <React.Fragment>
-    {cachedTerminalIdsRef.current.map(function (cachedTerminalId) {
-      return <TerminalSessionPane
-        key={cachedTerminalId}
-        terminalId={cachedTerminalId}
-        onState={onState}
-        active={cachedTerminalId === activeTerminalId}
-      />;
-    })}
-  </React.Fragment>;
+  var [, setRev] = React.useState(0);
+  if (activeTerminalId && cachedTerminalIdsRef.current.indexOf(activeTerminalId) < 0) cachedTerminalIdsRef.current = cachedTerminalIdsRef.current.concat(activeTerminalId);
+  React.useEffect(function () {
+    function onDeleting(e) {
+      var id = String(e && e.detail && e.detail.terminalId || "");
+      if (!id || cachedTerminalIdsRef.current.indexOf(id) < 0) return;
+      cachedTerminalIdsRef.current = cachedTerminalIdsRef.current.filter(function (item) { return item !== id; });
+      setRev(function (n) { return n + 1; });
+    }
+    window.addEventListener("workbench:terminal-deleting", onDeleting);
+    return function () { window.removeEventListener("workbench:terminal-deleting", onDeleting); };
+  }, []);
+  return <React.Fragment>{cachedTerminalIdsRef.current.map(function (id) { return <TerminalSessionPane key={id} terminalId={id} onState={onState} active={id === activeTerminalId} />; })}</React.Fragment>;
 }
 
-window.CyreneUI.terminal = window.CyreneUI.register("terminal", {
-  Client: TerminalClient,
-  Pane: TerminalPane,
-});
+window.CyreneUI.terminal = window.CyreneUI.register("terminal", { Client: TerminalClient, Pane: TerminalPane });

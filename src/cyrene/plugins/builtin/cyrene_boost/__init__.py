@@ -1,0 +1,370 @@
+"""Cyrene Boost: parallel task-group orchestration over the assistant task system."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from cyrene.core.hook import PRE_TOOL_USE, TURN_START, HookEvent
+from cyrene.core.plugin import Plugin, PluginInputValidationError, PluginPack, PluginSetupContext, application_plugin_service
+from cyrene.core.plugin.execution import current_plugin_execution
+from cyrene.plugins.native_runtime import run_context_value
+
+from .guard import review_worker_tool
+from .prompts import commander_prompt, worker_prompt
+from .routes import register_routes
+from .service import BoostGroupService, DEFAULT_MAX_CONCURRENCY, MAX_CONCURRENCY, MIN_CONCURRENCY
+
+BOOST_COMMANDER_TOOL_NAMES = (
+    "boost_dispatch",
+    "boost_steer",
+    "boost_inspect",
+    "boost_control",
+    "boost_deliver",
+)
+BOOST_WORKER_TOOL_NAMES = ("boost_ask",)
+ALL_BOOST_TOOL_NAMES = (*BOOST_COMMANDER_TOOL_NAMES, *BOOST_WORKER_TOOL_NAMES)
+
+_ID = {"type": "string", "minLength": 1, "maxLength": 160}
+_TASK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "key": {"type": "string", "minLength": 1, "maxLength": 48},
+        "name": {"type": "string", "minLength": 1, "maxLength": 60},
+        "role": {"type": "string", "enum": ["api", "ui", "metrics", "verify", "general"]},
+        "goal": {"type": "string", "maxLength": 2000},
+        "files": {"type": "array", "maxItems": 30, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
+        "deliverable": {"type": "string", "maxLength": 1000},
+        "criteria": {"type": "string", "maxLength": 1500},
+        "depends_on": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 48}},
+        "brief": {"type": "string", "maxLength": 20000},
+    },
+    "required": ["name", "goal"],
+    "additionalProperties": False,
+}
+
+
+def _caller(context) -> tuple[str, str]:
+    owner = str(run_context_value(context, "session_id") or context.tree_id or "").strip()
+    if not owner:
+        raise ValueError("An active session is required for Boost tools")
+    execution = current_plugin_execution()
+    effect = f"{context.node_id}:{execution.call.id}" if execution else str(context.node_id)
+    return owner, effect
+
+
+def _boost_service(context) -> BoostGroupService:
+    svc = context.services.get("boost") or application_plugin_service("boost")
+    if svc is None:
+        raise ValueError("Cyrene Boost service is not available")
+    return svc
+
+
+async def _handle_dispatch(args, context):
+    try:
+        owner, effect = _caller(context)
+        svc = _boost_service(context)
+        run_id = str(run_context_value(context, "run_id") or "")
+        return await svc.dispatch(owner, args, effect=effect, workspace=str(context.workspace), trigger_run_id=run_id)
+    except ValueError as exc:
+        raise PluginInputValidationError(str(exc), path="arguments", reason=str(exc)) from exc
+
+
+async def _handle_steer(args, context):
+    try:
+        owner, effect = _caller(context)
+        svc = _boost_service(context)
+        return await svc.steer(owner, args, effect=effect, workspace=str(context.workspace))
+    except ValueError as exc:
+        raise PluginInputValidationError(str(exc), path="arguments", reason=str(exc)) from exc
+
+
+async def _handle_inspect(args, context):
+    try:
+        owner, _ = _caller(context)
+        svc = _boost_service(context)
+        return await svc.inspect(owner, args)
+    except ValueError as exc:
+        raise PluginInputValidationError(str(exc), path="arguments", reason=str(exc)) from exc
+
+
+async def _handle_control(args, context):
+    try:
+        owner, effect = _caller(context)
+        svc = _boost_service(context)
+        return await svc.control(owner, args, effect=effect, workspace=str(context.workspace))
+    except ValueError as exc:
+        raise PluginInputValidationError(str(exc), path="arguments", reason=str(exc)) from exc
+
+
+async def _handle_deliver(args, context):
+    try:
+        owner, effect = _caller(context)
+        svc = _boost_service(context)
+        return await svc.deliver(owner, args, effect=effect)
+    except ValueError as exc:
+        raise PluginInputValidationError(str(exc), path="arguments", reason=str(exc)) from exc
+
+
+async def _handle_ask(args, context):
+    try:
+        session_id, effect = _caller(context)
+        svc = _boost_service(context)
+        return await svc.ask(session_id, str(args.get("target") or "commander"), str(args.get("question") or ""), effect=effect)
+    except ValueError as exc:
+        raise PluginInputValidationError(str(exc), path="arguments", reason=str(exc)) from exc
+
+
+def _make_tool(name: str, description: str, properties: dict, required: list[str], handler, *, read_only: bool = False) -> Plugin:
+    return Plugin(
+        name=name,
+        description=description,
+        input_schema={"type": "object", "properties": properties, "required": required, "additionalProperties": False},
+        handler=handler,
+        allow_parallel=False,
+        metadata={"main_only": True, "model_visible": False, "requires_order": not read_only, "read_only": read_only},
+    )
+
+
+def setup(context: PluginSetupContext) -> None:
+    """Mount Boost worker prompt + file-ownership guard, or commander prompt when Boost is active."""
+    if context.agent_id != "main":
+        return
+    svc = context.services.get("boost") or application_plugin_service("boost")
+    if svc is None:
+        return
+
+    session_id = str(run_context_value(context, "session_id") or context.tree_id or "").strip()
+    if not session_id:
+        return
+
+    # 1. Worker session: mount assignment prompt + soft file-ownership guard
+    worker_task = svc.store.find_task_by_session(session_id)
+    if worker_task is not None:
+        group_id = worker_task["group_id"]
+        task_key = worker_task["task_key"]
+
+        async def mount_worker_prompt(_event: HookEvent) -> dict[str, str]:
+            group = svc.store.get_group_snapshot(group_id)
+            task = svc.store.get_task(group_id, task_key)
+            if not group or not task:
+                return {}
+            return {
+                "context": worker_prompt(group, task),
+                "context_position": "system",
+                "context_kind": "boost_worker_assignment",
+                "context_source": "cyrene_boost",
+            }
+
+        async def guard_write(event: HookEvent) -> Mapping[str, object]:
+            group = svc.store.get_group_snapshot(group_id)
+            task = svc.store.get_task(group_id, task_key)
+            if not group or not task:
+                return {"decision": "allow"}
+            payload = event.payload if isinstance(event.payload, Mapping) else {}
+            tool = payload.get("tool") if isinstance(payload, Mapping) else {}
+            tool = tool if isinstance(tool, Mapping) else {}
+            arguments = tool.get("arguments")
+            arguments = arguments if isinstance(arguments, Mapping) else {}
+            return review_worker_tool(group, task, str(tool.get("name") or ""), arguments, context.workspace)
+
+        existing = {h.id for h in context.hooks.list()}
+        for event_name, cb, hook_id, plugin_id, policy, root_only in (
+            (TURN_START, mount_worker_prompt, "cyrene-boost-worker-prompt", "cyrene_boost.worker.prompt", "open", True),
+            (PRE_TOOL_USE, guard_write, "cyrene-boost-worker-file-guard", "cyrene_boost.worker.file_guard", "block", False),
+        ):
+            if hook_id in existing:
+                context.hooks.unregister(hook_id)
+            context.hooks.register(
+                event_name,
+                cb,
+                hook_id=hook_id,
+                plugin_id=plugin_id,
+                root_only=root_only,
+                failure_policy=policy,
+            )
+        return
+
+    # 2. Commander session: mount Boost commander instructions on TurnStart when boost_active or active groups exist
+    hook_id = "cyrene-boost-commander-prompt"
+    plugin_id = "cyrene_boost.commander.prompt"
+    existing = {h.id for h in context.hooks.list()}
+    boost_active = bool(context.data.get("boost_active"))
+    active_groups = svc.store.list_groups_for_owner(session_id, active_only=True)
+    if not boost_active and not active_groups:
+        if hook_id in existing:
+            context.hooks.unregister(hook_id)
+        return
+
+    is_pa = bool(context.data.get("personal_assistant"))
+
+    async def mount_commander_prompt(_event: HookEvent) -> dict[str, str]:
+        groups = svc.store.list_groups_for_owner(session_id)
+        return {
+            "context": commander_prompt(is_personal_assistant=is_pa, active_groups=groups),
+            "context_position": "system",
+            "context_kind": "boost_commander_policy",
+            "context_source": "cyrene_boost",
+        }
+
+    if hook_id in existing:
+        context.hooks.unregister(hook_id)
+    context.hooks.register(
+        TURN_START,
+        mount_commander_prompt,
+        hook_id=hook_id,
+        plugin_id=plugin_id,
+        root_only=True,
+        failure_policy="open",
+    )
+
+
+def application_setup(context) -> None:
+    from cyrene.platform.settings_service import PluginSettingsContribution, plugin_setting_spec
+
+    context.expose_frontend("boost")
+    service = BoostGroupService(
+        context.data_directory / "plugin_data" / "cyrene_boost",
+        lambda: application_plugin_service("session_management"),
+    )
+    register_routes(context, service)
+    context.provide("boost", service)
+
+    def _attach_observer():
+        sm = application_plugin_service("session_management")
+        if sm is not None and hasattr(sm, "add_task_event_observer"):
+            sm.add_task_event_observer(service.handle_task_event)
+
+    def _detach_observer():
+        sm = application_plugin_service("session_management")
+        if sm is not None and hasattr(sm, "remove_task_event_observer"):
+            sm.remove_task_event_observer(service.handle_task_event)
+
+    async def _on_startup():
+        await service.start()
+        _attach_observer()
+
+    async def _on_shutdown():
+        _detach_observer()
+        await service.stop()
+
+    context.on_startup(_on_startup)
+    context.on_shutdown(_on_shutdown)
+    _attach_observer()
+
+    context.provide(
+        "boost_settings",
+        PluginSettingsContribution(
+            specs=(
+                plugin_setting_spec(
+                    "boost_max_concurrency",
+                    "integer",
+                    DEFAULT_MAX_CONCURRENCY,
+                    tab="agents",
+                    minimum=MIN_CONCURRENCY,
+                    maximum=MAX_CONCURRENCY,
+                ),
+            ),
+        ),
+    )
+
+
+plugin_pack = PluginPack(
+    id="cyrene_boost",
+    description="Parallel task-group orchestration and command group for Cyrene Boost mode.",
+    plugins=(
+        _make_tool(
+            "boost_dispatch",
+            "Create a Boost task group and submit all parallel/dependent task cards in one call. "
+            "Tasks without dependencies start immediately up to min(concurrency, user_limit); dependent tasks wait until upstream deliverables complete. "
+            "Whenever deliverables include a page, component, or visual UI, always include a dedicated role='ui' task.",
+            {
+                "title": {"type": "string", "minLength": 1, "maxLength": 120},
+                "contract": {"type": "string", "maxLength": 4000},
+                "concurrency": {"type": "integer", "minimum": 1, "maximum": 12},
+                "workspace_path": {"type": "string", "maxLength": 4096},
+                "self_work": {
+                    "type": "object",
+                    "properties": {
+                        "key": {"type": "string", "minLength": 1, "maxLength": 48},
+                        "name": {"type": "string", "minLength": 1, "maxLength": 60},
+                        "role": {"type": "string", "enum": ["api", "ui", "metrics", "verify", "general"]},
+                        "goal": {"type": "string", "maxLength": 2000},
+                        "files": {"type": "array", "maxItems": 30, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
+                        "deliverable": {"type": "string", "maxLength": 1000},
+                        "criteria": {"type": "string", "maxLength": 1500},
+                        "brief": {"type": "string", "maxLength": 4000},
+                        "depends_on": {"type": "array", "maxItems": 12, "items": {"type": "string", "minLength": 1, "maxLength": 48}},
+                    },
+                    "required": ["name"],
+                    "additionalProperties": False,
+                },
+                "tasks": {"type": "array", "minItems": 1, "maxItems": 12, "items": _TASK_SCHEMA},
+            },
+            ["title", "tasks"],
+            _handle_dispatch,
+        ),
+        _make_tool(
+            "boost_steer",
+            "Send a targeted instruction, answer, conflict ruling, or @all shared constraint in the Boost command group. "
+            "Wakes only targeted tasks (reusing their existing sessions) or updates pinned @all constraints.",
+            {
+                "group_id": _ID,
+                "targets": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "string", "minLength": 1, "maxLength": 48}},
+                "message": {"type": "string", "minLength": 1, "maxLength": 20000},
+                "kind": {"type": "string", "enum": ["instruction", "constraint", "ruling", "answer", "handoff"]},
+                "mark_self_completed": {"type": "boolean"},
+            },
+            ["group_id", "targets", "message"],
+            _handle_steer,
+        ),
+        _make_tool(
+            "boost_inspect",
+            "Inspect Boost task groups, live task statuses, constraints, recent command-group messages, or a task's latest result/evidence.",
+            {
+                "group_id": {"type": "string", "maxLength": 160},
+                "task_key": {"type": "string", "maxLength": 48},
+                "view": {"type": "string", "enum": ["summary", "latest_result", "directory", "content"]},
+            },
+            [],
+            _handle_inspect,
+            read_only=True,
+        ),
+        _make_tool(
+            "boost_control",
+            "Control tasks inside a Boost group: retry a single failed task (preserving all completed work), add a follow-up task, stop one task, or stop the entire group.",
+            {
+                "group_id": _ID,
+                "action": {"type": "string", "enum": ["retry", "add_task", "stop_task", "stop_group"]},
+                "task_key": {"type": "string", "maxLength": 48},
+                "message": {"type": "string", "maxLength": 4000},
+                "task": _TASK_SCHEMA,
+            },
+            ["group_id", "action"],
+            _handle_control,
+        ),
+        _make_tool(
+            "boost_deliver",
+            "Mark a Boost task group as verified and delivered once all tasks satisfy the latest requirements and shared constraints.",
+            {
+                "group_id": _ID,
+                "summary": {"type": "string", "minLength": 1, "maxLength": 4000},
+            },
+            ["group_id", "summary"],
+            _handle_deliver,
+        ),
+        _make_tool(
+            "boost_ask",
+            "Ask a sibling task (by task key) or the commander ('commander') a concise question in the Boost command group. "
+            "Use this to clarify data contracts, fields, or cross-file dependencies without modifying sibling-owned files.",
+            {
+                "target": {"type": "string", "minLength": 1, "maxLength": 48},
+                "question": {"type": "string", "minLength": 1, "maxLength": 8000},
+            },
+            ["target", "question"],
+            _handle_ask,
+        ),
+    ),
+    setup=setup,
+    application_setup=application_setup,
+    metadata={"i18n": {"en": {"name": "Cyrene Boost"}, "zh": {"name": "Cyrene Boost 并行任务组"}}},
+)

@@ -186,6 +186,7 @@ class ChatMessageBody(APIBody):
     command: str | None = Field(default=None, max_length=20_000)
     model: str | None = Field(default=None, max_length=500)
     reasoningEffort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
+    boost: bool = False
     stream: bool = False
     retry: bool = False
     forkReplay: bool = False

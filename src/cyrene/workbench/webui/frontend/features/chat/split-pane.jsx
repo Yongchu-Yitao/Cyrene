@@ -2,8 +2,8 @@ import { createGripLogoDrag } from "./grip-logo-drag.mjs"
 import { paneRowGeometry, paneColumnBounds } from "./pane-resize-geometry.mjs"
 import { createResizeCollapseGuard } from "../layout/resize-collapse.mjs"
 import { startPointerResize } from "../layout/pointer-resize.mjs"
-import { useSplitTranscriptResize } from "./transcript-resize-hooks.jsx"
 import { useHistoryWindow } from "./history-window.jsx"
+import { useSplitTranscriptResize } from "./transcript-resize-hooks.jsx"
 import { WbcTranscript } from "./messages.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_ICONS, WBC_SIDE_TAB_ICONS, WbcSplitPickerMenu, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAgentColor, wbcAgentInitials, wbcAttachmentTypeLabel, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcClampSideSplitWidthForPage, wbcCreateDetachedRuntime, wbcErrorText, wbcFileViewKind, wbcFormatTime, wbcHighlightMentions, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcNotifyBrowserLayoutChanged, wbcPreserveLiveTimelineAnchors, wbcReconcileLiveUserMessages, wbcReduceDetachedRuntime, wbcRenderMapMarkdown, wbcRenderMarkdown, wbcSubagentStatusClass, wbcSubagentStatusText, wbcT } from "../../workbench-chat.jsx"
@@ -238,8 +238,9 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
     return runtimeEngine.subscribe(applyRuntime);
   }, [chatId, runtimeEngine]);
 
-  const history = useHistoryWindow(chat, scrollRef);
-  useSplitTranscriptResize(scrollRef, splitRef, chatId, loading, chat && chat.messages && chat.messages.length, running, streamText);
+  const sticking = useWbcRef(true);
+  const history = useHistoryWindow(chat, scrollRef, sticking, streamRuntime?.retryTruncateAfterMessageId);
+  useSplitTranscriptResize(scrollRef, splitRef, sticking, chatId, loading, history.messages, running, streamText);
 
 
   // Split conversations own an absolutely positioned composer. Measure it on
@@ -295,6 +296,7 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
     var attachments = payload && Array.isArray(payload.attachments) ? payload.attachments : [];
     var current = chatIdRef.current;
     if ((!question && !attachments.length) || running || !current) return;
+    history.followLatest();
     setError("");
     runStartedAtRef.current = Date.now();
     runtimeEngine.start(current, {
@@ -303,6 +305,7 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
       mode: chat && chat.permissionMode || payload.mode || "default",
       model: chat && chat.modelSelectionId || payload.model || "",
       reasoningEffort: chat && chat.reasoningEffort || payload.reasoningEffort || "",
+      boost: Boolean(payload.boost),
     }, WorkbenchChatModel);
   }
 
@@ -318,6 +321,7 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
     var current = chatIdRef.current;
     var text = String(message || "").trim();
     if (!running || !current || (!text && !attachments.length)) return Promise.resolve(null);
+    history.followLatest();
     setError("");
     return WorkbenchChatModel.sendGuidance(
       current,
@@ -353,6 +357,7 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
     var answer = formAnswer ? optionText : String(optionText || "").trim();
     var liveRequest = wbcIsLiveAgentRequest(pending);
     if (!current || !questionId || (!formAnswer && !answer) || (running && !liveRequest)) return;
+    history.followLatest();
     if (liveRequest) {
       var response = String(pending.kind || "") === "permission.requested"
         ? { type: "option", optionId: String(answer || "") }
@@ -401,7 +406,7 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
     : chat;
   var messages = wbcReconcileLiveUserMessages(
     history.messages,
-    !history.browsing && streamRuntime && streamRuntime.userMessages
+    streamRuntime && streamRuntime.userMessages
   );
   var displayMessages = wbcGroupConsecutiveActivityMessages(messages, streamRuntime);
   var errorText = error;
@@ -465,8 +470,7 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
         </div>
       )}
       <div className="wbc-thread-stage wbc-chat-split-stage">
-        <div className={"wbc-thread" + (messages.length ? " wbc-thread-messages" : "")} data-cyrene-revision-volatile="true" ref={scrollRef}>
-        {history.control}
+        <div className={"wbc-thread" + (messages.length ? " wbc-thread-messages" : "")} data-cyrene-revision-volatile="true" ref={scrollRef} tabIndex={0}>
         {loading && !messages.length && (
           <div className="wbc-chat-split-state" role="status">
             <span className="wbc-spinner" aria-hidden="true" />
@@ -477,7 +481,8 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
           <div className="wbc-chat-split-state">{wbcT("workbenchChat.noMessages", "No messages yet")}</div>
         )}
         {errorText && <div className="wbc-side-agent-error" role="alert">{errorText}</div>}
-        <WbcTranscript messages={messages} runtime={history.browsing ? null : streamRuntime} onOpenFile={openFile} chatId={chatId}
+        <WbcTranscript messages={messages} runtime={streamRuntime} onOpenFile={openFile}
+          onOpenBoost={function (payload) { openContent("boost", payload); }} chatId={chatId}
           pendingQuestion={displayChat && displayChat.pendingQuestion} onAnswer={answerPendingQuestion} />
         {displayChat && displayChat.pendingQuestion && displayChat.pendingQuestion.id && (!running || wbcIsLiveAgentRequest(displayChat.pendingQuestion)) && !messages.some(function (message) {
           return message.questionPrompt && String(message.questionId || "") === String(displayChat.pendingQuestion.id || "");
@@ -1573,13 +1578,13 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
     };
   }, []);
 
-  const agentHistory = useHistoryWindow(agent, scrollRef);
   const agentSticking = useWbcRef(true);
+  const agentHistory = useHistoryWindow(agent, scrollRef, agentSticking);
   useWbcLayoutEffect(() => { agentSticking.current = true; }, [agent?.id]);
   useWbcLayoutEffect(function () {
     var el = scrollRef.current;
-    if (el && !agentHistory.browsing && agentSticking.current) el.scrollTop = el.scrollHeight;
-  }, [agent?.messages?.length, streamRuntime?.lastEventAt, running, agentHistory.browsing]);
+    if (el && agentSticking.current) el.scrollTop = el.scrollHeight;
+  }, [agentHistory.messages, streamRuntime?.lastEventAt, running]);
 
   function refreshAgent() {
     return WorkbenchChatModel.getChat(agentRef.current.id).then(function (fresh) {
@@ -1635,6 +1640,7 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
     var attachments = payload && Array.isArray(payload.attachments) ? payload.attachments : [];
     var current = agentRef.current;
     if ((!question && !attachments.length) || running || !current || !current.id) return;
+    agentHistory.followLatest();
     var optimistic = {
       id: "side_user_pending_" + Date.now(),
       role: "user",
@@ -1679,6 +1685,7 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
     var current = agentRef.current;
     var text = String(message || "").trim();
     if (!running || !current || !current.id || (!text && !attachments.length)) return Promise.resolve(null);
+    agentHistory.followLatest();
     setError("");
     return WorkbenchChatModel.sendGuidance(
       current.id,
@@ -1708,6 +1715,7 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
     var formAnswer = optionText && typeof optionText === "object" && optionText.__agentForm === true;
     var answer = formAnswer ? optionText : String(optionText || "").trim();
     if (!current || !current.id || !questionId || !wbcIsLiveAgentRequest(pending) || (!formAnswer && !answer)) return;
+    agentHistory.followLatest();
     var response = String(pending.kind || "") === "permission.requested"
       ? { type: "option", optionId: String(answer || "") }
       : (formAnswer
@@ -1734,18 +1742,14 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
         <span>{wbcT("workbenchChat.sideAgent.quote", "Selected text")}</span>
         <p>{agent && agent.sourceQuote}</p>
       </blockquote>}
-      <div className="wbc-side-agent-thread wbc-thread" data-cyrene-revision-volatile="true" ref={scrollRef} onScroll={event => {
-        const el = event.currentTarget;
-        agentSticking.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
-      }}>
-        {agentHistory.control}
+      <div className="wbc-side-agent-thread wbc-thread" data-cyrene-revision-volatile="true" ref={scrollRef} tabIndex={0}>
         {!messages.length && !running && (
           <div className="wbc-side-agent-empty">
             <b>{wbcT("workbenchChat.sideAgent.askTitle", "Ask about this text")}</b>
             <p>{wbcT("workbenchChat.sideAgent.askHint", "This agent has its own context and will not interrupt the main conversation.")}</p>
           </div>
         )}
-        <WbcTranscript messages={messages} runtime={agentHistory.browsing ? null : streamRuntime} onOpenFile={onOpenFile} chatId={agent && agent.id} />
+        <WbcTranscript messages={messages} runtime={streamRuntime} onOpenFile={onOpenFile} chatId={agent && agent.id} />
         {agent && agent.pendingQuestion && wbcIsLiveAgentRequest(agent.pendingQuestion) && (
           <WbcThreadItem><WbcQuestionPrompt pending={agent.pendingQuestion} onAnswer={answerPendingQuestion} busy={false} /></WbcThreadItem>
         )}

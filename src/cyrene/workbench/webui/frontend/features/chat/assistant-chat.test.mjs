@@ -41,7 +41,7 @@ test('assistant resize protection preserves reading intent through sidebar motio
   assert.equal(find(h.value, 'section').props.ref, refs.main);
   const threadElement = find(h.value, 'section').props.children.find(child => child?.props?.className === 'wbc-thread-stage').props.children[0];
   assert.equal(threadElement.props.ref, refs.scroll);
-  const thread = {scrollTop: 900, scrollHeight: 1000, clientHeight: 100, wbcResizeActive: false};
+  const thread = {addEventListener() {}, removeEventListener() {}, scrollTop: 900, scrollHeight: 1000, clientHeight: 100, wbcResizeActive: false};
   refs.scroll.current = thread;
   threadElement.props.onScroll({currentTarget: thread});
   assert.equal(refs.stick.current, true);
@@ -220,7 +220,7 @@ test('assistant shows the shared bottom button while reading history and resumes
   const scrolls = [];
   let scrollTop = 0;
   const thread = {
-    scrollHeight: 1000, clientHeight: 100,
+    addEventListener() {}, removeEventListener() {}, scrollHeight: 1000, clientHeight: 100,
     get scrollTop() { return scrollTop; },
     set scrollTop(value) { scrollTop = Math.min(value, this.scrollHeight - this.clientHeight); },
     scrollTo(options) { scrolls.push([options.top, options.behavior]); this.scrollTop = options.top; },

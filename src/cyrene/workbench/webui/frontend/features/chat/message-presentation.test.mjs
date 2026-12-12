@@ -11,8 +11,9 @@ const header = "[Task input]\nThis message and its files are execution inputs, n
 
 test("hide internal notifications, preserving the assistant's result", () => {
   const notification = { agentMessageKind: "task_notification", role: "user", agentOriginated: true, content: '[Task status update]\n{"status":"completed"}' };
+  const boostEvent = { agentMessageKind: "boost_group_event", role: "user", agentOriginated: true, content: "[Boost task group boost_123 ready for review]\nAll delegated tasks have finished:" };
   const reply = { role: "assistant", content: "Task completed" };
-  assert.deepEqual(presentConversationMessages([notification, reply]), [reply]);
+  assert.deepEqual(presentConversationMessages([notification, boostEvent, reply]), [reply]);
   assert.ok(notification.content.startsWith("[Task status update]"));
 });
 

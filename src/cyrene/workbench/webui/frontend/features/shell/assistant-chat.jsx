@@ -178,7 +178,7 @@ function assistantConversationState(chat, runtime, answeredIds, answering, sendi
   return { visible, pending, running };
 }
 
-function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, permissionRequests = EMPTY_PERMISSION_REQUESTS, active = true, personalAssistant = false, cache, gripActions }) {
+function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, onOpenBoost, permissionRequests = EMPTY_PERMISSION_REQUESTS, active = true, personalAssistant = false, cache, gripActions }) {
   var chatService = workbenchServices.chat();
   var model = chatService.Model;
   var engine = chatService.Runtimes;
@@ -201,13 +201,12 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
     sessionId, model, engine, active, cache, answeredIds, stick,
   });
   useWbcComposerReserveHeight(mainRef, chat?.id, true);
-  const history = useHistoryWindow(chat, scrollRef);
+  const history = useHistoryWindow(chat, scrollRef, stick, runtime?.retryTruncateAfterMessageId);
   const visible = history.messages;
-  const displayedRuntime = history.browsing ? null : runtime;
   var { pending, running } = assistantConversationState(chat, runtime, answeredIds.current, answering, sending);
   React.useEffect(function () {
     var thread = scrollRef.current;
-    if (!history.browsing && stick.current && thread && !thread.wbcResizeActive) {
+    if (stick.current && thread && !thread.wbcResizeActive) {
       thread.scrollTop = thread.scrollHeight;
       lastScrollTop.current = thread.scrollTop;
       setShowScrollToBottom(false);
@@ -227,7 +226,6 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
   }
 
   function scrollToBottom() {
-    if (history.browsing) history.latest();
     var thread = scrollRef.current;
     if (!thread) return;
     stick.current = true;
@@ -242,7 +240,9 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
     if (pending && input && input.message && !(input.attachments || []).length) {
       return answer(pending.id, input.message, input.mode);
     }
-    setError(""); setSending(true); stick.current = true;
+    history.followLatest();
+    setShowScrollToBottom(false);
+    setError(""); setSending(true);
     var requestId = "assistant_ui_" + Date.now() + "_" + Math.random().toString(36).slice(2);
     try { await engine.start(sessionId, Object.assign({}, input, {clientRequestId: requestId}), model); }
     catch (err) { fail(err); }
@@ -256,6 +256,8 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
     refreshRef.current();
   }
   async function guidance(text, attachments) {
+    history.followLatest();
+    setShowScrollToBottom(false);
     try { return await model.sendGuidance(sessionId, text, "assistant_guide_" + Date.now(), attachments); }
     catch (err) { fail(err); throw err; }
   }
@@ -263,7 +265,9 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
     if (answerInFlight.current || answeredIds.current.has(questionId)) return;
     answerInFlight.current = true;
     answeredIds.current.add(questionId);
-    setAnswering(true); setError(""); stick.current = true;
+    history.followLatest();
+    setShowScrollToBottom(false);
+    setAnswering(true); setError("");
     setChat(function (current) { return current ? { ...current, pendingQuestion: null, status: "running" } : current; });
     try {
       await engine.start(sessionId, { message: value, questionId: questionId,
@@ -286,13 +290,12 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
     {refreshError && <p className="wbc-card-notice" role="status">{refreshError}</p>}
     {displayError && <WbcErrorNotice message={displayError} kind={chat ? "message" : "load"} />}
     <div className="wbc-thread-stage">
-      <div className={"wbc-thread" + (visible.length || runtime ? " wbc-thread-messages" : "")} ref={scrollRef} onScroll={onScroll}>
-        {history.control}
+      <div className={"wbc-thread" + (visible.length || runtime ? " wbc-thread-messages" : "")} ref={scrollRef} tabIndex={0} onScroll={onScroll}>
         {showWelcome && <AssistantWelcome personalAssistant={personalAssistant} welcomeRef={welcomeRef} />}
         {personalAssistant && chat
-          ? <AssistantHomeTranscript key={sessionId} Transcript={chatService.Transcript} messages={visible} runtime={displayedRuntime}
-              sessionId={sessionId} active={active} deferDisplay={running || !!pending || history.browsing} onOpenResult={onOpenResult} onOpenFile={onOpenFile} />
-          : React.createElement(chatService.Transcript, { messages: visible, runtime: displayedRuntime, chatId: sessionId, onOpenFile: onOpenFile })}
+          ? <AssistantHomeTranscript key={sessionId} Transcript={chatService.Transcript} messages={visible} runtime={runtime}
+              sessionId={sessionId} active={active} deferDisplay={running || !!pending} onOpenResult={onOpenResult} onOpenFile={onOpenFile} onOpenBoost={onOpenBoost} />
+          : React.createElement(chatService.Transcript, { messages: visible, runtime, chatId: sessionId, onOpenFile: onOpenFile, onOpenBoost: onOpenBoost })}
         {permissionRequests.map(function (task) {
           return <AssistantTaskPermission key={task.session_id + ":" + task.pending_question.id} task={task} />;
         })}
@@ -303,7 +306,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, pe
       chat: { ...chat, pendingQuestion: pending }, project, runtime, running,
       onSend: send, onAnswer: answer, onGuidance: guidance, onInterrupt: interrupt,
       draftNamespace: "personal-assistant:", hideToolsButton: true, error: displayError, errorKind: "message",
-      topOverlay: history.browsing || showScrollToBottom ? <WbcScrollToBottomButton onClick={scrollToBottom} /> : null,
+      topOverlay: showScrollToBottom ? <WbcScrollToBottomButton onClick={scrollToBottom} /> : null,
     })}
   </section>;
 }

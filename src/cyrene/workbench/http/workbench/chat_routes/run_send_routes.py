@@ -166,6 +166,7 @@ class _SendOperation:
         self.detached = detached
         self.domain = domain
         self.retry_state_backup: tuple[Any, bytes | None] | None = None
+        self._session_naming_scheduled = False
 
     async def execute(self):
         from cyrene.core.permission import PERMISSION_MODES
@@ -572,6 +573,14 @@ class _SendOperation:
                 if selected_candidate is not None:
                     recovered_stale_selection = True
                     selected_key = str(selected_candidate.get("id") or selected_candidate.get("model") or selected_candidate.get("name") or "").strip()
+        if self.options.boost and self.is_external_agent:
+            return None, localized_error_response(
+                "Boost mode is only supported for Cyrene built-in Agents.",
+                "Boost 模式仅支持 Cyrene 内置 Agent。",
+                400,
+                "boost_unsupported_agent",
+                language=self.options.lang,
+            )
         if selected_candidate is not None:
             await asyncio.to_thread(
                 self._persist_model_selection,
@@ -589,19 +598,41 @@ class _SendOperation:
             )
         return SelectedSendModel(selected_candidate, agent_owns_models), None
 
+    @staticmethod
+    def _highest_supported_effort(candidate: dict[str, Any], fallback: str) -> str:
+        raw = candidate.get("supportedReasoningEfforts") or candidate.get("supported_reasoning_efforts") or []
+        efforts: list[str] = []
+        for item in raw:
+            val = item if isinstance(item, str) else (item.get("reasoningEffort") or item.get("reasoning_effort") or "")
+            val = str(val).strip().lower()
+            if val and val != "none":
+                efforts.append(val)
+        if efforts:
+            return efforts[-1]
+        if raw is not None and isinstance(raw, list) and len(raw) == 0:
+            return fallback if fallback and fallback != "none" else ""
+        return fallback if fallback and fallback != "none" else "high"
+
     def _persist_model_selection(self, candidate: dict[str, Any], selected_key: str, recovered: bool) -> None:
         from cyrene.plugins.model_catalog import set_session_model_preference
 
         selected_model = str(candidate.get("model") or candidate.get("name") or selected_key).strip()
         selected_model_id = str(candidate.get("id") or selected_key).strip()
-        selected_effort = (
-            self.options.requested_effort
+        requested_effort = "" if self.options.requested_effort == "boost" else self.options.requested_effort
+        persisted_effort = (
+            requested_effort
             or str((candidate.get("reasoning_effort") if recovered else self.chat.get("reasoningEffort")) or candidate.get("reasoning_effort") or "").strip().lower()
         )
-        set_session_model_preference(self.chat_id, candidate, selected_effort)
+        effective_effort = (
+            self._highest_supported_effort(candidate, persisted_effort)
+            if self.options.boost
+            else persisted_effort
+        )
+        set_session_model_preference(self.chat_id, candidate, effective_effort)
         self.chat["modelSelectionId"] = selected_model_id
         self.chat["model"] = selected_model
-        self.chat["reasoningEffort"] = selected_effort
+        # Never persist "boost" into chat preferences so Boost remains one-shot per turn.
+        self.chat["reasoningEffort"] = persisted_effort
         if self.options.requested_model:
             self.chat.pop("lastModel", None)
 
@@ -668,13 +699,29 @@ class _SendOperation:
     async def _finalize_persisted_user_turn(self) -> None:
         if self.turn.input.normalized and not self.options.retry:
             await self.routes.register_attachments_kb(self.chat_id, self.turn.input.normalized)
-        if self.turn.should_generate_title:
-            task = self.controller.session_naming.generate_and_persist(
-                chat_id=self.chat_id,
-                project_id=str(getattr(self, "project_id", "") or ""),
-                message=self.turn.input.public_message,
-            )
-            track_session_title_task(asyncio.create_task(task))
+
+    def _schedule_session_naming(self) -> None:
+        """Schedule first-turn title generation at most once, off the TTFT critical path."""
+        if (
+            not getattr(getattr(self, "turn", None), "should_generate_title", False)
+            or getattr(self, "_session_naming_scheduled", False)
+            or getattr(getattr(self.service, "run_manager", None), "closed", False)
+        ):
+            return
+        self._session_naming_scheduled = True
+        task = self.controller.session_naming.generate_and_persist(
+            chat_id=self.chat_id,
+            project_id=str(getattr(self, "project_id", "") or ""),
+            message=self.turn.input.public_message,
+        )
+        track_session_title_task(asyncio.create_task(task))
+
+    def _attach_session_naming(self, run: ChatRun) -> None:
+        if not getattr(getattr(self, "turn", None), "should_generate_title", False):
+            return
+        add_listener = getattr(run, "add_first_delta_listener", None)
+        if callable(add_listener):
+            add_listener(lambda: _SendOperation._schedule_session_naming(self))
 
     async def _rollback_persisted_user_turn(self) -> None:
         snapshot = _clone_json(self.base_chat)
@@ -826,26 +873,36 @@ class _SendOperation:
             conversation_source=source,
             guidance_channel=run.guidance_channel,
             chat_metadata=self.chat,
+            boost_active=bool(
+                not getattr(self, "is_external_agent", False)
+                and (self.options.boost or self.origin.agent_message_kind == "boost_group_event")
+            ),
             keep_warm_for_commit=True,
             workspace_baseline_ready=getattr(self, "_workspace_baseline_ready", None),
         )
 
     async def _run_turn(self, run: ChatRun) -> Any:
         logger.info(
-            "Workbench chat _run entered [chat=%s run=%s]",
+            "Workbench chat _run entered [chat=%s run=%s boost=%s effort=%s]",
             self.chat_id,
             run.run_id,
+            bool(self.options.boost),
+            self.options.requested_effort,
         )
         if self.is_external_agent:
-            return await self.controller.external_turn.run(
-                run=run,
-                chat_id=self.chat_id,
-                chat=self.chat,
-                message=self.agent_message,
-                attachments=self.turn.input.normalized,
-                workspace_path=self.environment.workspace_dir,
-                projection=self.external,
-            )
+            _SendOperation._attach_session_naming(self, run)
+            try:
+                return await self.controller.external_turn.run(
+                    run=run,
+                    chat_id=self.chat_id,
+                    chat=self.chat,
+                    message=self.agent_message,
+                    attachments=self.turn.input.normalized,
+                    workspace_path=self.environment.workspace_dir,
+                    projection=self.external,
+                )
+            finally:
+                _SendOperation._schedule_session_naming(self)
         from cyrene.platform.host_bridge import resolve_conversation_source
 
         from cyrene.workbench.application.commands import command_system_prompt
@@ -1293,6 +1350,7 @@ class _SendOperation:
         )
 
     async def _run_builtin(self, run: ChatRun) -> None:
+        _SendOperation._attach_session_naming(self, run)
         before_holder: list[Any] = [None]
         baseline_done = False
 
@@ -1482,6 +1540,7 @@ class _SendOperation:
                 }
             )
         finally:
+            _SendOperation._schedule_session_naming(self)
             try:
                 delattr(self, "_workspace_baseline_ready")
             except AttributeError:

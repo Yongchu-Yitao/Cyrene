@@ -18,6 +18,8 @@ import {
 import { WorkbenchHelpCenter } from "./support.jsx"
 import { WorkbenchTopbarIsland } from "./topbar-island.jsx"
 import { WorkbenchAvatarMenu } from "./topbar-account-menu.jsx"
+import { WorkbenchTopbarLeftCluster } from "./topbar-left-cluster.jsx"
+import { WorkbenchTopbarRuntimeDock } from "./topbar-runtime-dock.jsx"
 var {
   useEffect: useWorkbenchEffect,
   useRef: useWorkbenchRef,
@@ -1176,6 +1178,14 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
       <WorkbenchWindowControls t={t} />
       <div className="workbench-brand">
         <div className="workbench-traffic-space"></div>
+        <WorkbenchTopbarLeftCluster
+          activePage={activePage}
+          activeProject={activeProject}
+          onOpenPage={onOpenPage}
+          onKeyDown={handleTopbarItemKeyDown}
+          t={t}
+          motherRef={projectMenuRef}
+        >
         <div className="workbench-island workbench-island-project" ref={projectMenuRef}>
         <button
           data-cyrene-node-id="project_switcher"
@@ -1259,6 +1269,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
           </div>
         )}
         </div>
+        </WorkbenchTopbarLeftCluster>
       </div>
       <button type="button" className="workbench-mobile-current" aria-haspopup="menu" aria-expanded={!!overflowMenu}
         title={t("workbench.sessionOverflow.title", "Tab Center")}
@@ -1274,6 +1285,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
           notifications={notifications}
           onReloadNotifications={onReloadNotifications}
           onOpenNotification={onOpenNotification}
+          onStopSession={onStopSession}
           onSettings={onSettings}
           browserManager={{
             available: !!(window.cyrene && window.cyrene.browser && typeof window.cyrene.browser.getManagerState === "function"),
@@ -1328,6 +1340,15 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
           if (event.target.closest('button, a[href]')) setMoreOpen(false);
         }}>
       <div className="workbench-top-actions">
+        <WorkbenchTopbarRuntimeDock
+          activeProject={activeProject}
+          activePage={activePage}
+          candidates={candidates}
+          onOpenPage={onOpenPage}
+          onSettings={onSettings}
+          onKeyDown={handleTopbarItemKeyDown}
+          t={t}
+        />
         {voiceCommand.ready ? (
           <button
             type="button"

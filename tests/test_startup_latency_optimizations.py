@@ -660,3 +660,123 @@ async def test_wait_baseline_propagates_cancellation_and_blocks_tool(tmp_path):
         assert session._run_read_scope is None
     finally:
         session.close()
+
+
+@pytest.mark.asyncio
+async def test_warm_bridge_checkpoint_uses_session_store_and_closes_on_error(tmp_path, monkeypatch):
+    """Turn 2 bridge reuse must read checkpoints via session.store (not bridge.router) and close idle bridge on error."""
+    from types import SimpleNamespace
+    from cyrene.core.context import ContextStoreRouter
+    from cyrene.workbench.core_adapter.bridge import WorkbenchChatResult, WorkbenchSessionBridge
+    from cyrene.workbench.core_adapter.conversation_runtime import ConversationConfig, ConversationRuntime
+
+    runtime = ConversationRuntime(db_path=str(tmp_path / "wb.sqlite"))
+    store_router = ContextStoreRouter(tmp_path / "agent-state" / "context")
+    tree = store_router.create_tree({"role": "system", "content": "root"}, tree_id="chat-warm")
+    u1 = store_router.mount(tree.id, tree.root_id, {"role": "user", "content": "turn 1", "run_id": "r1"})
+    store_router.mount(
+        tree.id,
+        u1.id,
+        {"role": "assistant", "content": "ok", "run_id": "r1", "answer_complete": True},
+    )
+    opened = 0
+    created_bridges = []
+    checkpoint_routers = []
+    real_checkpoint_with_router = runtime._checkpoint_with_router
+
+    def spy_checkpoint_with_router(router, chat_id):
+        checkpoint_routers.append((router, chat_id))
+        return real_checkpoint_with_router(router, chat_id)
+
+    class FakeSession:
+        def __init__(self):
+            self.store = store_router
+            self._transitions = SimpleNamespace(
+                closed=False,
+                thread=SimpleNamespace(is_alive=lambda: True),
+            )
+            self._plugin_context_data = {}
+            self._plugin_service_values = {}
+
+        def has_pending_drain_work(self):
+            return False
+
+        async def drain(self):
+            return None
+
+        def snapshot(self, *, include_history=True):
+            return {"status": "idle", "run_id": ""}
+
+    class RealShapeBridge(WorkbenchSessionBridge):
+        """Matches real WorkbenchSessionBridge: has session.store, intentionally has NO .router attribute."""
+
+        def __init__(self, *, fail_rebind=False):
+            self.session = FakeSession()
+            self._reusable_across_turns = True
+            self._on_idle_handoff = lambda: None
+            self._fail_rebind = fail_rebind
+            self.closed = False
+
+        def _rebind_for_turn(self, cfg, loop, pub):
+            if self._fail_rebind:
+                raise RuntimeError("rebind boom")
+
+        async def submit_result(self, text, *, run_id=None, metadata=None, publish=None, cancel_on_caller_cancel=True):
+            return WorkbenchChatResult(
+                run_id=str(run_id),
+                status="completed",
+                text="ok",
+                node_id=f"n_{run_id}",
+                usage={},
+                latest_request_usage={},
+                model="test-model",
+                model_identity={},
+                generation_duration_ms=0.0,
+                output_tokens_per_second=None,
+                activity_messages=[],
+                snapshot={},
+            )
+
+        def close(self):
+            self.closed = True
+
+    def open_bridge(config, **kwargs):
+        nonlocal opened
+        opened += 1
+        bridge = RealShapeBridge()
+        created_bridges.append(bridge)
+        return bridge
+
+    monkeypatch.setattr(runtime, "_open_bridge", open_bridge)
+    monkeypatch.setattr(runtime, "_checkpoint_with_router", spy_checkpoint_with_router)
+    monkeypatch.setattr(runtime, "kick_commit_outbox", lambda chat_id: None)
+    # Note: intentionally do NOT monkeypatch runtime.context_checkpoint so the idle-router path executes.
+
+    config = ConversationConfig(
+        session_id="chat-warm",
+        workspace_dir=str(tmp_path / "ws"),
+        db_path=str(tmp_path / "wb.sqlite"),
+        keep_warm_for_commit=True,
+    )
+    try:
+        res1 = await runtime.send(config, "turn 1", run_id="r1")
+        assert res1.status == "completed"
+        assert opened == 1
+
+        # Turn 2 must reuse the idle bridge and query checkpoint via idle.bridge.session.store.
+        res2 = await runtime.send(config, "turn 2", run_id="r2")
+        assert res2.status == "completed"
+        assert opened == 1
+        assert checkpoint_routers == [(store_router, "chat-warm")]
+        assert not created_bridges[0].closed
+
+        # If rebinding fails after popping the idle bridge, the popped bridge must be closed (not leaked),
+        # and the retry opens a fresh bridge cleanly.
+        created_bridges[0]._fail_rebind = True
+        res3 = await runtime.send(config, "turn 3", run_id="r3")
+        assert res3.status == "completed"
+        assert created_bridges[0].closed is True
+        assert opened == 2
+    finally:
+        await runtime.shutdown()
+        store_router.close()

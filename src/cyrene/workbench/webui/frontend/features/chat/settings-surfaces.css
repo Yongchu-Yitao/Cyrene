@@ -586,8 +586,8 @@ html[data-density="compact"] :where(.workbench-confirm-modal, .workbench-toast-h
   font-size: var(--wb-ui-body-font-size) !important;
 }
 
-.workbench-shell :where(button:not(.wbc-history-load-btn), input, textarea, select),
-:where(.workbench-confirm-modal, .workbench-toast-host, .wbq-shell) :where(button:not(.wbc-history-load-btn), input, textarea, select) {
+.workbench-shell :where(button, input, textarea, select),
+:where(.workbench-confirm-modal, .workbench-toast-host, .wbq-shell) :where(button, input, textarea, select) {
   font-size: calc(14px * var(--wb-ui-font-scale)) !important;
 }
 
