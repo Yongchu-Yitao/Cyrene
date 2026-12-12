@@ -22,7 +22,7 @@
 
 - Update the top bar and resource area with conversation/file switching and centralized terminal and plugin views. Terminal lists show status and support creating, opening and closing terminals. Opening a terminal preserves its workspace and target instead of creating duplicates.
 - Add active sensitive-resource status, including integrated screen and microphone usage. Inspect sources, invoke the corresponding stop action or open privacy settings.
-- Refine pinned resources, model menus, history areas and memory-page styles, including interface changes made after the previous release, with narrow-layout and alignment adjustments.
+- Refine pinned resources, model menus, history areas and memory-page styles, including interface changes made after the previous release, with narrow-layout and alignment adjustments. Settings preferences use separators and consistent spacing, with updated toggle backgrounds, borders and shadows.
 
 #### 4. Permissions and task execution
 

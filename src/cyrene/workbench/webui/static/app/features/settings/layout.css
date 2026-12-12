@@ -681,11 +681,17 @@
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  border: 0;
-  border-radius: 12px;
-  background: var(--wb-modal-surface-bg);
-  padding: 11px 14px;
-  margin-bottom: 8px;
+  border-bottom: 1px solid var(--wb-line);
+  padding: 10px 0;
+}
+html[data-theme] .settings-overlay :where(.about-pref) > .wb-toggle {
+  --wb-settings-control-bg: color-mix(in srgb, var(--wb-card-bg) 88%, var(--wb-surface));
+  --wb-settings-control-hover-bg: color-mix(in srgb, var(--wb-accent) 6%, var(--wb-settings-control-bg));
+  border: 1px solid color-mix(in srgb, var(--wb-line-2) 70%, transparent);
+  background: var(--wb-settings-control-bg);
+  box-shadow:
+    0 5px 14px rgba(9, 17, 30, .045),
+    inset 0 1px 0 color-mix(in srgb, #fff 8%, transparent);
 }
 .settings-overlay .about-pref > div {
   display: grid;
