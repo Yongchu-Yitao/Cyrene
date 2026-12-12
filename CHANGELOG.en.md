@@ -19,7 +19,12 @@
 
 - Refine how the assistant handles consecutive edits and repeated verification: group confirmed changes, check automatically measurable issues first, and compare multiple interface variants together where appropriate, reducing one-at-a-time adjustments, repeated checks and waiting.
 
-#### 3. Conversation content display
+#### 3. Image context and long-running tasks
+
+- After the assistant successfully reads and responds to attached images, tool screenshots or images returned by MCP, subsequent requests retain source references instead of repeatedly sending already-seen images, reducing image overhead in long conversations. Newly obtained images still reach the assistant normally.
+- Retries after failures or cancellations preserve images that have not yet been read. Returning to an earlier branch can still access its original images. Task switching, reloading and session recovery preserve image sources for later reference.
+
+#### 4. Conversation content display
 
 - Fix incomplete Markdown styling in segmented messages. Code blocks, line numbers, language labels, lists, headings, quotations and links use consistent styling across ordinary and segmented messages.
 - Adjust table spacing, padding, headers, borders and row hover states while preserving explicit column alignment. Improve table and code-block widths and horizontal browsing in split views to reduce overflow outside message areas.

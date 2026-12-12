@@ -9,6 +9,7 @@ from typing import Any
 from .images import (
     extract_tool_image_observation,
     image_references,
+    last_model_response_index,
     retire_historical_images,
     strip_tool_image_observation,
     tool_image_observation_message,
@@ -220,7 +221,8 @@ def _project_prepared_messages(
     base_system_content = str(root_value.get("content") or "")
     encode_json = _JSON_ENCODE
     has_obs = bool(observation_services)
-    for node in path:
+    last_response = last_model_response_index(path) if has_obs else -1
+    for index, node in enumerate(path):
         if getattr(node, "_store_readonly", False):
             proj_cache = node._proj_cache
             if proj_cache:
@@ -401,7 +403,9 @@ def _project_prepared_messages(
                         )
                     )
                     encoded_results_list = None
-                if has_obs:
+                # Older tool results already carry their artifact references.
+                # Do not re-materialize MCP images or live desktop frames.
+                if has_obs and index > last_response:
                     observation = None
                     # Application services may contribute a managed multimodal
                     # result adapter. The first service that recognizes this

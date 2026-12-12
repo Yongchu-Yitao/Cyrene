@@ -223,7 +223,17 @@ async def test_read_and_analyze_attachment_use_native_image_observation_for_visi
         for m in degraded if isinstance(m.get("content"), list) for b in m["content"]
     )
 
-    # 5. Context transition retires earlier tool_results image observations.
+    # 5. Both plain and toolbox-wrapped observations become source references.
+    answered = project_model_messages([
+        *path_nodes, _Node(id="reply", value={"role": "assistant", "content": "Seen", "run_id": "r1"}),
+    ])
+    assert not any(m.get("tool_image_observation") for m in answered)
+    historical = [json.loads(m["content"])["value"] for m in answered if m["role"] == "tool"]
+    assert historical[0]["note"] == f"[Historical image: {img_path.resolve()}]"
+    assert json.loads(historical[1]["result"])["note"] == historical[0]["note"]
+    assert project_model_messages(path_nodes) == projected
+
+    # 6. Context transition retires earlier tool_results image observations.
     path_with_switch = [
         *path_nodes,
         _Node(id="n4", value={

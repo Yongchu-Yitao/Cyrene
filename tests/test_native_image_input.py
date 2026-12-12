@@ -40,6 +40,72 @@ def test_projection_and_context_preserve_image_blocks(tmp_path):
     assert "base64" not in str(original)
 
 
+@pytest.mark.parametrize("terminal", [{"error": True}, {"cancelled": True}])
+def test_unanswered_images_survive_retry_and_branch_replay(terminal):
+    original = image_node()
+    path = [Node("root", {"role": "system"}), original,
+            Node("aux", {"role": "model_observation", "call_kind": "permission"}),
+            Node("failed", {"role": "assistant", "run_id": "r1", **terminal}),
+            Node("retry", {"role": "user", "content": "Continue", "run_id": "r2"})]
+    assert has_local_images(project_model_messages(path))
+    answered = project_model_messages([*path, Node("ok", {"role": "assistant", "content": "Seen"})])
+    assert not has_local_images(answered)
+    assert "[Historical image: /uploads/screenshot.png]" in answered[1]["content"]
+    assert has_local_images(project_model_messages(path))
+
+
+def test_same_turn_sends_only_new_images_and_keeps_retired_prefix_stable(tmp_path):
+    from test_task_contexts import make_session, run
+    from cyrene.core.plugin import Plugin
+
+    requests = []
+
+    async def model(arguments, context):
+        requests.append(deepcopy(arguments["messages"]))
+        batch = len(requests)
+        files = {1: ["a", "b"], 2: ["a"]}.get(batch, [])
+        return {"content": "" if files else "Done", "tool_calls": [
+            {"id": f"call-{batch}-{name}", "name": "ShowImage", "arguments": {"name": name}}
+            for name in files
+        ]}
+
+    async def show_image(arguments, context):
+        name = arguments["name"]
+        return {"_cyrene_image_observation": {
+            "path": f"/snapshots/{name}.png", "source_path": f"/project/{name}.png",
+        }}
+
+    def image_paths(messages):
+        return [
+            block["path"]
+            for message in messages if isinstance(message.get("content"), list)
+            for block in message["content"] if block["type"] == "cyrene_local_image"
+        ]
+
+    tool = Plugin("ShowImage", "Show image", {
+        "type": "object", "properties": {"name": {"type": "string"}},
+    }, show_image)
+    session = make_session(tmp_path, model, tool_plugins=(tool,))
+    try:
+        session.submit("Inspect", run_id="image", metadata=image_node().value["metadata"])
+        run(session.drain())
+        final = session._messages(session.snapshot()["leaf_id"])
+        assert len(requests) == 3
+        assert [image_paths(messages) for messages in [*requests, final]] == [
+            ["/uploads/screenshot.png"],
+            ["/snapshots/a.png", "/snapshots/b.png"],
+            ["/snapshots/a.png"],
+            [],
+        ]
+        assert "[Historical image: /uploads/screenshot.png]" in str(requests[1])
+        assert "[Historical image: /project/b.png]" in str(requests[2])
+        assert str(final).count("[Historical image: /project/a.png]") == 2
+        first_call = next(i for i, m in enumerate(requests[1]) if m.get("tool_calls"))
+        assert requests[1][:first_call + 1] == requests[2][:first_call + 1]
+    finally:
+        session.close()
+
+
 @pytest.mark.parametrize("success", [True, False])
 def test_successful_switch_retires_history_but_preserves_current_request(success):
     old = image_node()
@@ -130,7 +196,7 @@ def test_real_task_reload_and_restart_keep_only_historical_paths(tmp_path):
         session.submit("Inspect", run_id="image", metadata=image_node().value["metadata"])
         asyncio.run(session.drain())
         task = session.task_contexts.read()["active"]
-        assert has_local_images(session._messages(session.snapshot()["leaf_id"]))
+        assert not has_local_images(session._messages(session.snapshot()["leaf_id"]))
         command(session, "unload_context", {"summary": "Image inspected"}, "unload")
         command(session, "load_context", {"context_id": task}, "reload")
         session.submit("Continue", run_id="next")

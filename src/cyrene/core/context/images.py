@@ -40,11 +40,11 @@ def extract_tool_image_observation(value):
     return _parse_tool_image_payload(value)
 
 
-def strip_tool_image_observation(value):
-    """Return a copy of a tool value without internal image observation metadata."""
+def strip_tool_image_observation(value, *, historical=False):
+    """Hide internal metadata and replace stale attachment notices after use."""
     if isinstance(value, Mapping):
         if value.get("operation") == "invoke" and "result" in value:
-            cleaned_inner = strip_tool_image_observation(value.get("result"))
+            cleaned_inner = strip_tool_image_observation(value.get("result"), historical=historical)
             if cleaned_inner is value.get("result"):
                 return value
             copied = dict(value)
@@ -52,7 +52,9 @@ def strip_tool_image_observation(value):
             return copied
         if TOOL_IMAGE_OBSERVATION_KEY in value:
             copied = dict(value)
-            copied.pop(TOOL_IMAGE_OBSERVATION_KEY, None)
+            obs = copied.pop(TOOL_IMAGE_OBSERVATION_KEY)
+            if historical and isinstance(obs, Mapping) and obs.get("path"):
+                copied["note"] = _image_reference(obs)
             return copied
         return value
     if isinstance(value, str) and TOOL_IMAGE_OBSERVATION_KEY in value:
@@ -61,8 +63,8 @@ def strip_tool_image_observation(value):
         except Exception:
             return value
         if isinstance(parsed, dict) and TOOL_IMAGE_OBSERVATION_KEY in parsed:
-            parsed.pop(TOOL_IMAGE_OBSERVATION_KEY, None)
-            return json.dumps(parsed, ensure_ascii=False)
+            cleaned = strip_tool_image_observation(parsed, historical=historical)
+            return json.dumps(cleaned, ensure_ascii=False)
     return value
 
 
@@ -107,13 +109,17 @@ def user_content(value):
     return blocks
 
 
+def _image_reference(block):
+    return f'[Historical image: {block.get("source_path") or block["path"]}]'
+
+
 def image_references(message):
     """Retire pixels permanently in a saved model transcript, retaining paths."""
     result = clone_json_value(message)
     content = result.get("content")
     if isinstance(content, list):
         result["content"] = [
-            {"type": "text", "text": f'[Historical image: {block.get("source_path") or block["path"]}]'}
+            {"type": "text", "text": _image_reference(block)}
             if isinstance(block, dict) and block.get("type") == IMAGE_TYPE else block
             for block in content
         ]
@@ -169,15 +175,31 @@ def _tool_results_has_image(value) -> bool:
     return False
 
 
-def retire_historical_images(path, retired_ids=()):
-    """Projection-only eviction at successful context transitions/compaction.
+def last_model_response_index(path):
+    """Only a committed assistant response consumes images on this branch."""
+    for index in range(len(path) - 1, -1, -1):
+        value = path[index].value
+        if (
+            isinstance(value, Mapping)
+            and value.get("role") == "assistant"
+            and not value.get("error")
+            and not value.get("cancelled")
+            and not value.get("context_graph_checkpoint")
+        ):
+            return index
+    return -1
 
-    The current request stays visible while the assistant routes it to a task.
-    Earlier images never reappear when that task is later reloaded.
+
+def retire_historical_images(path, retired_ids=()):
+    """Send each image batch until the next successful model response.
+
+    The response can be a tool call in the same user turn. Context transitions
+    alone still protect unseen images from the current request. Never mutate
+    the ledger, so a retry from before the response sees the original images.
     """
     from dataclasses import replace
 
-    retired_set = set(retired_ids) if retired_ids else None
+    retired_set = set(retired_ids)
     boundary = -1
     has_images = False
     for index, node in enumerate(path):
@@ -198,16 +220,19 @@ def retire_historical_images(path, retired_ids=()):
             meta = value.get("metadata")
             if meta and meta.get("input_images"):
                 has_images = True
-    if not has_images or (boundary < 0 and not retired_set):
+    if not has_images:
         return path
-    request_start = current_request_start(path)
+    response = last_model_response_index(path)
+    if response < 0 and boundary < 0 and not retired_set:
+        return path
+    request_start = current_request_start(path) if boundary >= 0 or retired_set else 0
+    retire_before = max(response, min(boundary, request_start))
     result = None
     for index, node in enumerate(path):
         value = node.value
-        if index >= request_start or type(value) is not dict:
+        if type(value) is not dict:
             continue
-        should_retire = index < boundary or (retired_set is not None and node.id in retired_set)
-        if not should_retire:
+        if index >= retire_before and not (index < request_start and node.id in retired_set):
             continue
         role = value.get("role")
         if role == "user" and (value.get("metadata") or {}).get("input_images"):
@@ -224,7 +249,7 @@ def retire_historical_images(path, retired_ids=()):
             cloned = clone_json_value(value)
             for item in cloned.get("results", ()):
                 if isinstance(item, dict) and "value" in item:
-                    item["value"] = strip_tool_image_observation(item["value"])
+                    item["value"] = strip_tool_image_observation(item["value"], historical=True)
             result[index] = replace(node, value=cloned)
     return path if result is None else result
 

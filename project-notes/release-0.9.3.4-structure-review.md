@@ -12,3 +12,13 @@ Reviewed propagation of the Boost worker-message kind across local/remote task d
 | `src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._apply_task_event_locked` | lines | 155 | 156 |
 | `src/cyrene/plugins/builtin/cyrene_remote/task_execution.py::execute` | lines | 99 | 103 |
 | `src/cyrene/plugins/builtin/cyrene_remote/task_execution.py::execute` | decisions | 52 | 54 |
+
+## Latest image-context changes
+
+Reviewed successful-response boundaries for retiring image pixels while preserving source references and retry/branch behavior. Existing image projection ownership is unchanged. Only the measured scope increases are recorded; runtime behavior and global budgets are unchanged.
+
+| Scope | Metric | Previous | Current |
+| --- | --- | --- | --- |
+| `images.py::retire_historical_images` | decisions | 36 | 37 |
+| `projection.py::_project_prepared_messages` | lines | 299 | 302 |
+| `projection.py::_project_prepared_messages` | decisions | 124 | 126 |

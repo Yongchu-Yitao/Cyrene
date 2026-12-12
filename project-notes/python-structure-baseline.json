@@ -1915,14 +1915,14 @@
     "methods": 32
   },
   "src/cyrene/core/context/images.py::retire_historical_images": {
-    "decisions": 36
+    "decisions": 37
   },
   "src/cyrene/core/context/interrupted_tools.py::settle_interrupted_tool_calls": {
     "decisions": 22
   },
   "src/cyrene/core/context/projection.py::_project_prepared_messages": {
-    "lines": 299,
-    "decisions": 124,
+    "lines": 302,
+    "decisions": 126,
     "nesting": 6
   },
   "src/cyrene/core/context/store.py::ContextTreeStore.mount": {
