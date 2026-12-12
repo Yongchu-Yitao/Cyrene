@@ -1036,11 +1036,11 @@
     "GitCommit": {
       "en": {
         "name": "Git commit",
-        "description": "Stage and commit changes. Requires user confirmation before committing. Use this to save work with a descriptive message."
+        "description": "Stage and commit changes. Use this to save work with a descriptive message."
       },
       "zh": {
         "name": "Git 提交",
-        "description": "暂存并提交更改；提交前需要用户确认。"
+        "description": "暂存并提交更改，使用描述性的提交信息。"
       }
     },
     "GitDiff": {
@@ -1336,7 +1336,7 @@
     "ManageExtensions": {
       "en": {
         "name": "Manage extensions",
-        "description": "List, search, install, install a fixed local MCP configuration, uninstall, enable, disable, or select a default version for Cyrene extensions. Use only exact requests returned by extension search; never guess fields. Persistent mutations always pass through the reviewer even in full_access mode."
+        "description": "List, search, install, install a fixed local MCP configuration, uninstall, enable, disable, or select a default version for Cyrene extensions. Use only exact requests returned by extension search; never guess fields. Persistent mutations use the current permission mode."
       },
       "zh": {
         "name": "管理扩展",
@@ -1446,7 +1446,7 @@
     "HookManager": {
       "en": {
         "name": "Manage automatic triggers",
-        "description": "List, create, update, delete, or disable automatic triggers. User Hooks use reviewed command/script actions. System Hook mutations require the user to review the exact change before user_confirmed may be true."
+        "description": "List, create, update, delete, or disable automatic triggers. User Hooks use reviewed command/script actions. Outside full-access mode, system Hook mutations require the user to review the exact change before user_confirmed may be true."
       },
       "zh": {
         "name": "管理自动触发",
@@ -1476,7 +1476,7 @@
     "PluginSourceManager": {
       "en": {
         "name": "Manage plugin source",
-        "description": "List, read, write, or delete editable Plugin source files. Every mutation passes through the central reviewer. Built-in, seeded, and core source changes require an exact user-reviewed diff before user_confirmed may be true."
+        "description": "List, read, write, or delete editable Plugin source files. Outside full-access mode, built-in, seeded, and core source changes require an exact user-reviewed diff before user_confirmed may be true."
       },
       "zh": {
         "name": "管理插件源码",
@@ -2396,7 +2396,7 @@
     "ask_user": {
       "en": {
         "name": "Ask user",
-        "description": "Ask the user a clarification question and pause until they answer. Use this liberally — asking is better than assuming. Trigger when: the request is ambiguous, details are missing, multiple reasonable approaches exist, or you need sign-off before a risky action. If you need to ask the user anything, use this tool instead of putting a question in assistant text. Use freeform text for open questions, or add a short options array for structured choices. The UI always allows custom answers even with options."
+        "description": "Ask the user a clarification question and pause until they answer. Use this liberally — asking is better than assuming. Trigger when: the request is ambiguous, details are missing, multiple reasonable approaches exist, or the current permission mode requires sign-off before a risky action. If you need to ask the user anything, use this tool instead of putting a question in assistant text. Use freeform text for open questions, or add a short options array for structured choices. The UI always allows custom answers even with options."
       },
       "zh": {
         "name": "询问用户",

@@ -128,7 +128,7 @@
     "nesting": 6
   },
   "src/cyrene/core/hook/registry.py": {
-    "module_lines": 1950
+    "module_lines": 1954
   },
   "src/cyrene/core/hook/registry.py::HookSet": {
     "methods": 49
@@ -197,10 +197,10 @@
     "decisions": 27
   },
   "src/cyrene/core/session.py": {
-    "module_lines": 5342
+    "module_lines": 5423
   },
   "src/cyrene/core/session.py::AgentSession": {
-    "methods": 138,
+    "methods": 141,
     "fields": 52
   },
   "src/cyrene/core/session.py::AgentSession.__init__": {
@@ -213,7 +213,7 @@
   },
   "src/cyrene/core/session.py::AgentSession._answer": {
     "lines": 118,
-    "decisions": 39
+    "decisions": 42
   },
   "src/cyrene/core/session.py::AgentSession._compact_task_at_node": {
     "lines": 155,
@@ -1160,18 +1160,18 @@
     "decisions": 39
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py": {
-    "module_lines": 1496
+    "module_lines": 1499
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py::_model_source": {
     "lines": 100
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py::manage_hooks": {
-    "lines": 184,
-    "decisions": 64
+    "lines": 185,
+    "decisions": 66
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py::manage_plugin_source": {
     "lines": 112,
-    "decisions": 37
+    "decisions": 38
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py::manage_plugins": {
     "lines": 110,

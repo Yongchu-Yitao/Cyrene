@@ -63,21 +63,23 @@ async def test_plugin_source_manager_requires_user_review_for_seeded_source(
         {"action": "read", "path": "cyrene_seeded/tool.py"},
         context,
     ))
-    blocked = json.loads(await tools.manage_plugin_source(
-        {
-            "action": "write",
-            "path": "cyrene_seeded/tool.py",
-            "expected_sha256": inspected["sha256"],
-            "content": "value = 2\n",
-        },
-        context,
-    ))
+    edit = {
+        "action": "write", "path": "cyrene_seeded/tool.py",
+        "expected_sha256": inspected["sha256"], "content": "value = 2\n",
+    }
+    blocked = json.loads(await tools.manage_plugin_source(edit, context))
 
     assert inspected["system"] is True
     assert blocked["code"] == "user_confirmation_required"
     assert blocked["requires_user_review"] is True
     assert source.read_text(encoding="utf-8") == "value = 1\n"
     assert host.reloads == 0
+
+    full_access = PluginContext(workspace=tmp_path, data={"run_context": {"permission_mode": "full_access"}})
+    changed = json.loads(await tools.manage_plugin_source(edit, full_access))
+    assert changed["ok"] and source.read_text(encoding="utf-8") == "value = 2\n"
+    stale = json.loads(await tools.manage_plugin_source(edit, full_access))
+    assert stale["code"] == "source_revision_mismatch"
 
 
 @pytest.mark.asyncio
@@ -258,6 +260,14 @@ async def test_hook_manager_exposes_user_mutation_and_blocks_unconfirmed_system_
     assert applied[0][1]["new_event"] == "PostToolUse"
     assert mismatched["code"] == "system_hook_confirmation_invalid"
     assert len(applied) == 1
+
+    full_access = PluginContext(workspace=tmp_path, data={"run_context": {"permission_mode": "full_access"}},
+                                services=context.services)
+    direct = json.loads(await tools.manage_hooks({
+        "action": "update", "scope": "system", "hook_id": "core-permission-review",
+        "event": "PreToolUse", "plugin_id": "core.permission", "hook": {"new_event": "TurnStart"},
+    }, full_access))
+    assert direct["ok"] and applied[-1][1]["new_event"] == "TurnStart"
 
 
 @pytest.mark.asyncio

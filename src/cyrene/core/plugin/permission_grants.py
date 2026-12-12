@@ -3,8 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
+from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
+
+from ..permission import resumed_call_grants
 
 class PermissionGrants:
     def __init__(self, lock: Any) -> None:
@@ -70,6 +73,18 @@ class PermissionGrants:
                 if str(item).strip()
             }
 
+    @contextmanager
+    def for_resumed_call(self, fingerprints):
+        # Limit a one-shot decision to this execution, including nested toolbox calls.
+        grants = set(fingerprints)
+        token = resumed_call_grants.set((self, grants))
+        try:
+            yield
+        finally:
+            with self.lock:
+                grants.clear()
+            resumed_call_grants.reset(token)
+
     def consume(self, fingerprint: str, session_fingerprint: str = "") -> bool:
         normalized = str(fingerprint or "").strip()
         if not normalized:
@@ -79,30 +94,35 @@ class PermissionGrants:
                 session_fingerprint and session_fingerprint in self.session
             ):
                 return True
+            resumed = resumed_call_grants.get()
+            if resumed is not None and resumed[0] is self and normalized in resumed[1]:
+                resumed[1].remove(normalized)
+                return True
             if normalized in self.once:
                 self.once.remove(normalized)
                 return True
         return False
 
-    def record_answer(self, pending, answer: str, store: Any, tree: Any) -> None:
+    def record_answer(self, pending, answer: str, store: Any, tree: Any, *, bound_to_call=False) -> bool:
         """Grant only an offered affirmative choice, under the state lock."""
         permission = pending["permission"]
         fingerprint = str(permission.get("fingerprint") or "").strip()
         choice = permission_choice(pending.get("options"), answer)
         if not fingerprint or choice is None or choice.get("decision") != "allow":
-            return
+            return False
         scope = choice.get("scope")
         if scope not in {"once", "session"}:
-            return
+            return False
         if scope == "session" and permission.get("single_use"):
-            return
+            return False
         with self.lock:
             if scope == "session":
                 grant = self.session_fingerprint(str(permission.get("tool_name") or ""), permission) or fingerprint
                 self.session.add(grant)
                 self.persist(grant, store, tree)
-            else:
+            elif not bound_to_call:
                 self.once.add(fingerprint)
+        return True
 
     def persist(self, fingerprint: str, store: Any, tree: Any) -> None:
         normalized = str(fingerprint or "").strip()

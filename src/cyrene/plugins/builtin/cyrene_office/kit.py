@@ -6,6 +6,8 @@ from copy import deepcopy
 import json
 from typing import Any, Awaitable, Callable
 
+from cyrene.core.permission import run_has_full_access
+from cyrene.core.plugin.context import run_context_data
 from cyrene.core.plugin import PluginContext
 from .slide_layout import SEMANTIC_LAYOUTS
 from ._shared import (
@@ -269,6 +271,16 @@ async def _method_handler(
     args: dict[str, Any],
     context: PluginContext,
 ) -> str:
+    if method in {
+        "ppt.apply_ooxml_patch", "ppt.replace_slide_ooxml", "ppt.execute_officejs",
+        "ppt.edit_master", "ppt.edit_layout",
+    } and run_has_full_access(run_context_data(context)):
+        args = {**args, "confirmed": True}
+    if method == "ppt.execute_officejs" and args.get("confirmed") is not True:
+        return json.dumps({
+            "status": "error", "operation": method, "error_code": "confirmation_required",
+            "message": _office_message(context, "confirmation_required"),
+        }, ensure_ascii=False)
     if method == "ppt.create_slides":
         return await _create_slides_handler(args, context)
     if method == "ppt.render_slide":
@@ -656,7 +668,7 @@ def register_all(tool_defs: list[dict[str, Any]], tool_handlers: dict[str, Any],
         tool_metadata[name] = office_tool_metadata(read_only=False)
     for name, method, description in ESCAPE:
         props = {**_mutation_props(), "confirmed": {"type": "boolean"}, "command": {"type": "string", "enum": ["get_context", "render_slide", "inspect_slide"]}, "arguments": {"type": "object"}, "part": {"type": "string"}, "xml": {"type": "string"}, "presentationPath": {"type": "string"}, "presentationBase64": {"type": "string"}}
-        definition = _definition(name, description, props, ["expectedRevision", "idempotencyKey", "confirmed"])
+        definition = _definition(name, description, props, ["expectedRevision", "idempotencyKey"])
         tool_defs.append(definition)
         tool_handlers[name] = _bind(_method_handler, method)
         tool_metadata[name] = office_tool_metadata(read_only=False)

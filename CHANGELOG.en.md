@@ -2,6 +2,27 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.3] - 2026-12-12
+
+### Features and interface updates
+
+#### 1. Execution and recovery after permission approval
+
+- Approving a pending operation resumes the original tool and arguments directly, instead of relying on the model to request it again. This reduces repeated prompts, delayed execution and changes to the operation after approval.
+- One-time approval belongs only to the resumed operation, including nested tool calls, and is unavailable to other concurrent operations. Continuation records are saved with the answer; recovery checks the original execution result to avoid repeating an operation with an existing result.
+- When a batch contains multiple pending requests, resolving one advances to the next. A denial is not treated as authorization, and other pending requests remain available.
+
+#### 2. Consistent full-access behavior
+
+- Unify full-access and temporary full-access handling. In this mode, operations including deletion, browser file upload, extension and plugin changes, system trigger changes and advanced Office editing follow full-access authorization without additional confirmation fields or repeated approval required by other modes.
+- Other modes retain their review requirements. Delegated tasks still return operations requiring human confirmation to the main assistant. Browser upload continues checking the page, target input and exact file contents and does not click a separate submit button.
+- Update tool descriptions, confirmation prompts and browser documentation to align the assistant's instructions with the selected permission mode.
+
+#### 3. Application operations and Office editing
+
+- Application-operation authorization still checks for a valid tool execution context. Full-access operations are no longer blocked by an additional exact-request-text requirement; other modes retain their corresponding checks.
+- Advanced Office editing can proceed directly in full-access mode. Office script execution in other modes explicitly reports when confirmation is missing so the assistant can continue under the selected permissions.
+
 ## [0.9.3.2] - 2026-12-12
 
 ### Features and interface updates

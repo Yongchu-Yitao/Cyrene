@@ -436,14 +436,15 @@ def test_workspace_file_boundary_matches_v0713_review_scope(tmp_path):
     session.close()
 
 
-def test_default_permission_confirmation_grants_exact_retry(tmp_path):
+@pytest.mark.parametrize("reopen_after_answer", [False, True])
+def test_default_permission_confirmation_executes_original_call(tmp_path, reopen_after_answer):
     model_calls = 0
     outside_path = tmp_path / "outside.txt"
 
     async def fake_model(arguments, _context):
         nonlocal model_calls
         model_calls += 1
-        if model_calls <= 2:
+        if model_calls == 1:
             return {
                 "content": "",
                 "tool_calls": [
@@ -470,15 +471,18 @@ def test_default_permission_confirmation_grants_exact_retry(tmp_path):
     )
     plugin_directory = tmp_path / "plugin_impl"
     plugin_directory.mkdir()
-    session = AgentSession(
-        tmp_path / "data",
-        tmp_path / "workspace",
-        plugin_directory,
-        registry=registry,
-        plugin_context_data={
-            "run_context": {"agent_id": "main", "permission_mode": "default"}
-        },
-    )
+    def open_session():
+        return AgentSession(
+            tmp_path / "data",
+            tmp_path / "workspace",
+            plugin_directory,
+            registry=registry,
+            plugin_context_data={
+                "run_context": {"agent_id": "main", "permission_mode": "default"}
+            },
+        )
+
+    session = open_session()
 
     session.submit("Write the requested file", run_id="confirm-run")
     run(session.drain())
@@ -487,7 +491,13 @@ def test_default_permission_confirmation_grants_exact_retry(tmp_path):
     assert pending["kind"] == "write_permission_request"
     assert not outside_path.exists()
 
+    if reopen_after_answer:
+        session._transitions.pause_run("confirm-run")
     session.answer(str(pending["id"]), "allow_once")
+    if reopen_after_answer:
+        session.close()
+        assert not outside_path.exists()
+        session = open_session()
     run(session.drain())
 
     assert session.final_output("confirm-run")["content"] == "done"

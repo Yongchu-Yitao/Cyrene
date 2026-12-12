@@ -1,4 +1,4 @@
-"""Agent-facing environment operations with mandatory review."""
+"""Agent-facing environment operations under the current permission mode."""
 
 from __future__ import annotations
 

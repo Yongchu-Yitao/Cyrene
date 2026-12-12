@@ -75,7 +75,7 @@ Browser Frame 本身也以稳定 Cyrene UI Component 暴露。Agent 可通过
 - 首次打开网址前，`browser_navigate` 会检查地址，拦截本机、内网、链路本地、云元数据和保留地址。子资源、脚本跳转和桌面版重定向可能绕过这项检查。浏览器适合单人在本机访问可信的公网内容。
 - 快照和等待主要针对当前网页的顶层内容。遇到嵌入页面、跨域框架、Shadow DOM、画布或富文本编辑器，可以查看截图或接管浏览器。
 - `browser_network_log` 列出资源网址、发起类型、耗时和传输大小。查看请求头、正文、状态码或 WebSocket 消息需要使用开发者工具。
-- 文件上传需要单独确认。点击、输入和回车提交遵循普通工具权限。涉及购买、发布、删除或修改账号时，还要核对用户请求和相应权限。
+- 完全访问模式以外，文件上传需要单独确认。点击、输入和回车提交遵循普通工具权限。涉及购买、发布、删除或修改账号时，还要核对用户请求和相应权限。
 
 ## Login Takeover
 
@@ -126,11 +126,10 @@ File Upload 更严格：
 
 - Agent 触发 Native File Chooser 时会被 Electron 拦截；
 - 必须调用 `browser_upload_files`；
-- 每次都需要 Human-only Single-use Approval；
+- 完全访问模式以外，每次都需要 Human-only Single-use Approval；
 - Approval 显示 Origin、Name、Size、Media Type、SHA-256；
 - 绑定 Tab、Page/Frame URL、Input 和确切 File Content；
 - Page、Destination 或 File 变化会取消；
-- `full_access` 不会绕过确认；
 - Tool 只设置 File Input，不点击 Submit；
 - Bytes 会复制到 Private Read-only Snapshot，最长 15 分钟后删除。
 
@@ -146,7 +145,7 @@ File Upload 更严格：
 | `browser_click_at` | Viewport Coordinate Click |
 | `browser_type` | 输入，可选 Submit |
 | `browser_type_ref` | 向 Ref Element 输入 |
-| `browser_upload_files` | 经一次性用户批准上传确切本地文件 |
+| `browser_upload_files` | 上传指定本地文件；完全访问模式以外需一次性用户批准 |
 | `browser_wait` | 等待 URL/Text/Selector |
 | `browser_network_log` | 查看 Resource/Fetch/XHR URL |
 | `browser_tab_list` | 列出 Electron Browser Tab 及其状态 |

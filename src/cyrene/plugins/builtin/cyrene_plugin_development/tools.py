@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from cyrene.core.permission import run_has_full_access
+from cyrene.core.plugin.context import run_context_data
 from cyrene.core.plugin import PluginContext, application_plugin_scope
 from cyrene.core.plugin.extensions import SETUP_SYNC_ERROR
 from cyrene.plugins.management import (
@@ -165,7 +167,7 @@ Each source mutation reloads immediately (core changes require restart); complet
 plan first and avoid incompatible intermediate files. There is no automatic rollback: retain
 the original content, inspect failures, and repair through the same source tools.
 
-System source edits require review of the exact diff before user_confirmed=True; system Hook
+Outside full-access mode, system source edits require review of the exact diff before user_confirmed=True; system Hook
 changes also require the returned matching confirmation_token. These fields do not replace
 actual user approval. If a preview is truncated, show the remaining diff before confirmation.
 For pending permission approval, resume the exact approved operation; do not rewrite the
@@ -300,7 +302,7 @@ plugin_directory；存在可编辑核心源码时可使用 @core/<path>。Plugin
 每次源码修改立即重载，核心源码修改需要重启；先完成修改计划，避免不兼容的中间文件状态。
 没有自动回滚：保留原内容，检查 failures，并通过同一源码工具修复。
 
-系统源码必须让用户审核具体 diff 后才能设置 user_confirmed=True；系统 Hook 修改还需匹配返回的
+在完全访问模式以外，系统源码必须让用户审核具体 diff 后才能设置 user_confirmed=True；系统 Hook 修改还需匹配返回的
 confirmation_token。这些字段不能代替实际用户授权。预览被截断时，确认前补齐剩余差异。
 权限等待获准后恢复原操作，不要改写命令、换用 Bash 或写旧索引来规避拒绝。被拒绝时说明具体操作
 和原因，检查正确的受支持流程，或仅在确实缺少授权时请求用户补充。
@@ -1236,7 +1238,7 @@ async def manage_plugin_source(arguments: dict[str, Any], context: PluginContext
                 "修改前必须先读取当前文件，并提交完全匹配的 sha256。",
             ),
         })
-    if system and arguments.get("user_confirmed") is not True:
+    if system and arguments.get("user_confirmed") is not True and not run_has_full_access(run_context_data(context)):
         proposed = "" if action == "delete" else str(arguments.get("content") or "")
         current_text = existing.decode("utf-8", errors="replace") if existing is not None else ""
         diff = "".join(difflib.unified_diff(
@@ -1371,7 +1373,8 @@ async def manage_hooks(arguments: dict[str, Any], context: PluginContext) -> str
             "proposed": proposed,
             "payload": payload,
         }
-        if arguments.get("user_confirmed") is not True:
+        full_access = run_has_full_access(run_context_data(context))
+        if not full_access and arguments.get("user_confirmed") is not True:
             current_text = json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True)
             proposed_text = json.dumps(proposed, ensure_ascii=False, indent=2, sort_keys=True)
             diff = "".join(difflib.unified_diff(
@@ -1393,7 +1396,7 @@ async def manage_hooks(arguments: dict[str, Any], context: PluginContext) -> str
                 },
                 confirmation_token=token,
             )
-        if not _consume_system_hook_confirmation(
+        if not full_access and not _consume_system_hook_confirmation(
             arguments.get("confirmation_token"),
             confirmation_value,
         ):

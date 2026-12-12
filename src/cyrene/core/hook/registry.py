@@ -11,12 +11,14 @@ import threading
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, InvalidStateError
-from dataclasses import dataclass, replace
+from contextvars import Context
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
 from ..observability import log_operation, operation
+from ..permission import capture_permission_context
 from ..plugin_boundary import PLUGIN_BOUNDARY_ERRORS
 from .errors import HookAwaitingUser, HookBlocked, HookError
 from .hook import (
@@ -162,6 +164,7 @@ class _PreToolRequest:
     time: datetime
     future: Future[dict[str, Any]]
     contexts: list[str] | None
+    permission_context: Context = field(default_factory=capture_permission_context)
 
 
 @dataclass(slots=True)
@@ -171,6 +174,7 @@ class _PreToolBatchRequest:
     ]
     future: Future[tuple[dict[str, Any] | BaseException, ...]]
     contexts: Sequence[list[str]] | None
+    permission_context: Context = field(default_factory=capture_permission_context)
 
 
 @dataclass(slots=True)
@@ -1357,8 +1361,8 @@ class HookSet:
                             _settle_future(item.future, result=result)
                     elif isinstance(item, _PreToolRequest):
                         try:
-                            result = loop.run_until_complete(
-                                self._run_pre_tool(
+                            result = item.permission_context.run(
+                                loop.run_until_complete, self._run_pre_tool(
                                     item.name,
                                     item.arguments,
                                     item.time,
@@ -1372,8 +1376,8 @@ class HookSet:
                             _settle_future(item.future, result=result)
                     elif isinstance(item, _PreToolBatchRequest):
                         try:
-                            result = loop.run_until_complete(
-                                self._run_pre_tool_batch(item.calls, item.contexts)
+                            result = item.permission_context.run(
+                                loop.run_until_complete, self._run_pre_tool_batch(item.calls, item.contexts)
                             )
                         except BaseException as exc:
                             _settle_future(item.future, error=exc)

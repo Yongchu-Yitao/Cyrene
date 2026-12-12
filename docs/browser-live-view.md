@@ -101,7 +101,7 @@ The original conversation keeps control of a pinned page. The browser tools rest
 - Before opening a URL, `browser_navigate` checks its address and blocks loopback, private, link-local, cloud metadata, and reserved networks. Subresources, script navigation, and desktop browser redirects can bypass that check. Use the browser locally for trusted public content.
 - Snapshots, element references, and waits cover the top-level page. For embedded or cross-origin frames, shadow DOM, canvas, or rich-text editors, use a screenshot or take over the browser.
 - `browser_network_log` lists resource URLs, initiator types, durations, and transfer sizes. Use developer tools for headers, bodies, status codes, or WebSocket messages.
-- File uploads require separate approval. Clicks, typing, and form submissions follow the usual tool permissions. Check the user’s request and permissions before purchasing, publishing, deleting, or changing an account.
+- File uploads require separate approval outside full-access mode. Clicks, typing, and form submissions follow the usual tool permissions. Check the user’s request and permissions before purchasing, publishing, deleting, or changing an account.
 
 ## Login takeover
 
@@ -157,12 +157,11 @@ explicit, user-driven action (you perform the login in the native window).
 
 File upload is intentionally stricter. An agent click that would open a native
 file chooser is intercepted inside Electron, while a user's own click remains a
-normal native interaction. The agent must then call `browser_upload_files`. Every
+normal native interaction. The agent must then call `browser_upload_files`. Outside full-access mode, each
 call pauses for an explicit, human-only, single-use approval showing the receiving
 origin and each file's name, size, media type, and SHA-256 digest. Approval is
 bound to the browser tab, page/frame URL, input element, and exact file contents;
-page, destination, or file changes cancel the upload. `full_access` and automatic
-permission modes do not bypass this confirmation. The tool only populates the
+page, destination, or file changes cancel the upload in every permission mode. The tool only populates the
 file input—it never clicks a separate submit button. Approved bytes are copied to
 a private, read-only temporary snapshot so later form submission cannot observe a
 changed source file; the snapshot is removed after at most 15 minutes.
@@ -179,7 +178,7 @@ changed source file; the snapshot is removed after at most 15 minutes.
 | `browser_click_at` | Click viewport coordinates. |
 | `browser_type` | Type into an input (optionally submit). |
 | `browser_type_ref` | Type into an editable element ref returned by `browser_snapshot`. |
-| `browser_upload_files` | Attach exact local files to an intercepted or referenced file input after single-use human approval. |
+| `browser_upload_files` | Attach exact local files to an intercepted or referenced file input with single-use human approval outside full-access mode. |
 | `browser_wait` | Wait for SPA URL/text/selector conditions after async rendering. |
 | `browser_network_log` | Return recent resource/fetch/XHR URLs visible to the page. |
 | `browser_tab_list` | List Electron browser tabs and their current state. |

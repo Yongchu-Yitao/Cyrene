@@ -10,6 +10,8 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any
 
+from cyrene.core.permission import run_has_full_access
+from cyrene.core.plugin.context import run_context_data
 from cyrene.core.plugin.permission_grants import permission_options
 from cyrene.core.plugin.execution import current_plugin_execution
 from cyrene.plugins.native_runtime import (
@@ -345,7 +347,8 @@ async def authorize(
             "Tool unavailable: unclassified Cyrene operation.",
             "工具不可用：无法识别此 Cyrene 操作。",
         )
-    if _active_context() is None:
+    context = _active_context()
+    if context is None:
         return localized(
             "Tool unavailable: Cyrene operations require the Plugin Runtime.",
             "工具不可用：Cyrene 操作需要插件运行时。",
@@ -404,14 +407,11 @@ async def authorize(
             effective_quote,
             delegation_operations,
         )
-        if spec.risk in {"R2", "R3"}
+        if spec.risk in {"R2", "R3"} and not run_has_full_access(run_context_data(context))
         else ""
     )
     if spec.risk in {"R2", "R3"}:
-        context = _active_context()
-        permission_service = (
-            context.services.get("permission") if context is not None else None
-        )
+        permission_service = context.services.get("permission")
         request_permission = getattr(permission_service, "request_permission", None)
         if not callable(request_permission):
             return localized(

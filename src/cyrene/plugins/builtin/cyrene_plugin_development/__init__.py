@@ -178,7 +178,7 @@ plugin_pack = PluginPack(
         ),
         _plugin(
             "PluginSourceManager",
-            "List, read, write, or delete editable Plugin source files. Every mutation passes through the central reviewer. Built-in, seeded, and core source changes require an exact user-reviewed diff before user_confirmed may be true.",
+            "List, read, write, or delete editable Plugin source files. Outside full-access mode, built-in, seeded, and core source changes require an exact user-reviewed diff before user_confirmed may be true.",
             {
                 "type": "object",
                 "properties": {
@@ -196,7 +196,7 @@ plugin_pack = PluginPack(
         ),
         _plugin(
             "HookManager",
-            "List, create, update, delete, or disable automatic triggers. User Hooks use reviewed command/script actions. System Hook mutations require the user to review the exact change before user_confirmed may be true.",
+            "List, create, update, delete, or disable automatic triggers. User Hooks use reviewed command/script actions. Outside full-access mode, system Hook mutations require the user to review the exact change before user_confirmed may be true.",
             {
                 "type": "object",
                 "properties": {

@@ -21,7 +21,7 @@ def test_sequential_deletions_respect_once_or_session_and_restore(tmp_path, answ
     workspace.mkdir()
     for name in ("first.txt", "second.txt"):
         (workspace / name).write_text("temporary test file")
-    commands = iter(["rm first.txt", "rm first.txt", "rm second.txt"])
+    commands = iter(["rm first.txt", "rm first.txt" if answer == "拒绝" else "rm second.txt"])
     calls = 0
 
     async def model(_arguments, _context):
@@ -210,6 +210,27 @@ def test_legacy_exact_session_grants_do_not_expand_and_single_use_has_no_scope(t
     assert grants.session_fingerprint("Bash", request) != grants.session_fingerprint("Bash", different_workspace)
 
 
+@pytest.mark.parametrize("run_context", [
+    {"permission_mode": "full_access"}, {"temporary_full_access": True},
+])
+def test_full_access_allows_handler_boundaries_without_confirmation(tmp_path, run_context):
+    from test_task_contexts import make_session
+
+    session = make_session(tmp_path)
+    try:
+        session._plugin_context_data["run_context"] = run_context
+        for kind in ("self_configuration_confirmation", "external_upload_confirmation",
+                     "host_lifecycle_confirmation", "broad_read_confirmation", "destructive_confirmation",
+                     "extension_change", "custom_plugin_boundary"):
+            result = session.request_permission(
+                tool_name="test", arguments={"kind": kind},
+                request={"kind": kind, "requires_human": True, "always_review": True, "single_use": True},
+            )
+            assert result is None, kind
+    finally:
+        session.close()
+
+
 @pytest.mark.parametrize("command", [
     "rm -f .cyrene/scratch/check.mjs .cyrene/scratch/screenshot.png",
     "cd '{scratch}' && rm -f check.mjs screenshot.png",
@@ -223,7 +244,7 @@ def test_legacy_exact_session_grants_do_not_expand_and_single_use_has_no_scope(t
     "cd '{scratch}' && rm -rf snake_smoke layout; echo 'exit='$?; find . -maxdepth 1 | sort",
     "cd '{scratch}' && rm -rf preview && mkdir -p preview && ls -la preview",
 ])
-def test_scratch_cleanup_routes_to_automatic_review(tmp_path, command):
+def test_scratch_cleanup_respects_permission_mode(tmp_path, command):
     from datetime import datetime, timezone
     from cyrene.core.hook import HookEvent, PRE_TOOL_USE
     from test_task_contexts import make_session
@@ -243,7 +264,7 @@ def test_scratch_cleanup_routes_to_automatic_review(tmp_path, command):
                 PRE_TOOL_USE, session.tree.id, datetime.now(timezone.utc),
                 payload={"tool": {"name": "Bash", "arguments": {"command": command}}, "permission": request},
             ))
-            assert requirement.action == "review"
+            assert requirement.action == ("allow" if mode == "full_access" else "review")
     finally:
         session.close()
 
@@ -289,7 +310,7 @@ def test_unbounded_or_high_risk_deletions_still_require_human_confirmation(tmp_p
     "cp -f a.txt b.txt",
     "truncate -s 0 app.log",
 ])
-def test_scoped_workspace_delete_and_overwrite_route_to_review_in_auto_and_full_access(tmp_path, command):
+def test_scoped_workspace_delete_and_overwrite_respect_permission_mode(tmp_path, command):
     from datetime import datetime, timezone
     from cyrene.core.hook import HookEvent, PRE_TOOL_USE
     from test_task_contexts import make_session
@@ -300,7 +321,7 @@ def test_scoped_workspace_delete_and_overwrite_route_to_review_in_auto_and_full_
     assert request["session_scope"]["workspace"] == str(tmp_path.resolve())
     session = make_session(tmp_path)
     try:
-        for mode, expected in (("auto", "review"), ("full_access", "review"), ("default", "confirm")):
+        for mode, expected in (("auto", "review"), ("full_access", "allow"), ("default", "confirm")):
             session._plugin_context_data["run_context"] = {"permission_mode": mode}
             requirement = session._permission_requirement(HookEvent(
                 PRE_TOOL_USE, session.tree.id, datetime.now(timezone.utc),
@@ -496,3 +517,68 @@ def test_question_builder_rejects_untyped_custom_options():
         kind='destructive_confirmation', requires_human=True, fingerprint='call',
         session_fingerprint='', round_id='', client_request_id='')
     assert question['options'] == [{'id': 'deny', 'label': '拒绝', 'decision': 'deny', 'scope': 'none'}]
+
+
+def test_approved_toolbox_clicks_resume_individually_before_model(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.cyrene_application import _ui_action, ui_click
+    from cyrene.workbench.application import app_control
+
+    clicks = []
+    model_calls = 0
+
+    async def host(method, args):
+        if method == "ui.snapshot.current":
+            return {"ok": True, "snapshot_id": "settings", "revision": 4,
+                    "root": {"node_id": args["parent_node_id"], "actions": [
+                        {"action_id": "invoke", "kind": "invoke", "risk": "R2"},
+                    ]}}
+        assert method == "ui.gesture.execute_current"
+        clicks.append(args["node_id"])
+        return {"ok": True, "revision": 4}
+
+    async def no_delegation(*_args):
+        return ""
+
+    async def model(_args, _context):
+        nonlocal model_calls
+        model_calls += 1
+        if model_calls > 1:
+            return {"content": "finished", "tool_calls": []}
+        return {"content": "", "tool_calls": [
+            {"id": node, "name": "toolbox", "arguments": {
+                "operation": "invoke", "name": "CyreneUIClick", "arguments": {
+                    "snapshot_id": "settings", "revision": 4, "node_id": node,
+                    "action_id": "invoke", "reason": "Open the provider", "idempotency_key": node,
+                },
+            }} for node in ("provider-a", "provider-b")
+        ]}
+
+    monkeypatch.setattr(_ui_action, "call_host", host)
+    monkeypatch.setattr(app_control, "_consume_explicit_user_delegation", no_delegation)
+    monkeypatch.setattr(app_control, "_AUDIT_PATH", tmp_path / "audit.jsonl")
+    monkeypatch.setattr(app_control, "_IDEMPOTENCY_PATH", tmp_path / "idempotency.json")
+    registry = PluginRegistry()
+    registry.register_pack(PluginPack("model", "model", (
+        Plugin("MiniMax", "fake", {"type": "object"}, model, kind="model"),
+    )), source="test")
+    registry.register_pack(PluginPack("app", "app", (
+        Plugin("CyreneUIClick", "Click", ui_click.TOOL_DEF["function"]["parameters"], ui_click.handler),
+    )), source="test")
+    plugin_directory = tmp_path / "plugins"
+    plugin_directory.mkdir()
+    session = AgentSession(tmp_path / "data", tmp_path / "workspace", plugin_directory, registry=registry,
+                           plugin_context_data={"run_context": {"conversation_source": "desktop_local"}})
+    bridge = WorkbenchSessionBridge(session)
+    try:
+        first = asyncio.run(bridge.submit_result("Open providers", run_id="open"))
+        assert not clicks
+        question = first.pending_question
+        second = asyncio.run(bridge.answer_result(question.id, "allow_once"))
+        assert clicks == ["provider-a"] and model_calls == 1
+        with pytest.raises(ValueError):
+            session.answer(question.id, "allow_once")
+        final = asyncio.run(bridge.answer_result(second.pending_question.id, "deny"))
+        assert final.text == "finished"
+        assert clicks == ["provider-a"] and model_calls == 2
+    finally:
+        bridge.close()

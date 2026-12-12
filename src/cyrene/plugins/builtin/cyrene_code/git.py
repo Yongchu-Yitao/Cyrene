@@ -296,7 +296,7 @@ GIT_COMMIT_DEF = {
     "type": "function",
     "function": {
         "name": "GitCommit",
-        "description": "Stage and commit changes. Requires user confirmation before committing. Use this to save work with a descriptive message.",
+        "description": "Stage and commit changes. Use this to save work with a descriptive message.",
         "parameters": {
             "type": "object",
             "properties": {

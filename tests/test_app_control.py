@@ -136,6 +136,44 @@ async def test_explicit_r2_delegation_bypasses_duplicate_human_prompt(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_full_access_settings_click_executes_without_delegation_review(monkeypatch, tmp_path):
+    from test_task_contexts import make_session
+    from cyrene.plugins.builtin.cyrene_application import _ui_action, ui_click
+    from cyrene.workbench.application import app_control
+
+    session = make_session(tmp_path)
+    context = _plugin_context(permission_user_request="Open the provider", permission_service=session)
+    run = context.data["run_context"]
+    run["permission_mode"] = "full_access"
+    session._plugin_context_data["run_context"] = run
+    calls = []
+
+    async def host(method, args):
+        calls.append((method, args["node_id"] if "node_id" in args else args["parent_node_id"]))
+        if method == "ui.snapshot.current":
+            return {"ok": True, "snapshot_id": "settings", "revision": 4, "root": {
+                "node_id": "provider", "actions": [{"action_id": "invoke", "kind": "invoke", "risk": "R2"}],
+            }}
+        return {"ok": True, "revision": 5}
+
+    monkeypatch.setattr(_ui_action, "call_host", host)
+    monkeypatch.setattr(app_control, "_consume_explicit_user_delegation",
+                        lambda *_args: pytest.fail("full access attempted delegation review"))
+    monkeypatch.setattr(app_control, "_AUDIT_PATH", tmp_path / "audit.jsonl")
+    monkeypatch.setattr(app_control, "_IDEMPOTENCY_PATH", tmp_path / "idempotency.json")
+    try:
+        with _bind_plugin_context(context, name="CyreneUIClick"):
+            result = json.loads(await ui_click.handler({
+                "snapshot_id": "settings", "revision": 4, "node_id": "provider",
+                "action_id": "invoke", "reason": "Open the provider", "idempotency_key": "open-provider",
+            }, context))
+        assert result["status"] == "success"
+        assert calls == [("ui.snapshot.current", "provider"), ("ui.gesture.execute_current", "provider")]
+    finally:
+        session.close()
+
+
+@pytest.mark.asyncio
 async def test_rejected_r2_delegation_falls_back_to_exact_human_confirmation(monkeypatch):
     from cyrene.workbench.application.app_control import authorize
 

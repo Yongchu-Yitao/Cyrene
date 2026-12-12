@@ -66,6 +66,7 @@ from .hook import (
     HookRegistration,
 )
 from .observability import log_operation, operation
+from .permission import run_has_full_access
 from .session_events import SessionEvents
 from .restore_decision import RunTerminatedError, select_restore_action
 from .plugin import (
@@ -661,7 +662,6 @@ class AgentSession:
             )
 
         mode = str(run_context.get("permission_mode") or "default").strip().lower()
-        temporary_full_access = bool(run_context.get("temporary_full_access"))
         kind = str(request.get("kind") or "scope_elevation")
         always_human_kinds = {
             "external_upload_confirmation",
@@ -703,16 +703,8 @@ class AgentSession:
                 "reason, alternatives tried and remaining work to the parent assistant. "
                 f"Blocked operation: {operation}. Reason: {request.get('reason', '')}",
             )
-        if kind == "destructive_confirmation" and not requires_human:
-            if mode in {"auto", "full_access"} or temporary_full_access:
-                return PermissionRequirement("review")
-        if (mode == "full_access" or temporary_full_access) and not (
-            requires_human or always_review
-        ):
-            return PermissionRequirement(
-                "allow",
-                "Full-access mode covers this ordinary elevation boundary.",
-            )
+        if run_has_full_access(run_context):
+            return PermissionRequirement("allow", "Full-access mode authorizes this operation.")
         if global_full_path_access:
             return PermissionRequirement(
                 "allow",
@@ -2383,9 +2375,10 @@ class AgentSession:
                     "待处理的 Agent 运行已取消。",
                 ))
             permission = pending.get("permission")
+            approved = False
             if isinstance(permission, Mapping):
-                self._permission_grants.record_answer(
-                    pending, normalized_answer, self.store, self.tree,
+                approved = self._permission_grants.record_answer(
+                    pending, normalized_answer, self.store, self.tree, bound_to_call=True,
                 )
             elif resume and str(pending.get("kind") or "") == "clarification":
                 self._append_clarification_authorization(run_id, normalized_answer)
@@ -2435,16 +2428,25 @@ class AgentSession:
                 "answered_at": datetime.now(timezone.utc).isoformat(),
             }
             value["trigger_model"] = resume
+            if approved and resume:
+                # Persist the continuation with the answer so recovery does not depend
+                # on the model requesting the same operation or on an in-memory grant.
+                grants = list(value.get("replay_grants") or ())
+                grants.append(permission["fingerprint"])
+                value["replay_grants"] = grants
+                value["resume_permission_call"] = normalized_question_id
+            elif resume and isinstance(permission, Mapping):
+                value.pop("replay_grants", None)
+                self._select_remaining_question(node, value)
             node = self.store.update_node(self.tree.id, node.id, value)
             if resume and pending.get("kind") == "hook" and pending.get("hook_resume_key"):
                 self.hook_actions.record([(pending["hook_resume_key"] + normalized_question_id, pending["hook_resume_key"],
                                            {"answered": True}, run_id, node.updated_at.isoformat())])
             answered_state = self._set_state_locked(
-                "queued",
-                _l(
-                    "User answer mounted; waiting for model",
-                    "用户答复已挂载，正在等待模型",
-                ),
+                "queued" if value["trigger_model"] or not resume else "awaiting_user",
+                _l("Executing approved operation", "正在执行已批准的操作") if approved
+                else (_l("User answer received", "已收到用户答复") if value["trigger_model"] or not resume
+                      else value["pending_question"]["text"]),
                 leaf_id=node.id,
             )
         self._emit_event(
@@ -3520,9 +3522,84 @@ class AgentSession:
                 await asyncio.gather(*pending_tasks, return_exceptions=True)
             raise
 
+    def _select_remaining_question(self, node, value):
+        """Surface the next unanswered result of the original batch, if any."""
+        results = value["results"]
+        if not results:
+            return
+        parent = self.store.get_node(self.tree.id, node.parent_id)
+        now = datetime.now(timezone.utc).isoformat()
+        pending = self._pending_question_from_results(
+            parent.value.get("tool_calls", []),
+            tuple(self._restored_result({**item, "time": item.get("time") or now})
+                  for item in results),
+            run_id=self._node_run_id(node),
+        )
+        if pending:
+            value["pending_question"] = pending
+            value["trigger_model"] = False
+
+    async def _resume_permission_call(self, trigger: ContextNode) -> None:
+        node = self.store.get_node(self.tree.id, trigger.id)
+        value = dict(node.value)
+        receipt = trigger.value["resume_permission_call"]
+        if value.get("resume_permission_call") != receipt:
+            return
+        run_id = self._node_run_id(node)
+        answered = value["pending_question"]
+        assistant = self.store.get_node(self.tree.id, node.parent_id)
+        source = next(call for call in assistant.value["tool_calls"] if call["id"] == answered["call_id"])
+        call = self._plugin_call_from_record(source)
+        saved = self.store.effect_results(self.tree.id, node.id).get(receipt)
+        if saved is None:
+            async def pre_tool_context(contributions):
+                await self._apply_pre_tool_context(assistant, contributions)
+
+            context = PluginContext(
+                workspace=self.workspace, tree=self.store, tree_id=self.tree.id, node_id=assistant.id,
+                hooks=self.hooks, data=self._plugin_data(run_id=run_id, model_call_kind="tool",
+                                                         user_request=self.current_user_request),
+                services={**self._plugin_services(), "pre_tool_context": pre_tool_context},
+            )
+            self._set_state("tools", _l("Executing approved operation", "正在执行已批准的操作"), leaf_id=node.id)
+            with self._permission_grants.for_resumed_call(value["replay_grants"]):
+                results = await self.batch.run(
+                    (call,), context,
+                    before_execute=lambda item: self._claim_effect(node.id, item, receipt_id=receipt),
+                )
+            result = results[0]
+            saved = self._stored_result(result)
+            self.store.save_effect_result(self.tree.id, node.id, receipt, saved)
+        else:
+            result = self._restored_result(saved)
+
+        stored = self._tool_result_values(assistant.id, {call.id: source}, (result,))[0]
+        with self._linearized_context_commit():
+            if self._transitions.closed or self._is_cancelled(run_id):
+                return
+            value["results"] = [
+                stored if item["call_id"] == call.id else item for item in value["results"]
+            ]
+            del value["resume_permission_call"]
+            self._select_remaining_question(node, value)
+            if value["trigger_model"] or value["pending_question"]["call_id"] != call.id:
+                del value["replay_grants"]
+            self.store.update_node(self.tree.id, node.id, value)
+            state = self._set_state_locked(
+                "queued" if value["trigger_model"] else "awaiting_user",
+                _l("Tool result ready", "工具执行结果已就绪") if value["trigger_model"]
+                else value["pending_question"]["text"], leaf_id=node.id,
+            )
+        self._emit_event("tool.completed", run_id=run_id, node_id=assistant.id,
+                         time=result.time, data={**saved, **stored})
+        self._emit_state_snapshot(state)
+
     async def _advance(self, trigger: ContextNode) -> None:
         run_id = self._node_run_id(trigger)
         if self._is_cancelled(run_id):
+            return
+        if trigger.value.get("resume_permission_call"):
+            await self._resume_permission_call(trigger)
             return
         existing = self._transition_assistant(trigger)
         if existing is not None:
@@ -4060,14 +4137,14 @@ class AgentSession:
             prepared.append(call)
         return prepared
 
-    def _claim_effect(self, assistant_id: str, call: PluginCall) -> PluginCallResult | None:
+    def _claim_effect(self, assistant_id: str, call: PluginCall, *, receipt_id: str = "") -> PluginCallResult | None:
         failure = PluginFailure("tool_execution_unknown",
             "A previous execution started but has no durable result. Do not replay; reconcile external state.",
             retryable=False, retry_scope="never", circuit_scope="none")
         unknown = PluginCallResult(call.id, call.name, False, None, failure.message,
             datetime.now(timezone.utc), failure,
             {"code": failure.error_code, "retryable": False, "retry_scope": "never", "replay_safe": False})
-        if self.store.claim_effect(self.tree.id, assistant_id, call.id, self._stored_result(unknown)):
+        if self.store.claim_effect(self.tree.id, assistant_id, receipt_id or call.id, self._stored_result(unknown)):
             return None
         return unknown
 
@@ -4303,6 +4380,23 @@ class AgentSession:
             self._emit_event("assistant.pre_tool_reply", run_id=run_id, node_id=receipt_id,
                              time=when, data={"content": content})
 
+    @staticmethod
+    def _plugin_call_from_record(call: Mapping[str, Any]) -> PluginCall:
+        return PluginCall(
+            name=str(call.get("name") or ""),
+            arguments=dict(call.get("arguments") or {}),
+            id=str(call.get("id") or f"call_{uuid4().hex}"),
+            arguments_normalized=bool(call.get("_arguments_normalized")),
+            nested_arguments_normalized=bool(
+                call.get("_nested_arguments_normalized")
+            ),
+            argument_repairs=tuple(
+                dict(repair)
+                for repair in (call.get("argument_repairs") or ())
+                if isinstance(repair, Mapping)
+            ),
+        )
+
     async def _continue_tools(self, assistant: ContextNode) -> None:
         run_id = self._node_run_id(assistant)
         if self._is_cancelled(run_id):
@@ -4349,20 +4443,7 @@ class AgentSession:
             return
 
         plugin_calls = tuple(
-            PluginCall(
-                name=str(call.get("name") or ""),
-                arguments=dict(call.get("arguments") or {}),
-                id=str(call.get("id") or f"call_{uuid4().hex}"),
-                arguments_normalized=bool(call.get("_arguments_normalized")),
-                nested_arguments_normalized=bool(
-                    call.get("_nested_arguments_normalized")
-                ),
-                argument_repairs=tuple(
-                    dict(repair)
-                    for repair in (call.get("argument_repairs") or ())
-                    if isinstance(repair, Mapping)
-                ),
-            )
+            self._plugin_call_from_record(call)
             for call in calls
             if isinstance(call, Mapping)
         )

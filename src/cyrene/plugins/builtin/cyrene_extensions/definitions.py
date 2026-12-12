@@ -26,8 +26,7 @@ _TOOL_DEFS: tuple[dict[str, Any], ...] = ({'type': 'function',
                'description': 'List, search, install, install a fixed local MCP configuration, '
                               'uninstall, enable, disable, or select a default version for Cyrene '
                               'extensions. Use only exact requests returned by extension search; '
-                              'never guess fields. Persistent mutations always pass through the '
-                              'reviewer even in full_access mode.',
+                              'never guess fields. Persistent mutations use the current permission mode.',
                'parameters': {'type': 'object',
                               'properties': {'action': {'type': 'string',
                                                         'enum': ['list',
