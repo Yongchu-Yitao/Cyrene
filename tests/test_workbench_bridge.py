@@ -855,6 +855,7 @@ def test_bridge_persists_pending_question_and_answers_same_run_after_restart(tmp
     assert pending.run_id == "pending-run"
     assert pending.pending_question is not None
     assert pending.pending_question.as_dict() == {
+        "boostActive": False,
         "id": "question-format",
         "text": "Choose a format",
         "options": ["short", "long"],

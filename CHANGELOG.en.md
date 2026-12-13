@@ -16,6 +16,18 @@
 - Align the project switcher menu's position and width with the expanded sidebar card, using consistent top and left spacing. Opening and closing animations continue to originate from the project button.
 - Fix stacking in the chat composer so the scroll-to-bottom button does not cover menus opened from the input area, preserving the button's position and the composer's appearance.
 
+#### 3. Boost mode and task continuation
+
+- Boost becomes a persistent per-conversation setting, staying enabled after sending and restoring the conversation's choice when switching or reopening chats. It uses the model's highest supported effort while preserving the underlying level; manually choosing an effort level disables Boost.
+- Allow only one unfinished Boost group per conversation. Further messages steer the current group, and requests after completion start a new group. Retrying or reactivating an older task also checks for another active group to reduce duplicate work.
+- Show previously loaded task information immediately when switching conversations or reopening group details, then refresh it. Cancel obsolete requests, ignore late responses and retry an initial failed request once, reducing empty-card flashes and state leaking between conversations.
+- Improve active card placement when earlier history is not fully loaded, keeping cards with their visible replies and before subsequent turns.
+
+#### 4. Top bar and effort controls
+
+- Refine top-bar sizing and transitions as titles, task status and pinned resources change, reducing jumps, crowding and clipping when content switches or resource areas expand and collapse.
+- Align effort-slider thumbs, dots and labels consistently, including single-level models and longer English labels.
+
 ## [0.9.3.4] - 2026-12-12
 
 ### Features and interface updates

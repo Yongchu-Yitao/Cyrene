@@ -198,7 +198,7 @@ def setup(context: PluginSetupContext) -> None:
     is_pa = bool(context.data.get("personal_assistant"))
 
     async def mount_commander_prompt(_event: HookEvent) -> dict[str, str]:
-        groups = svc.store.list_groups_for_owner(session_id)
+        groups = svc.store.list_groups_for_owner(session_id, active_only=True)
         return {
             "context": commander_prompt(is_personal_assistant=is_pa, active_groups=groups),
             "context_position": "system",

@@ -581,6 +581,9 @@ class _SendOperation:
                 "boost_unsupported_agent",
                 language=self.options.lang,
             )
+        if not self.is_external_agent and not getattr(getattr(self, "origin", None), "agent_originated", False):
+            if getattr(self.options, "boost_explicit", False):
+                self.chat["boostActive"] = bool(self.options.boost)
         if selected_candidate is not None:
             await asyncio.to_thread(
                 self._persist_model_selection,
@@ -613,6 +616,18 @@ class _SendOperation:
             return fallback if fallback and fallback != "none" else ""
         return fallback if fallback and fallback != "none" else "high"
 
+    def _effective_boost(self) -> bool:
+        if getattr(self, "is_external_agent", False):
+            return False
+        origin = getattr(self, "origin", None)
+        if origin is not None and getattr(origin, "agent_originated", False):
+            return False
+        if getattr(self.options, "boost_explicit", False):
+            return bool(self.options.boost)
+        if self.options.boost:
+            return True
+        return bool(self.chat.get("boostActive"))
+
     def _persist_model_selection(self, candidate: dict[str, Any], selected_key: str, recovered: bool) -> None:
         from cyrene.plugins.model_catalog import set_session_model_preference
 
@@ -623,16 +638,20 @@ class _SendOperation:
             requested_effort
             or str((candidate.get("reasoning_effort") if recovered else self.chat.get("reasoningEffort")) or candidate.get("reasoning_effort") or "").strip().lower()
         )
+        effective_boost = self._effective_boost()
         effective_effort = (
             self._highest_supported_effort(candidate, persisted_effort)
-            if self.options.boost
+            if effective_boost
             else persisted_effort
         )
         set_session_model_preference(self.chat_id, candidate, effective_effort)
         self.chat["modelSelectionId"] = selected_model_id
         self.chat["model"] = selected_model
-        # Never persist "boost" into chat preferences so Boost remains one-shot per turn.
+        # Preserve the underlying effort level separately so disabling Boost restores it cleanly.
         self.chat["reasoningEffort"] = persisted_effort
+        if not getattr(self, "is_external_agent", False) and not getattr(getattr(self, "origin", None), "agent_originated", False):
+            if getattr(self.options, "boost_explicit", False) or self.options.boost:
+                self.chat["boostActive"] = effective_boost
         if self.options.requested_model:
             self.chat.pop("lastModel", None)
 
@@ -875,7 +894,7 @@ class _SendOperation:
             chat_metadata=self.chat,
             boost_active=bool(
                 not getattr(self, "is_external_agent", False)
-                and (self.options.boost or self.origin.agent_message_kind == "boost_group_event")
+                and (self._effective_boost() or self.origin.agent_message_kind == "boost_group_event")
             ),
             keep_warm_for_commit=True,
             workspace_baseline_ready=getattr(self, "_workspace_baseline_ready", None),
@@ -886,7 +905,7 @@ class _SendOperation:
             "Workbench chat _run entered [chat=%s run=%s boost=%s effort=%s]",
             self.chat_id,
             run.run_id,
-            bool(self.options.boost),
+            bool(self._effective_boost()),
             self.options.requested_effort,
         )
         if self.is_external_agent:

@@ -1820,6 +1820,7 @@ class AgentSession:
                 "call_id": str(result.call_id),
                 "tool_name": tool_name,
                 "retry": turn_metadata.get("retry") is True,
+                "boost_active": turn_metadata.get("boost_active") is True,
                 "turn_id": str(turn_metadata.get("turn_id") or ""),
                 "original_user_message": str(
                     turn_metadata.get("public_user_message")

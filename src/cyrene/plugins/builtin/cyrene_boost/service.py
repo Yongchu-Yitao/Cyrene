@@ -254,6 +254,20 @@ class BoostGroupService:
                 pass
         return str(fallback_workspace or "").strip()
 
+    def _ensure_no_other_active_group(self, owner_session_id: str, *, exclude_group_id: str = "") -> None:
+        active_groups = self.store.list_groups_for_owner(owner_session_id, active_only=True)
+        conflict = next(
+            (g for g in active_groups if str(g.get("group_id") or "") != str(exclude_group_id or "")),
+            None,
+        )
+        if conflict is not None:
+            raise ValueError(
+                f"An unfinished Boost task group already exists in this conversation: "
+                f"'{conflict['title']}' ({conflict['group_id']}, status={conflict['status']}). "
+                "Only one active Boost task group is allowed at a time. "
+                "Steer or finish the existing group via boost_steer / boost_control / boost_deliver first."
+            )
+
     @_run_on_owner_loop
     async def dispatch(
         self,
@@ -271,6 +285,7 @@ class BoostGroupService:
             if replayed is not None:
                 return replayed
 
+            self._ensure_no_other_active_group(owner_session_id)
             owner_chat = self._owner_chat(owner_session_id)
             owner_kind = str(owner_chat.get("kind") or "chat")
             title = str(args.get("title") or "").strip()
@@ -605,6 +620,8 @@ class BoostGroupService:
                             self.store.update_task(group_id, key, status="completed", latest_summary=message[:400])
                         continue
                     if t["session_id"]:
+                        if group["status"] in {"completed", "cancelled"} and t["status"] in {"completed", "failed", "cancelled"}:
+                            self._ensure_no_other_active_group(owner_session_id, exclude_group_id=group_id)
                         await sm.command(
                             owner_session_id,
                             "session_send_message",
@@ -891,6 +908,8 @@ class BoostGroupService:
                     raise ValueError(f"Unknown task key '{task_key}'")
                 if t["is_self_work"]:
                     raise ValueError("Cannot retry commander self_work via worker retry")
+                if group["status"] in {"completed", "cancelled"}:
+                    self._ensure_no_other_active_group(owner_session_id, exclude_group_id=group_id)
                 next_retry = int(t.get("retry_count") or 0) + 1
                 extra = str(args.get("message") or "").strip()
                 retry_brief = extra or f"Retry task '{t['name']}'. Previous error: {t.get('error') or 'execution interrupted'}. Preserve existing valid work and complete the remaining deliverable."
@@ -918,6 +937,8 @@ class BoostGroupService:
                 response = {"group_id": group_id, "task_key": task_key, "retry_count": next_retry, "started_tasks": started}
 
             elif action == "add_task":
+                if group["status"] in {"completed", "cancelled"}:
+                    self._ensure_no_other_active_group(owner_session_id, exclude_group_id=group_id)
                 item = args.get("task") or {}
                 name = str(item.get("name") or "").strip()
                 if not name:
@@ -1108,6 +1129,8 @@ class BoostGroupService:
                     if t["is_self_work"]:
                         wake_commander = True
                     elif t["session_id"]:
+                        if group["status"] in {"completed", "cancelled"} and t["status"] in {"completed", "failed", "cancelled"}:
+                            self._ensure_no_other_active_group(owner_id, exclude_group_id=group_id)
                         await sm.command(
                             owner_id,
                             "session_send_message",

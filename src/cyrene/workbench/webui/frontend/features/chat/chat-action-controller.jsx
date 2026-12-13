@@ -141,6 +141,7 @@ function wbcHandleRetryMessage(context, messageId) {
       retry: true,
       mode: retryMode,
       retryTruncateAfterMessageId: selection.truncateAfterMessageId,
+      ...(typeof chat.boostActive === "boolean" ? { boost: chat.boostActive } : {}),
     }, context.model);
   }
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -159,7 +160,11 @@ function wbcHandleEditMessage(context, messageId, newContent) {
     context.skipNextHydrationChatIdRef.current = newChat.id;
     context.selectChat(newChat.id);
     context.setActiveChat(newChat);
-    return context.runtimeEngine.start(newChat.id, { retry: true, forkReplay: true, mode: replayMode }, context.model);
+    return context.runtimeEngine.start(
+      newChat.id,
+      Object.assign({ retry: true, forkReplay: true, mode: replayMode }, typeof newChat.boostActive === "boolean" ? { boost: newChat.boostActive } : {}),
+      context.model
+    );
   }).catch(function (error) { context.setError(wbcErrorText(error)); });
 }
 

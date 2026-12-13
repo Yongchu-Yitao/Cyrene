@@ -1769,7 +1769,7 @@ function wbcRenderConversationTimeline(renderedHistory, runtime, onOpenFile, cha
 // Keep token-level state below the conversation shell. This fragment adds no
 // wrapper so thread-item observers and scroll anchoring keep their DOM contract.
 function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClearingMessageIds, onAnswer, onEditMessage, onOpenFile, onOpenBoost, onRetryMessage }) {
-  var chatId = chat && chat.id;
+  var chatId = composerChat && composerChat.id;
   var runtime = useWbcConversationRuntime(composerChat, runtimeEngine);
   var running = !!runtime;
   var projection = useWbcConversationProjection(chat, runtime, retryClearingMessageIds);

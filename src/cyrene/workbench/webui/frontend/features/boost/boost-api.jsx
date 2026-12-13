@@ -19,14 +19,20 @@ async function boostJsonFetch(url, options) {
   return data;
 }
 
-export function fetchBoostGroups(ownerSessionId) {
+export function fetchBoostGroups(ownerSessionId, signal) {
   if (!ownerSessionId) return Promise.resolve({ groups: [] });
-  return boostJsonFetch("/api/workbench/boost/groups?owner_session_id=" + encodeURIComponent(ownerSessionId));
+  return boostJsonFetch(
+    "/api/workbench/boost/groups?owner_session_id=" + encodeURIComponent(ownerSessionId),
+    signal ? { signal: signal } : undefined,
+  );
 }
 
-export function fetchBoostGroup(groupId) {
+export function fetchBoostGroup(groupId, signal) {
   if (!groupId) return Promise.resolve({ group: null });
-  return boostJsonFetch("/api/workbench/boost/groups/" + encodeURIComponent(groupId));
+  return boostJsonFetch(
+    "/api/workbench/boost/groups/" + encodeURIComponent(groupId),
+    signal ? { signal: signal } : undefined,
+  );
 }
 
 export function sendBoostGroupMessage(groupId, content, targets) {
@@ -78,87 +84,188 @@ function collectTaskSessionIds(groups) {
   return ids;
 }
 
-export function useBoostGroups(ownerSessionId) {
-  var [groups, setGroups] = useState([]);
-  var mountedRef = useRef(true);
-  var workerIdsRef = useRef(new Set());
+var boostGroupsCache = new Map();
+var boostGroupCache = new Map();
 
-  var refresh = useCallback(function () {
-    if (!ownerSessionId) {
+function readCachedGroups(ownerSessionId) {
+  var key = String(ownerSessionId || "");
+  if (!key || !boostGroupsCache.has(key)) return [];
+  return boostGroupsCache.get(key) || [];
+}
+
+function readCachedGroup(groupId) {
+  var key = String(groupId || "");
+  return key && boostGroupCache.has(key) ? boostGroupCache.get(key) : null;
+}
+
+function cacheGroupsList(ownerSessionId, list) {
+  var key = String(ownerSessionId || "");
+  if (!key) return;
+  boostGroupsCache.set(key, list);
+  list.forEach(function (g) {
+    if (g && g.group_id) boostGroupCache.set(String(g.group_id), g);
+  });
+}
+
+function isAbortError(err) {
+  return Boolean(err && err.name === "AbortError");
+}
+
+function abortCurrentRequest(abortRef) {
+  if (abortRef.current) {
+    try { abortRef.current.abort(); } catch (_) {}
+    abortRef.current = null;
+  }
+}
+
+function clearRetryTimer(timerRef) {
+  if (timerRef.current) {
+    clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }
+}
+
+export function useBoostGroups(ownerSessionId) {
+  var ownerKey = String(ownerSessionId || "");
+  var [groups, setGroups] = useState(function () { return readCachedGroups(ownerKey); });
+  var mountedRef = useRef(true);
+  var activeOwnerRef = useRef(ownerKey);
+  var reqSeqRef = useRef(0);
+  var abortRef = useRef(null);
+  var retryTimerRef = useRef(null);
+  var workerIdsRef = useRef(collectTaskSessionIds(readCachedGroups(ownerKey)));
+
+  var refresh = useCallback(function (allowRetry) {
+    clearRetryTimer(retryTimerRef);
+    abortCurrentRequest(abortRef);
+    var seq = ++reqSeqRef.current;
+    var targetOwner = String(ownerSessionId || "");
+    activeOwnerRef.current = targetOwner;
+    if (!targetOwner) {
       setGroups([]);
       workerIdsRef.current = new Set();
       return Promise.resolve();
     }
-    return fetchBoostGroups(ownerSessionId).then(function (data) {
-      if (mountedRef.current) {
-        var next = Array.isArray(data && data.groups) ? data.groups : [];
-        workerIdsRef.current = collectTaskSessionIds(next);
-        setGroups(next);
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    abortRef.current = controller;
+    return fetchBoostGroups(targetOwner, controller ? controller.signal : undefined).then(function (data) {
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeOwnerRef.current !== targetOwner) return;
+      var next = Array.isArray(data && data.groups) ? data.groups : [];
+      cacheGroupsList(targetOwner, next);
+      workerIdsRef.current = collectTaskSessionIds(next);
+      setGroups(next);
+    }).catch(function (err) {
+      if (isAbortError(err) || !mountedRef.current || reqSeqRef.current !== seq || activeOwnerRef.current !== targetOwner) return;
+      if (allowRetry !== false) {
+        retryTimerRef.current = setTimeout(function () {
+          retryTimerRef.current = null;
+          if (mountedRef.current && reqSeqRef.current === seq && activeOwnerRef.current === targetOwner) {
+            refresh(false);
+          }
+        }, 1000);
       }
-    }).catch(function () {});
+    });
   }, [ownerSessionId]);
 
   useEffect(function () {
     mountedRef.current = true;
-    refresh();
-    return function () { mountedRef.current = false; };
-  }, [refresh]);
+    activeOwnerRef.current = ownerKey;
+    var cached = readCachedGroups(ownerKey);
+    workerIdsRef.current = collectTaskSessionIds(cached);
+    setGroups(cached);
+    refresh(true);
+    return function () {
+      mountedRef.current = false;
+      clearRetryTimer(retryTimerRef);
+      abortCurrentRequest(abortRef);
+    };
+  }, [ownerKey, refresh]);
 
   useEffect(function () {
-    if (!ownerSessionId) return undefined;
+    if (!ownerKey) return undefined;
     var events = workbenchServices.events && workbenchServices.events();
     if (!events || typeof events.subscribe !== "function") return undefined;
     return events.subscribe(function (event) {
       if (!event || event.type !== "workbench_chat_changed") return;
       var cid = String(event.chat_id || "");
-      var isOwnerBoost = cid === String(ownerSessionId) && (event.change === "boost_group_updated" || event.group_id);
+      var isOwnerBoost = cid === ownerKey && (event.change === "boost_group_updated" || event.group_id);
       var isWorkerEvent = cid && workerIdsRef.current.has(cid);
-      if (isOwnerBoost || isWorkerEvent) refresh();
+      if (isOwnerBoost || isWorkerEvent) refresh(false);
     });
-  }, [ownerSessionId, refresh]);
+  }, [ownerKey, refresh]);
 
   return { groups: groups, setGroups: setGroups, refresh: refresh };
 }
 
 export function useBoostGroup(groupId, ownerSessionId) {
-  var [group, setGroup] = useState(null);
+  var groupKey = String(groupId || "");
+  var [group, setGroup] = useState(function () { return readCachedGroup(groupKey); });
   var mountedRef = useRef(true);
-  var workerIdsRef = useRef(new Set());
+  var activeGroupRef = useRef(groupKey);
+  var reqSeqRef = useRef(0);
+  var abortRef = useRef(null);
+  var retryTimerRef = useRef(null);
+  var workerIdsRef = useRef(collectTaskSessionIds(readCachedGroup(groupKey) ? [readCachedGroup(groupKey)] : []));
 
-  var refresh = useCallback(function () {
-    if (!groupId) {
+  var refresh = useCallback(function (allowRetry) {
+    clearRetryTimer(retryTimerRef);
+    abortCurrentRequest(abortRef);
+    var seq = ++reqSeqRef.current;
+    var targetGroup = String(groupId || "");
+    activeGroupRef.current = targetGroup;
+    if (!targetGroup) {
       setGroup(null);
       workerIdsRef.current = new Set();
       return Promise.resolve();
     }
-    return fetchBoostGroup(groupId).then(function (data) {
-      if (mountedRef.current) {
-        var next = (data && data.group) || null;
-        workerIdsRef.current = collectTaskSessionIds(next ? [next] : []);
-        setGroup(next);
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    abortRef.current = controller;
+    return fetchBoostGroup(targetGroup, controller ? controller.signal : undefined).then(function (data) {
+      if (!mountedRef.current || reqSeqRef.current !== seq || activeGroupRef.current !== targetGroup) return;
+      var next = (data && data.group) || null;
+      if (next) boostGroupCache.set(targetGroup, next);
+      workerIdsRef.current = collectTaskSessionIds(next ? [next] : []);
+      setGroup(next);
+    }).catch(function (err) {
+      if (isAbortError(err) || !mountedRef.current || reqSeqRef.current !== seq || activeGroupRef.current !== targetGroup) return;
+      if (allowRetry !== false) {
+        retryTimerRef.current = setTimeout(function () {
+          retryTimerRef.current = null;
+          if (mountedRef.current && reqSeqRef.current === seq && activeGroupRef.current === targetGroup) {
+            refresh(false);
+          }
+        }, 1000);
       }
-    }).catch(function () {});
+    });
   }, [groupId]);
 
   useEffect(function () {
     mountedRef.current = true;
-    refresh();
-    return function () { mountedRef.current = false; };
-  }, [refresh]);
+    activeGroupRef.current = groupKey;
+    var cached = readCachedGroup(groupKey);
+    workerIdsRef.current = collectTaskSessionIds(cached ? [cached] : []);
+    setGroup(cached);
+    refresh(true);
+    return function () {
+      mountedRef.current = false;
+      clearRetryTimer(retryTimerRef);
+      abortCurrentRequest(abortRef);
+    };
+  }, [groupKey, refresh]);
 
   useEffect(function () {
-    if (!groupId) return undefined;
+    if (!groupKey) return undefined;
     var events = workbenchServices.events && workbenchServices.events();
     if (!events || typeof events.subscribe !== "function") return undefined;
     return events.subscribe(function (event) {
       if (!event || event.type !== "workbench_chat_changed") return;
       var cid = String(event.chat_id || "");
-      var sameGroup = String(event.group_id || "") === String(groupId);
+      var sameGroup = String(event.group_id || "") === groupKey;
       var sameOwner = ownerSessionId && cid === String(ownerSessionId);
       var isWorker = cid && workerIdsRef.current.has(cid);
-      if (sameGroup || sameOwner || isWorker) refresh();
+      if (sameGroup || sameOwner || isWorker) refresh(false);
     });
-  }, [groupId, ownerSessionId, refresh]);
+  }, [groupKey, ownerSessionId, refresh]);
 
   return { group: group, refresh: refresh };
 }

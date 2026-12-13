@@ -172,6 +172,8 @@ def _apply_turn_context(turn_metadata, config):
     turn_metadata["ephemeral_context"] = str(config.system_extra or "")
     if config.input_images:
         turn_metadata["input_images"] = [dict(image) for image in config.input_images]
+    if config.boost_active:
+        turn_metadata["boost_active"] = True
 
 
 class RuntimeShuttingDownError(RuntimeError):
@@ -670,6 +672,11 @@ class ConversationRuntime:
                 bool(config.boost_active),
                 bool(has_active_boost),
             )
+            commander_tool_names = tuple(
+                name
+                for name in BOOST_COMMANDER_TOOL_NAMES
+                if not (has_active_boost and name == "boost_dispatch")
+            )
             base_scope = config.tool_scope or PluginToolScope(include_all_tools=True)
             boost_subagent_msg = (
                 "spawn_subagent",
@@ -678,6 +685,13 @@ class ConversationRuntime:
             )
             extra_excluded = {"spawn_subagent"}
             extra_messages = [boost_subagent_msg]
+            if has_active_boost:
+                extra_excluded.add("boost_dispatch")
+                extra_messages.append((
+                    "boost_dispatch",
+                    "An unfinished Boost task group is already active in this conversation. Only one active Boost task group is allowed at a time; use boost_steer, boost_inspect, boost_control, or boost_deliver to steer the existing group instead of calling boost_dispatch.",
+                    "当前对话已存在未完成的 Boost 任务组，同一时间只能存在一个活跃任务组。请使用 boost_steer / boost_inspect / boost_control / boost_deliver 调整现有任务组，不要再调用 boost_dispatch。",
+                ))
             if personal_assistant and config.boost_active:
                 extra_excluded.add("task_start")
                 extra_messages.append((
@@ -687,11 +701,11 @@ class ConversationRuntime:
                 ))
             config = replace(
                 config,
-                extra_direct_tool_names=tuple(dict.fromkeys((*config.extra_direct_tool_names, *BOOST_COMMANDER_TOOL_NAMES))),
+                extra_direct_tool_names=tuple(dict.fromkeys((*config.extra_direct_tool_names, *commander_tool_names))),
                 tool_scope=replace(
                     base_scope,
-                    tool_names=(base_scope.tool_names | frozenset(BOOST_COMMANDER_TOOL_NAMES)) if not base_scope.include_all_tools else base_scope.tool_names,
-                    visible_tool_names=base_scope.visible_tool_names | frozenset(BOOST_COMMANDER_TOOL_NAMES),
+                    tool_names=(base_scope.tool_names | frozenset(commander_tool_names)) if not base_scope.include_all_tools else base_scope.tool_names,
+                    visible_tool_names=base_scope.visible_tool_names | frozenset(commander_tool_names),
                     excluded_tool_names=base_scope.excluded_tool_names | frozenset(extra_excluded),
                     excluded_tool_messages=(*base_scope.excluded_tool_messages, *extra_messages),
                 ),

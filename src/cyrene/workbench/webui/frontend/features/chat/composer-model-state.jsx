@@ -87,7 +87,15 @@ function useWbcComposerConfiguredModels(chatId, chat, managed) {
   var [reasoningEffort, setReasoningEffort] = useWbcState(function () {
     return String(chat && chat.reasoningEffort || "").trim().toLowerCase()
   })
-  var [boostActive, setBoostActive] = useWbcState(false)
+  var [boostActive, setBoostActive] = useWbcState(function () {
+    return Boolean(chat && chat.boostActive)
+  })
+
+  useWbcEffect(function () {
+    if (chat && typeof chat.boostActive === "boolean") {
+      setBoostActive(chat.boostActive)
+    }
+  }, [chatId, chat && chat.boostActive])
 
   useWbcEffect(function () {
     if (managed) return undefined
@@ -154,8 +162,56 @@ function useWbcComposerConfiguredModels(chatId, chat, managed) {
   }
 }
 
+function wbcResolveSwitchedBoost(prevChatId, chat, lastSent) {
+  if (!prevChatId && lastSent && typeof lastSent.boost === "boolean") return lastSent.boost
+  return Boolean(chat && chat.boostActive)
+}
+
+function wbcPersistBoostChoice(model, chatId, chat, nextActive, previous, setBoostActive) {
+  var next = Boolean(nextActive)
+  setBoostActive(next)
+  if (chat) chat.boostActive = next
+  if (!chatId) return
+  model.updateChatPreferences(chatId, { boostActive: next }).then(function (nextChat) {
+    if (chat && nextChat) Object.assign(chat, nextChat)
+  }, function () {
+    setBoostActive(previous)
+    if (chat) chat.boostActive = previous
+  }).catch(function () {})
+}
+
+function wbcPersistEffortChoice(opts, effort) {
+  var { model, chatId, chat, agentManagedModels, agentReasoningConfig, agentConfigValues, setAgentConfigValues, setReasoningEffort, effectiveBoostActive, setBoostActive } = opts
+  if (agentManagedModels && agentReasoningConfig) {
+    var previousValues = agentConfigValues
+    var nextValues = Object.assign({}, previousValues, { [agentReasoningConfig.id]: effort })
+    setAgentConfigValues(nextValues)
+    model.updateAgentConfigValues(chatId, { [agentReasoningConfig.id]: effort }).then(function (nextChat) {
+      if (nextChat && nextChat.agentConfigValues) setAgentConfigValues(nextChat.agentConfigValues)
+    }).catch(function () {
+      setAgentConfigValues(previousValues)
+    })
+    return
+  }
+  setReasoningEffort(effort)
+  if (effectiveBoostActive) {
+    setBoostActive(false)
+    if (chat) chat.boostActive = false
+  }
+  if (!chatId) return
+  var req = effectiveBoostActive
+    ? model.updateChatPreferences(chatId, { reasoningEffort: effort, boostActive: false })
+    : model.updateChatPreferences(chatId, { reasoningEffort: effort })
+  req.then(function (nextChat) {
+    if (chat && nextChat) Object.assign(chat, nextChat)
+  }).catch(function () {})
+}
+
 export {
   useWbcComposerAgentCatalog,
   useWbcComposerAgentConfig,
   useWbcComposerConfiguredModels,
+  wbcPersistBoostChoice,
+  wbcPersistEffortChoice,
+  wbcResolveSwitchedBoost,
 }

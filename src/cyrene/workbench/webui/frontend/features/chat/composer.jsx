@@ -12,7 +12,7 @@ import { WBC_NATIVE_FIELD_SIZING, wbcLoadAttachments, wbcLoadDraft, wbcLoadWorks
 import { WbcFileVisual, wbcCommandMeta } from "./file-resources.jsx"
 import { WbcVisionModelNotice, useWbcComposerAttachments } from "./composer-attachments.jsx"
 import { useWbcComposerAgentFlow } from "./composer-flow.jsx"
-import { useWbcComposerAgentCatalog, useWbcComposerAgentConfig, useWbcComposerConfiguredModels } from "./composer-model-state.jsx"
+import { useWbcComposerAgentCatalog, useWbcComposerAgentConfig, useWbcComposerConfiguredModels, wbcPersistBoostChoice, wbcPersistEffortChoice, wbcResolveSwitchedBoost } from "./composer-model-state.jsx"
 import { useWbcComposerVoice } from "./composer-voice.jsx"
 import { WbcComposerContextIndicator } from "./context-indicator.jsx"
 import { WBC_MODEL_MENU_ICONS, WbcModelOptionButton, WbcPermissionModeControl, WbcReasoningEffortSlider } from "./composer-effort-slider.jsx"
@@ -73,14 +73,6 @@ function wbcComposerBoxClass(agentFlow, boostActive) {
 
 function wbcEffortChipClass(boostActive) {
   return boostActive ? "wbc-model-button-effort is-boost" : "wbc-model-button-effort";
-}
-
-function wbcResetBoostAfterRun(saved, isSendError, setBoostActive) {
-  if (!isSendError && saved && saved.boost) setBoostActive(false);
-}
-
-function wbcResetBoostIfNonClearing(shouldClearOnSend, payload, setBoostActive) {
-  if (!shouldClearOnSend && payload && payload.boost) setBoostActive(false);
 }
 
 // Workbench chat feature module with explicit ESM dependencies.
@@ -409,7 +401,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
       });
       composerSettings.actions.restore(nextSettings);
       setReasoningEffort(String(chat && chat.reasoningEffort || "").trim().toLowerCase());
-      setBoostActive(false);
+      setBoostActive(wbcResolveSwitchedBoost(prev, chat, lastSentRef.current));
       contextActivationsRef.current = nextSettings.contextActivations;
       setContextCatalogPanel("");
       setFailedImagePreviews({});
@@ -447,7 +439,6 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
         setAttachments(saved.attachments || []);
         if (saved.command) setCommand(saved.command);
       }
-      wbcResetBoostAfterRun(lastSentRef.current, isSendError, setBoostActive);
       lastSentRef.current = null;
     }
   }, [running, error, errorKind]);
@@ -482,7 +473,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
       });
       return;
     }
-    var payload = prepareComposerSubmission(text, { command, slashPool, attachments, attachmentBlocked, contextActivationsRef, mcpAvailable, skillsAvailable, pluginPacksAvailable, contextCatalog, mode, agentManagedModels, selectedModelId, reasoningEffort, boostActive: effectiveBoostActive, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef }, function (activations) {
+    var payload = prepareComposerSubmission(text, { command, slashPool, attachments, attachmentBlocked, contextActivationsRef, mcpAvailable, skillsAvailable, pluginPacksAvailable, contextCatalog, mode, agentManagedModels, selectedModelId, reasoningEffort, boostSupported: boostSupported, boostActive: effectiveBoostActive, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef }, function (activations) {
       contextActivationsRef.current = activations;
       setContextActivations(activations);
     });
@@ -498,7 +489,6 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
       setAttachments([]);
       setCommand("");
     }
-    wbcResetBoostIfNonClearing(shouldClearOnSend, payload, setBoostActive);
     onSend(payload);
   }
 
@@ -649,6 +639,13 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
         return String(item.value || "");
       }).filter(Boolean)
     : wbcSupportedReasoningEfforts(selectedModel);
+
+  function commitBoostChange(nextActive) {
+    wbcPersistBoostChoice(model, chatId, chat, nextActive, effectiveBoostActive, setBoostActive);
+  }
+  function commitEffortChange(effort) {
+    wbcPersistEffortChoice({ model, chatId, chat, agentManagedModels, agentReasoningConfig, agentConfigValues, setAgentConfigValues, setReasoningEffort, effectiveBoostActive, setBoostActive }, effort);
+  }
 
   function wbcTogglePersona() {
     if (!soulAvailable) return;
@@ -1343,26 +1340,8 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
                       value={effectiveReasoningEffort}
                       boostEnabled={boostSupported}
                       boostActive={effectiveBoostActive}
-                      onBoostChange={setBoostActive}
-                      onChange={function (effort) {
-                        if (agentManagedModels && agentReasoningConfig) {
-                          var previousValues = agentConfigValues;
-                          var nextValues = Object.assign({}, previousValues, { [agentReasoningConfig.id]: effort });
-                          setAgentConfigValues(nextValues);
-                          model.updateAgentConfigValues(chatId, { [agentReasoningConfig.id]: effort }).then(function (nextChat) {
-                            if (nextChat && nextChat.agentConfigValues) setAgentConfigValues(nextChat.agentConfigValues);
-                          }).catch(function () {
-                            setAgentConfigValues(previousValues);
-                          });
-                        } else {
-                          setReasoningEffort(effort);
-                          if (chatId) {
-                            model.updateChatPreferences(chatId, { reasoningEffort: effort }).then(function (nextChat) {
-                              if (chat && nextChat) Object.assign(chat, nextChat);
-                            }).catch(function () {});
-                          }
-                        }
-                      }}
+                      onBoostChange={commitBoostChange}
+                      onChange={commitEffortChange}
                     />
                   )}
                   {permissionModeVisible && (

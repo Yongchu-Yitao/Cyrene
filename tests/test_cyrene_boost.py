@@ -798,3 +798,176 @@ async def test_boost_worker_messages_are_non_preemptive_and_queued_for_next_boun
         await asyncio.gather(waiter, return_exceptions=True)
         channel.close()
         await inbox.close(termination_reason="completed")
+
+
+@pytest.mark.asyncio
+async def test_single_active_boost_group_rule_and_new_group_after_completion(tmp_path):
+    from cyrene.plugins.builtin.cyrene_boost.prompts import commander_prompt
+
+    owner_chat = {"id": "chat_single", "kind": "chat", "projectId": "p_s", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_single": owner_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost_single", lambda: sm)
+
+    first = await svc.dispatch(
+        "chat_single",
+        {"title": "第一组", "tasks": [{"key": "ui", "name": "界面", "role": "ui", "goal": "做界面"}]},
+        effect="s_e1",
+        workspace=str(tmp_path),
+    )
+    gid1 = first["group_id"]
+    ui1_sid = svc.store.get_task(gid1, "ui")["session_id"]
+
+    # While first group is unfinished, dispatching a second group must be rejected
+    with pytest.raises(ValueError, match="Only one active Boost task group is allowed"):
+        await svc.dispatch(
+            "chat_single",
+            {"title": "第二组", "tasks": [{"key": "api", "name": "接口", "role": "api", "goal": "写接口"}]},
+            effect="s_e2",
+            workspace=str(tmp_path),
+        )
+
+    # Complete and deliver first group
+    await svc.handle_task_event(
+        "chat_single",
+        ui1_sid,
+        {"status": "completed", "run_id": "r1", "node_id": "n1", "final_reply": "完成"},
+        {"id": ui1_sid},
+    )
+    await svc.deliver("chat_single", {"group_id": gid1, "summary": "第一组交付"}, effect="s_del1")
+
+    # Prompt with only completed groups must instruct calling boost_dispatch for a NEW group
+    after_done_prompt = commander_prompt(
+        is_personal_assistant=False,
+        active_groups=[svc.store.get_group_snapshot(gid1)],
+    )
+    assert "call `boost_dispatch` to launch a NEW Boost task group" in after_done_prompt
+    assert gid1 not in after_done_prompt
+
+    # Now dispatching a second group succeeds
+    second = await svc.dispatch(
+        "chat_single",
+        {"title": "第二组", "tasks": [{"key": "api", "name": "接口", "role": "api", "goal": "写接口"}]},
+        effect="s_e2",
+        workspace=str(tmp_path),
+    )
+    gid2 = second["group_id"]
+    assert gid2 != gid1
+
+    # While group 2 is active, reopening completed group 1 via steer/control/user_message is blocked
+    with pytest.raises(ValueError, match="Only one active Boost task group is allowed"):
+        await svc.steer(
+            "chat_single",
+            {"group_id": gid1, "targets": ["ui"], "message": "顺便改下第一组", "kind": "instruction"},
+            effect="s_reopen_1",
+            workspace=str(tmp_path),
+        )
+    with pytest.raises(ValueError, match="Only one active Boost task group is allowed"):
+        await svc.control(
+            "chat_single",
+            {"group_id": gid1, "action": "retry", "task_key": "ui"},
+            effect="s_retry_1",
+            workspace=str(tmp_path),
+        )
+    with pytest.raises(ValueError, match="Only one active Boost task group is allowed"):
+        await svc.user_message(gid1, "@界面 改一下", client_request_id="s_umsg_1")
+
+
+@pytest.mark.asyncio
+async def test_persistent_boost_switch_and_awaiting_user_resume_preserves_boost(monkeypatch):
+    from cyrene.plugins import model_catalog
+    from cyrene.workbench.core_adapter.bridge import WorkbenchPendingQuestion
+    from cyrene.workbench.core_adapter.conversation_runtime import ConversationConfig, _apply_turn_context
+    from cyrene.workbench.http import schemas as api_models
+    from cyrene.workbench.http.workbench.chat_routes.run_answer_routes import _AnswerOperation
+    from cyrene.workbench.http.workbench.chat_routes.run_send_routes import _SendOperation
+    from cyrene.workbench.http.workbench.chat_routes.send_request import SendOptions
+
+    # 1. Persistent boost on SendOperation: persisted on chat, inherited on retry/omitted boost, disabled on explicit false
+    recorded = {}
+    monkeypatch.setattr(
+        model_catalog,
+        "set_session_model_preference",
+        lambda sid, cand, effort: recorded.update({"sid": sid, "effort": effort}),
+    )
+    cand = {"id": "gpt5", "model": "gpt-5.4", "supportedReasoningEfforts": ["low", "medium", "high", "xhigh"]}
+    op = object.__new__(_SendOperation)
+    op.chat_id = "c_persist"
+    op.chat = {"id": "c_persist", "reasoningEffort": "medium"}
+    op.is_external_agent = False
+    op.options = SendOptions.parse({"message": "first", "boost": True})
+    op._persist_model_selection(cand, "gpt5", False)
+    assert op.chat["boostActive"] is True
+    assert op.chat["reasoningEffort"] == "medium"
+    assert recorded["effort"] == "xhigh"
+
+    # Follow-up retry without explicit boost inherits chat.boostActive=True
+    retry_body = api_models.body_dict(api_models.ChatMessageBody(message="", retry=True))
+    assert "boost" not in retry_body
+    op.options = SendOptions.parse(retry_body)
+    assert op._effective_boost() is True
+    recorded.clear()
+    op._persist_model_selection(cand, "gpt5", False)
+    assert recorded["effort"] == "xhigh"
+    assert op.chat["boostActive"] is True
+
+    # Explicit boost=False turns off persistent boost and restores underlying effort
+    op.options = SendOptions.parse({"message": "off", "boost": False})
+    assert op._effective_boost() is False
+    recorded.clear()
+    op._persist_model_selection(cand, "gpt5", False)
+    assert op.chat["boostActive"] is False
+    assert recorded["effort"] == "medium"
+
+    # 2. _apply_turn_context + WorkbenchPendingQuestion + _AnswerOperation preserve boost_active across awaiting_user
+    meta = {}
+    _apply_turn_context(meta, ConversationConfig(session_id="c_ans", workspace_dir="/tmp", db_path="/tmp/db", boost_active=True))
+    assert meta["boost_active"] is True
+
+    pq = WorkbenchPendingQuestion.from_mapping({
+        "id": "perm_1",
+        "text": "Allow bash?",
+        "kind": "permission",
+        "turn_id": "turn_1",
+        "boost_active": True,
+    })
+    assert pq.boost_active is True
+    assert pq.as_dict()["boostActive"] is True
+
+    captured_configs = []
+
+    async def fake_answer(cfg, qid, text, publish=None):
+        captured_configs.append(cfg)
+        return SimpleNamespace(active_plan=None)
+
+    ans_op = object.__new__(_AnswerOperation)
+    ans_op.chat_id = "c_ans"
+    ans_op.chat = {"id": "c_ans", "boostActive": False, "title": "t"}
+    ans_op.workspace_dir = "/tmp"
+    ans_op.context = SimpleNamespace(db_path="/tmp/db", bot=None)
+    ans_op.routes = SimpleNamespace(chat_id=-1)
+    ans_op.mode = "auto"
+    ans_op.project_id = "p1"
+    ans_op.is_side_agent = False
+    ans_op.ui_instance_id = ""
+    ans_op.conversation_source = "desktop_local"
+    ans_op.question_id = "perm_1"
+    ans_op.answer_text = "本次会话内总是允许"
+    ans_op._apply_pending_context(pq.as_dict(), {"run_id": "r1"})
+    assert ans_op.boost_active is True
+    ans_op.service = SimpleNamespace(
+        ensure_chat_memory_snapshot=lambda c: {},
+        resolve_composer_input_context=lambda c, w, strict=True: {
+            "remoteDeviceIds": [],
+            "soulActive": True,
+            "workspaceActive": True,
+            "contextActivations": {},
+            "resolvedContextActivations": {},
+        },
+        chat_short_term_memory_active=lambda c: True,
+        chat_project_memory_active=lambda c: True,
+        next_completed_turn_count=lambda *a, **kw: 0,
+        run_manager=SimpleNamespace(conversation_runtime=SimpleNamespace(answer=fake_answer)),
+    )
+    await ans_op._resume_agent(SimpleNamespace(guidance_channel=None, publish=None, latest_plan=None, events=[]))
+    assert len(captured_configs) == 1
+    assert captured_configs[0].boost_active is True

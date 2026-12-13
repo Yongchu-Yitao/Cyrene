@@ -57,6 +57,7 @@ class WorkbenchPendingQuestion:
     tool_name: str
     plan: Any = None
     retry: bool = False
+    boost_active: bool = False
     turn_id: str = ""
     original_user_message: str = ""
 
@@ -79,6 +80,7 @@ class WorkbenchPendingQuestion:
             tool_name=str(raw.get("tool_name") or ""),
             plan=raw.get("plan"),
             retry=raw.get("retry") is True,
+            boost_active=raw.get("boost_active") is True,
             turn_id=str(raw.get("turn_id") or ""),
             original_user_message=str(raw.get("original_user_message") or ""),
         )
@@ -94,6 +96,7 @@ class WorkbenchPendingQuestion:
             "clientRequestId": self.client_request_id,
             "askedAt": self.asked_at,
             "retry": self.retry,
+            "boostActive": self.boost_active,
             "turnId": self.turn_id,
             "originalUserMessage": self.original_user_message,
         }

@@ -183,7 +183,7 @@ function computeSliderBoostView(props, dragId) {
   };
 }
 
-function useEffortSliderDrag(commit, onBoostPreview) {
+function useEffortSliderDrag(commit) {
   var [dragId, setDragId] = useState("");
   var draggingRef = useRef(false);
   var pendingRef = useRef("");
@@ -196,7 +196,7 @@ function useEffortSliderDrag(commit, onBoostPreview) {
     var finalId = pendingRef.current;
     pendingRef.current = "";
     setDragId("");
-    if (finalId && finalId !== "boost") commitRef.current(finalId);
+    if (finalId) commitRef.current(finalId);
   }
 
   useEffect(function () {
@@ -217,13 +217,6 @@ function useEffortSliderDrag(commit, onBoostPreview) {
 
   function onRangeChange(next) {
     if (!next) return;
-    if (next === "boost") {
-      pendingRef.current = "boost";
-      setDragId(draggingRef.current ? "boost" : "");
-      if (onBoostPreview) onBoostPreview(true);
-      return;
-    }
-    if (onBoostPreview) onBoostPreview(false);
     if (!draggingRef.current) {
       commitRef.current(next);
       return;
@@ -238,14 +231,17 @@ function useEffortSliderDrag(commit, onBoostPreview) {
 function WbcReasoningEffortSlider(props) {
   function handleSelect(nextId) {
     if (nextId === "boost") {
-      if (props.onBoostChange) props.onBoostChange(true);
+      if (!props.boostActive && props.onBoostChange) props.onBoostChange(true);
       return;
     }
-    if (props.onBoostChange) props.onBoostChange(false);
-    if (props.onChange && nextId !== props.value) props.onChange(nextId);
+    if (props.onChange && nextId !== props.value) {
+      props.onChange(nextId);
+      return;
+    }
+    if (props.boostActive && props.onBoostChange) props.onBoostChange(false);
   }
 
-  var drag = useEffortSliderDrag(handleSelect, props.onBoostChange);
+  var drag = useEffortSliderDrag(handleSelect);
   var view = computeSliderBoostView(props, drag.dragId);
   if (!view) return null;
   var { efforts, m, isBoost, fillWidth, thumbLeft, notchLeft, labelText } = view;

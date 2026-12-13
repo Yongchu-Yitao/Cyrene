@@ -174,6 +174,7 @@ class _AnswerOperation:
     ) -> None:
         self.pending = pending
         self.retry = bool(pending.get("retry"))
+        self.boost_active = bool(pending.get("boostActive"))
         self.turn_id = str(pending.get("turnId") or "")
         self.original_request = str(pending.get("originalUserMessage") or "")
         if not self.turn_id:
@@ -491,6 +492,10 @@ class _AnswerOperation:
             conversation_source=self.conversation_source,
             guidance_channel=run.guidance_channel,
             chat_metadata=self.chat,
+            boost_active=bool(
+                not self.is_side_agent
+                and (getattr(self, "boost_active", False) or bool(self.chat.get("boostActive")))
+            ),
             keep_warm_for_commit=True,
         )
         result = await self.service.run_manager.conversation_runtime.answer(

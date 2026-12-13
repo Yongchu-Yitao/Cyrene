@@ -402,7 +402,6 @@ function unpackChatWindow(chat) {
       command: input.command || "",
       model: input.model || "",
       reasoningEffort: input.reasoningEffort || "",
-      boost: Boolean(input.boost),
       retry: Boolean(input.retry),
       forkReplay: !!input.forkReplay,
       stream: true,
@@ -411,6 +410,9 @@ function unpackChatWindow(chat) {
         ? workbenchServices.uiSurface().getInstanceId()
         : "",
     };
+    if (Object.prototype.hasOwnProperty.call(input, "boost") && typeof input.boost === "boolean") {
+      body.boost = input.boost;
+    }
     if (Object.prototype.hasOwnProperty.call(input, "workspaceOverride")) {
       body.workspaceOverride = input.workspaceOverride || "";
     }

@@ -95,3 +95,30 @@ test("paginated history window also omits older unloaded completed Boost card wh
   assert.deepEqual(result.map(x => x.id), ["u4", "a4", "boost-group:g_audio"]);
   assert.equal(result[2].isHistorical, false);
 });
+
+test("active Boost card whose trigger_run_id scrolled out of window stays right above the next human turn", () => {
+  const windowAfterFollowup = [
+    { id: "a4_wakeup", role: "assistant", runId: "run_wakeup_4f", content: "埋点已完成", createdAt: "2026-12-12T17:20:59Z" },
+    { id: "u5", role: "user", content: "要减少低音，要更加明快。", createdAt: "2026-12-12T17:39:07Z" },
+    { id: "a5", role: "assistant", runId: "run_5", content: "好的正在调整", createdAt: "2026-12-12T17:43:17Z" },
+  ];
+  const groups = [
+    { group_id: "g_audio", trigger_run_id: "run_audio", status: "running", created_at: "2026-12-12T17:12:47Z" },
+  ];
+  const result = insertBoostCardsIntoTimeline(windowAfterFollowup, groups);
+  assert.deepEqual(result.map(x => x.id), ["a4_wakeup", "boost-group:g_audio", "u5", "a5"]);
+  assert.equal(result[1].isHistorical, true);
+});
+
+test("active Boost card whose trigger_run_id scrolled out of window stays at bottom when no newer human turn exists", () => {
+  const windowOnlyWakeup = [
+    { id: "a4_w1", role: "assistant", runId: "run_wakeup_4f", content: "子任务汇报 1", createdAt: "2026-12-12T17:20:50Z" },
+    { id: "a4_w2", role: "assistant", runId: "run_wakeup_4f", content: "子任务汇报 2", createdAt: "2026-12-12T17:20:59Z" },
+  ];
+  const groups = [
+    { group_id: "g_audio", trigger_run_id: "run_audio", status: "running", created_at: "2026-12-12T17:12:47Z" },
+  ];
+  const result = insertBoostCardsIntoTimeline(windowOnlyWakeup, groups);
+  assert.deepEqual(result.map(x => x.id), ["a4_w1", "a4_w2", "boost-group:g_audio"]);
+  assert.equal(result[2].isHistorical, false);
+});

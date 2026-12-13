@@ -153,6 +153,7 @@ def new_chat(
     short_term_memory_active: bool | None = None,
     project_memory_active: bool | None = None,
     reasoning_effort: str = "",
+    boost_active: bool | None = None,
 ) -> dict[str, Any]:
     now = utc_now_iso()
     supplied_title = str(title or "").strip()
@@ -184,6 +185,7 @@ def new_chat(
         "projectMemoryActive": (
             True if project_memory_active is None else bool(project_memory_active)
         ),
+        "boostActive": bool(boost_active),
     }
     fields = _builtin_agent_fields(model)
     if isinstance(agent, Mapping):
@@ -889,6 +891,7 @@ def public_chat_light(
         "lastModel": chat.get("lastModel") or "",
         "modelSelectionId": chat.get("modelSelectionId") or "",
         "reasoningEffort": chat.get("reasoningEffort") or "",
+        "boostActive": bool(chat.get("boostActive")),
         "completedTurnCount": completed_turn_count(chat),
         "projectMemoryEnabled": isinstance(chat.get("projectMemorySnapshot"), Mapping),
         "projectMemoryModifiedAt": str(

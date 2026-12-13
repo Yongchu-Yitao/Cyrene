@@ -75,6 +75,8 @@ def _build_fork_chat(service, chat: dict[str, Any], message_id: str, new_content
     new_chat["remoteDeviceIds"] = list(chat.get("remoteDeviceIds") or ())
     if chat.get("reasoningEffort"):
         new_chat["reasoningEffort"] = str(chat["reasoningEffort"])
+    if chat.get("boostActive"):
+        new_chat["boostActive"] = True
     new_chat["forkMessage"] = new_content.replace("\n", " ").strip()[:80]
 
     prefix = []

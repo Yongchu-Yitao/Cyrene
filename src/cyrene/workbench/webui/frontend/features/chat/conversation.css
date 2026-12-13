@@ -5857,6 +5857,10 @@ html[data-theme="dark"] .wbc-model-button.active {
   animation: wbc-effort-bolt var(--bolt-dur, 2s) ease-in-out infinite;
 }
 
+.wbc-effort-block {
+  --effort-thumb-size: 26px;
+}
+
 .wbc-effort-slider-wrap {
   position: relative;
   height: 30px;
@@ -5945,12 +5949,25 @@ html[data-theme="dark"] .wbc-model-button.active {
   animation-delay: var(--f-del, 0s);
 }
 
+/* Each stop occupies one thumb width, independent of its label's length. */
+.wbc-effort-slider-dots,
+.wbc-effort-slider-labels {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: var(--effort-thumb-size);
+  place-items: center;
+  justify-content: space-between;
+}
+
+/* A single effort uses the slider's rightmost position. */
+.wbc-effort-slider-dots:has(> :only-child),
+.wbc-effort-slider-labels:has(> :only-child) {
+  justify-content: end;
+}
+
 .wbc-effort-slider-dots {
   position: absolute;
-  inset: 0 13px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  inset: 0 -1px; /* Include the track border to match the thumb's travel. */
   pointer-events: none;
 }
 
@@ -5973,8 +5990,8 @@ html[data-theme="dark"] .wbc-model-button.active {
 .wbc-effort-slider-thumb {
   position: absolute;
   top: 50%;
-  width: 26px;
-  height: 26px;
+  width: var(--effort-thumb-size);
+  height: var(--effort-thumb-size);
   border-radius: 999px;
   background: #ffffff;
   border: 0;
@@ -6001,10 +6018,13 @@ html[data-theme="dark"] .wbc-model-button.active {
 
 .wbc-effort-slider-labels {
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   min-height: 18px;
+}
+
+/* Leave room for longer end labels such as "Extra high". */
+.wbc-effort-slider-wrap:lang(en),
+.wbc-effort-slider-labels:lang(en) {
+  margin-inline: 12px;
 }
 
 .wbc-model-menu .wbc-effort-slider-labels button {
@@ -6023,7 +6043,8 @@ html[data-theme="dark"] .wbc-model-button.active {
 
 .wbc-model-menu .wbc-effort-slider-labels.is-anchored button.edge-mid {
   position: absolute;
-  transform: translateX(-50%);
+  top: 50%;
+  transform: translate(-50%, -50%);
 }
 
 .wbc-model-menu .wbc-effort-slider-labels button:hover {

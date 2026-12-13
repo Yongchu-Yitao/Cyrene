@@ -20,8 +20,11 @@ def register_routes(context, service: BoostGroupService) -> None:
         reconciled = []
         for g in groups:
             if g.get("status") not in {"completed", "cancelled"}:
-                updated = await service.reconcile_group(g["group_id"])
-                reconciled.append(updated or g)
+                try:
+                    updated = await service.reconcile_group(g["group_id"])
+                    reconciled.append(updated or g)
+                except Exception:
+                    reconciled.append(g)
             else:
                 reconciled.append(g)
         return {"groups": reconciled, "max_concurrency": configured_max_concurrency()}

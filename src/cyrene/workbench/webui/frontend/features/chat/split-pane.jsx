@@ -20,6 +20,10 @@ import { ConversationPlanTimeline } from "../plan/conversation-plan-timeline.jsx
 import { WbcGoalTab } from "../goal/goal-ui.jsx"
 import { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserList, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcMapList, WbcMapPaneContent, WbcMapSplitHost, WbcResourceSplitHost, WbcViewerList, useWbcMapData, wbcArtifactFileKey, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcChatDeliveredArtifacts, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcViewerFileFromItems } from "./resource-splits.jsx"
 // Workbench chat feature module with explicit ESM dependencies.
+function wbcWithBoostOption(base, payload) {
+  return payload && typeof payload.boost === "boolean" ? Object.assign(base, { boost: payload.boost }) : base;
+}
+
 function WbcBranchTab({ chats, activeChatId, onSelectChat }) {
   var rows = useWbcMemo(function () {
     return wbcBranchRows(wbcBranchLineage(chats, activeChatId));
@@ -299,14 +303,13 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
     history.followLatest();
     setError("");
     runStartedAtRef.current = Date.now();
-    runtimeEngine.start(current, {
+    runtimeEngine.start(current, wbcWithBoostOption({
       message: question,
       attachments: attachments,
       mode: chat && chat.permissionMode || payload.mode || "default",
       model: chat && chat.modelSelectionId || payload.model || "",
       reasoningEffort: chat && chat.reasoningEffort || payload.reasoningEffort || "",
-      boost: Boolean(payload.boost),
-    }, WorkbenchChatModel);
+    }, payload), WorkbenchChatModel);
   }
 
   function stop() {
@@ -1663,13 +1666,13 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
     setRunning(true);
     ownStream(WorkbenchChatModel.sendMessage(
       current.id,
-      {
+      wbcWithBoostOption({
         message: question,
         attachments: attachments,
         mode: current.permissionMode || payload.mode || "default",
         model: current.modelSelectionId || payload.model || "",
         reasoningEffort: current.reasoningEffort || payload.reasoningEffort || "",
-      },
+      }, payload),
       streamHandlers()
     ));
   }

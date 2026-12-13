@@ -1370,7 +1370,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     return ensureChat().then(function (chatId) {
       setActiveChat(function (prev) {
         if (!prev || prev.id !== chatId) return prev;
-        return { ...prev, permissionMode: preparedInput.mode };
+        return typeof preparedInput.boost === "boolean" ? { ...prev, permissionMode: preparedInput.mode, boostActive: preparedInput.boost } : { ...prev, permissionMode: preparedInput.mode };
       });
       // The engine owns the stream (so it outlives this page) and enforces a
       // single in-flight run per conversation.

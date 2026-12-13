@@ -98,7 +98,18 @@ function isActiveGroup(group) {
   return st === "running" || st === "blocked";
 }
 
-function matchByTimestamp(group, turns, firstVisibleMs) {
+function placePreWindowActiveGroup(items, turns) {
+  if (!items.length) return { anchorIdx: -1, isLatestTurn: true };
+  if (!turns.length) {
+    return { anchorIdx: findTurnAnchorIndex(items, 0, items.length - 1), isLatestTurn: true };
+  }
+  if (turns[0].startIdx > 0) {
+    return { anchorIdx: findTurnAnchorIndex(items, 0, turns[0].startIdx - 1), isLatestTurn: false };
+  }
+  return { anchorIdx: -1, isLatestTurn: false };
+}
+
+function matchByTimestamp(group, items, turns, firstVisibleMs) {
   var createdMs = parseTimeMs(group && group.created_at);
   if (!Number.isFinite(createdMs)) return null;
   var matched = null;
@@ -108,7 +119,7 @@ function matchByTimestamp(group, turns, firstVisibleMs) {
   }
   if (matched) return matched;
   if (Number.isFinite(firstVisibleMs) && createdMs + 2000 < firstVisibleMs) {
-    return isActiveGroup(group) ? { anchorIdx: -1, isLatestTurn: false } : { omit: true };
+    return isActiveGroup(group) ? placePreWindowActiveGroup(items, turns) : { omit: true };
   }
   return null;
 }
@@ -121,7 +132,7 @@ function matchGroupToTurn(group, items, turns, firstVisibleMs) {
     var itemMatch = matchByRunIdInItems(items, turns, runId);
     if (itemMatch) return itemMatch;
   }
-  var timeMatch = matchByTimestamp(group, turns, firstVisibleMs);
+  var timeMatch = matchByTimestamp(group, items, turns, firstVisibleMs);
   if (timeMatch) return timeMatch;
   if (turns.length) return turns[turns.length - 1];
   if (items.length) return { anchorIdx: findTurnAnchorIndex(items, 0, items.length - 1), isLatestTurn: true };

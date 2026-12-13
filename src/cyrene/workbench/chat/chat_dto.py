@@ -53,6 +53,7 @@ class ChatDetailDTO(ChatSummaryDTO, total=False):
     shortTermMemoryActive: bool
     projectMemoryActive: bool
     reasoningEffort: str
+    boostActive: bool
     workspaceOverride: str
     agent: dict[str, Any]
     modelAccess: dict[str, Any]

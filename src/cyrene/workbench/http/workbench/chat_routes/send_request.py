@@ -46,9 +46,11 @@ class SendOptions:
     lang: str
     voice_command: bool
     boost: bool = False
+    boost_explicit: bool = False
 
     @classmethod
     def parse(cls, body: dict[str, Any]) -> SendOptions:
+        boost_explicit = "boost" in body and body.get("boost") is not None
         return cls(
             requested_context_activations=body.get("contextActivations") if "contextActivations" in body else None,
             wants_stream=bool(body.get("stream")),
@@ -60,6 +62,7 @@ class SendOptions:
             lang=str(body.get("lang") or "").strip().lower(),
             voice_command=body.get("voiceCommand") is True,
             boost=body.get("boost") is True,
+            boost_explicit=boost_explicit,
         )
 
 

@@ -17,16 +17,20 @@ def commander_prompt(*, is_personal_assistant: bool, active_groups: list[dict[st
         "in parallel via `boost_dispatch`, OR delegate all tracks and focus purely on coordination and verification."
     )
 
-    has_active = any(g.get("status") in {"running", "blocked"} for g in (active_groups or []))
+    running_groups = [g for g in (active_groups or []) if g.get("status") in {"running", "blocked"}]
+    has_active = bool(running_groups)
     lead_rule = (
-        "An active Boost task group already exists in this conversation. Coordinate it via "
-        "`boost_inspect`, `boost_steer`, `boost_control`, and `boost_deliver`—do NOT call `boost_dispatch` "
-        "again unless the user explicitly asks to start a separate new task group, and NEVER use `spawn_subagent`."
+        "An unfinished Boost task group already exists in this conversation. Only ONE active Boost task group "
+        "is allowed at a time. You MUST handle the user's message by steering and coordinating this existing "
+        "active group via `boost_steer`, `boost_inspect`, `boost_control`, and `boost_deliver`—do NOT call "
+        "`boost_dispatch` again until this group is completed or cancelled, and NEVER use `spawn_subagent`."
         if has_active
         else
-        "The user explicitly enabled **Boost mode** for this turn. You MUST decompose the request into clear "
-        "deliverables and call `boost_dispatch` to launch a Boost task group and command group—"
-        "do NOT skip `boost_dispatch` to work solo, do NOT use standalone `task_start`, and NEVER use `spawn_subagent`."
+        "Boost mode is enabled and there is no unfinished Boost task group right now (any previous Boost groups "
+        "are already completed/closed). You MUST decompose the user's request into clear deliverables and call "
+        "`boost_dispatch` to launch a NEW Boost task group and command group—do NOT skip `boost_dispatch` to "
+        "work solo, do NOT try to steer a completed group from the main chat, do NOT use standalone `task_start`, "
+        "and NEVER use `spawn_subagent`."
     )
 
     lines = [
@@ -48,9 +52,11 @@ def commander_prompt(*, is_personal_assistant: bool, active_groups: list[dict[st
         "or visual interface, ALWAYS dispatch a dedicated `role=\"ui\"` Layout UI task with clear file ownership. "
         "Agree on the component inputs, data contract, and key states (loading / empty / error) up front so the UI "
         "task can start immediately with sample data and deliver desktop + 390px narrow-screen previews.",
-        "- **Reuse existing task sessions for revisions**: when the user asks to revise an existing deliverable "
-        "(e.g. changing layout or fields), ALWAYS use `boost_steer` targeting the original task `key` so it continues "
-        "with its existing files and preview—never spawn a duplicate task for the same deliverable.",
+        "- **Reuse existing task sessions inside an active group**: while a Boost task group is still active "
+        "(not yet completed), if the user asks to revise a deliverable in that group, ALWAYS use `boost_steer` "
+        "targeting the original task `key` so it continues with its existing files and preview—never spawn a "
+        "duplicate task or a second group. Once a group is completed, a new user request starts a fresh group via "
+        "`boost_dispatch`.",
         "- **Targeted steering & constraints**: use `boost_steer(..., targets=[key], kind=\"instruction\")` to wake only "
         "the relevant task, `kind=\"constraint\"` with `targets=[\"all\"]` for shared rules, and `kind=\"ruling\"` "
         "to resolve conflicts between tasks with evidence.",
@@ -60,9 +66,9 @@ def commander_prompt(*, is_personal_assistant: bool, active_groups: list[dict[st
         "call `boost_deliver` and present a concise summary (with previews/artifacts) in the main conversation.",
     ]
 
-    if active_groups:
-        lines.append("\n### Active / Recent Boost Task Groups in This Conversation")
-        for g in active_groups[:3]:
+    if running_groups:
+        lines.append("\n### Active Boost Task Group in This Conversation")
+        for g in running_groups[:3]:
             task_bits = ", ".join(f"{t['task_key']}({t['name']}:{t['status']})" for t in g.get("tasks", []))
             constraint = (g.get("active_constraint") or {}).get("text") or ""
             lines.append(

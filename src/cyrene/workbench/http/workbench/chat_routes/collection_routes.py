@@ -244,6 +244,7 @@ def _register_create_route(router: APIRouter, context: ChatRouteContext):
             short_term_memory_active=body.get("shortTermMemoryActive"),
             project_memory_active=body.get("projectMemoryActive"),
             reasoning_effort=str(body.get("reasoningEffort") or ""),
+            boost_active=bool(body.get("boostActive")) if "boostActive" in body else None,
         )
         chat["contextActivations"] = context_activations
         chat["remoteDeviceIds"] = list(body.get("remoteDeviceIds") or ())

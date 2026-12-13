@@ -198,6 +198,7 @@ function WorkbenchIslandContextButton(p) {
   var interactProps = wbContextInteractionProps(p, item, ctx);
   var activeClass = p.overflowOpen ? " active" : "";
   var statusGlyph = ctx.isChat ? <WorkbenchSessionStatusIcon phase={ctx.phase} active={ctx.isLive} /> : p.renderKindIcon(item);
+  var swapKey = String(item && item.id || "") + ":" + String(ctx.title || "");
 
   return (
     <button
@@ -212,13 +213,39 @@ function WorkbenchIslandContextButton(p) {
       onKeyDown={p.onKeyDown}
       {...interactProps}
     >
-      <span className={"workbench-session-tab-status " + ctx.phase} aria-hidden="true">{statusGlyph}</span>
-      <span className="workbench-island-context-title">
-        <WbcHoverMarquee text={ctx.title} className="workbench-session-tab-title" auto={ctx.isLive} />
+      <span key={swapKey} className="workbench-island-context-swap">
+        <span className={"workbench-session-tab-status " + ctx.phase} aria-hidden="true">{statusGlyph}</span>
+        <span className="workbench-island-context-title">
+          <WbcHoverMarquee text={ctx.title} className="workbench-session-tab-title" auto={ctx.isLive} />
+        </span>
       </span>
       {ctx.step ? <span className="workbench-island-step">{ctx.step}</span> : null}
       {p.totalCount > 1 ? <span className="workbench-island-badge">{p.totalCount}</span> : null}
     </button>
+  );
+}
+
+function WorkbenchIslandMainSizer({ activeItem, totalCount, showSearchLabel, renderKindIcon, measureRef, t }) {
+  var ctx = wbIslandContextText(activeItem, t);
+  var statusGlyph = ctx.isChat ? <WorkbenchSessionStatusIcon phase={ctx.phase} active={ctx.isLive} /> : renderKindIcon(activeItem);
+  return (
+    <div ref={measureRef} className="workbench-island-main-sizer" aria-hidden="true">
+      <span className={"workbench-island-inner workbench-island-context workbench-session-tab phase-" + ctx.phase}>
+        <span className="workbench-island-context-swap is-sizer">
+          <span className={"workbench-session-tab-status " + ctx.phase}>{statusGlyph}</span>
+          <span className="workbench-island-context-title">
+            <span className="workbench-session-tab-title">{ctx.title}</span>
+          </span>
+        </span>
+        {ctx.step ? <span className="workbench-island-step">{ctx.step}</span> : null}
+        {totalCount > 1 ? <span className="workbench-island-badge">{totalCount}</span> : null}
+      </span>
+      <span className="workbench-island-sep" />
+      <span className="workbench-island-inner workbench-island-search workbench-search-btn">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.2-3.2" /></svg>
+        {showSearchLabel ? <span className="workbench-island-search-label">{t("workbench.search")}</span> : null}
+      </span>
+    </div>
   );
 }
 
@@ -542,6 +569,16 @@ function wbDropletSpan(split, expandedW, collapsedW) {
   return split ? { width: expandedW, gap: 12 } : { width: collapsedW, gap: -collapsedW };
 }
 
+function wbIslandSlotClasses(notifSplit, pinSplit, rightSlot) {
+  return {
+    notifSlotCls: "workbench-island-notif-slot" + (notifSplit ? " is-collapsed" : ""),
+    notifSepCls: "workbench-island-sep workbench-island-notif-sep" + (notifSplit ? " is-hidden" : ""),
+    sepCls: "workbench-island-sep workbench-island-pin-sep" + (pinSplit ? " is-hidden" : ""),
+    pinSlotCls: "workbench-island-pin-slot" + (pinSplit ? " is-collapsed" : ""),
+    pinSlotStyle: pinSplit ? { width: "0px" } : { width: Math.max(0, rightSlot - 6) + "px" },
+  };
+}
+
 function wbIslandGeometry(topo, sizes, notifSplit, statusSplit, sideSplit) {
   var ready = sizes.mainCore > 0;
   var leftSlot = notifSplit ? 0 : 36;
@@ -552,7 +589,7 @@ function wbIslandGeometry(topo, sizes, notifSplit, statusSplit, sideSplit) {
   var pin = wbDropletSpan(topo.pinSplit, sizes.satExpanded, topo.mergedSlotW);
   var status = wbDropletSpan(statusSplit, sizes.statusExpanded, 36);
   var side = wbDropletSpan(sideSplit, 36, 36);
-  return {
+  return Object.assign({
     ready: ready,
     notifWidth: notif.width,
     notifGap: notif.gap,
@@ -567,10 +604,7 @@ function wbIslandGeometry(topo, sizes, notifSplit, statusSplit, sideSplit) {
     satWidth: pin.width,
     satGap: pin.gap,
     clusterCls: wbClusterClass(topo.pinSplit, topo.browserSplit, notifSplit, statusSplit, sideSplit, ready),
-    notifSlotCls: "workbench-island-notif-slot" + (notifSplit ? " is-collapsed" : ""),
-    notifSepCls: "workbench-island-sep workbench-island-notif-sep" + (notifSplit ? " is-hidden" : ""),
-    sepCls: "workbench-island-sep workbench-island-pin-sep" + (topo.pinSplit ? " is-hidden" : ""),
-  };
+  }, wbIslandSlotClasses(notifSplit, topo.pinSplit, rightSlot));
 }
 
 function usePinnedPopoverState() {
@@ -620,6 +654,17 @@ function usePinnedPopoverState() {
   return { menu: menu, isOpen: !!(menu && !menu.closing), toggle: toggle, close: close };
 }
 
+function wbIslandMeasureKey(topo, notifSplit, statusSplit, sideSplit, unreadCount, notifCtrl, statusCtrl, dragInFlight, props) {
+  var item = topo.activeItem;
+  var ctx = wbIslandContextText(item, props.t);
+  return [
+    topo.pinSplit, topo.browserSplit, notifSplit, statusSplit, sideSplit, unreadCount,
+    notifCtrl.toastTitle, statusCtrl.activeKinds.join(","), statusCtrl.broadcastText,
+    topo.visibleBrowserPages.length, dragInFlight, props.resourceDropActive, props.resources.length,
+    topo.showSearchLabel, item && item.id, ctx.title, ctx.step, ctx.phase, props.candidates.length,
+  ].join(":");
+}
+
 function WorkbenchTopbarIsland(props) {
   var { isNarrow, isMedium } = useIslandViewport();
   var dragInFlight = useResourceDragInFlight();
@@ -632,18 +677,19 @@ function WorkbenchTopbarIsland(props) {
   var sideSplit = !!props.showExpandChatSide;
   var measureRefs = { mainCore: useWbRef(null), sat: useWbRef(null), browser: useWbRef(null), notif: useWbRef(null), status: useWbRef(null) };
   var topo = wbIslandTopology(props.candidates, props.selectedTabKey, props.resources, props.browserManager, dragInFlight, props.resourceDropActive, isNarrow, isMedium);
-  var depsKey = [topo.pinSplit, topo.browserSplit, notifSplit, statusSplit, sideSplit, unreadCount, notifCtrl.toastTitle, statusCtrl.activeKinds.join(","), statusCtrl.broadcastText, topo.visibleBrowserPages.length, dragInFlight, props.resourceDropActive, props.resources.length, topo.showSearchLabel, topo.activeItem && topo.activeItem.id].join(":");
+  var depsKey = wbIslandMeasureKey(topo, notifSplit, statusSplit, sideSplit, unreadCount, notifCtrl, statusCtrl, dragInFlight, props);
   var sizes = useMeasuredWidths(measureRefs, depsKey);
   var geo = wbIslandGeometry(topo, sizes, notifSplit, statusSplit, sideSplit);
 
   return (
     <div className={geo.clusterCls}>
+      <WorkbenchIslandMainSizer activeItem={topo.activeItem} totalCount={props.candidates.length} showSearchLabel={topo.showSearchLabel} renderKindIcon={props.renderKindIcon} measureRef={measureRefs.mainCore} t={props.t} />
       <WorkbenchIslandGooStage notifWidth={geo.notifWidth} notifGap={geo.notifGap} hasBrowser={geo.hasBrowser} browserWidth={geo.browserWidth} browserGap={geo.browserGap} statusWidth={geo.statusWidth} statusGap={geo.statusGap} sideGap={geo.sideGap} mainWidth={geo.mainWidth} satWidth={geo.satWidth} satGap={geo.satGap} ready={geo.ready} />
       <WorkbenchNotifDropletSatellite notifSplit={notifSplit} unreadCount={unreadCount} toastTitle={notifCtrl.toastTitle} ringKey={notifCtrl.ringKey} menuOpen={notifCtrl.isOpen} notifWidth={geo.notifWidth} notifGap={geo.notifGap} ready={geo.ready} notifMeasureRef={measureRefs.notif} onToggleMenu={notifCtrl.toggle} onKeyDown={props.onKeyDown} t={props.t} />
       <div className="workbench-island workbench-island-main" style={geo.mainStyle}>
         <span className={geo.notifSlotCls} aria-hidden="true" />
         <span className={geo.notifSepCls} aria-hidden="true" />
-        <div ref={measureRefs.mainCore} className="workbench-island-main-core">
+        <div className="workbench-island-main-core">
           <WorkbenchIslandContextButton activeItem={topo.activeItem} totalCount={props.candidates.length} overflowOpen={props.overflowOpen} renderKindIcon={props.renderKindIcon} t={props.t} onOpenTabCenter={props.onOpenTabCenter} onOpenSessionMenu={props.onOpenSessionMenu} onSchedulePreview={props.onSchedulePreview} onClosePreview={props.onClosePreview} onStartTabDrag={props.onStartTabDrag} onFinishTabDrag={props.onFinishTabDrag} onKeyDown={props.onKeyDown} onDropResourceToItem={props.onDropResourceToItem} />
           <span className="workbench-island-sep" aria-hidden="true" />
           <button type="button" data-cyrene-node-id="open_search" className="workbench-island-inner workbench-island-search workbench-search-btn" onClick={props.onSearch} title={props.t("workbench.search")} aria-label={props.t("workbench.search")}>
@@ -652,6 +698,7 @@ function WorkbenchTopbarIsland(props) {
           </button>
         </div>
         <span className={geo.sepCls} aria-hidden="true" />
+        <span className={geo.pinSlotCls} style={geo.pinSlotStyle} aria-hidden="true" />
       </div>
       <WorkbenchDropletSatellite pinSplit={topo.pinSplit} dragInFlight={dragInFlight} resourceDropActive={props.resourceDropActive} count={props.resources.length} visiblePins={topo.visiblePins} extraPins={topo.extraPins} pinnedMenuOpen={pinnedPop.isOpen} satWidth={geo.satWidth} satGap={geo.satGap} ready={geo.ready} satMeasureRef={measureRefs.sat} shelfDragHandlers={props.shelfDragHandlers} onToggleMenu={pinnedPop.toggle} onOpenPinnedResource={props.onOpenPinnedResource} onUnpinResource={props.onUnpinResource} onOpenResourceMenu={props.onOpenResourceMenu} onKeyDown={props.onKeyDown} t={props.t} />
       <WorkbenchBrowserDropletSatellite browserManager={props.browserManager} browserSplit={topo.browserSplit} visiblePages={topo.visibleBrowserPages} browserWidth={geo.browserWidth} browserGap={geo.browserGap} ready={geo.ready} browserMeasureRef={measureRefs.browser} onKeyDown={props.onKeyDown} t={props.t} />

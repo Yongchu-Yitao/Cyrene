@@ -387,7 +387,7 @@ class ContextGraphService:
                                             str(body.get('title') or ((source_chat.get('title') or '对话') + (' · 修订' if mode in {'edit', 'remove'} else ' · 分支'))),
                                             str(source_chat.get('model') or ''))
             chat['id'] = target_id
-            for field in ('agent', 'workspaceOverride', 'soulActive', 'workspaceActive', 'shortTermMemoryActive', 'projectMemoryActive', 'projectMemorySnapshot', 'contextActivations', 'remoteDeviceIds', 'reasoningEffort', 'modelSelectionId', 'permissionMode'):
+            for field in ('agent', 'workspaceOverride', 'soulActive', 'workspaceActive', 'shortTermMemoryActive', 'projectMemoryActive', 'projectMemorySnapshot', 'contextActivations', 'remoteDeviceIds', 'reasoningEffort', 'boostActive', 'modelSelectionId', 'permissionMode'):
                 if field in source_chat:
                     chat[field] = deepcopy(source_chat[field])
             chat.update({'forkedFromChatId': source_id, 'forkMessage': content[:80], 'updatedAt': now})
