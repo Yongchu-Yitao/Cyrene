@@ -972,3 +972,92 @@ async def test_persistent_boost_switch_and_awaiting_user_resume_preserves_boost(
     await ans_op._resume_agent(SimpleNamespace(guidance_channel=None, publish=None, latest_plan=None, events=[]))
     assert len(captured_configs) == 1
     assert captured_configs[0].boost_active is True
+
+
+@pytest.mark.asyncio
+async def test_boost_retry_does_not_replay_stale_failure_and_reconcile_heals_live_running(tmp_path):
+    """Retrying a failed task must not get reverted by reconcile_group seeing the pre-retry failed checkpoint,
+    and reconcile_group must heal stale 'failed' tasks whose live session is actively running."""
+    owner_chat = {"id": "chat_retry_heal", "kind": "chat", "projectId": "p_rh", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_retry_heal": owner_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost_retry_heal", lambda: sm)
+
+    dispatched = await svc.dispatch(
+        "chat_retry_heal",
+        {
+            "title": "重试状态同步验证",
+            "tasks": [
+                {"key": "cat", "name": "猫骨架", "role": "general", "goal": "猫动作"},
+                {"key": "interact", "name": "交互编排", "role": "api", "goal": "交互"},
+            ],
+        },
+        effect="rh_e1",
+        workspace=str(tmp_path),
+    )
+    gid = dispatched["group_id"]
+    cat_sid = svc.store.get_task(gid, "cat")["session_id"]
+    interact_sid = svc.store.get_task(gid, "interact")["session_id"]
+
+    # 1. Both tasks fail with an old checkpoint
+    statuses = {cat_sid: "failed", interact_sid: "running"}
+    checkpoints = {cat_sid: {"status": "failed", "node_id": "node_cat_fail_1", "run_id": "run_cat_fail_1"}}
+    notifications = {
+        (cat_sid, "node_cat_fail_1"): {
+            "status": "failed",
+            "node_id": "node_cat_fail_1",
+            "run_id": "run_cat_fail_1",
+            "error": "Cyrene could not connect to the model service.",
+        }
+    }
+    sm.host.status = lambda sid: statuses.get(sid, "idle")
+    sm.host.checkpoint = lambda sid: checkpoints.get(sid, {})
+    sm.host.notification = lambda sid, nid: notifications.get((sid, nid))
+
+    await svc.handle_task_event(
+        "chat_retry_heal",
+        cat_sid,
+        notifications[(cat_sid, "node_cat_fail_1")],
+        {"id": cat_sid},
+    )
+    assert svc.store.get_task(gid, "cat")["status"] == "failed"
+
+    # 2. Commander retries 'cat'; simulate the 200ms race window where run_manager has NOT yet
+    #    registered the new run, so host.status(cat_sid) STILL falls back to the old 'failed' checkpoint!
+    await svc.control(
+        "chat_retry_heal",
+        {"group_id": gid, "action": "retry", "task_key": "cat"},
+        effect="rh_retry_cat",
+        workspace=str(tmp_path),
+    )
+    assert svc.store.get_task(gid, "cat")["status"] == "running"
+
+    # Reconcile right inside the race window — MUST NOT flip 'cat' back to failed!
+    snap_after_race = await svc.reconcile_group(gid)
+    by_key = {t["task_key"]: t for t in snap_after_race["tasks"]}
+    assert by_key["cat"]["status"] == "running"
+    assert snap_after_race["status"] == "running"
+
+    # 3. Simulate a task that was stuck in 'failed' in DB while its live session is actually running
+    svc.store.update_task(gid, "interact", status="failed", error="old connection error")
+    svc.store.update_group(gid, status="blocked")
+    statuses[interact_sid] = "running"
+
+    healed = await svc.reconcile_group(gid)
+    by_key = {t["task_key"]: t for t in healed["tasks"]}
+    assert by_key["interact"]["status"] == "running"
+    assert by_key["interact"]["error"] == ""
+    assert healed["status"] == "running"
+
+    # 4. When 'cat' genuinely finishes on a NEW checkpoint (node_cat_done_2), reconcile DOES apply it
+    statuses[cat_sid] = "completed"
+    checkpoints[cat_sid] = {"status": "completed", "node_id": "node_cat_done_2", "run_id": "run_cat_done_2"}
+    notifications[(cat_sid, "node_cat_done_2")] = {
+        "status": "completed",
+        "node_id": "node_cat_done_2",
+        "run_id": "run_cat_done_2",
+        "final_reply": "猫骨架 12 个新动作已完成。",
+    }
+    finished = await svc.reconcile_group(gid)
+    by_key = {t["task_key"]: t for t in finished["tasks"]}
+    assert by_key["cat"]["status"] == "completed"
+    assert "12 个新动作" in by_key["cat"]["latest_summary"]

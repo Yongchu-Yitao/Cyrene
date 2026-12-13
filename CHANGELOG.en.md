@@ -13,6 +13,8 @@
 - Refresh the command-group layout with completed counts, running or failed status, progress and elapsed time. Improve presentation of task status, ownership, dependencies and files.
 - Open task details directly from dispatch descriptions. Browse tasks in a horizontal row or expand the full list, with hover labels for long names. Refine mention controls, the mention-everyone entry and send-button styling and labels.
 
+- Fix retried or resumed Boost tasks being marked failed again by an older failure record. Tasks that are still running resynchronize their status and clear stale errors, while genuine later completion updates their results, keeping displayed progress consistent with execution.
+
 #### 2. Conversation navigation and interface styling
 
 - Add current position and message totals to conversation navigation, along with buttons for the first and latest user messages. Unify numbering and strengthen active-item, hover and jump-direction indicators.
