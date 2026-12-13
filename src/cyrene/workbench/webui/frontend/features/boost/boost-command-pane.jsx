@@ -200,6 +200,38 @@ function taskOwnerLabel(task) {
   return task.role === "ui" ? wbcT("boost.uiRoleOwner", "专职版面任务") : wbcT("boost.delegated", "独立助理任务");
 }
 
+function summarizeCommandGroup(group) {
+  var tasks = Array.isArray(group && group.tasks) ? group.tasks : [];
+  var completed = 0;
+  var running = 0;
+  var failed = 0;
+  tasks.forEach(function (t) {
+    if (t.status === "completed") completed += 1;
+    else if (t.status === "running" || t.status === "awaiting_user") running += 1;
+    else if (t.status === "failed") failed += 1;
+  });
+  var total = tasks.length;
+  var pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+  if (group && group.status === "completed") pct = 100;
+  return { total: total, completed: completed, running: running, failed: failed, pct: pct };
+}
+
+function commandGroupSubmeta(group, stats) {
+  var parts = [];
+  if (stats.total > 0) {
+    parts.push(stats.completed + " / " + stats.total + " " + wbcT("boost.summaryDone", "项已完成"));
+  }
+  if (stats.running > 0 && group.status !== "completed") {
+    parts.push(stats.running + " " + wbcT("boost.summaryRunning", "项运行中"));
+  } else if (stats.failed > 0) {
+    parts.push(stats.failed + " " + wbcT("boost.summaryFailed", "项失败"));
+  }
+  if (!parts.length && stats.total > 0) {
+    parts.push(stats.total + " " + wbcT("boost.summaryTasks", "项任务"));
+  }
+  return parts;
+}
+
 function BoostInlineDetail({ task, tasksByKey, onMention, onOpenChat, onRetry, onClose }) {
   if (!task) return null;
   var files = Array.isArray(task.files) ? task.files : [];
@@ -211,15 +243,15 @@ function BoostInlineDetail({ task, tasksByKey, onMention, onOpenChat, onRetry, o
         <div className="wbc-boost-detail-title">
           <span className={"wbc-boost-badge is-md wbc-boost-role-" + (task.role || "general")}>{roleIcon(task.role)}</span>
           <strong>{task.name}</strong>
-          <span className={"wbc-boost-status-text st-" + (task.status || "queued")}>{statusLabel(task.status)}</span>
+          <span className={"wbc-boost-status-chip st-" + (task.status || "queued")}>{statusLabel(task.status)}</span>
         </div>
         <BoostDetailActions task={task} onMention={onMention} onOpenChat={onOpenChat} onRetry={onRetry} onClose={onClose} />
       </div>
       {task.goal ? <div className="wbc-boost-detail-goal">{task.goal}</div> : null}
       <div className="wbc-boost-detail-meta">
-        <span>{taskOwnerLabel(task)}</span>
-        <span>{depText}</span>
-        {files.length > 0 ? <span className="mono">{files.join(" · ")}</span> : null}
+        <span className="wbc-boost-meta-chip">{taskOwnerLabel(task)}</span>
+        <span className="wbc-boost-meta-chip">{depText}</span>
+        {files.length > 0 ? <span className="wbc-boost-meta-chip mono">{files.join(" · ")}</span> : null}
       </div>
     </div>
   );
@@ -263,6 +295,10 @@ function BoostDispatchContractToggle({ contract }) {
         title={label}
         onClick={function () { setOpen(!open); }}
       >
+        <span className="wbc-boost-contract-label">
+          {BOOST_ICONS.doc}
+          <span>{label}</span>
+        </span>
         <span className="wbc-boost-contract-chevron" aria-hidden="true">{BOOST_ICONS.chevronDown}</span>
       </button>
       <div className={"wbc-boost-collapse" + (open ? " open" : "")}>
@@ -274,7 +310,7 @@ function BoostDispatchContractToggle({ contract }) {
   );
 }
 
-function BoostDispatchCard({ group, msg, tasksByKey }) {
+function BoostDispatchCard({ group, msg, tasksByKey, selectedKey, onSelectTask }) {
   var tasks = Array.isArray(group.tasks) ? group.tasks : [];
   var selfWork = tasks.find(function (t) { return t.is_self_work; }) || null;
   var delegated = tasks.filter(function (t) { return !t.is_self_work; });
@@ -295,12 +331,23 @@ function BoostDispatchCard({ group, msg, tasksByKey }) {
         <div className="wbc-boost-dispatch-list">
           {delegated.map(function (t) {
             var deps = resolveDepNames(Array.isArray(t.depends_on) ? t.depends_on : [], tasksByKey);
+            var isSelected = selectedKey === t.task_key;
             return (
-              <div key={t.task_key} className="wbc-boost-dispatch-row">
-                <span className={"wbc-boost-dispatch-mention wbc-boost-role-" + (t.role || "general")}>{"@" + t.name}</span>
-                <span>{t.goal || t.brief}</span>
-                {deps.length > 0 ? <span className="wbc-boost-dispatch-dep">{"（" + wbcT("boost.waitingDepsShort", "等待：") + deps.join(" + ") + "）"}</span> : null}
-              </div>
+              <button
+                key={t.task_key}
+                type="button"
+                className={"wbc-boost-dispatch-item wbc-boost-role-" + (t.role || "general") + (isSelected ? " is-selected" : "")}
+                onClick={function () { if (onSelectTask) onSelectTask(t.task_key); }}
+              >
+                <span className="wbc-boost-dispatch-item-top">
+                  <span className="wbc-boost-dispatch-mention">
+                    <span className="wbc-boost-dispatch-dot" aria-hidden="true" />
+                    <span>{"@" + t.name}</span>
+                  </span>
+                  {deps.length > 0 ? <span className="wbc-boost-dispatch-dep">{wbcT("boost.waitingDepsShort", "等待：") + deps.join(" + ")}</span> : null}
+                </span>
+                {(t.goal || t.brief) ? <span className="wbc-boost-dispatch-desc">{t.goal || t.brief}</span> : null}
+              </button>
             );
           })}
         </div>
@@ -491,10 +538,12 @@ function BoostStandardStreamItem({ entry, group, tasksByKey, senderTask }) {
   );
 }
 
-function BoostStreamEntry({ entry, group, tasksByKey, onRefresh, onOpenFile, onOpenChat, onPrefill }) {
+function BoostStreamEntry({ entry, group, tasksByKey, selectedKey, onSelectTask, onRefresh, onOpenFile, onOpenChat, onPrefill }) {
   var msg = entry.msg;
   if (msg.sender_kind === "user") return <BoostUserMessage msg={msg} />;
-  if (entry.isInitialDispatch) return <BoostDispatchCard group={group} msg={msg} tasksByKey={tasksByKey} />;
+  if (entry.isInitialDispatch) {
+    return <BoostDispatchCard group={group} msg={msg} tasksByKey={tasksByKey} selectedKey={selectedKey} onSelectTask={onSelectTask} />;
+  }
   var meta = msg.metadata || {};
   if (meta.needs_human_approval && meta.pending_question) {
     return <BoostApprovalCard msg={msg} groupId={group.group_id} onRefresh={onRefresh} />;
@@ -521,24 +570,45 @@ function handleHorizontalWheel(event) {
 }
 
 function BoostTaskPillStrip({ tasks, selectedKey, onSelect }) {
+  var [expanded, setExpanded] = useState(false);
+  var canExpand = tasks.length > 2;
+  var toggleLabel = expanded ? wbcT("boost.collapseTasks", "收起任务列表") : wbcT("boost.expandTasks", "展开全部任务");
   return (
-    <div className="wbc-boost-pill-row" onWheel={handleHorizontalWheel}>
-      {tasks.map(function (t) {
-        var active = selectedKey === t.task_key;
-        return (
-          <button
-            key={t.task_key}
-            type="button"
-            className={"wbc-boost-task-pill wbc-boost-role-" + (t.role || "general") + (active ? " active" : "")}
-            onClick={function () { onSelect(active ? "" : t.task_key); }}
-          >
-            {t.status === "running"
-              ? <span className="wbc-boost-spinner" aria-hidden="true" />
-              : <span className={"wbc-boost-dot st-" + (t.status || "queued")} aria-hidden="true" />}
-            <span>{t.name}</span>
-          </button>
-        );
-      })}
+    <div className="wbc-boost-roster-bar">
+      <div className={"wbc-boost-pill-viewport" + (expanded ? "" : " is-single")}>
+        <div className={"wbc-boost-pill-row" + (expanded ? " is-wrapped" : "")} onWheel={expanded ? undefined : handleHorizontalWheel}>
+          {tasks.map(function (t) {
+            var active = selectedKey === t.task_key;
+            return (
+              <button
+                key={t.task_key}
+                type="button"
+                className={"wbc-boost-task-pill wbc-boost-role-" + (t.role || "general") + (active ? " active" : "")}
+                title={t.name}
+                onClick={function () { onSelect(active ? "" : t.task_key); }}
+              >
+                {t.status === "running"
+                  ? <span className="wbc-boost-spinner" aria-hidden="true" />
+                  : <span className={"wbc-boost-dot st-" + (t.status || "queued")} aria-hidden="true" />}
+                <span className="wbc-boost-task-pill-name">{t.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {canExpand ? (
+        <button
+          type="button"
+          className={"wbc-boost-pill-expand" + (expanded ? " is-open" : "")}
+          aria-expanded={expanded}
+          aria-label={toggleLabel}
+          title={toggleLabel}
+          onClick={function () { setExpanded(!expanded); }}
+        >
+          <span>{tasks.length}</span>
+          {BOOST_ICONS.chevronDown}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -554,15 +624,24 @@ function BoostCommandComposer({ tasks, draft, setDraft, mentionOpen, setMentionO
       <div className={"wbc-boost-collapse" + (mentionOpen ? " open" : "")}>
         <div className="wbc-boost-collapse-inner">
           <div className="wbc-boost-mention-row">
+            <button type="button" className="wbc-boost-btn is-sm primary" onClick={function () { insertMention("@" + wbcT("boost.all", "全体") + " "); }}>{"@" + wbcT("boost.all", "全体")}</button>
             {tasks.map(function (t) {
               return <button key={t.task_key} type="button" className="wbc-boost-btn is-sm soft" onClick={function () { insertMention("@" + t.name + " "); }}>{"@" + t.name}</button>;
             })}
-            <button type="button" className="wbc-boost-btn is-sm primary" onClick={function () { insertMention("@全体 "); }}>{"@" + wbcT("boost.all", "全体")}</button>
           </div>
         </div>
       </div>
       <form className="wbc-boost-composer" onSubmit={onSubmit}>
-        <button type="button" className="wbc-boost-at-btn" title={wbcT("boost.mentionTask", "点名任务")} onClick={function () { setMentionOpen(!mentionOpen); }}>@</button>
+        <button
+          type="button"
+          className={"wbc-boost-at-btn" + (mentionOpen ? " is-open" : "")}
+          aria-expanded={mentionOpen}
+          title={wbcT("boost.mentionTask", "点名任务")}
+          aria-label={wbcT("boost.mentionTask", "点名任务")}
+          onClick={function () { setMentionOpen(!mentionOpen); }}
+        >
+          {BOOST_ICONS.at}
+        </button>
         <input
           ref={inputRef}
           type="text"
@@ -574,7 +653,7 @@ function BoostCommandComposer({ tasks, draft, setDraft, mentionOpen, setMentionO
             if (e.target.value.endsWith("@")) setMentionOpen(true);
           }}
         />
-        <button type="submit" className="wbc-boost-send" disabled={busy || !draft.trim()} title={wbcT("boost.send", "发送")}>
+        <button type="submit" className="wbc-boost-send" disabled={busy || !draft.trim()} title={wbcT("boost.send", "发送")} aria-label={wbcT("boost.send", "发送")}>
           {BOOST_ICONS.send}
         </button>
       </form>
@@ -582,22 +661,43 @@ function BoostCommandComposer({ tasks, draft, setDraft, mentionOpen, setMentionO
   );
 }
 
-function BoostPaneHeader({ group, clockText, onClose }) {
+function BoostPaneHeader({ group, stats, clockText, onClose }) {
+  var isRunning = group.status === "running";
+  var subParts = commandGroupSubmeta(group, stats);
+  var isIndeterminate = isRunning && stats.completed === 0;
+  var barClass = "wbc-boost-progress-fill"
+    + (group.status === "completed" ? " is-done" : "")
+    + (stats.failed > 0 ? " is-failed" : "")
+    + (isIndeterminate ? " is-indeterminate" : "");
+  var widthPct = Math.max(stats.pct, stats.running > 0 ? 12 : 0) + "%";
   return (
-    <header className="wbc-boost-pane-head">
-      <div className="wbc-boost-pane-title">
-        <span className="wbc-boost-badge wbc-boost-role-commander">{BOOST_ICONS.bolt}</span>
-        <h3>{wbcT("boost.commandGroupPrefix", "指挥群") + " · " + group.title}</h3>
-        {clockText ? <span className="wbc-boost-time-badge">{clockText}</span> : null}
-      </div>
-      {onClose ? (
-        <div className="wbc-boost-header-actions" role="group">
-          <button type="button" className="wbc-boost-act-btn" title={wbcT("common.close", "收起")} onClick={onClose}>
-            {BOOST_ICONS.close}
-          </button>
+    <div className="wbc-boost-pane-top">
+      <header className="wbc-boost-pane-head">
+        <div className="wbc-boost-pane-title">
+          <span className="wbc-boost-badge wbc-boost-role-commander">{BOOST_ICONS.bolt}</span>
+          <div className="wbc-boost-title-stack">
+            <h3 title={group.title}>{group.title}</h3>
+            <div className="wbc-boost-pane-submeta">{subParts.join(" · ")}</div>
+          </div>
         </div>
-      ) : null}
-    </header>
+        <div className="wbc-boost-pane-head-right">
+          {clockText ? (
+            <span className={"wbc-boost-time-badge" + (isRunning ? " is-running" : "")}>
+              {isRunning ? <span className="wbc-boost-live-dot" aria-hidden="true" /> : null}
+              <span>{clockText}</span>
+            </span>
+          ) : null}
+          {onClose ? (
+            <button type="button" className="wbc-boost-close-btn" title={wbcT("common.close", "收起")} aria-label={wbcT("common.close", "收起")} onClick={onClose}>
+              {BOOST_ICONS.close}
+            </button>
+          ) : null}
+        </div>
+      </header>
+      <div className="wbc-boost-progress-track wbc-boost-pane-progress" aria-hidden="true">
+        <div className={barClass} style={isIndeterminate ? undefined : { width: widthPct }} />
+      </div>
+    </div>
   );
 }
 
@@ -654,6 +754,7 @@ export function WbcBoostCommandPane({ group, initialTaskKey, embeddedInSplit, on
 
   if (!group) return null;
   var tasks = Array.isArray(group.tasks) ? group.tasks : [];
+  var stats = summarizeCommandGroup(group);
   var tasksByKey = {};
   tasks.forEach(function (t) { tasksByKey[t.task_key] = t; });
   var selectedTask = selectedKey ? tasksByKey[selectedKey] || null : null;
@@ -677,11 +778,11 @@ export function WbcBoostCommandPane({ group, initialTaskKey, embeddedInSplit, on
 
   return (
     <aside className={"wbc-boost-pane" + (embeddedInSplit ? " is-split" : "")} aria-label={wbcT("boost.commandGroup", "指挥群")}>
-      <BoostPaneHeader group={group} clockText={clockText} onClose={onClose} />
+      <BoostPaneHeader group={group} stats={stats} clockText={clockText} onClose={onClose} />
       <BoostTopControls group={group} tasks={tasks} tasksByKey={tasksByKey} selectedKey={selectedKey} selectedTask={selectedTask} onSelect={setSelectedKey} onPrefill={prefillAndFocus} onOpenChat={onOpenChat} onRefresh={onRefresh} />
       <div ref={streamRef} className="wbc-boost-stream">
         {entries.map(function (entry) {
-          return <BoostStreamEntry key={entry.msg.message_id} entry={entry} group={group} tasksByKey={tasksByKey} onRefresh={onRefresh} onOpenFile={onOpenFile} onOpenChat={onOpenChat} onPrefill={prefillAndFocus} />;
+          return <BoostStreamEntry key={entry.msg.message_id} entry={entry} group={group} tasksByKey={tasksByKey} selectedKey={selectedKey} onSelectTask={setSelectedKey} onRefresh={onRefresh} onOpenFile={onOpenFile} onOpenChat={onOpenChat} onPrefill={prefillAndFocus} />;
         })}
       </div>
       <BoostCommandComposer tasks={tasks} draft={draft} setDraft={setDraft} mentionOpen={mentionOpen} setMentionOpen={setMentionOpen} busy={busy} inputRef={inputRef} onSubmit={handleSubmit} />

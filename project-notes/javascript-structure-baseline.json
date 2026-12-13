@@ -1883,5 +1883,8 @@
   },
   "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.<anonymous>#37": {
     "decisions": 30
+  },
+  "src/cyrene/workbench/webui/frontend/features/boost/boost-command-pane.jsx::BoostPaneHeader": {
+    "decisions": 28
   }
 }

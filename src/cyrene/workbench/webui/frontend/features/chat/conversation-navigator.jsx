@@ -161,6 +161,10 @@ class WbcConversationNavigatorObserver {
   }
 }
 
+function wbcFormatNavIndex(value) {
+  return String(value).padStart(2, "0");
+}
+
 function WbcConversationNavigator({ threadRef, chatId, messagesRevision }) {
   var [snapshot, setSnapshot] = useWbcState({ visible: false, active: -1, markers: [] });
 
@@ -185,6 +189,10 @@ function WbcConversationNavigator({ threadRef, chatId, messagesRevision }) {
   }
 
   if (!snapshot.visible) return null;
+  var totalCount = snapshot.markers.length;
+  var activeNumber = snapshot.active >= 0 ? Math.min(totalCount, snapshot.active + 1) : 1;
+  var firstLabel = wbcT("workbenchChat.navigation.first", "Jump to first message");
+  var lastLabel = wbcT("workbenchChat.navigation.last", "Jump to latest message");
   return (
     <nav className="wbc-conversation-nav" data-cyrene-revision-volatile="true" aria-label={wbcT("workbenchChat.navigation.label", "Conversation navigation")}>
       <button type="button" className="wbc-conversation-nav-trigger" aria-label={wbcT("workbenchChat.navigation.label", "Conversation navigation")}>
@@ -192,28 +200,94 @@ function WbcConversationNavigator({ threadRef, chatId, messagesRevision }) {
       </button>
       <div className="wbc-conversation-nav-panel">
         <div className="wbc-conversation-nav-heading">
-          <span>{wbcT("workbenchChat.navigation.messages", "Your messages")}</span>
-          <span>{snapshot.markers.length}</span>
+          <span className="wbc-conversation-nav-title">
+            <WbcNavHeadingIcon />
+            <span>{wbcT("workbenchChat.navigation.messages", "Your messages")}</span>
+          </span>
+          <span className="wbc-conversation-nav-actions">
+            <span className="wbc-conversation-nav-pos">
+              <b>{wbcFormatNavIndex(activeNumber)}</b>
+              <span className="wbc-conversation-nav-pos-sep">/</span>
+              <span>{wbcFormatNavIndex(totalCount)}</span>
+            </span>
+            <span className="wbc-conversation-nav-jumps">
+              <button
+                type="button"
+                className="wbc-conversation-nav-jump"
+                title={firstLabel}
+                aria-label={firstLabel}
+                onClick={function () { jumpToMarker(0); }}
+              >
+                <WbcNavChevronIcon direction="up" />
+              </button>
+              <button
+                type="button"
+                className="wbc-conversation-nav-jump"
+                title={lastLabel}
+                aria-label={lastLabel}
+                onClick={function () { jumpToMarker(totalCount - 1); }}
+              >
+                <WbcNavChevronIcon direction="down" />
+              </button>
+            </span>
+          </span>
         </div>
         <div className="wbc-conversation-nav-list">
           {snapshot.markers.map(function (marker) {
+            var isActive = marker.index === snapshot.active;
             return (
               <button
                 type="button"
                 key={marker.index}
-                className={"wbc-conversation-marker " + marker.role + (marker.index === snapshot.active ? " active" : "")}
+                className={"wbc-conversation-marker " + marker.role + (isActive ? " active" : "")}
                 aria-label={wbcT("workbenchChat.navigation.jump", "Jump to: {label}", { label: marker.label })}
-                aria-current={marker.index === snapshot.active ? "location" : undefined}
+                aria-current={isActive ? "location" : undefined}
                 onClick={function () { jumpToMarker(marker.index); }}
               >
-                <span className="wbc-conversation-marker-index">{marker.index + 1}</span>
+                <span className="wbc-conversation-marker-index">{wbcFormatNavIndex(marker.index + 1)}</span>
                 <span className="wbc-conversation-marker-text">{marker.text}</span>
+                <span className="wbc-conversation-marker-end" aria-hidden="true">
+                  <span className="wbc-conversation-marker-dot" />
+                  <WbcNavArrowIcon />
+                </span>
               </button>
             );
           })}
         </div>
       </div>
     </nav>
+  );
+}
+
+function WbcNavHeadingIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="8" y1="6" x2="21" y2="6" />
+      <line x1="8" y1="12" x2="21" y2="12" />
+      <line x1="8" y1="18" x2="21" y2="18" />
+      <circle cx="4" cy="6" r="1" />
+      <circle cx="4" cy="12" r="1" />
+      <circle cx="4" cy="18" r="1" />
+    </svg>
+  );
+}
+
+function WbcNavChevronIcon({ direction }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {direction === "up"
+        ? <polyline points="18 15 12 9 6 15" />
+        : <polyline points="6 9 12 15 18 9" />}
+    </svg>
+  );
+}
+
+function WbcNavArrowIcon() {
+  return (
+    <svg className="wbc-conversation-marker-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="5" y1="12" x2="19" y2="12" />
+      <polyline points="13 6 19 12 13 18" />
+    </svg>
   );
 }
 

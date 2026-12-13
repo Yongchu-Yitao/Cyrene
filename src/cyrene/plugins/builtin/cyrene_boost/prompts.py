@@ -41,6 +41,11 @@ def commander_prompt(*, is_personal_assistant: bool, active_groups: list[dict[st
         "(`api` | `ui` | `metrics` | `verify` | `general`), `goal`, `files` (owned paths/modules when editing code), "
         "`deliverable`, `criteria`, `depends_on`, and a crisp `brief`. You choose the desired `concurrency` "
         "(clamped by the user's configured maximum).",
+        "- **Dispatch-first before implementing `self_work`**: when no active group exists, do only brief read-only "
+        "reconnaissance, then call `boost_dispatch` FIRST—before editing workspace files, scaffolding, writing "
+        "contracts, or running baseline/build scripts. Declare any prerequisite refactoring or core work as "
+        "`self_work`, put dependent tasks behind `depends_on: [self_work_key]`, and let independent tracks start "
+        "immediately so the command group is visible to the user right away.",
         "- **Completing `self_work`**: if you declared `self_work` and downstream tasks depend on it, call "
         "`boost_steer(group_id=..., targets=[self_work_key], mark_self_completed=True, message=...)` as soon as your "
         "track finishes so dependent tasks automatically unlock.",

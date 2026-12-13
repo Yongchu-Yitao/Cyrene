@@ -2,6 +2,22 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.6] - 2026-12-13
+
+### Features and interface updates
+
+#### 1. Boost task display and continuation
+
+- Keep running or blocked Boost cards at the bottom of the conversation for continued monitoring and steering. Completed or cancelled cards remain in the turn where they finished instead of moving with new messages. Finished groups outside the loaded history remain hidden.
+- Start Boost groups after brief reconnaissance and before implementation. Include the lead assistant's prerequisite work and dependencies in the group so independent tasks can start earlier and the command group becomes visible sooner.
+- Refresh the command-group layout with completed counts, running or failed status, progress and elapsed time. Improve presentation of task status, ownership, dependencies and files.
+- Open task details directly from dispatch descriptions. Browse tasks in a horizontal row or expand the full list, with hover labels for long names. Refine mention controls, the mention-everyone entry and send-button styling and labels.
+
+#### 2. Conversation navigation and interface styling
+
+- Add current position and message totals to conversation navigation, along with buttons for the first and latest user messages. Unify numbering and strengthen active-item, hover and jump-direction indicators.
+- Update navigation and Boost command-group cards, spacing, borders, status colors and expansion effects for clearer hierarchy and narrow-screen layouts, preserving existing task actions and message navigation.
+
 ## [0.9.3.5] - 2026-12-13
 
 ### Features and interface updates

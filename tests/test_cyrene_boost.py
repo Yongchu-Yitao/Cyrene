@@ -841,6 +841,7 @@ async def test_single_active_boost_group_rule_and_new_group_after_completion(tmp
         active_groups=[svc.store.get_group_snapshot(gid1)],
     )
     assert "call `boost_dispatch` to launch a NEW Boost task group" in after_done_prompt
+    assert "Dispatch-first before implementing `self_work`" in after_done_prompt
     assert gid1 not in after_done_prompt
 
     # Now dispatching a second group succeeds

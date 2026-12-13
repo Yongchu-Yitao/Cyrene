@@ -1,4 +1,5 @@
-/** Pure turn-anchoring helper: places each Boost task-group card at the bottom of its own turn. */
+/** Pure timeline helper: active Boost cards stay pinned at the bottom until finished,
+ *  and completed/cancelled cards remain locked at the turn where they finished. */
 
 function parseTimeMs(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -9,6 +10,16 @@ function parseTimeMs(value) {
 
 function isHumanTurnStart(item) {
   return Boolean(item && item.role === "user" && !item.agentOriginated && !item.boostGroup && !item.homeSurface);
+}
+
+function isActiveGroup(group) {
+  var st = String((group && group.status) || "");
+  return st === "running" || st === "blocked";
+}
+
+function groupFinishedMs(group) {
+  if (!group) return NaN;
+  return parseTimeMs(group.delivered_at || group.updated_at || group.created_at);
 }
 
 function collectRunIds(item, targetSet) {
@@ -40,14 +51,6 @@ function itemTimeMs(item) {
   return NaN;
 }
 
-function findTurnAnchorIndex(items, startIdx, endIdx) {
-  var idx = endIdx;
-  while (idx > startIdx && items[idx] && items[idx].runtimeContinuation) {
-    idx -= 1;
-  }
-  return idx;
-}
-
 function buildHumanTurns(items) {
   var starts = [];
   for (var i = 0; i < items.length; i += 1) {
@@ -63,7 +66,7 @@ function buildHumanTurns(items) {
       turnIdx: turnIdx,
       startIdx: startIdx,
       endIdx: endIdx,
-      anchorIdx: findTurnAnchorIndex(items, startIdx, endIdx),
+      anchorIdx: endIdx,
       isLatestTurn: turnIdx === starts.length - 1,
       startedAtMs: itemTimeMs(items[startIdx]),
       runIds: runIds,
@@ -79,79 +82,79 @@ function findFirstVisibleMs(items) {
   return NaN;
 }
 
-function matchByRunIdInItems(items, turns, runId) {
+function matchByRunIdFallback(group, items, turns) {
+  var runId = String((group && group.trigger_run_id) || "").trim();
+  if (!runId) return null;
+  var turnMatch = turns.find(function (t) { return t.runIds.has(runId); });
+  if (turnMatch) return turnMatch;
   var lastMatchIdx = -1;
   for (var i = 0; i < items.length; i += 1) {
     if (itemHasRunId(items[i], runId)) lastMatchIdx = i;
   }
   if (lastMatchIdx < 0) return null;
   var nextTurn = turns.find(function (t) { return t.startIdx > lastMatchIdx; });
-  var endIdx = nextTurn ? nextTurn.startIdx - 1 : items.length - 1;
   return {
-    anchorIdx: findTurnAnchorIndex(items, 0, endIdx),
+    anchorIdx: nextTurn ? nextTurn.startIdx - 1 : items.length - 1,
     isLatestTurn: !nextTurn,
   };
 }
 
-function isActiveGroup(group) {
-  var st = String((group && group.status) || "");
-  return st === "running" || st === "blocked";
+function placeCompletedGroup(group, items, turns, firstVisibleMs) {
+  if (!items.length) return { omit: true };
+  var finishedMs = groupFinishedMs(group);
+  if (Number.isFinite(finishedMs)) {
+    var matched = null;
+    for (var j = 0; j < turns.length; j += 1) {
+      var startMs = turns[j].startedAtMs;
+      if (Number.isFinite(startMs) && startMs <= finishedMs) matched = turns[j];
+    }
+    if (matched) return matched;
+    if (Number.isFinite(firstVisibleMs) && finishedMs + 2000 < firstVisibleMs) {
+      return { omit: true };
+    }
+    if (!turns.length) {
+      return { anchorIdx: items.length - 1, isLatestTurn: true };
+    }
+    if (turns[0].startIdx > 0) {
+      return { anchorIdx: turns[0].startIdx - 1, isLatestTurn: false };
+    }
+    return { omit: true };
+  }
+  var byRun = matchByRunIdFallback(group, items, turns);
+  if (byRun) return byRun;
+  return turns.length ? turns[turns.length - 1] : { anchorIdx: items.length - 1, isLatestTurn: true };
 }
 
-function placePreWindowActiveGroup(items, turns) {
-  if (!items.length) return { anchorIdx: -1, isLatestTurn: true };
-  if (!turns.length) {
-    return { anchorIdx: findTurnAnchorIndex(items, 0, items.length - 1), isLatestTurn: true };
+function placeGroup(group, items, turns, firstVisibleMs) {
+  if (isActiveGroup(group)) {
+    return { anchorIdx: items.length ? items.length - 1 : -1, isLatestTurn: true };
   }
-  if (turns[0].startIdx > 0) {
-    return { anchorIdx: findTurnAnchorIndex(items, 0, turns[0].startIdx - 1), isLatestTurn: false };
-  }
-  return { anchorIdx: -1, isLatestTurn: false };
+  return placeCompletedGroup(group, items, turns, firstVisibleMs);
 }
 
-function matchByTimestamp(group, items, turns, firstVisibleMs) {
-  var createdMs = parseTimeMs(group && group.created_at);
-  if (!Number.isFinite(createdMs)) return null;
-  var matched = null;
-  for (var j = 0; j < turns.length; j += 1) {
-    var startMs = turns[j].startedAtMs;
-    if (Number.isFinite(startMs) && startMs <= createdMs + 2000) matched = turns[j];
-  }
-  if (matched) return matched;
-  if (Number.isFinite(firstVisibleMs) && createdMs + 2000 < firstVisibleMs) {
-    return isActiveGroup(group) ? placePreWindowActiveGroup(items, turns) : { omit: true };
-  }
-  return null;
+function groupSortTimeMs(group) {
+  return isActiveGroup(group) ? parseTimeMs(group && group.created_at) : groupFinishedMs(group);
 }
 
-function matchGroupToTurn(group, items, turns, firstVisibleMs) {
-  var runId = String((group && group.trigger_run_id) || "").trim();
-  if (runId) {
-    var turnMatch = turns.find(function (t) { return t.runIds.has(runId); });
-    if (turnMatch) return turnMatch;
-    var itemMatch = matchByRunIdInItems(items, turns, runId);
-    if (itemMatch) return itemMatch;
-  }
-  var timeMatch = matchByTimestamp(group, items, turns, firstVisibleMs);
-  if (timeMatch) return timeMatch;
-  if (turns.length) return turns[turns.length - 1];
-  if (items.length) return { anchorIdx: findTurnAnchorIndex(items, 0, items.length - 1), isLatestTurn: true };
-  return isActiveGroup(group) ? { anchorIdx: -1, isLatestTurn: true } : { omit: true };
+function compareGroupsForTimeline(a, b) {
+  var activeA = isActiveGroup(a) ? 1 : 0;
+  var activeB = isActiveGroup(b) ? 1 : 0;
+  if (activeA !== activeB) return activeA - activeB;
+  var ta = groupSortTimeMs(a);
+  var tb = groupSortTimeMs(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+  return String((a && a.group_id) || "").localeCompare(String((b && b.group_id) || ""));
 }
 
-function sortGroupsChronologically(groups) {
-  return groups.slice().sort(function (a, b) {
-    var ta = parseTimeMs(a && a.created_at);
-    var tb = parseTimeMs(b && b.created_at);
-    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
-    return String((a && a.group_id) || "").localeCompare(String((b && b.group_id) || ""));
-  });
+function sortGroupsForTimeline(groups) {
+  return groups.slice().sort(compareGroupsForTimeline);
 }
 
 /**
- * Interleave Boost group cards at the bottom of each group's originating human turn.
- * Cards belonging to older turns outside the currently loaded history window are omitted
- * until those older turns are scrolled into view.
+ * Interleave Boost group cards into the chat timeline:
+ * - Active groups (running / blocked) always stay pinned at the very bottom.
+ * - Completed / cancelled groups lock at the end of the turn where they finished
+ *   (and stay omitted while scrolled outside the currently loaded history window).
  */
 export function insertBoostCardsIntoTimeline(items, groups) {
   var list = Array.isArray(items) ? items : [];
@@ -160,12 +163,12 @@ export function insertBoostCardsIntoTimeline(items, groups) {
 
   var turns = buildHumanTurns(list);
   var firstVisibleMs = findFirstVisibleMs(list);
-  var ordered = sortGroupsChronologically(validGroups);
+  var ordered = sortGroupsForTimeline(validGroups);
   var beforeStart = [];
   var afterByIndex = new Map();
 
   ordered.forEach(function (group) {
-    var placement = matchGroupToTurn(group, list, turns, firstVisibleMs);
+    var placement = placeGroup(group, list, turns, firstVisibleMs);
     if (!placement || placement.omit) return;
     var cardItem = {
       id: "boost-group:" + String(group.group_id || ""),
