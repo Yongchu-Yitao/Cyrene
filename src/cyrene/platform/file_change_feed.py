@@ -33,6 +33,7 @@ class FileChangeFeed:
         revision: Callable[[], object] | None = None,
     ) -> None:
         self.paths = {str(path.resolve()) for path in paths}
+        self._basenames = {os.path.basename(p) for p in self.paths}
         self.keepalive = keepalive
         self.revision = revision
         self._listeners: set[asyncio.Event] = set()
@@ -71,8 +72,8 @@ class FileChangeFeed:
     async def _watch(self) -> None:
         async for _ in awatch(
             *{str(Path(path).parent) for path in self.paths},
-            recursive=False, debounce=50, step=50,
-            watch_filter=lambda _, path: str(Path(path).resolve()) in self.paths,
+            recursive=False, debounce=150, step=100,
+            watch_filter=lambda _, path: os.path.basename(path) in self._basenames and str(Path(path).resolve()) in self.paths,
         ):
             current = await asyncio.to_thread(self._read_revision)
             if self._last_revision is not _UNSET and current == self._last_revision:

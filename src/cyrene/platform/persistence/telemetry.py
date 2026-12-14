@@ -210,6 +210,9 @@ class TelemetryRepository:
         if identity is not None and identity in _ENSURED_TRACE_DBS:
             return
         db.executescript(RUNTIME_TRACE_DDL)
+        db.execute("CREATE INDEX IF NOT EXISTS idx_runtime_trace_spans_started ON runtime_trace_spans(started_at)")
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        db.execute("DELETE FROM runtime_trace_spans WHERE started_at < ?", (cutoff,))
         identity = _db_identity(db_path)
         if identity is not None:
             with _DDL_LOCK:

@@ -273,6 +273,25 @@ def _register_chat_plan_route(router, service, _routes):
         return {"plan": plan}
 
 
+def _project_window_with_activity(context: ChatRouteContext, service: Any, chat_id: str, chat: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    public_chat = project_chat_window(service, chat)
+    activity_ok = True
+    try:
+        lower = min((m["createdAt"] for m in chat["messages"] if m.get("createdAt")), default="")
+        activity_messages = context.conversation_context.page_activity(
+            chat_id,
+            lower if chat["historyBefore"] is not None else "",
+            chat["_activityUntil"],
+        )
+    except Exception:
+        activity_ok = False
+        logger.debug("ContextTree activity-history projection skipped for %s", chat_id, exc_info=True)
+    else:
+        public_chat = _merge_context_activity_messages(public_chat, activity_messages)
+    finish_chat_window(public_chat, chat)
+    return public_chat, activity_ok
+
+
 def _register_get_route(router: APIRouter, context: ChatRouteContext):
     service = context.service
     _routes = context.runtime
@@ -345,31 +364,21 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
 
         if before is None and after is None:
             asyncio.create_task(prewarm_opened_workspace())
-        if window is None:
-            public_chat = await asyncio.to_thread(_public_chat_full, chat)
-        else:
-            public_chat = await asyncio.to_thread(project_chat_window, service, chat)
-        try:
-            if window is None:
-                activity_messages = await context.conversation_context.activity_messages(chat_id)
-            else:
-                lower = min((m["createdAt"] for m in chat["messages"] if m.get("createdAt")), default="")
-                activity_messages = await asyncio.to_thread(context.conversation_context.page_activity, chat_id,
-                    lower if chat["historyBefore"] is not None else "", chat["_activityUntil"])
-        except Exception:
-            revision = ""  # Retry a transient activity-projection failure next poll.
-            logger.debug(
-                "ContextTree activity-history projection skipped for %s",
-                chat_id,
-                exc_info=True,
-            )
-        else:
-            public_chat = await asyncio.to_thread(
-                _merge_context_activity_messages, public_chat,
-                activity_messages,
-            )
         if window is not None:
-            finish_chat_window(public_chat, chat)
+            public_chat, activity_ok = await asyncio.to_thread(
+                _project_window_with_activity, context, service, chat_id, chat,
+            )
+            if not activity_ok:
+                revision = ""
+        else:
+            public_chat = await asyncio.to_thread(_public_chat_full, chat)
+            try:
+                activity_messages = await context.conversation_context.activity_messages(chat_id)
+            except Exception:
+                revision = ""
+                logger.debug("ContextTree activity-history projection skipped for %s", chat_id, exc_info=True)
+            else:
+                public_chat = await asyncio.to_thread(_merge_context_activity_messages, public_chat, activity_messages)
         elapsed_ms = (time.monotonic() - started) * 1000
         if elapsed_ms >= 1000:
             logger.warning("Slow Workbench chat detail load [chat_id=%s duration_ms=%.1f]", chat_id, elapsed_ms)

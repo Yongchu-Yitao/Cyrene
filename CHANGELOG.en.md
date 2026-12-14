@@ -2,6 +2,23 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.9] - 2026-12-14
+
+### Features and interface updates
+
+#### 1. Workbench loading and background overhead
+
+- Consolidate recent-chat loading to reduce repeated requests when many projects exist. Boost status changes no longer trigger unrelated top-bar chat-list refreshes.
+- Combine closely spaced Boost refreshes and bound historical task caches, reducing request and memory overhead during long sessions and frequent task switching.
+- Pause interface animations and Boost clock display updates while the window is hidden, refreshing the clock when visible again. Reduce background plugin checking frequency and routine log noise.
+
+#### 2. Long-running tasks and file changes
+
+- Reduce frequent progress-saving work during streamed replies and prune old or excessive execution-replay and diagnostic records to limit storage growth.
+- Improve activity-card persistence for consecutive tool operations so distinct tool-call records do not block one another, reducing gaps in the displayed execution history.
+- Exclude dependency and application-managed directories earlier in workspace watching, and combine rapid file changes to reduce repeated checks in large projects and bulk edits.
+- Reduce repeated tool and background-plugin lookups, and avoid initializing unused model connections during shutdown.
+
 ## [0.9.3.8] - 2026-12-14
 
 ### Features and interface updates

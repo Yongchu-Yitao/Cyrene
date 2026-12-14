@@ -16,6 +16,14 @@ function useWorkbenchStartupLifecycle(fullPage, reloadWorkbench, reloadNotificat
   useEffect(function () {
     reloadWorkbench();
     reloadNotifications();
+    function syncVisibility() {
+      if (typeof document !== "undefined" && document.documentElement) {
+        document.documentElement.classList.toggle("wb-window-hidden", Boolean(document.hidden));
+      }
+    }
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return function () { document.removeEventListener("visibilitychange", syncVisibility); };
   }, []);
 }
 
@@ -72,8 +80,8 @@ function useWorkbenchRecentChatLifecycle(projects, reloadRecentChats, reloadProj
     }
     function onRuntimeEvent(data) {
       if (!data) return;
-      if (data.type === "workbench_chat_changed" && wbApplyRecentChatSummary(setRecentChatsByProject, data)) {
-        return;
+      if (data.type === "workbench_chat_changed") {
+        if (data.change === "boost_group_updated" || wbApplyRecentChatSummary(setRecentChatsByProject, data)) return;
       }
       if (["user_question", "user_question_answered", "workbench_chat_changed"].indexOf(data.type) >= 0) {
         refreshTopbarSessions();

@@ -86,6 +86,13 @@ function collectTaskSessionIds(groups) {
 
 var boostGroupsCache = new Map();
 var boostGroupCache = new Map();
+var BOOST_CACHE_LIMIT = 64;
+
+function setBoundedCache(map, key, value) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  if (map.size > BOOST_CACHE_LIMIT) map.delete(map.keys().next().value);
+}
 
 function readCachedGroups(ownerSessionId) {
   var key = String(ownerSessionId || "");
@@ -101,9 +108,9 @@ function readCachedGroup(groupId) {
 function cacheGroupsList(ownerSessionId, list) {
   var key = String(ownerSessionId || "");
   if (!key) return;
-  boostGroupsCache.set(key, list);
+  setBoundedCache(boostGroupsCache, key, list);
   list.forEach(function (g) {
-    if (g && g.group_id) boostGroupCache.set(String(g.group_id), g);
+    if (g && g.group_id) setBoundedCache(boostGroupCache, String(g.group_id), g);
   });
 }
 
@@ -185,13 +192,17 @@ export function useBoostGroups(ownerSessionId) {
     if (!ownerKey) return undefined;
     var events = workbenchServices.events && workbenchServices.events();
     if (!events || typeof events.subscribe !== "function") return undefined;
-    return events.subscribe(function (event) {
+    var debounceTimer = null;
+    var unsub = events.subscribe(function (event) {
       if (!event || event.type !== "workbench_chat_changed") return;
       var cid = String(event.chat_id || "");
       var isOwnerBoost = cid === ownerKey && (event.change === "boost_group_updated" || event.group_id);
       var isWorkerEvent = cid && workerIdsRef.current.has(cid);
-      if (isOwnerBoost || isWorkerEvent) refresh(false);
+      if (!isOwnerBoost && !isWorkerEvent) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(function () { debounceTimer = null; refresh(false); }, 150);
     });
+    return function () { if (debounceTimer) clearTimeout(debounceTimer); unsub(); };
   }, [ownerKey, refresh]);
 
   return { groups: groups, setGroups: setGroups, refresh: refresh };
@@ -223,7 +234,7 @@ export function useBoostGroup(groupId, ownerSessionId) {
     return fetchBoostGroup(targetGroup, controller ? controller.signal : undefined).then(function (data) {
       if (!mountedRef.current || reqSeqRef.current !== seq || activeGroupRef.current !== targetGroup) return;
       var next = (data && data.group) || null;
-      if (next) boostGroupCache.set(targetGroup, next);
+      if (next) setBoundedCache(boostGroupCache, targetGroup, next);
       workerIdsRef.current = collectTaskSessionIds(next ? [next] : []);
       setGroup(next);
     }).catch(function (err) {
@@ -257,14 +268,18 @@ export function useBoostGroup(groupId, ownerSessionId) {
     if (!groupKey) return undefined;
     var events = workbenchServices.events && workbenchServices.events();
     if (!events || typeof events.subscribe !== "function") return undefined;
-    return events.subscribe(function (event) {
+    var debounceTimer = null;
+    var unsub = events.subscribe(function (event) {
       if (!event || event.type !== "workbench_chat_changed") return;
       var cid = String(event.chat_id || "");
       var sameGroup = String(event.group_id || "") === groupKey;
       var sameOwner = ownerSessionId && cid === String(ownerSessionId);
       var isWorker = cid && workerIdsRef.current.has(cid);
-      if (sameGroup || sameOwner || isWorker) refresh(false);
+      if (!sameGroup && !sameOwner && !isWorker) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(function () { debounceTimer = null; refresh(false); }, 150);
     });
+    return function () { if (debounceTimer) clearTimeout(debounceTimer); unsub(); };
   }, [groupKey, ownerSessionId, refresh]);
 
   return { group: group, refresh: refresh };

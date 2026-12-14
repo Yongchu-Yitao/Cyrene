@@ -222,18 +222,18 @@ class WorkspaceSnapshotIndex:
             return False
         if path.name == ".gitignore":
             return True
+        parts = relative.split("/")
+        if parts[0] in _CYRENE_MANAGED_ROOT_DIRS or any(p in _IGNORED_DIRS for p in parts):
+            return False
         matcher = self._matcher
-        return matcher is None or not matcher.is_ignored(
-            relative,
-            is_dir=path.is_dir(),
-        )
+        return matcher is None or not matcher.is_ignored(relative, is_dir=path.is_dir())
 
     async def _watch(self) -> None:
         watcher = awatch(
             self.root,
             watch_filter=self._watch_filter,
-            debounce=10,
-            step=5,
+            debounce=150,
+            step=50,
             stop_event=self._stop,
             ignore_permission_denied=True,
         )

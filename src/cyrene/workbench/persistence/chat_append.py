@@ -196,6 +196,16 @@ def write_append(database, chat, base, commit_event):
     return True
 
 
+def _activity_cards_conflict(entry, last_msg):
+    if not (entry.get("activityCard") and isinstance(last_msg, dict) and last_msg.get("activityCard")):
+        return False
+    if not (entry.get("timelineVersion") and last_msg.get("timelineVersion")):
+        return True
+    e_ids = {t.get("toolCallId") or t.get("tool_call_id") for t in (entry.get("trace") or ()) if isinstance(t, dict)} - {None, ""}
+    l_ids = {t.get("toolCallId") or t.get("tool_call_id") for t in (last_msg.get("trace") or ()) if isinstance(t, dict)} - {None, ""}
+    return not e_ids or not l_ids or bool(e_ids & l_ids)
+
+
 def upsert_live_message(database, chat_id, entry):
     """O(1) point upsert for a live-checkpointed timeline message.
 
@@ -278,7 +288,7 @@ def upsert_live_message(database, chat_id, entry):
                     last_time = message_event_time(last_msg) if isinstance(last_msg, dict) else None
                     if entry_time is not None and last_time is not None and entry_time < last_time:
                         return False
-                    if entry.get("activityCard") and isinstance(last_msg, dict) and last_msg.get("activityCard"):
+                    if _activity_cards_conflict(entry, last_msg):
                         return False
                     next_ordinal = int(last_row[0]) + 1
                 else:

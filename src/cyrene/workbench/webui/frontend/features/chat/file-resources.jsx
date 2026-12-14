@@ -524,11 +524,9 @@ var WorkbenchChatRuntimes = (function () {
     update(chatId, function (cur) { return cur ? closeActivityTimeline(cur) : null; });
   }
 
-  function abort(chatId) {
-    var ac = aborts[chatId];
-    if (ac) { try { ac.abort(); } catch (e) {} }
-    delete aborts[chatId];
-  }
+  function abort(chatId) { var ac = aborts[chatId]; if (ac) { try { ac.abort(); } catch (e) {} } delete aborts[chatId]; }
+  function detach(chatId) { delete streamGenerations[chatId]; clearReconnectTimer(chatId); abort(chatId); if (runtimes[chatId]) update(chatId, null); }
+  function enforceStreamLimit(keepChatId) { var ids = Object.keys(aborts).filter(function (id) { return id !== keepChatId; }); while (ids.length >= 3) detach(ids.shift()); }
 
   function interrupt(chatId, model) {
     if (!chatId || !runtimes[chatId] || !model || !model.interrupt) {
@@ -1252,16 +1250,10 @@ var WorkbenchChatRuntimes = (function () {
         failRun(chatId, err, generation);
       },
     };
-    // A completed stream may remain open briefly while the server persists
-    // projections.  If the user starts another turn in that window, callbacks
-    // from the old transport must not mutate or fail the new runtime merely
-    // because both runs share a chatId.
+    // Guard callbacks by generation so a closing transport cannot mutate a newer run.
     Object.keys(handlers).forEach(function (name) {
       var handler = handlers[name];
-      handlers[name] = function () {
-        if (!ownsStreamGeneration(chatId, generation)) return undefined;
-        return handler.apply(null, arguments);
-      };
+      handlers[name] = function () { return ownsStreamGeneration(chatId, generation) ? handler.apply(null, arguments) : undefined; };
     });
     return handlers;
   }
@@ -1340,6 +1332,7 @@ var WorkbenchChatRuntimes = (function () {
   function start(chatId, input, model) {
     if (!chatId || runtimes[chatId]) return null;
     clearFailure(chatId);
+    enforceStreamLimit(chatId);
     input = input || {};
     var ac = (typeof AbortController !== "undefined") ? new AbortController() : null;
     if (ac) aborts[chatId] = ac;
@@ -1406,6 +1399,7 @@ var WorkbenchChatRuntimes = (function () {
     var existing = runtimes[chatId] || null;
     if (existing && !preserveRuntime) return null;
     clearReconnectTimer(chatId);
+    enforceStreamLimit(chatId);
     var ac = (typeof AbortController !== "undefined") ? new AbortController() : null;
     if (ac) aborts[chatId] = ac;
     var generation = "stream_reconnect_" + Date.now() + "_" + Math.random().toString(36).slice(2, 9);

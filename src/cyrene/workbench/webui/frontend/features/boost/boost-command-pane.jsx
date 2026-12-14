@@ -134,8 +134,10 @@ function useGroupClock(group) {
   var isRunning = Boolean(group && group.status === "running");
   useEffect(function () {
     if (!isRunning) return undefined;
-    var timer = setInterval(function () { setNowTick(Date.now()); }, 1000);
-    return function () { clearInterval(timer); };
+    var tick = function () { if (!document.hidden) setNowTick(Date.now()); };
+    var timer = setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+    return function () { clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
   }, [isRunning]);
   if (!group || !group.created_at) return "";
   var endIso = isRunning ? new Date(nowTick).toISOString() : (group.delivered_at || group.updated_at);

@@ -31,23 +31,23 @@ function wbReloadRecentChats(context, projects) {
   var assistantPromise = typeof context.setAssistantSnapshot === "function"
     ? api.json("/api/workbench/assistant", { toast: false, coalesceTtlMs: 1500 }).catch(function () { return null; })
     : Promise.resolve(null);
-  var projectsPromise = !projectList.length
-    ? Promise.resolve([])
-    : Promise.all(projectList.map(function (project) {
-        var projectId = String((project && project.id) || "");
-        if (!projectId) return Promise.resolve({ projectId: "", chats: [] });
-        return api.json("/api/workbench/chats?project=" + encodeURIComponent(projectId), { toast: false, coalesceTtlMs: 1500 })
-          .then(function (payload) {
-            return { projectId: projectId, chats: payload && Array.isArray(payload.chats) ? payload.chats : [] };
-          })
-          .catch(function () { return { projectId: projectId, chats: [] }; });
-      }));
-  return Promise.all([projectsPromise, assistantPromise]).then(function (pair) {
+  var chatsPromise = !projectList.length
+    ? Promise.resolve(null)
+    : api.json("/api/workbench/chats", { toast: false, coalesceTtlMs: 1500 }).catch(function () { return null; });
+  return Promise.all([chatsPromise, assistantPromise]).then(function (pair) {
     if (context.recentChatsLoadSeqRef.current !== requestSequence) return null;
-    var results = pair[0];
+    var payload = pair[0];
     var assistantSnapshot = pair[1];
     var next = {};
-    results.forEach(function (result) { if (result.projectId) next[result.projectId] = result.chats; });
+    projectList.forEach(function (project) {
+      var pid = String((project && project.id) || "");
+      if (pid) next[pid] = [];
+    });
+    var allChats = payload && Array.isArray(payload.chats) ? payload.chats : [];
+    allChats.forEach(function (chat) {
+      var pid = String((chat && chat.projectId) || "");
+      if (pid && Object.prototype.hasOwnProperty.call(next, pid)) next[pid].push(chat);
+    });
     context.setRecentChatsByProject(next);
     if (assistantSnapshot && typeof context.setAssistantSnapshot === "function") {
       context.setAssistantSnapshot(assistantSnapshot);

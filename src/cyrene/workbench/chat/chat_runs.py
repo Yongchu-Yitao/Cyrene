@@ -86,17 +86,13 @@ _RETENTION_SECONDS = 45.0
 # before cancelling them (so a planned restart still persists replies).
 _SHUTDOWN_GRACE_SECONDS = 20.0
 _DURABLE_RETENTION_DAYS = 7
-# High-frequency model deltas stay individually cursor-addressable, but their
-# SQLite work is grouped into one connection/transaction. This removes database
-# backpressure from the upstream token loop without changing replay semantics.
-# Streaming deltas are still delivered to attached clients immediately. Their
-# durable copies can share a slightly wider transaction window, substantially
-# reducing SQLite writer pressure during fast token streams while terminal
-# events continue to force an immediate flush.
+_MAX_RETAINED_RUNS_PER_CHAT = 50
+_MAX_RETAINED_ERROR_RUNS_PER_CHAT = 20
+_DELETE_CHUNK_SIZE = 500
 _DURABLE_EVENT_BATCH_INTERVAL_SECONDS = 1.0
 _DURABLE_EVENT_BATCH_MAX = 512
 _DURABLE_EVENT_BUSY_TIMEOUT_SECONDS = 1.0
-_LIVE_CHECKPOINT_BATCH_INTERVAL_SECONDS = 0.025
+_LIVE_CHECKPOINT_BATCH_INTERVAL_SECONDS = 0.2
 DURABLE_EVENT_PREFIX = b"CYE1"
 _COMPRESS_EVENT_MIN_BYTES = 512
 _BATCHABLE_DURABLE_EVENT_TYPES = frozenset({
@@ -256,6 +252,26 @@ def _stat_file_identity(path: str) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino)
 
 
+def _delete_run_ids(conn: sqlite3.Connection, run_ids: list[str]) -> None:
+    for i in range(0, len(run_ids), _DELETE_CHUNK_SIZE):
+        batch = [(rid,) for rid in run_ids[i : i + _DELETE_CHUNK_SIZE]]
+        conn.executemany("DELETE FROM workbench_chat_run_events WHERE run_id = ?", batch)
+        conn.executemany("DELETE FROM workbench_chat_runs WHERE run_id = ?", batch)
+
+
+def _prune_excess_chat_runs(conn: sqlite3.Connection, chat_id: str, *, status: str | None = None, keep: int) -> None:
+    sql = "SELECT run_id FROM workbench_chat_runs WHERE chat_id = ? AND completed_at != ''"
+    params: list[Any] = [chat_id]
+    if status is not None:
+        sql += " AND status = ?"
+        params.append(status)
+    sql += " ORDER BY created_at DESC LIMIT -1 OFFSET ?"
+    params.append(keep)
+    stale = [str(r["run_id"]) for r in conn.execute(sql, params).fetchall()]
+    if stale:
+        _delete_run_ids(conn, stale)
+
+
 class ChatRunEventStore:
     """SQLite-backed run metadata and cursor-addressable event history."""
 
@@ -310,6 +326,8 @@ class ChatRunEventStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_workbench_chat_runs_chat
                     ON workbench_chat_runs(chat_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_workbench_chat_runs_completed
+                    ON workbench_chat_runs(completed_at) WHERE completed_at != '';
                 CREATE TABLE IF NOT EXISTS workbench_chat_run_events (
                     run_id TEXT NOT NULL,
                     seq INTEGER NOT NULL,
@@ -324,42 +342,25 @@ class ChatRunEventStore:
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(workbench_chat_runs)")}
             if "replay_base_seq" not in columns:
                 conn.execute("ALTER TABLE workbench_chat_runs ADD COLUMN replay_base_seq INTEGER NOT NULL DEFAULT 1")
-            cutoff = (
-                datetime.now(timezone.utc)
-                - timedelta(days=_DURABLE_RETENTION_DAYS)
-            ).isoformat()
-            expired = [
-                str(row["run_id"])
-                for row in conn.execute(
-                    """
-                    SELECT run_id FROM workbench_chat_runs
-                    WHERE completed_at != '' AND completed_at < ?
-                    """,
-                    (cutoff,),
-                ).fetchall()
-            ]
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=_DURABLE_RETENTION_DAYS)).isoformat()
+            expired = [str(row["run_id"]) for row in conn.execute(
+                "SELECT run_id FROM workbench_chat_runs WHERE completed_at != '' AND completed_at < ?",
+                (cutoff,),
+            ).fetchall()]
             if expired:
-                conn.executemany(
-                    "DELETE FROM workbench_chat_run_events WHERE run_id = ?",
-                    [(run_id,) for run_id in expired],
-                )
-                conn.executemany(
-                    "DELETE FROM workbench_chat_runs WHERE run_id = ?",
-                    [(run_id,) for run_id in expired],
-                )
-            oversized = conn.execute(
-                """
-                SELECT run_id, last_seq FROM workbench_chat_runs
-                WHERE (last_seq - replay_base_seq) >= ?
-                """,
+                _delete_run_ids(conn, expired)
+            for row in conn.execute(
+                "SELECT chat_id FROM workbench_chat_runs WHERE completed_at != '' GROUP BY chat_id HAVING COUNT(*) > ?",
+                (_MAX_RETAINED_ERROR_RUNS_PER_CHAT,),
+            ).fetchall():
+                cid = str(row["chat_id"])
+                _prune_excess_chat_runs(conn, cid, status="error", keep=_MAX_RETAINED_ERROR_RUNS_PER_CHAT)
+                _prune_excess_chat_runs(conn, cid, keep=_MAX_RETAINED_RUNS_PER_CHAT)
+            for row in conn.execute(
+                "SELECT run_id, last_seq FROM workbench_chat_runs WHERE (last_seq - replay_base_seq) >= ?",
                 (_MAX_BUFFER_EVENTS,),
-            ).fetchall()
-            for row in oversized:
-                _trim_durable_events(
-                    conn,
-                    str(row["run_id"]),
-                    int(row["last_seq"]),
-                )
+            ).fetchall():
+                _trim_durable_events(conn, str(row["run_id"]), int(row["last_seq"]))
         fresh_identity = _stat_file_identity(self._resolved_path) if self._resolved_path else None
         if fresh_identity is not None:
             with _EVENT_STORE_SCHEMA_LOCK:
@@ -436,18 +437,9 @@ class ChatRunEventStore:
                 (last_seq, last_seq, rid),
             )
             hysteresis = 256 if _MAX_BUFFER_EVENTS > 64 else 0
-            base_seq = self._replay_base_seq.get(rid)
-            if base_seq is None and last_seq >= _MAX_BUFFER_EVENTS:
-                row = conn.execute(
-                    "SELECT replay_base_seq FROM workbench_chat_runs WHERE run_id = ?",
-                    (rid,),
-                ).fetchone()
-                base_seq = int(row["replay_base_seq"] or 0) if row is not None else 0
-                self._replay_base_seq[rid] = base_seq
-            if last_seq >= _MAX_BUFFER_EVENTS and (last_seq - (base_seq or 0)) >= (_MAX_BUFFER_EVENTS + hysteresis):
+            if last_seq >= _MAX_BUFFER_EVENTS and (last_seq - base_seq) >= (_MAX_BUFFER_EVENTS + hysteresis):
                 _trim_durable_events(conn, rid, last_seq)
-                cutoff = int(last_seq) - (_MAX_BUFFER_EVENTS - 1)
-                self._replay_base_seq[rid] = max(base_seq or 0, cutoff)
+                self._replay_base_seq[rid] = max(base_seq, int(last_seq) - (_MAX_BUFFER_EVENTS - 1))
 
     @staticmethod
     def _append_locked(
@@ -498,6 +490,10 @@ class ChatRunEventStore:
                     run.run_id,
                 ),
             )
+            if run.status == "error":
+                _prune_excess_chat_runs(
+                    conn, run.chat_id, status="error", keep=_MAX_RETAINED_ERROR_RUNS_PER_CHAT
+                )
 
     def delete_chat(self, chat_id: str) -> None:
         """Remove durable replay state after its owning chat is deleted."""
@@ -510,14 +506,9 @@ class ChatRunEventStore:
                 ).fetchall()
             ]
             if run_ids:
-                conn.executemany(
-                    "DELETE FROM workbench_chat_run_events WHERE run_id = ?",
-                    [(run_id,) for run_id in run_ids],
-                )
-            conn.execute(
-                "DELETE FROM workbench_chat_runs WHERE chat_id = ?",
-                (str(chat_id),),
-            )
+                _delete_run_ids(conn, run_ids)
+            else:
+                conn.execute("DELETE FROM workbench_chat_runs WHERE chat_id = ?", (str(chat_id),))
 
     def recover_interrupted(self) -> int:
         now = datetime.now(timezone.utc).isoformat()

@@ -26,7 +26,7 @@ class _Entry:
 
 
 class ContextReadCache:
-    def __init__(self, max_entries=256, max_bytes=16 * 1024 * 1024):
+    def __init__(self, max_entries=64, max_bytes=16 * 1024 * 1024):
         self._entries = OrderedDict()
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)

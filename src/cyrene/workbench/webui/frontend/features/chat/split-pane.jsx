@@ -1532,6 +1532,11 @@ function wbcCreateSideAgentStreamHandlers(config) {
   };
 }
 
+function wbcAbortSideStream(ref) {
+  if (ref.current && typeof ref.current.abort === "function") { try { ref.current.abort(); } catch (_) {} }
+  ref.current = false;
+}
+
 function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
   var agentRef = useWbcRef(agent); var scrollRef = useWbcRef(null);
   var mountedRef = useWbcRef(true); var streamAttachedRef = useWbcRef(false);
@@ -1575,9 +1580,9 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
     mountedRef.current = true;
     return function () {
       mountedRef.current = false;
+      wbcAbortSideStream(streamAttachedRef);
       if (streamFrameRef.current) cancelAnimationFrame(streamFrameRef.current);
-      streamFrameRef.current = 0;
-      streamActionsRef.current = [];
+      streamFrameRef.current = 0; streamActionsRef.current = [];
     };
   }, []);
 
@@ -1612,20 +1617,17 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
     });
   }
 
-  function ownStream(promise) {
-    streamAttachedRef.current = true;
-    promise.catch(function (err) {
-      if (mountedRef.current && !(err && err.name === "AbortError")) {
-        setError(wbcErrorText(err));
-      }
+  function ownStream(startStream) {
+    var ac = typeof AbortController === "function" ? new AbortController() : null;
+    streamAttachedRef.current = ac || true;
+    startStream(ac ? ac.signal : undefined).catch(function (err) {
+      if (mountedRef.current && !(err && err.name === "AbortError")) setError(wbcErrorText(err));
     }).finally(function () {
-      if (!streamAttachedRef.current) return;
+      if (streamAttachedRef.current !== (ac || true)) return;
       streamAttachedRef.current = false;
+      if (!mountedRef.current) return;
       refreshAgent().catch(function () {}).finally(function () {
-        if (mountedRef.current) {
-          resetStreamRuntime();
-          setRunning(false);
-        }
+        if (mountedRef.current) { resetStreamRuntime(); setRunning(false); }
       });
     });
   }
@@ -1634,7 +1636,7 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
     if (!agent || agent.status !== "running" || streamAttachedRef.current) return undefined;
     runStartedAtRef.current = Date.now();
     setRunning(true);
-    ownStream(WorkbenchChatModel.reconnectRun(agent.id, streamHandlers()));
+    ownStream(function (signal) { return WorkbenchChatModel.reconnectRun(agent.id, streamHandlers(), signal); });
     return undefined;
   }, [agent && agent.id, agent && agent.status]);
 
@@ -1664,17 +1666,12 @@ function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
     runStartedAtRef.current = Date.now();
     setStreamRuntime(wbcCreateDetachedRuntime(runStartedAtRef.current));
     setRunning(true);
-    ownStream(WorkbenchChatModel.sendMessage(
-      current.id,
-      wbcWithBoostOption({
-        message: question,
-        attachments: attachments,
-        mode: current.permissionMode || payload.mode || "default",
-        model: current.modelSelectionId || payload.model || "",
-        reasoningEffort: current.reasoningEffort || payload.reasoningEffort || "",
-      }, payload),
-      streamHandlers()
-    ));
+    ownStream(function (signal) {
+      return WorkbenchChatModel.sendMessage(current.id, wbcWithBoostOption({
+        message: question, attachments: attachments, mode: current.permissionMode || payload.mode || "default",
+        model: current.modelSelectionId || payload.model || "", reasoningEffort: current.reasoningEffort || payload.reasoningEffort || "",
+      }, payload), streamHandlers(), signal);
+    });
   }
 
   function stop() {

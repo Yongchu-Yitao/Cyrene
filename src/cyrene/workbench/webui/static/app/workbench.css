@@ -1,5 +1,9 @@
 /* Conversation-native project workbench */
 
+html.wb-window-hidden *, html.wb-window-hidden *::before, html.wb-window-hidden *::after {
+  animation-play-state: paused !important;
+}
+
 .workbench-shell {
   --wb-topbar-height: 58px;
   --wb-expanded-rail-card-width: 284px;

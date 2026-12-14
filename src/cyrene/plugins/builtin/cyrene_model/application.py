@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 from cyrene.plugins.context import PluginApplicationContext
 from cyrene.plugins.model_catalog import application_model_runtime
@@ -119,7 +120,9 @@ def setup_application(context: PluginApplicationContext) -> None:
     )
 
     async def close_oauth_provider() -> None:
-        await settings.oauth_provider().close()
+        mod = sys.modules.get("cyrene.model.codex_provider")
+        if mod is not None:
+            await mod.get_codex_provider().close()
 
     context.on_shutdown(close_oauth_provider)
     context.expose_frontend("model")

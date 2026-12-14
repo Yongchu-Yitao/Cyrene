@@ -4026,10 +4026,9 @@ class AgentSession:
         if not isinstance(call, Mapping):
             return {}
         try:
-            plugin = self.registry.resolve(
-                str(call.get("resource_plugin_name") or call.get("name") or ""),
-                agent_id=self.agent_id,
-            )
+            name = str(call.get("resource_plugin_name") or call.get("name") or "")
+            self.registry.registered(name)
+            plugin = self.registry.resolve(name, agent_id=self.agent_id)
         except Exception:
             return {}
         project_id = str(self._plugin_context_data.get("project_id") or "")
@@ -4218,10 +4217,9 @@ class AgentSession:
             if not isinstance(raw_call, Mapping):
                 continue
             try:
-                plugin = self.registry.resolve(
-                    str(raw_call.get("name") or ""),
-                    agent_id=self.agent_id,
-                )
+                name = str(raw_call.get("name") or "")
+                self.registry.registered(name)
+                plugin = self.registry.resolve(name, agent_id=self.agent_id)
             except Exception:
                 continue
             if str(plugin.metadata.get("session_transition") or "") == (

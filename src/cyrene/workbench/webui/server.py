@@ -7,6 +7,7 @@ import os
 import re
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -200,6 +201,12 @@ class WebBot:
         return matched
 
 
+def _configure_io_executor() -> None:
+    loop = asyncio.get_running_loop()
+    workers = max(32, min(64, (os.cpu_count() or 4) * 4))
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cyrene-io"))
+
+
 def create_app(
     bot: Any,
     db_path: str,
@@ -215,6 +222,7 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
+        _configure_io_executor()
         await plugin_application_host.startup()
         scheduler = getattr(_app.state, "plugin_background_scheduler", None)
         try:
@@ -241,19 +249,13 @@ def create_app(
             if scheduler is not None and scheduler.running:
                 scheduler.shutdown(wait=False)
             await plugin_application_host.shutdown()
-            from cyrene.plugins import (
-                application_plugin_scope,
-                set_application_plugin_scope,
-            )
+            from cyrene.plugins import application_plugin_scope, set_application_plugin_scope
 
             if application_plugin_scope() is plugin_application_host:
                 set_application_plugin_scope(None)
 
     app = FastAPI(title="Cyrene", lifespan=_lifespan)
-    from cyrene.plugins import (
-        PluginApplicationHost,
-        set_application_plugin_scope,
-    )
+    from cyrene.plugins import PluginApplicationHost, set_application_plugin_scope
 
     plugin_application_host = PluginApplicationHost.load_user_plugins(
         app=app,

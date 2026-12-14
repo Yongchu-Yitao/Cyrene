@@ -178,7 +178,7 @@ class BackgroundPluginHost:
         services: Mapping[str, Any] | None = None,
         data: Mapping[str, Any] | None = None,
         workspace: str | Path | None = None,
-        refresh_seconds: int = 30,
+        refresh_seconds: int = 120,
     ) -> None:
         self.scheduler = scheduler
         self.plugin_directory = Path(
@@ -450,14 +450,10 @@ class BackgroundPluginHost:
         ):
             return
         registry = application_host.registry if application_host is not None else self.registry
-        registered = next(
-            (
-                item
-                for item in registry.list_plugins()
-                if item.plugin.name == plugin_name
-            ),
-            None,
-        )
+        try:
+            registered = registry.registered(plugin_name)
+        except PLUGIN_BOUNDARY_ERRORS:
+            registered = None
         if (
             registered is None
             or registered.pack_id != pack_id

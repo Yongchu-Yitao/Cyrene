@@ -16,7 +16,11 @@ from pathlib import Path
 from cyrene.config import DATA_DIR
 
 # Per-request INFO logs from these libraries drown out first-party events.
-_LOUD_THIRD_PARTY_LOGGERS = ("httpx", "httpcore", "urllib3", "openai", "aiohttp")
+_LOUD_THIRD_PARTY_LOGGERS = (
+    "httpx", "httpcore", "urllib3", "openai", "aiohttp",
+    "watchfiles", "watchfiles.main",
+    "apscheduler", "apscheduler.executors.default", "apscheduler.scheduler",
+)
 
 # Rolling window: one file per 2 hours, 3 days of history retained.
 _ROLLOVER_INTERVAL_HOURS = 2
