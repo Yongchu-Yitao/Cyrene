@@ -476,6 +476,8 @@ export const WORKBENCH_TRANSLATIONS_ZH = {
     "settings.boostMaxConcurrencyHint": "Boost 模式下并发数由 Agent 自动决定，但不会超过此上限（1–12，默认 4）。",
     "workbenchChat.boostSliderHint": "持久开关：模型以最高合法档运行并开启并行指挥群；同一对话仅运行一个活跃任务组，未完成时继续发消息会直接调整该组，完成后再发消息开启新任务组。",
     "workbenchChat.boostArmedNotice": "Boost 模式已开启（最高思考档 + 并行指挥群）",
+    "boost.actionFailed": "操作失败",
+    "boost.approvalResolved": "已处理",
     "boost.status.running": "运行中",
     "boost.status.queued": "排队中",
     "boost.status.waiting": "等待依赖",

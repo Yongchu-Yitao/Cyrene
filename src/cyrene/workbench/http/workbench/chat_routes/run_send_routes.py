@@ -603,18 +603,20 @@ class _SendOperation:
 
     @staticmethod
     def _highest_supported_effort(candidate: dict[str, Any], fallback: str) -> str:
-        raw = candidate.get("supportedReasoningEfforts") or candidate.get("supported_reasoning_efforts") or []
-        efforts: list[str] = []
-        for item in raw:
-            val = item if isinstance(item, str) else (item.get("reasoningEffort") or item.get("reasoning_effort") or "")
-            val = str(val).strip().lower()
-            if val and val != "none":
-                efforts.append(val)
-        if efforts:
-            return efforts[-1]
-        if raw is not None and isinstance(raw, list) and len(raw) == 0:
+        from cyrene.plugins.model_router import highest_selectable_reasoning_effort
+
+        has_explicit = "supportedReasoningEfforts" in candidate or "supported_reasoning_efforts" in candidate
+        explicit_raw = (
+            candidate.get("supportedReasoningEfforts")
+            if "supportedReasoningEfforts" in candidate
+            else candidate.get("supported_reasoning_efforts")
+        )
+        if has_explicit and isinstance(explicit_raw, list) and len(explicit_raw) == 0:
             return fallback if fallback and fallback != "none" else ""
-        return fallback if fallback and fallback != "none" else "high"
+        highest = highest_selectable_reasoning_effort(candidate)
+        if highest:
+            return highest
+        return fallback if fallback and fallback != "none" else ""
 
     def _effective_boost(self) -> bool:
         if getattr(self, "is_external_agent", False):

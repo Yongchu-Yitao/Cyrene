@@ -16,12 +16,12 @@ def register_routes(context, service: BoostGroupService) -> None:
         owner = str(owner_session_id or "").strip()
         if not owner:
             return JSONResponse({"error": "owner_session_id is required"}, status_code=400)
-        groups = service.store.list_groups_for_owner(owner)
+        groups = service.store.list_groups_for_owner(owner, include_messages=False)
         reconciled = []
         for g in groups:
             if g.get("status") not in {"completed", "cancelled"}:
                 try:
-                    updated = await service.reconcile_group(g["group_id"])
+                    updated = await service.reconcile_group(g["group_id"], include_messages=False)
                     reconciled.append(updated or g)
                 except Exception:
                     reconciled.append(g)

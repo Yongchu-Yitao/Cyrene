@@ -71,7 +71,8 @@ class BoostStore:
                     delivery_summary TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    delivered_at TEXT NOT NULL DEFAULT ''
+                    delivered_at TEXT NOT NULL DEFAULT '',
+                    ended_at TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_boost_groups_owner
                     ON boost_groups(owner_session_id, created_at DESC);
@@ -141,8 +142,23 @@ class BoostStore:
                     response_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS boost_pending_wakeups (
+                    request_id TEXT PRIMARY KEY,
+                    group_id TEXT NOT NULL REFERENCES boost_groups(group_id) ON DELETE CASCADE,
+                    message TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 1,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_boost_wakeups_group
+                    ON boost_pending_wakeups(group_id, created_at ASC);
                 """
             )
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(boost_groups)").fetchall()}
+            if "ended_at" not in cols:
+                conn.execute("ALTER TABLE boost_groups ADD COLUMN ended_at TEXT NOT NULL DEFAULT ''")
 
     def replay_receipt(self, key: str, fingerprint: str) -> dict[str, Any] | None:
         with self._conn() as conn:
@@ -444,7 +460,68 @@ class BoostStore:
             ).fetchone()
             return self._task_dict(row) if row is not None else None
 
-    def list_groups_for_owner(self, owner_session_id: str, *, active_only: bool = False) -> list[dict[str, Any]]:
+    def save_pending_wakeup(self, group_id: str, request_id: str, message: str, error: str = "") -> None:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT attempts FROM boost_pending_wakeups WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if row is not None:
+                conn.execute(
+                    """
+                    UPDATE boost_pending_wakeups
+                    SET attempts = ?, last_error = ?, updated_at = ?
+                    WHERE request_id = ?
+                    """,
+                    (int(row["attempts"] or 0) + 1, str(error or "")[:500], now, request_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO boost_pending_wakeups(
+                        request_id, group_id, message, attempts, last_error, created_at, updated_at
+                    ) VALUES (?, ?, ?, 1, ?, ?, ?)
+                    """,
+                    (request_id, group_id, message, str(error or "")[:500], now, now),
+                )
+
+    def list_pending_wakeups(self, group_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT request_id, group_id, message, attempts, last_error, created_at, updated_at
+                FROM boost_pending_wakeups
+                WHERE group_id = ?
+                ORDER BY created_at ASC
+                """,
+                (group_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_pending_wakeup(self, request_id: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM boost_pending_wakeups WHERE request_id = ?", (request_id,))
+
+    def delete_group(self, group_id: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM boost_groups WHERE group_id = ?", (group_id,))
+
+    def delete_groups_for_owner(self, owner_session_id: str) -> int:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM boost_groups WHERE owner_session_id = ?",
+                (owner_session_id,),
+            )
+            return int(cur.rowcount or 0)
+
+    def list_groups_for_owner(
+        self,
+        owner_session_id: str,
+        *,
+        active_only: bool = False,
+        include_messages: bool = True,
+    ) -> list[dict[str, Any]]:
         with self._conn() as conn:
             if active_only:
                 rows = conn.execute(
@@ -466,12 +543,12 @@ class BoostStore:
                 ).fetchall()
         snapshots = []
         for row in rows:
-            snap = self.get_group_snapshot(row["group_id"])
+            snap = self.get_group_snapshot(row["group_id"], include_messages=include_messages)
             if snap is not None:
                 snapshots.append(snap)
         return snapshots
 
-    def get_group_snapshot(self, group_id: str) -> dict[str, Any] | None:
+    def get_group_snapshot(self, group_id: str, *, include_messages: bool = True) -> dict[str, Any] | None:
         with self._conn() as conn:
             g_row = conn.execute("SELECT * FROM boost_groups WHERE group_id = ?", (group_id,)).fetchone()
             if g_row is None:
@@ -480,23 +557,29 @@ class BoostStore:
                 "SELECT * FROM boost_tasks WHERE group_id = ? ORDER BY position ASC",
                 (group_id,),
             ).fetchall()
-            m_rows = conn.execute(
-                "SELECT * FROM boost_messages WHERE group_id = ? ORDER BY seq ASC",
-                (group_id,),
-            ).fetchall()
+            m_rows = (
+                conn.execute(
+                    "SELECT * FROM boost_messages WHERE group_id = ? ORDER BY seq ASC",
+                    (group_id,),
+                ).fetchall()
+                if include_messages
+                else []
+            )
             c_rows = conn.execute(
                 "SELECT * FROM boost_constraints WHERE group_id = ? ORDER BY version DESC",
                 (group_id,),
             ).fetchall()
         group = self._group_dict(g_row)
         group["tasks"] = [self._task_dict(r) for r in t_rows]
-        group["messages"] = [self._message_dict(r) for r in m_rows]
+        if include_messages:
+            group["messages"] = [self._message_dict(r) for r in m_rows]
         group["constraints"] = [dict(r) for r in c_rows]
         group["active_constraint"] = group["constraints"][0] if group["constraints"] else None
         return group
 
     @staticmethod
     def _group_dict(row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
         return {
             "group_id": row["group_id"],
             "owner_session_id": row["owner_session_id"],
@@ -517,6 +600,7 @@ class BoostStore:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "delivered_at": row["delivered_at"],
+            "ended_at": row["ended_at"] if "ended_at" in keys else "",
         }
 
     @staticmethod

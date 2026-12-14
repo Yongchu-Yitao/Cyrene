@@ -19,7 +19,7 @@ function isActiveGroup(group) {
 
 function groupFinishedMs(group) {
   if (!group) return NaN;
-  return parseTimeMs(group.delivered_at || group.updated_at || group.created_at);
+  return parseTimeMs(group.delivered_at || group.ended_at || group.updated_at || group.created_at);
 }
 
 function collectRunIds(item, targetSet) {

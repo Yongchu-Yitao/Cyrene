@@ -1061,3 +1061,387 @@ async def test_boost_retry_does_not_replay_stale_failure_and_reconcile_heals_liv
     by_key = {t["task_key"]: t for t in finished["tasks"]}
     assert by_key["cat"]["status"] == "completed"
     assert "12 个新动作" in by_key["cat"]["latest_summary"]
+
+
+@pytest.mark.asyncio
+async def test_boost_reconcile_never_reverts_completed_during_finishing_teardown_and_heals_stuck_running(tmp_path):
+    """Completing a task emits SSE while ChatRun.status is briefly 'finishing'; reconcile_group must NOT
+    flip 'completed' back to 'running', and must self-heal already-stuck running tasks whose checkpoint is completed."""
+    owner_chat = {"id": "chat_fin", "kind": "chat", "projectId": "p_fin", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_fin": owner_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost_fin", lambda: sm)
+
+    dispatched = await svc.dispatch(
+        "chat_fin",
+        {
+            "title": "收尾防回退验证",
+            "tasks": [
+                {"key": "camera", "name": "镜头遮挡", "role": "general", "goal": "修镜头"},
+                {"key": "cat", "name": "猫头修复", "role": "general", "goal": "修猫头"},
+                {"key": "verify", "name": "验收", "role": "verify", "goal": "验收", "depends_on": ["camera", "cat"]},
+            ],
+        },
+        effect="fin_e1",
+        workspace=str(tmp_path),
+    )
+    gid = dispatched["group_id"]
+    cam_sid = svc.store.get_task(gid, "camera")["session_id"]
+    cat_sid = svc.store.get_task(gid, "cat")["session_id"]
+
+    statuses = {cam_sid: "finishing", cat_sid: "running"}
+    checkpoints = {
+        cam_sid: {"status": "completed", "node_id": "node_cam_1", "run_id": "run_cam_1"},
+        cat_sid: {"status": "completed", "node_id": "node_cat_1", "run_id": "run_cat_1"},
+    }
+    notifications = {
+        (cam_sid, "node_cam_1"): {"status": "completed", "node_id": "node_cam_1", "run_id": "run_cam_1", "final_reply": "镜头完成"},
+        (cat_sid, "node_cat_1"): {"status": "completed", "node_id": "node_cat_1", "run_id": "run_cat_1", "final_reply": "猫头完成"},
+    }
+    sm.host.status = lambda sid: statuses.get(sid, "idle")
+    sm.host.checkpoint = lambda sid: checkpoints.get(sid, {})
+    sm.host.notification = lambda sid, nid: notifications.get((sid, nid))
+
+    # 1. camera completes while run.status is still briefly 'finishing' (or even 'running' during teardown)
+    await svc.handle_task_event("chat_fin", cam_sid, notifications[(cam_sid, "node_cam_1")], {"id": cam_sid})
+    assert svc.store.get_task(gid, "camera")["status"] == "completed"
+
+    snap1 = await svc.reconcile_group(gid)
+    assert next(t for t in snap1["tasks"] if t["task_key"] == "camera")["status"] == "completed"
+
+    statuses[cam_sid] = "running"
+    snap2 = await svc.reconcile_group(gid)
+    assert next(t for t in snap2["tasks"] if t["task_key"] == "camera")["status"] == "completed"
+
+    # 2. Simulate an already-stuck task (status='running', last_event_node_id set, no resume_baseline)
+    #    whose live run already exited with checkpoint status='completed'
+    svc.store.update_task(
+        gid,
+        "cat",
+        status="running",
+        usage={"last_event_node_id": "node_cat_1", "last_event_run_id": "run_cat_1"},
+    )
+    statuses[cam_sid] = "completed"
+    statuses[cat_sid] = "completed"
+
+    healed = await svc.reconcile_group(gid)
+    by_key = {t["task_key"]: t for t in healed["tasks"]}
+    assert by_key["camera"]["status"] == "completed"
+    assert by_key["cat"]["status"] == "completed"
+    assert by_key["verify"]["status"] == "running"
+    assert by_key["verify"]["session_id"]
+
+    # 3. When the final task (verify) completes via reconcile_group, commander IS woken to review & deliver
+    verify_sid = by_key["verify"]["session_id"]
+    statuses[verify_sid] = "completed"
+    checkpoints[verify_sid] = {"status": "completed", "node_id": "node_verify_1", "run_id": "run_verify_1"}
+    notifications[(verify_sid, "node_verify_1")] = {
+        "status": "completed",
+        "node_id": "node_verify_1",
+        "run_id": "run_verify_1",
+        "final_reply": "验收全部通过，已打包。",
+    }
+    wakes_before = len(sm.owner_wakeups)
+    all_done = await svc.reconcile_group(gid)
+    assert next(t for t in all_done["tasks"] if t["task_key"] == "verify")["status"] == "completed"
+    assert len(sm.owner_wakeups) == wakes_before + 1
+    assert "ready for review" in sm.owner_wakeups[-1]["message"]
+
+
+@pytest.mark.asyncio
+async def test_boost_p1_delayed_old_failure_approval_same_run_remote_dedupe_and_pending_wakeup(tmp_path):
+    """Covers P1 #1 (delayed old failure in handle_task_event), P1 #2 (permission options & pq.text),
+    P1 #3 (same run_id after approval resume with new node_id), P1 #4 (durable pending wakeup retry),
+    P1 #6 (duplicate remote completion snapshot dedupe), and P1 #8 (clarification via boost_steer)."""
+    owner_chat = {"id": "chat_p1", "kind": "chat", "projectId": "p_p1", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"chat_p1": owner_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost_p1", lambda: sm)
+
+    dispatched = await svc.dispatch(
+        "chat_p1",
+        {
+            "title": "P1 综合回归",
+            "tasks": [
+                {"key": "ui", "name": "界面", "role": "ui", "goal": "做界面"},
+                {"key": "api", "name": "接口", "role": "api", "goal": "写接口"},
+            ],
+        },
+        effect="p1_e1",
+        workspace=str(tmp_path),
+    )
+    gid = dispatched["group_id"]
+    ui_sid = svc.store.get_task(gid, "ui")["session_id"]
+    api_sid = svc.store.get_task(gid, "api")["session_id"]
+
+    statuses = {ui_sid: "running", api_sid: "running"}
+    checkpoints: dict[str, dict] = {}
+    notifications: dict[tuple[str, str], dict] = {}
+    sm.host.status = lambda sid: statuses.get(sid, "idle")
+    sm.host.checkpoint = lambda sid: checkpoints.get(sid, {})
+    sm.host.notification = lambda sid, nid: notifications.get((sid, nid))
+
+    # P1 #1: Initial failure -> retry -> delayed duplicate failure arrives via handle_task_event
+    old_fail = {"status": "failed", "run_id": "run_api_1", "node_id": "node_api_fail_1", "error": "network drop"}
+    checkpoints[api_sid] = {"status": "failed", "run_id": "run_api_1", "node_id": "node_api_fail_1"}
+    await svc.handle_task_event("chat_p1", api_sid, old_fail, {"id": api_sid})
+    assert svc.store.get_task(gid, "api")["status"] == "failed"
+    assert svc.store.get_group(gid)["status"] == "blocked"
+
+    await svc.control("chat_p1", {"group_id": gid, "action": "retry", "task_key": "api"}, effect="p1_retry", workspace=str(tmp_path))
+    assert svc.store.get_task(gid, "api")["status"] == "running"
+    assert svc.store.get_group(gid)["status"] == "running"
+
+    # Delayed arrival of old failure via handle_task_event MUST be ignored and MUST NOT clear baseline
+    await svc.handle_task_event("chat_p1", api_sid, old_fail, {"id": api_sid})
+    assert svc.store.get_task(gid, "api")["status"] == "running"
+    assert svc.store.get_group(gid)["status"] == "running"
+
+    # P1 #8: Clarification awaiting_user answered formally via boost_steer(kind='answer')
+    clarify_pq = {"id": "q_clarify_1", "kind": "clarification", "text": "时间格式用 ISO 还是时间戳？"}
+    await svc.handle_task_event(
+        "chat_p1",
+        api_sid,
+        {"status": "awaiting_user", "run_id": "run_api_2", "node_id": "node_api_q1", "pending_question": clarify_pq},
+        {"id": api_sid},
+    )
+    snap_q = svc.store.get_group_snapshot(gid)
+    assert any("时间格式用 ISO 还是时间戳" in m["content"] for m in snap_q["messages"])
+    await svc.steer(
+        "chat_p1",
+        {"group_id": gid, "targets": ["api"], "kind": "answer", "message": "统一用 ISO 8601"},
+        effect="p1_ans_clarify",
+        workspace=str(tmp_path),
+    )
+    assert sm.answers[-1]["target"] == api_sid
+    assert sm.answers[-1]["body"]["question_id"] == "q_clarify_1"
+    assert svc.store.get_task(gid, "api")["status"] == "running"
+
+    # P1 #2 & P1 #3: Permission awaiting_user -> answer_approval with allow_once ->
+    # SAME run_id (run_api_2) completes with NEW node_id (node_api_done_3) via reconcile_group
+    perm_pq = {
+        "id": "q_perm_1",
+        "kind": "permission",
+        "text": "允许执行 npm test 吗？",
+        "options": [
+            {"id": "allow_once", "label": "允许这次", "decision": "allow", "scope": "once"},
+            {"id": "deny", "label": "拒绝", "decision": "deny", "scope": "none"},
+        ],
+    }
+    checkpoints[api_sid] = {"status": "awaiting_user", "run_id": "run_api_2", "node_id": "node_api_perm_2"}
+    await svc.handle_task_event(
+        "chat_p1",
+        api_sid,
+        {"status": "awaiting_user", "run_id": "run_api_2", "node_id": "node_api_perm_2", "pending_question": perm_pq},
+        {"id": api_sid},
+    )
+    with pytest.raises(ValueError, match="human permission approval"):
+        await svc.steer(
+            "chat_p1",
+            {"group_id": gid, "targets": ["api"], "kind": "answer", "message": "allow"},
+            effect="p1_bad_steer",
+            workspace=str(tmp_path),
+        )
+    await svc.answer_approval(gid, "api", question_id="q_perm_1", answer="allow_once")
+    assert sm.answers[-1]["body"]["answer"] == "allow_once"
+
+    # Same run_id 'run_api_2', NEW node_id 'node_api_done_3' -> reconcile_group MUST accept it
+    statuses[api_sid] = "completed"
+    checkpoints[api_sid] = {"status": "completed", "run_id": "run_api_2", "node_id": "node_api_done_3"}
+    notifications[(api_sid, "node_api_done_3")] = {
+        "status": "completed",
+        "run_id": "run_api_2",
+        "node_id": "node_api_done_3",
+        "final_reply": "接口已完成。",
+    }
+    rec_api = await svc.reconcile_group(gid)
+    assert next(t for t in rec_api["tasks"] if t["task_key"] == "api")["status"] == "completed"
+
+    # P1 #6 & P1 #4: Duplicate remote completion snapshot delivered twice while owner is awaiting_user
+    owner_chat["pendingQuestion"] = {"id": "owner_q1"}
+    ui_done_event = {
+        "status": "completed",
+        "run_id": "run_ui_1",
+        "node_id": "node_ui_done_1",
+        "final_reply": "完成 preview-desktop.png 和 preview-mobile.png",
+    }
+    await svc.handle_task_event("chat_p1", ui_sid, ui_done_event, {"id": ui_sid})
+    await svc.handle_task_event("chat_p1", ui_sid, ui_done_event, {"id": ui_sid})
+    ui_task = svc.store.get_task(gid, "ui")
+    assert len(ui_task["preview"]["versions"]) == 1  # Deduped: single preview version!
+
+    # Owner was awaiting_user -> convergence wakeup persisted in pending_wakeups
+    assert len(svc.store.list_pending_wakeups(gid)) == 1
+    wakes_before_flush = len(sm.owner_wakeups)
+
+    # Once owner is no longer awaiting_user, reconcile_group flushes the pending wakeup
+    owner_chat.pop("pendingQuestion", None)
+    statuses[ui_sid] = "completed"
+    await svc.reconcile_group(gid)
+    assert len(svc.store.list_pending_wakeups(gid)) == 0
+    assert len(sm.owner_wakeups) == wakes_before_flush + 1
+    assert "ready for review" in sm.owner_wakeups[-1]["message"]
+
+    # After deliver, late failure events MUST NOT mutate the completed group
+    await svc.deliver("chat_p1", {"group_id": gid, "summary": "全部交付"}, effect="p1_deliver")
+    await svc.handle_task_event("chat_p1", ui_sid, {"status": "failed", "node_id": "late_fail_99", "error": "late"}, {"id": ui_sid})
+    assert svc.store.get_group(gid)["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_boost_p1_effort_resolution_device_mismatch_and_p2_scheduling_guards(tmp_path, monkeypatch):
+    """Covers P1 #5 (real DeepSeek candidate -> max for both commander & workers),
+    P1 #7 (work_device_mismatch blocked response), and P2 guards (self-dependency, concurrency cap on reopen,
+    deliver rejects failed tasks, peer-ask premature convergence, stop cascade, guard overlap, dispatch rollback)."""
+    from cyrene.plugins.builtin.cyrene_boost.guard import review_worker_tool
+    from cyrene.plugins.builtin.cyrene_model.configuration import _build_candidate
+    from cyrene.workbench.http.workbench.chat_routes.run_send_routes import _SendOperation
+
+    # P1 #5: Real DeepSeek candidate built via _build_candidate (no supportedReasoningEfforts field)
+    ds_cand = _build_candidate(
+        {"id": "ds_chat", "model": "deepseek-chat", "name": "DeepSeek", "capabilities": ["reasoning"]},
+        {"id": "conn_ds", "adapter": "deepseek", "base_url": "https://api.deepseek.com", "api_key": "k"},
+    )
+    assert _SendOperation._highest_supported_effort(ds_cand, "low") == "max"
+
+    owner_chat = {
+        "id": "chat_p2",
+        "kind": "chat",
+        "projectId": "p_p2",
+        "workspaceOverride": str(tmp_path),
+        "modelSelectionId": "ds_chat",
+        "reasoningEffort": "low",
+    }
+    sm = _FakeSM({"chat_p2": owner_chat}, str(tmp_path))
+    svc = BoostGroupService(tmp_path / "boost_p2", lambda: sm)
+
+    import cyrene.core.plugin as core_plugin
+
+    monkeypatch.setattr(
+        core_plugin,
+        "application_plugin_service",
+        lambda name: SimpleNamespace(selectable_model_candidates=lambda: [ds_cand]) if name == "model_configuration" else None,
+    )
+    assert svc._resolve_highest_effort(owner_chat) == "max"
+
+    # P2: Self-dependency rejected
+    with pytest.raises(ValueError, match="cannot depend on itself"):
+        await svc.dispatch(
+            "chat_p2",
+            {"title": "自依赖", "tasks": [{"key": "a", "name": "A", "goal": "A", "depends_on": ["a"]}]},
+            effect="p2_selfdep",
+            workspace=str(tmp_path),
+        )
+
+    # P2: Dispatch rollback when initial session_create fails
+    orig_cmd = sm.command
+
+    async def fail_first_create(owner, op, args, key, ws):
+        if op == "session_create":
+            raise RuntimeError("boom creating session")
+        return await orig_cmd(owner, op, args, key, ws)
+
+    sm.command = fail_first_create
+    with pytest.raises(RuntimeError, match="boom creating session"):
+        await svc.dispatch(
+            "chat_p2",
+            {"title": "回滚组", "tasks": [{"key": "a", "name": "A", "goal": "A"}]},
+            effect="p2_rollback",
+            workspace=str(tmp_path),
+        )
+    assert svc.store.list_groups_for_owner("chat_p2", active_only=True) == []
+    sm.command = orig_cmd
+
+    # P2: Concurrency=1 + reopen via @ queues instead of exceeding cap; deliver rejects failed; stop_task cascades
+    dispatched = await svc.dispatch(
+        "chat_p2",
+        {
+            "title": "调度与一致性",
+            "concurrency": 1,
+            "tasks": [
+                {"key": "t1", "name": "任务一", "goal": "一", "files": ["shared.js"]},
+                {"key": "t2", "name": "任务二", "goal": "二", "files": ["shared.js"]},
+                {"key": "t3", "name": "下游三", "goal": "三", "depends_on": ["t2"]},
+            ],
+        },
+        effect="p2_sched",
+        workspace=str(tmp_path),
+    )
+    gid = dispatched["group_id"]
+    t1_sid = svc.store.get_task(gid, "t1")["session_id"]
+
+    # Shared file guard blocks editing shared.js while active sibling also owns it
+    snap_now = svc.store.get_group_snapshot(gid)
+    guard_res = review_worker_tool(snap_now, snap_now["tasks"][0], "Write", {"file_path": "shared.js"}, tmp_path)
+    assert guard_res["decision"] == "block"
+
+    # Complete t1 -> t2 starts (concurrency=1)
+    await svc.handle_task_event("chat_p2", t1_sid, {"status": "completed", "node_id": "n_t1_1", "final_reply": "t1 done"}, {"id": t1_sid})
+    assert svc.store.get_task(gid, "t1")["status"] == "completed"
+    assert svc.store.get_task(gid, "t2")["status"] == "running"
+
+    # Reopening completed t1 via user @ while t2 is running MUST queue t1 (never exceed concurrency=1)
+    await svc.user_message(gid, "@任务一 补一个小改动", client_request_id="p2_reopen_t1")
+    assert svc.store.get_task(gid, "t1")["status"] == "queued"
+    assert svc.store.get_task(gid, "t2")["status"] == "running"
+
+    # P2: Retrying a running task is rejected
+    with pytest.raises(ValueError, match="only failed or cancelled tasks can be retried"):
+        await svc.control("chat_p2", {"group_id": gid, "action": "retry", "task_key": "t2"}, effect="p2_bad_retry", workspace=str(tmp_path))
+
+    # Fail t2 -> deliver MUST be rejected while t2 is failed
+    t2_sid = svc.store.get_task(gid, "t2")["session_id"]
+    await svc.handle_task_event("chat_p2", t2_sid, {"status": "failed", "node_id": "n_t2_fail", "error": "err"}, {"id": t2_sid})
+    with pytest.raises(ValueError, match="active or failed"):
+        await svc.deliver("chat_p2", {"group_id": gid, "summary": "强行交付"}, effect="p2_bad_deliver")
+
+    # Complete queued t1 (started when slot opened on retry/fail) so concurrency slot is free for t2 retry
+    await svc.control("chat_p2", {"group_id": gid, "action": "stop_task", "task_key": "t1"}, effect="p2_stop_t1", workspace=str(tmp_path))
+
+    # P1 #7: work_device_mismatch during retry MUST NOT falsely mark t2 as running
+    async def mismatch_send(owner, op, args, key, ws):
+        if op == "session_send_message" and args.get("session_id") == t2_sid:
+            return {"session_id": t2_sid, "status": "blocked", "reason": "work_device_mismatch", "update_queued": False, "message": "设备不匹配"}
+        return await orig_cmd(owner, op, args, key, ws)
+
+    sm.command = mismatch_send
+    with pytest.raises(ValueError, match="设备不匹配"):
+        await svc.control("chat_p2", {"group_id": gid, "action": "retry", "task_key": "t2"}, effect="p2_mismatch", workspace=str(tmp_path))
+    assert svc.store.get_task(gid, "t2")["status"] == "failed"
+    sm.command = orig_cmd
+
+    # P2: Stopping t2 cascades cancellation to downstream waiting_deps t3
+    stop_res = await svc.control("chat_p2", {"group_id": gid, "action": "stop_task", "task_key": "t2"}, effect="p2_stop_t2", workspace=str(tmp_path))
+    assert "t3" in stop_res["cancelled_downstream"]
+    assert svc.store.get_task(gid, "t3")["status"] == "cancelled"
+
+    # Stop group sets immutable ended_at
+    await svc.control("chat_p2", {"group_id": gid, "action": "stop_group"}, effect="p2_stop_all", workspace=str(tmp_path))
+    stopped_grp = svc.store.get_group(gid)
+    assert stopped_grp["status"] == "cancelled"
+    assert stopped_grp["ended_at"]
+
+    # P2: Peer boost_ask — if asker finishes before answer returns, forwarding answer reopens asker to 'running'
+    #     and MUST NOT prematurely wake commander for review!
+    peer_disp = await svc.dispatch(
+        "chat_p2",
+        {
+            "title": "问答收尾顺序",
+            "tasks": [
+                {"key": "ui", "name": "界面", "role": "ui", "goal": "界面"},
+                {"key": "api", "name": "接口", "role": "api", "goal": "接口"},
+            ],
+        },
+        effect="p2_peer",
+        workspace=str(tmp_path),
+    )
+    pgid = peer_disp["group_id"]
+    p_ui_sid = svc.store.get_task(pgid, "ui")["session_id"]
+    p_api_sid = svc.store.get_task(pgid, "api")["session_id"]
+    await svc.ask(p_ui_sid, "api", "空列表返回什么字段？", effect="p2_ask_1")
+    # Asker (ui) finishes first before api answers
+    await svc.handle_task_event("chat_p2", p_ui_sid, {"status": "completed", "node_id": "n_p_ui_1", "final_reply": "等待接口"}, {"id": p_ui_sid})
+    assert svc.store.get_task(pgid, "ui")["status"] == "completed"
+    wakes_before_peer_reply = len(sm.owner_wakeups)
+    # Now api finishes and its reply is forwarded back to ui -> ui MUST reopen to running, NO premature commander wake!
+    await svc.handle_task_event("chat_p2", p_api_sid, {"status": "completed", "node_id": "n_p_api_1", "final_reply": "items: []"}, {"id": p_api_sid})
+    assert svc.store.get_task(pgid, "ui")["status"] == "running"
+    assert len(sm.owner_wakeups) == wakes_before_peer_reply

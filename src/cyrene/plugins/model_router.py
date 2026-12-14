@@ -414,6 +414,23 @@ def lowest_selectable_reasoning_effort(
     return efforts[0] if efforts else ""
 
 
+def highest_selectable_reasoning_effort(
+    candidate: Mapping[str, Any] | None,
+    *,
+    provider_metadata: Mapping[str, Any] | None = None,
+) -> str:
+    """Return the highest selectable non-'none' reasoning effort for this model/provider, or ''."""
+    efforts = [
+        e
+        for e in supported_reasoning_efforts_for(
+            candidate,
+            provider_metadata=provider_metadata,
+        )
+        if e and e != "none"
+    ]
+    return efforts[-1] if efforts else ""
+
+
 def downgrade_reasoning_effort_to_lowest(
     effort: Any,
     candidate: Mapping[str, Any] | None,

@@ -476,6 +476,8 @@ export const WORKBENCH_TRANSLATIONS_EN = {
     "settings.boostMaxConcurrencyHint": "In Boost mode the Agent chooses concurrency per group, capped at this limit (1–12, default 4).",
     "workbenchChat.boostSliderHint": "Persistent toggle: uses highest effort with a command group. One active group per chat—messages steer an unfinished group, and start a new one after it completes.",
     "workbenchChat.boostArmedNotice": "Boost mode active (highest effort + command group)",
+    "boost.actionFailed": "Action failed",
+    "boost.approvalResolved": "Handled",
     "boost.status.running": "Running",
     "boost.status.queued": "Queued",
     "boost.status.waiting": "Waiting",

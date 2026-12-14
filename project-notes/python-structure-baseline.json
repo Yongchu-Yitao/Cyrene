@@ -1776,7 +1776,7 @@
     "fields": 36
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py": {
-    "module_lines": 1826
+    "module_lines": 1828
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_send_routes.py::_SendOperation": {
     "methods": 39,
@@ -1879,7 +1879,7 @@
     "methods": 36
   },
   "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService": {
-    "methods": 31
+    "methods": 34
   },
   "src/cyrene/core/context/body.py::sync_bodies": {
     "decisions": 24
@@ -2043,7 +2043,7 @@
     "decisions": 26
   },
   "src/cyrene/plugins/model_router.py": {
-    "module_lines": 1107
+    "module_lines": 1124
   },
   "src/cyrene/plugins/model_router.py::supported_reasoning_efforts_for": {
     "decisions": 35
@@ -2169,49 +2169,61 @@
     "lines": 108
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py": {
-    "module_lines": 1599
+    "module_lines": 1972
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService": {
-    "methods": 33
+    "methods": 39
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._resolve_highest_effort": {
     "decisions": 31
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.dispatch": {
-    "lines": 169,
-    "decisions": 65
+    "lines": 181,
+    "decisions": 71
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._schedule_locked": {
-    "lines": 111,
-    "decisions": 32
+    "lines": 133,
+    "decisions": 40
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.steer": {
-    "lines": 121,
-    "decisions": 34,
-    "nesting": 6
+    "lines": 176,
+    "decisions": 56,
+    "nesting": 7
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.ask": {
     "lines": 117
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.control": {
-    "lines": 160,
-    "decisions": 52,
+    "lines": 232,
+    "decisions": 81,
     "nesting": 6
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.user_message": {
-    "lines": 154,
-    "decisions": 29,
-    "nesting": 7
+    "lines": 194,
+    "decisions": 44,
+    "nesting": 9
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._apply_task_event_locked": {
-    "lines": 159,
-    "decisions": 43
+    "lines": 182,
+    "decisions": 55
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.reconcile_group": {
-    "decisions": 33,
+    "decisions": 37,
     "nesting": 6
   },
   "src/cyrene/workbench/persistence/history_window.py::chat_window": {
     "decisions": 21
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._record_event_checkpoint": {
+    "decisions": 24
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._is_stale_or_duplicate_event": {
+    "decisions": 24
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.answer_approval": {
+    "decisions": 31
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/store.py::BoostStore._init_schema": {
+    "lines": 111
   }
 }

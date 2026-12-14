@@ -412,29 +412,93 @@ function BoostPreviewStreamItem({ msg, preview, sender, onOpenFile, onSteerUi })
   );
 }
 
-function BoostApprovalCard({ msg, groupId, onRefresh }) {
+function resolveApprovalOptions(pq) {
+  var raw = Array.isArray(pq && pq.options) ? pq.options : [];
+  var valid = raw.filter(function (o) { return o && o.id; });
+  if (valid.length) {
+    return valid.map(function (o, idx) {
+      return {
+        id: String(o.id),
+        label: String(o.label || o.id),
+        primary: o.decision === "allow" && (o.scope === "once" || idx === 0),
+      };
+    });
+  }
+  return [
+    { id: "allow_once", label: wbcT("boost.approve", "批准"), primary: true },
+    { id: "deny", label: wbcT("boost.deny", "拒绝并改方案"), primary: false },
+  ];
+}
+
+function isApprovalStillActive(task, pq) {
+  if (!pq || !pq.id || !task || task.status !== "awaiting_user") return false;
+  var activePq = task.pending_question;
+  return Boolean(activePq && String(activePq.id || "") === String(pq.id));
+}
+
+function BoostApprovalCard({ msg, task, groupId, onRefresh }) {
   var pq = (msg.metadata && msg.metadata.pending_question) || {};
+  var [busy, setBusy] = useState(false);
+  var [errText, setErrText] = useState("");
+  var active = isApprovalStillActive(task, pq);
+  var options = resolveApprovalOptions(pq);
+  var bodyText = String(pq.text || msg.content || "");
+
+  function submitChoice(optionId) {
+    if (busy) return;
+    setBusy(true);
+    setErrText("");
+    answerBoostApproval(groupId, msg.sender_key, pq.id, optionId)
+      .then(function () { if (onRefresh) onRefresh(); })
+      .catch(function (err) { setErrText(String((err && err.message) || wbcT("boost.actionFailed", "操作失败"))); })
+      .finally(function () { setBusy(false); });
+  }
+
   return (
     <div className="wbc-boost-surface-bubble is-card">
       <div className="wbc-boost-card-alert-head">
         <span className="wbc-boost-badge is-sm wbc-boost-role-warn">{BOOST_ICONS.shield}</span>
-        <span>{(msg.sender_name || msg.sender_key) + " · " + (msg.content || "")}</span>
+        <span>{(msg.sender_name || msg.sender_key) + " · " + bodyText}</span>
       </div>
-      {pq.id ? (
+      {active ? (
         <div className="wbc-boost-inline-actions">
-          <button type="button" className="wbc-boost-btn primary" onClick={function () { answerBoostApproval(groupId, msg.sender_key, pq.id, "allow").then(onRefresh).catch(function () {}); }}>
-            {wbcT("boost.approve", "批准")}
-          </button>
-          <button type="button" className="wbc-boost-btn soft" onClick={function () { answerBoostApproval(groupId, msg.sender_key, pq.id, "deny").then(onRefresh).catch(function () {}); }}>
-            {wbcT("boost.deny", "拒绝并改方案")}
-          </button>
+          {options.map(function (opt) {
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                className={"wbc-boost-btn " + (opt.primary ? "primary" : "soft")}
+                disabled={busy}
+                onClick={function () { submitChoice(opt.id); }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
         </div>
-      ) : null}
+      ) : (
+        <div className="wbc-boost-receipt">{wbcT("boost.approvalResolved", "已处理")}</div>
+      )}
+      {errText ? <div className="wbc-boost-receipt">{errText}</div> : null}
     </div>
   );
 }
 
 function BoostErrorCard({ msg, task, groupId, onRefresh, onOpenChat }) {
+  var [busy, setBusy] = useState(false);
+  var [errText, setErrText] = useState("");
+  var canRetry = Boolean(msg.sender_key && task && (task.status === "failed" || task.status === "cancelled"));
+
+  function handleRetry() {
+    if (busy || !canRetry) return;
+    setBusy(true);
+    setErrText("");
+    retryBoostTask(groupId, msg.sender_key)
+      .then(function () { if (onRefresh) onRefresh(); })
+      .catch(function (err) { setErrText(String((err && err.message) || wbcT("boost.actionFailed", "重试失败"))); })
+      .finally(function () { setBusy(false); });
+  }
+
   return (
     <div className="wbc-boost-surface-bubble is-error">
       <div className="wbc-boost-card-alert-head">
@@ -443,8 +507,8 @@ function BoostErrorCard({ msg, task, groupId, onRefresh, onOpenChat }) {
       </div>
       {msg.content ? <div className="wbc-boost-msg-text">{msg.content}</div> : null}
       <div className="wbc-boost-inline-actions">
-        {msg.sender_key ? (
-          <button type="button" className="wbc-boost-btn primary" onClick={function () { retryBoostTask(groupId, msg.sender_key).then(onRefresh).catch(function () {}); }}>
+        {canRetry ? (
+          <button type="button" className="wbc-boost-btn primary" disabled={busy} onClick={handleRetry}>
             {wbcT("boost.retryOnlyThis", "仅重试此项")}
           </button>
         ) : null}
@@ -454,6 +518,7 @@ function BoostErrorCard({ msg, task, groupId, onRefresh, onOpenChat }) {
           </button>
         ) : null}
       </div>
+      {errText ? <div className="wbc-boost-receipt">{errText}</div> : null}
     </div>
   );
 }
@@ -544,11 +609,11 @@ function BoostStreamEntry({ entry, group, tasksByKey, selectedKey, onSelectTask,
   if (entry.isInitialDispatch) {
     return <BoostDispatchCard group={group} msg={msg} tasksByKey={tasksByKey} selectedKey={selectedKey} onSelectTask={onSelectTask} />;
   }
+  var senderTask = tasksByKey[msg.sender_key] || null;
   var meta = msg.metadata || {};
   if (meta.needs_human_approval && meta.pending_question) {
-    return <BoostApprovalCard msg={msg} groupId={group.group_id} onRefresh={onRefresh} />;
+    return <BoostApprovalCard msg={msg} task={senderTask} groupId={group.group_id} onRefresh={onRefresh} />;
   }
-  var senderTask = tasksByKey[msg.sender_key] || null;
   if (msg.msg_kind === "error") {
     return <BoostErrorCard msg={msg} task={senderTask} groupId={group.group_id} onRefresh={onRefresh} onOpenChat={onOpenChat} />;
   }

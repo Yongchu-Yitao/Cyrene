@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 from copy import deepcopy
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from time import monotonic
 from uuid import uuid4
 
 from .host import WorkbenchHost, KIND, OWNER
@@ -29,6 +31,27 @@ def select_workspace(device, workspace):
 
 
 class RemoteAwareHost(WorkbenchHost):
+    _REFRESH_BACKOFF = (5, 15, 60)
+
+    def __init__(self, port):
+        super().__init__(port)
+        self._refresh_failures = {}
+
+    @staticmethod
+    def _peer_last_seen(device_id):
+        # Trusted traffic from the device can end a backoff early. This reads
+        # the local pairing record without probing the network.
+        from cyrene.core.plugin import application_plugin_service
+        try:
+            remote = application_plugin_service("remote")
+            peer = remote.store.get_peer(device_id) if remote else None
+            return (peer or {}).get("last_seen_at")
+        except Exception:
+            # Discovery is optional. Keep timed recovery and failure notices
+            # available even if the pairing store is temporarily unavailable.
+            logging.getLogger(__name__).debug("Cannot read peer activity", exc_info=True)
+            return None
+
     def reset_assistant(self, owner, store):
         for record in store.sessions(owner):
             if self.remote(record['id']) and self.status(record['id']) in {'running', 'awaiting_user', 'offline', 'dispatching'}:
@@ -125,6 +148,7 @@ class RemoteAwareHost(WorkbenchHost):
             {"task_id": target, **(payload or {})}, project_id=device["project_id"], key=key))
 
     def recovered(self, target):
+        self._refresh_failures.pop(target, None)
         notice = self.cached(target, "connection_notice")
         if notice.get("active"):
             self.task_store.save_remote_snapshot(target, {**notice, "active": False}, "connection_notice")
@@ -279,32 +303,52 @@ class RemoteAwareHost(WorkbenchHost):
     async def refresh_remote(self, service):
         async def refresh(record):
             target = record["id"]
-            snapshot = self.cached(target)
-            if not self.remote(target) or not snapshot:
+            device = self.remote(target)
+            if not device:
                 return False
-            active = not snapshot.get("remote_released") and self.status(target) in {"running", "awaiting_user", "offline", "dispatching", "stopped"}
+            lock = service.target_lock(target)
+            if lock.locked():
+                return True
+            failures, retry_at, last_seen = self._refresh_failures.get(target, (0, 0, None))
+            if retry_at > monotonic() and self._peer_last_seen(device["device_id"]) == last_seen:
+                return True
+            active = False
             try:
                 # Replay durable notifications even after a terminal snapshot was saved.
+                # Observers may issue commands, so call them outside the target lock.
                 await self.capture_cached_notification(service, record)
+                async with lock:
+                    snapshot = self.cached(target)
+                    active = not snapshot.get("remote_released") and snapshot.get("status") in {
+                        "running", "awaiting_user", "offline", "dispatching", "stopped",
+                    }
+                    if active:
+                        await self.refresh_task(target)
                 if active:
-                    await self.refresh_task(target)
                     await self.capture_cached_notification(service, record)
-                snapshot = self.cached(target)
-                if (snapshot.get("status") in {"completed", "failed", "cancelled"}
-                        and not snapshot.get("remote_released") and not self.task_store.queued_ids(target)):
-                    active = True
-                    result = await self.remote_call(target, "tasks.release", {
-                        "node_id": snapshot.get("checkpoint", {}).get("node_id"),
-                        "last_input_id": snapshot.get("last_input_id")},
-                        key="release:" + target + ":" + str(snapshot.get("checkpoint", {}).get("node_id")))
-                    if result.get("released") and self.cached(target) == snapshot:
-                        self.task_store.save_remote_snapshot(target, {**snapshot, "remote_released": True})
-                        if not snapshot.get("model_connection_error"):
-                            self.recovered(target)
-                        active = False
+                async with lock:
+                    snapshot = self.cached(target)
+                    if (snapshot.get("status") in {"completed", "failed", "cancelled"}
+                            and not snapshot.get("remote_released") and not self.task_store.queued_ids(target)):
+                        active = True
+                        result = await self.remote_call(target, "tasks.release", {
+                            "node_id": snapshot.get("checkpoint", {}).get("node_id"),
+                            "last_input_id": snapshot.get("last_input_id")},
+                            key="release:" + target + ":" + str(snapshot.get("checkpoint", {}).get("node_id")))
+                        if result.get("released") and self.cached(target) == snapshot:
+                            self.task_store.save_remote_snapshot(target, {**snapshot, "remote_released": True})
+                            if not snapshot.get("model_connection_error"):
+                                self.recovered(target)
+                            active = False
+                self._refresh_failures.pop(target, None)
             except (ConnectionError, TimeoutError) as exc:
+                delay = self._REFRESH_BACKOFF[min(failures, len(self._REFRESH_BACKOFF) - 1)]
+                self._refresh_failures[target] = (
+                    failures + 1, monotonic() + delay, self._peer_last_seen(device["device_id"]),
+                )
                 service.work_device_unavailable(record["owner"], target, str(exc))
                 await service.notify_tasks()
+                return True
             except Exception as exc:
                 active = True  # Retry local persistence/publication failures, including after completion.
                 self.port().service.repository.mutate_one(target, lambda c, error=str(exc): c.update(workDeviceError=error))
@@ -314,7 +358,10 @@ class RemoteAwareHost(WorkbenchHost):
             return active
 
         # One offline device must not delay another device's notification.
-        results = await asyncio.gather(*(refresh(record) for record in self.task_store.all_sessions()))
+        records = self.task_store.remote_sessions()
+        for stale in self._refresh_failures.keys() - {row["id"] for row in records}:
+            del self._refresh_failures[stale]
+        results = await asyncio.gather(*(refresh(record) for record in records))
         return any(results)
 
     async def capture_cached_notification(self, service, record):

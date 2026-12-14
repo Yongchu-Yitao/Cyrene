@@ -69,22 +69,25 @@ def review_worker_tool(
         return {"decision": "allow"}
 
     own_files = list(task.get("files") or [])
-    if own_files and _matches_scope(rel_path, own_files, workspace):
-        return {"decision": "allow"}
+    own_match = bool(own_files and _matches_scope(rel_path, own_files, workspace))
 
     # Check if another sibling task explicitly owns this path
     for sibling in group.get("tasks", []):
         if sibling["task_key"] == task["task_key"]:
             continue
         sibling_files = list(sibling.get("files") or [])
-        if sibling_files and _matches_scope(rel_path, sibling_files, workspace):
-            return {
-                "decision": "block",
-                "reason": (
-                    f"File '{rel_path}' is owned by sibling task '{sibling['name']}' "
-                    f"(`{sibling['task_key']}`). Do not edit sibling-owned files directly; "
-                    f"call boost_ask(target='{sibling['task_key']}', question=...) to coordinate."
-                ),
-            }
+        if not (sibling_files and _matches_scope(rel_path, sibling_files, workspace)):
+            continue
+        # If both tasks declared the same file, block while the sibling is still active (unless sequential handoff completed)
+        if own_match and sibling.get("status") in {"completed", "cancelled"}:
+            continue
+        return {
+            "decision": "block",
+            "reason": (
+                f"File '{rel_path}' is owned by sibling task '{sibling['name']}' "
+                f"(`{sibling['task_key']}`). Do not edit sibling-owned files directly; "
+                f"call boost_ask(target='{sibling['task_key']}', question=...) to coordinate."
+            ),
+        }
 
     return {"decision": "allow"}

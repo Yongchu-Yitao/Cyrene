@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
+from weakref import WeakValueDictionary
 
 from cyrene.core.plugin import PluginInputValidationError
 from cyrene.platform.database_notifications import database_changes, wait_for_database_change
@@ -57,6 +59,7 @@ class SessionManagementService:
         self.host.task_store = self.store
         self.loop = None
         self.lock = None
+        self._target_locks = WeakValueDictionary()
         self.notification_lock = None
         self.worker = None
         self._notification_failures = {}
@@ -71,6 +74,11 @@ class SessionManagementService:
             self._task_event_observers.remove(observer)
 
     _NOTIFICATION_RETRY_BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0)
+
+    def target_lock(self, target):
+        # Only accessed on the owner loop. Keep a lock alive while it has
+        # holders or waiters, without retaining every historical conversation.
+        return self._target_locks.setdefault(target, asyncio.Lock())
 
     def _host_is_shutting_down(self):
         try:
@@ -108,7 +116,11 @@ class SessionManagementService:
         from cyrene.workbench.projects.assistant import ASSISTANT_ID
 
         async def perform():
-            async with self.lock:
+            async with self.lock, AsyncExitStack() as locks:
+                # Creation and device selection are excluded by self.lock.
+                # Drain any admissions/commands before removing their receipts.
+                for record in self.store.sessions(ASSISTANT_ID):
+                    await locks.enter_async_context(self.target_lock(record["id"]))
                 await asyncio.to_thread(self.initialize_assistant)
                 return await asyncio.to_thread(self.host.reset_assistant, ASSISTANT_ID, self.store)
 
@@ -180,15 +192,21 @@ class SessionManagementService:
 
     async def command(self, owner, operation, args, effect, workspace):
         async def perform():
-            async with self.lock:
-                key = f"{owner}:{operation}:{effect}"
+            key = f"{owner}:{operation}:{effect}"
+            async with AsyncExitStack() as locks:
+                if operation == "session_create":
+                    await locks.enter_async_context(self.lock)
+                    target = "managed_" + digest(key)[:24]
+                else:
+                    target = args["session_id"]
+                    await locks.enter_async_context(self.target_lock(target))
                 fingerprint = digest(args)
                 replay = self.store.replay(key, fingerprint)
                 if replay is not None:
                     return replay
                 self.store.reserve(key, fingerprint)
                 if operation == "session_create":
-                    target = "managed_" + digest(key)[:24]
+                    await locks.enter_async_context(self.target_lock(target))
                     owner_chat = self.host.chat(owner) or {}
                     task_workspace = str(args.get("workspace_path") or owner_chat.get("workspaceOverride") or workspace or "").strip()
                     if not owner_chat.get("workDevice"):
@@ -208,7 +226,6 @@ class SessionManagementService:
                         message = await self._enqueue(owner, target, args, key, workspace)
                         result.update(message)
                 else:
-                    target = args["session_id"]
                     self._owned(owner, target)
                     try:
                         result = await self._command_existing(owner, target, operation, args, key, workspace)
@@ -469,7 +486,6 @@ class SessionManagementService:
             )
 
     async def notify_tasks(self):
-        # Remote input delivery can hold the command lock through network retries.
         # Notifications only serialize with each other; host.notify checks owner
         # versions and dispatches with the durable event ID for replay safety.
         async with self.notification_lock:
@@ -553,19 +569,24 @@ class SessionManagementService:
         self.store.save_remote_snapshot(target, {"active": True, "generation": generation}, "connection_notice")
         return True
 
-    async def tick(self):
-        refresh = getattr(self.host, "refresh_remote", None)
-        self._remote_pending = await refresh(self) if refresh else False
-        await self.notify_tasks()
-        pending_rows = self.store.pending()
-        for row in pending_rows:
-            async with self.lock:
-                if self.store.message(row["id"]) != row:
-                    continue
-                await self._deliver_message(row)
-        if pending_rows:
+    async def tick(self, *, dispatch=None, active=()):
+        """Schedule ready inputs, or drain them inline without background workers."""
+        if dispatch is None:
+            await self.notify_tasks()
+        pending_rows = self.store.pending(exclude=active)
+        if dispatch is not None:
+            for row in pending_rows:
+                dispatch(row)
+        elif pending_rows:
+            await asyncio.gather(*(self._deliver_pending(row) for row in pending_rows))
             await self.notify_tasks()
         await followup.deliver_due(self)
+
+    async def _deliver_pending(self, row):
+        async with self.target_lock(row["target"]):
+            # A command, receipt or reset may have superseded this selection.
+            if self.store.message(row["id"]) == row:
+                await self._deliver_message(row)
 
     async def _deliver_message(self, row):
         try:
@@ -598,11 +619,27 @@ class SessionManagementService:
                 self.store.update(row["id"], "queued", str(exc))
 
     async def _worker(self):
-        # Keep both consumers in the plugin's existing startup/shutdown lifetime.
-        # A slow remote refresh or input delivery must not hold up local notices.
+        # Each consumer can progress independently through remote timeouts.
         async with asyncio.TaskGroup() as workers:
             workers.create_task(self._notification_worker(), name="session-management-notifications")
             workers.create_task(self._delivery_worker(), name="session-management-inputs")
+            if getattr(self.host, "refresh_remote", None):
+                workers.create_task(self._remote_worker(), name="session-management-remote")
+
+    async def _remote_worker(self):
+        with database_changes(self.store.path) as changed:
+            while True:
+                changed.clear()
+                try:
+                    active = await self.host.refresh_remote(self)
+                except Exception:
+                    logger.exception("Managed remote task refresh failed")
+                    active = True
+                if active:
+                    # Snapshot commits also signal changed. Bound the refresh rate.
+                    await asyncio.sleep(1)
+                else:
+                    await wait_for_database_change(changed)
 
     def _next_notification_wait(self, pending):
         if not pending:
@@ -634,18 +671,31 @@ class SessionManagementService:
                 await wait_for_database_change(changed, timeout=self._next_notification_wait(pending))
 
     async def _delivery_worker(self):
-        # Subscribe before replaying durable state: no enqueue can fall between
-        # the empty check and sleep. Keep the original retry cadence when busy.
-        with database_changes(self.store.path) as changed:
-            while True:
-                changed.clear()
-                pending = True
-                try:
-                    await self.tick()
-                    pending = await asyncio.to_thread(self.store.has_pending) or getattr(self, "_remote_pending", False)
-                except Exception:
-                    logger.exception("Managed session queue failed")
-                if pending:
-                    await asyncio.sleep(1)
-                else:
-                    await wait_for_database_change(changed, timeout=followup.deadline(self.store))
+        active = set()
+
+        async def deliver(row):
+            try:
+                await self._deliver_pending(row)
+            except Exception:
+                logger.exception("Managed task input failed for %s", row["target"])
+            finally:
+                active.remove(row["target"])
+
+        # The dispatcher stays subscribed while individual admissions are in
+        # flight. Waiting for a whole batch here would block later arrivals.
+        async with asyncio.TaskGroup() as deliveries:
+            def dispatch(row):
+                active.add(row["target"])
+                deliveries.create_task(deliver(row))
+
+            with database_changes(self.store.path) as changed:
+                while True:
+                    changed.clear()
+                    timeout = 1
+                    try:
+                        await self.tick(dispatch=dispatch, active=active)
+                        if not await asyncio.to_thread(self.store.has_pending):
+                            timeout = followup.deadline(self.store)
+                    except Exception:
+                        logger.exception("Managed session queue failed")
+                    await wait_for_database_change(changed, timeout=timeout)

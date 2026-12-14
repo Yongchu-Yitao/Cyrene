@@ -48,11 +48,13 @@ def _validate_dag(task_specs: list[dict[str, Any]], known_keys: set[str]) -> Non
     adj: dict[str, list[str]] = {}
     for spec in task_specs:
         key = spec["task_key"]
-        deps = [d for d in spec.get("depends_on") or [] if d != key]
-        for dep in deps:
+        raw_deps = list(spec.get("depends_on") or [])
+        for dep in raw_deps:
+            if dep == key:
+                raise ValueError(f"Task '{key}' cannot depend on itself")
             if dep not in known_keys:
                 raise ValueError(f"Task '{key}' depends on unknown task '{dep}'")
-        adj[key] = deps
+        adj[key] = raw_deps
 
     state: dict[str, int] = {}
 
@@ -70,6 +72,19 @@ def _validate_dag(task_specs: list[dict[str, Any]], known_keys: set[str]) -> Non
 
     for key in adj:
         visit(key)
+
+
+def _assert_command_delivered(res: Any, action_label: str) -> None:
+    """Reject blocked / unqueued session_management command responses (e.g. work_device_mismatch)."""
+    if not isinstance(res, dict):
+        return
+    if (
+        res.get("status") == "blocked"
+        or res.get("update_queued") is False
+        or str(res.get("reason") or "") == "work_device_mismatch"
+    ):
+        detail = str(res.get("message") or res.get("reason") or f"{action_label} blocked").strip()
+        raise ValueError(detail)
 
 
 def _extract_preview_paths(text: str) -> dict[str, Any]:
@@ -203,7 +218,7 @@ class BoostGroupService:
         return pending
 
     async def _record_resume_baseline(self, group_id: str, task_key: str, session_id: str) -> None:
-        """Snapshot the session's pre-resume checkpoint so reconcile_group never replays an old failure."""
+        """Snapshot the session's pre-resume checkpoint so neither reconcile nor delayed events replay old state."""
         target = self.store.get_task(group_id, task_key)
         if not target or not session_id:
             return
@@ -217,57 +232,142 @@ class BoostGroupService:
         except Exception:
             cp = {}
         usage = dict(target.get("usage") or {})
-        usage["resume_baseline_node_id"] = str(cp.get("node_id") or "")
-        usage["resume_baseline_run_id"] = str(cp.get("run_id") or "")
+        usage["resume_baseline_node_id"] = str(cp.get("node_id") or usage.get("last_event_node_id") or "")
+        usage["resume_baseline_run_id"] = str(cp.get("run_id") or usage.get("last_event_run_id") or "")
+        usage["resume_baseline_status"] = str(cp.get("status") or target.get("status") or "")
         usage["resumed_at"] = utc_now_iso()
         self.store.update_task(group_id, task_key, usage=usage)
 
     def _record_event_checkpoint(self, group_id: str, task_key: str, event: dict[str, Any]) -> None:
-        """Persist the latest processed event checkpoint so reconcile_group won't re-apply it after retry."""
+        """Persist processed event identity for dedupe and clear any prior resume baseline."""
+        status = str(event.get("status") or "")
         node_id = str(event.get("node_id") or "")
         run_id = str(event.get("run_id") or "")
-        if not node_id and not run_id:
-            return
+        pq = event.get("pending_question") or {}
+        qid = str(pq.get("id") or "") if isinstance(pq, dict) else ""
         target = self.store.get_task(group_id, task_key)
         if not target:
             return
         usage = dict(target.get("usage") or {})
-        if node_id:
+        changed = False
+        if node_id and usage.get("last_event_node_id") != node_id:
             usage["last_event_node_id"] = node_id
-        if run_id:
+            changed = True
+        if run_id and usage.get("last_event_run_id") != run_id:
             usage["last_event_run_id"] = run_id
-        self.store.update_task(group_id, task_key, usage=usage)
+            changed = True
+        if node_id:
+            seen_nodes = list(usage.get("processed_node_ids") or [])
+            if node_id not in seen_nodes:
+                seen_nodes.append(node_id)
+                usage["processed_node_ids"] = seen_nodes[-24:]
+                changed = True
+        ev_token = node_id or qid or run_id
+        if status and ev_token:
+            ev_key = f"{status}:{ev_token}"
+            seen_keys = list(usage.get("processed_event_keys") or [])
+            if ev_key not in seen_keys:
+                seen_keys.append(ev_key)
+                usage["processed_event_keys"] = seen_keys[-24:]
+                changed = True
+        for key in ("resume_baseline_node_id", "resume_baseline_run_id", "resume_baseline_status"):
+            if usage.pop(key, None) is not None:
+                changed = True
+        if changed:
+            self.store.update_task(group_id, task_key, usage=usage)
+
+    @staticmethod
+    def _is_stale_or_duplicate_event(task: dict[str, Any], event: dict[str, Any] | None) -> bool:
+        """Unified staleness/dedupe check shared by handle_task_event and reconcile_group.
+        When node_id is present and NEW, a shared run_id (e.g. approval resume continuing the same run)
+        is NOT treated as stale."""
+        if not isinstance(event, dict):
+            return True
+        usage = task.get("usage") or {}
+        ev_status = str(event.get("status") or "")
+        ev_node = str(event.get("node_id") or "")
+        ev_run = str(event.get("run_id") or "")
+        pq = event.get("pending_question") or {}
+        ev_qid = str(pq.get("id") or "") if isinstance(pq, dict) else ""
+
+        base_node = str(usage.get("resume_baseline_node_id") or "")
+        base_run = str(usage.get("resume_baseline_run_id") or "")
+        seen_nodes = set(usage.get("processed_node_ids") or [])
+        seen_keys = set(usage.get("processed_event_keys") or [])
+
+        if ev_node:
+            if ev_node in seen_nodes:
+                return True
+            if base_node and ev_node == base_node:
+                return True
+            return False
+
+        # Fallback when node_id is absent
+        if ev_status and (ev_qid or ev_run):
+            if f"{ev_status}:{ev_qid or ev_run}" in seen_keys:
+                return True
+        if ev_run and base_run and ev_run == base_run:
+            return True
+        return False
 
     @staticmethod
     def _is_stale_checkpoint(task: dict[str, Any], cp: dict[str, Any] | None) -> bool:
-        if not isinstance(cp, dict):
-            return True
-        usage = task.get("usage") or {}
-        cp_node = str(cp.get("node_id") or "")
-        cp_run = str(cp.get("run_id") or "")
-        stale_nodes = {
-            str(usage.get("last_event_node_id") or ""),
-            str(usage.get("resume_baseline_node_id") or ""),
-        } - {""}
-        stale_runs = {
-            str(usage.get("last_event_run_id") or ""),
-            str(usage.get("resume_baseline_run_id") or ""),
-        } - {""}
-        if cp_node and cp_node in stale_nodes:
-            return True
-        if cp_run and cp_run in stale_runs:
-            return True
-        return False
+        return BoostGroupService._is_stale_or_duplicate_event(task, cp)
+
+    def _sync_group_status_locked(self, group_id: str) -> str:
+        """Single source of truth for non-terminal group status ('running' vs 'blocked')."""
+        group = self.store.get_group_snapshot(group_id, include_messages=False)
+        if not group:
+            return ""
+        cur = str(group.get("status") or "")
+        if cur in {"completed", "cancelled"}:
+            return cur
+        delegated = [t for t in group.get("tasks") or [] if not t.get("is_self_work")]
+        has_blocker = any(t.get("status") in {"failed", "awaiting_user"} for t in delegated)
+        desired = "blocked" if has_blocker else "running"
+        if cur != desired:
+            self.store.update_group(group_id, status=desired)
+        return desired
+
+    @staticmethod
+    def _effective_cap(group: dict[str, Any]) -> int:
+        return min(int(group.get("effective_concurrency") or DEFAULT_MAX_CONCURRENCY), configured_max_concurrency())
+
+    @staticmethod
+    def _active_delegated_count(tasks: list[dict[str, Any]], *, exclude_key: str = "") -> int:
+        return sum(
+            1
+            for t in tasks
+            if not t.get("is_self_work")
+            and t.get("task_key") != exclude_key
+            and t.get("status") in {"running", "awaiting_user"}
+        )
+
+    @staticmethod
+    def _live_run_id(host: Any, session_id: str) -> str:
+        port_fn = getattr(host, "port", None)
+        if not callable(port_fn):
+            return ""
+        try:
+            rm = getattr(port_fn(), "run_manager", None)
+            active_run = rm.get(session_id) if rm is not None and callable(getattr(rm, "get", None)) else None
+            return str(getattr(active_run, "run_id", "") or "")
+        except Exception:
+            return ""
 
     def _resolve_highest_effort(self, owner_chat: dict[str, Any]) -> str:
         """Return the highest legal reasoning effort for the owner's selected model."""
         from cyrene.core.plugin import application_plugin_service
+        from cyrene.plugins.model_router import highest_selectable_reasoning_effort
 
-        model_catalog = application_plugin_service("model_catalog")
+        model_service = (
+            application_plugin_service("model_configuration")
+            or application_plugin_service("model_catalog")
+        )
         candidates = []
-        if model_catalog is not None and callable(getattr(model_catalog, "selectable_model_candidates", None)):
+        if model_service is not None and callable(getattr(model_service, "selectable_model_candidates", None)):
             try:
-                candidates = list(model_catalog.selectable_model_candidates() or [])
+                candidates = list(model_service.selectable_model_candidates() or [])
             except Exception:
                 candidates = []
         sel_id = str(owner_chat.get("modelSelectionId") or "").strip()
@@ -280,21 +380,24 @@ class BoostGroupService:
             if sel_model and str(cand.get("model") or cand.get("name") or "") == sel_model:
                 match = cand
                 break
-        raw_efforts = (match or {}).get("supportedReasoningEfforts") if match else None
-        if raw_efforts is None and match:
-            raw_efforts = match.get("supported_reasoning_efforts")
-        efforts: list[str] = []
-        for item in (raw_efforts or []):
-            val = item if isinstance(item, str) else (item.get("reasoningEffort") or item.get("reasoning_effort") or "")
-            val = str(val).strip().lower()
-            if val and val != "none":
-                efforts.append(val)
-        if efforts:
-            return efforts[-1]
-        if match is not None and isinstance(raw_efforts, list) and len(raw_efforts) == 0:
-            return ""
+        if match is not None:
+            has_explicit = "supportedReasoningEfforts" in match or "supported_reasoning_efforts" in match
+            explicit_raw = (
+                match.get("supportedReasoningEfforts")
+                if "supportedReasoningEfforts" in match
+                else match.get("supported_reasoning_efforts")
+            )
+            if has_explicit and isinstance(explicit_raw, list) and len(explicit_raw) == 0:
+                return ""
+            highest = highest_selectable_reasoning_effort(match)
+            if highest:
+                return highest
+        elif sel_model or sel_id:
+            highest = highest_selectable_reasoning_effort({"id": sel_id, "model": sel_model})
+            if highest:
+                return highest
         existing = str(owner_chat.get("reasoningEffort") or "").strip().lower()
-        return existing if existing in {"high", "xhigh", "max"} else "high"
+        return existing if existing in {"high", "xhigh", "max"} else ("high" if match is None else "")
 
     def _resolve_workspace(self, owner_chat: dict[str, Any], fallback_workspace: str) -> str:
         override = str(owner_chat.get("workspaceOverride") or "").strip()
@@ -471,7 +574,19 @@ class BoostGroupService:
                 metadata={"is_initial_dispatch": True},
             )
 
-            started = await self._schedule_locked(group_id, effect_prefix=effect)
+            try:
+                started = await self._schedule_locked(group_id, effect_prefix=effect)
+            except Exception:
+                snap_err = self.store.get_group_snapshot(group_id, include_messages=False) or {}
+                any_created = any(
+                    not t.get("is_self_work") and bool(t.get("session_id"))
+                    for t in snap_err.get("tasks") or []
+                )
+                if not any_created:
+                    self.store.delete_group(group_id)
+                else:
+                    self._sync_group_status_locked(group_id)
+                raise
             snapshot = self.store.get_group_snapshot(group_id) or {}
             response = {
                 "group_id": group_id,
@@ -536,19 +651,25 @@ class BoostGroupService:
             if t["is_self_work"] or t["status"] != "queued":
                 continue
 
+            usage = dict(t.get("usage") or {})
+            queued_resume_msg = str(usage.pop("pending_resume_message", "") or "").strip()
+
             # Assemble kickoff prompt with upstream summaries & latest @all constraint
-            parts = [t["brief"] or t["goal"]]
-            if t["depends_on"]:
-                upstream_notes = []
-                for dep_key in t["depends_on"]:
-                    dep = by_key.get(dep_key)
-                    if dep and dep.get("latest_summary"):
-                        upstream_notes.append(f"- {dep['name']} ({dep_key}): {dep['latest_summary']}")
-                if upstream_notes:
-                    parts.append("Upstream completed results:\n" + "\n".join(upstream_notes))
-            if active_constraint:
-                parts.append(f"Active shared constraint (@all v{constraint_ver}): {active_constraint['text']}")
-            message = "\n\n".join(p for p in parts if p)
+            if queued_resume_msg and t["session_id"]:
+                message = queued_resume_msg
+            else:
+                parts = [t["brief"] or t["goal"]]
+                if t["depends_on"]:
+                    upstream_notes = []
+                    for dep_key in t["depends_on"]:
+                        dep = by_key.get(dep_key)
+                        if dep and dep.get("latest_summary"):
+                            upstream_notes.append(f"- {dep['name']} ({dep_key}): {dep['latest_summary']}")
+                    if upstream_notes:
+                        parts.append("Upstream completed results:\n" + "\n".join(upstream_notes))
+                if active_constraint:
+                    parts.append(f"Active shared constraint (@all v{constraint_ver}): {active_constraint['text']}")
+                message = "\n\n".join(p for p in parts if p)
 
             if t["session_id"]:
                 await self._record_resume_baseline(group_id, t["task_key"], t["session_id"])
@@ -560,9 +681,20 @@ class BoostGroupService:
                         "message": message,
                         "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
                     },
-                    f"{effect_prefix}:resume:{t['task_key']}:{t['retry_count']}",
+                    f"{effect_prefix}:resume:{t['task_key']}:{t['retry_count']}:{_digest(message)[:8]}",
                     group["workspace_path"],
                 )
+                try:
+                    _assert_command_delivered(res, f"resume task '{t['name']}'")
+                except ValueError as exc:
+                    self.store.update_task(
+                        group_id,
+                        t["task_key"],
+                        status="failed",
+                        error=str(exc)[:1000],
+                    )
+                    self._sync_group_status_locked(group_id)
+                    continue
                 session_id = t["session_id"]
             else:
                 res = await sm.command(
@@ -580,16 +712,20 @@ class BoostGroupService:
                     f"{effect_prefix}:start:{group_id}:{t['task_key']}",
                     group["workspace_path"],
                 )
-                session_id = str(res.get("session_id") or "")
+                _assert_command_delivered(res, f"start task '{t['name']}'")
+                session_id = str((res or {}).get("session_id") or "")
+                if not session_id:
+                    raise ValueError(f"Failed creating worker session for task '{t['name']}'")
 
-            self.store.update_task(
-                group_id,
-                t["task_key"],
-                session_id=session_id,
-                status="running",
-                error="",
-                constraint_version_applied=constraint_ver,
-            )
+            task_updates: dict[str, Any] = {
+                "session_id": session_id,
+                "status": "running",
+                "error": "",
+                "constraint_version_applied": constraint_ver,
+            }
+            if queued_resume_msg:
+                task_updates["usage"] = usage
+            self.store.update_task(group_id, t["task_key"], **task_updates)
             started_keys.append(t["task_key"])
             slots -= 1
 
@@ -606,6 +742,7 @@ class BoostGroupService:
                     receipt_text=f"已唤醒「{t['name']}」",
                 )
 
+        self._sync_group_status_locked(group_id)
         return started_keys
 
     @_run_on_owner_loop
@@ -646,11 +783,12 @@ class BoostGroupService:
             if "all" in targets or kind == "constraint":
                 constraint = self.store.add_constraint(group_id, message, updated_by="commander")
                 ver = constraint["version"]
+                blocked_targets: list[str] = []
                 for t in group["tasks"]:
                     if t["is_self_work"]:
                         continue
                     if t["status"] in {"running", "awaiting_user"} and t["session_id"]:
-                        await sm.command(
+                        res = await sm.command(
                             owner_session_id,
                             "session_send_message",
                             {
@@ -661,12 +799,21 @@ class BoostGroupService:
                             f"{effect}:all:{t['task_key']}:v{ver}",
                             group["workspace_path"] or workspace,
                         )
+                        try:
+                            _assert_command_delivered(res, f"notify '{t['name']}'")
+                        except ValueError:
+                            blocked_targets.append(t["name"])
+                            continue
                         self.store.update_task(group_id, t["task_key"], constraint_version_applied=ver)
                         woken.append(t["task_key"])
                 receipt_text = f"已更新置顶 @全体 约束（v{ver}），通知 {len(woken)} 项运行中任务"
+                if blocked_targets:
+                    receipt_text += f"（{len(blocked_targets)} 项设备不匹配未送达）"
                 target_keys = ["all"]
             else:
                 target_keys = []
+                queued_keys: list[str] = []
+                cap = self._effective_cap(group)
                 for key in targets:
                     t = by_key.get(key)
                     if t is None:
@@ -678,11 +825,54 @@ class BoostGroupService:
                             self.store.update_task(group_id, key, status="completed", latest_summary=message[:400])
                         continue
                     if t["session_id"]:
-                        if group["status"] in {"completed", "cancelled"} and t["status"] in {"completed", "failed", "cancelled"}:
+                        reopening = t["status"] in {"completed", "failed", "cancelled"}
+                        if group["status"] in {"completed", "cancelled"} and reopening:
                             self._ensure_no_other_active_group(owner_session_id, exclude_group_id=group_id)
-                        if t["status"] in {"completed", "failed", "cancelled"}:
+
+                        # Handle awaiting_user formally via port.answer for clarifications
+                        if t["status"] == "awaiting_user":
+                            pq = t.get("pending_question") or {}
+                            if not pq:
+                                live_chat = sm.host.chat(t["session_id"]) if hasattr(sm, "host") else None
+                                pq = (live_chat or {}).get("pendingQuestion") or {}
+                            pq_id = str(pq.get("id") or "").strip()
+                            pq_kind = str(pq.get("kind") or "clarification").strip()
+                            requires_human = bool(pq.get("requires_human") or pq.get("requiresHuman") or pq_kind != "clarification")
+                            if pq_id and requires_human:
+                                raise ValueError(
+                                    f"Task '{t['name']}' is waiting for human permission approval; "
+                                    "commander cannot approve it via boost_steer."
+                                )
+                            if pq_id:
+                                await self._record_resume_baseline(group_id, key, t["session_id"])
+                                await self._port().answer(
+                                    t["session_id"],
+                                    {
+                                        "question_id": pq_id,
+                                        "answer": message,
+                                        "clientRequestId": f"boost_clarify_ans_{_digest([group_id, key, pq_id, effect])[:16]}",
+                                        "background": True,
+                                    },
+                                )
+                                self.store.update_task(group_id, key, status="running", pending_question={}, error="")
+                                woken.append(key)
+                                continue
+
+                        # Enforce concurrency cap when reopening a non-active worker
+                        if reopening:
+                            fresh_group = self.store.get_group_snapshot(group_id, include_messages=False) or group
+                            active_now = self._active_delegated_count(fresh_group["tasks"], exclude_key=key)
+                            if active_now >= cap:
+                                usage = dict((self.store.get_task(group_id, key) or t).get("usage") or {})
+                                usage["pending_resume_message"] = f"[Commander {kind}]\n{message}"
+                                self.store.update_task(group_id, key, status="queued", error="", usage=usage)
+                                if group["status"] in {"completed", "cancelled"}:
+                                    self.store.update_group(group_id, status="running", ended_at="")
+                                queued_keys.append(key)
+                                continue
                             await self._record_resume_baseline(group_id, key, t["session_id"])
-                        await sm.command(
+
+                        res = await sm.command(
                             owner_session_id,
                             "session_send_message",
                             {
@@ -693,17 +883,19 @@ class BoostGroupService:
                             f"{effect}:steer:{key}",
                             group["workspace_path"] or workspace,
                         )
-                        if t["status"] in {"completed", "failed", "cancelled"}:
+                        _assert_command_delivered(res, f"steer task '{t['name']}'")
+                        if reopening:
                             self.store.update_task(group_id, key, status="running", error="")
-                            if group["status"] in {"completed", "blocked", "cancelled"}:
-                                self.store.update_group(group_id, status="running")
+                            if group["status"] in {"completed", "cancelled"}:
+                                self.store.update_group(group_id, status="running", ended_at="")
                         woken.append(key)
                     else:
                         # Append instruction to brief for queued / waiting task
                         updated_brief = (t["brief"] + f"\n\n[Additional instruction]\n{message}").strip()
                         self.store.update_task(group_id, key, brief=updated_brief)
                 names = "、".join(by_key[k]["name"] for k in target_keys if k in by_key)
-                receipt_text = f"已送达「{names}」"
+                receipt_text = f"已排队等待并发槽位「{names}」" if queued_keys and not woken else f"已送达「{names}」"
+                self._sync_group_status_locked(group_id)
 
             self.store.append_message(
                 group_id,
@@ -922,6 +1114,7 @@ class BoostGroupService:
 
             if action == "stop_group":
                 stopped_tasks: list[str] = []
+                failed_stops: list[dict[str, str]] = []
                 for t in group["tasks"]:
                     if t["is_self_work"]:
                         if t["status"] == "running":
@@ -932,18 +1125,28 @@ class BoostGroupService:
                         stopped_tasks.append(t["task_key"])
                     elif t["status"] in {"running", "awaiting_user"} and t["session_id"]:
                         try:
-                            await sm.command(
+                            res = await sm.command(
                                 owner_session_id,
                                 "session_stop",
                                 {"session_id": t["session_id"]},
                                 f"{effect}:stop:{t['task_key']}",
                                 group["workspace_path"] or workspace,
                             )
-                        except Exception:
+                            _assert_command_delivered(res, f"stop task '{t['name']}'")
+                        except Exception as exc:
                             logger.exception("Failed stopping Boost task %s", t["session_id"])
-                        self.store.update_task(group_id, t["task_key"], status="cancelled")
+                            failed_stops.append({"task_key": t["task_key"], "error": str(exc)[:300]})
+                            continue
+                        self.store.update_task(group_id, t["task_key"], status="cancelled", pending_question={})
                         stopped_tasks.append(t["task_key"])
-                self.store.update_group(group_id, status="cancelled")
+                if failed_stops:
+                    self._sync_group_status_locked(group_id)
+                    raise ValueError(
+                        "Failed to stop some running tasks: "
+                        + ", ".join(f"{f['task_key']} ({f['error']})" for f in failed_stops)
+                    )
+                now_end = utc_now_iso()
+                self.store.update_group(group_id, status="cancelled", ended_at=now_end)
                 self.store.append_message(
                     group_id,
                     message_id=f"boost_msg_{_digest([group_id, 'stop_group', effect])[:16]}",
@@ -958,17 +1161,58 @@ class BoostGroupService:
                 t = self.store.get_task(group_id, task_key)
                 if not t:
                     raise ValueError(f"Unknown task key '{task_key}'")
-                if t["session_id"] and not t["is_self_work"]:
-                    await sm.command(
+                if t["session_id"] and not t["is_self_work"] and t["status"] in {"running", "awaiting_user"}:
+                    res = await sm.command(
                         owner_session_id,
                         "session_stop",
                         {"session_id": t["session_id"]},
                         f"{effect}:stop:{task_key}",
                         group["workspace_path"] or workspace,
                     )
-                self.store.update_task(group_id, task_key, status="cancelled")
+                    _assert_command_delivered(res, f"stop task '{t['name']}'")
+                self.store.update_task(group_id, task_key, status="cancelled", pending_question={})
+                # Cascade-cancel transitive downstream waiting_deps tasks so they don't hang forever
+                cancelled_downstream: list[str] = []
+                cancelled_set = {task_key}
+                changed_cascade = True
+                while changed_cascade:
+                    changed_cascade = False
+                    for cand in group["tasks"]:
+                        if cand["is_self_work"] or cand["task_key"] in cancelled_set:
+                            continue
+                        if cand["status"] == "waiting_deps" and any(d in cancelled_set for d in cand["depends_on"]):
+                            self.store.update_task(
+                                group_id,
+                                cand["task_key"],
+                                status="cancelled",
+                                error=f"上游任务「{t['name']}」已停止，自动取消等待项。",
+                            )
+                            cancelled_set.add(cand["task_key"])
+                            cancelled_downstream.append(cand["task_key"])
+                            changed_cascade = True
+                if cancelled_downstream:
+                    down_names = "、".join(
+                        next((x["name"] for x in group["tasks"] if x["task_key"] == k), k)
+                        for k in cancelled_downstream
+                    )
+                    self.store.append_message(
+                        group_id,
+                        message_id=f"boost_msg_{_digest([group_id, 'stop_cascade', task_key, effect])[:16]}",
+                        sender_kind="system",
+                        sender_name="调度器",
+                        msg_kind="ruling",
+                        target_keys=cancelled_downstream,
+                        content=f"已停止 @{t['name']}，同步取消依赖它的下游任务：{down_names}。",
+                    )
                 started = await self._schedule_locked(group_id, effect_prefix=f"{effect}:after_stop")
-                response = {"group_id": group_id, "task_key": task_key, "status": "cancelled", "started_tasks": started}
+                self._sync_group_status_locked(group_id)
+                response = {
+                    "group_id": group_id,
+                    "task_key": task_key,
+                    "status": "cancelled",
+                    "cancelled_downstream": cancelled_downstream,
+                    "started_tasks": started,
+                }
 
             elif action == "retry":
                 t = self.store.get_task(group_id, task_key)
@@ -978,18 +1222,32 @@ class BoostGroupService:
                     raise ValueError("Cannot retry commander self_work via worker retry")
                 if group["status"] in {"completed", "cancelled"}:
                     self._ensure_no_other_active_group(owner_session_id, exclude_group_id=group_id)
+                if t["status"] not in {"failed", "cancelled"}:
+                    raise ValueError(
+                        f"Task '{t['name']}' is currently '{t['status']}'; only failed or cancelled tasks can be retried."
+                    )
+                by_key_now = {x["task_key"]: x for x in group["tasks"]}
+                unmet_deps = [d for d in t["depends_on"] if (by_key_now.get(d) or {}).get("status") != "completed"]
+                blocked_deps = [d for d in unmet_deps if (by_key_now.get(d) or {}).get("status") in {"failed", "cancelled"}]
+                if blocked_deps:
+                    raise ValueError(
+                        f"Cannot retry '{t['name']}' while upstream dependencies are failed/cancelled: {', '.join(blocked_deps)}"
+                    )
                 next_retry = int(t.get("retry_count") or 0) + 1
                 extra = str(args.get("message") or "").strip()
                 retry_brief = extra or f"Retry task '{t['name']}'. Previous error: {t.get('error') or 'execution interrupted'}. Preserve existing valid work and complete the remaining deliverable."
+                next_status = "waiting_deps" if unmet_deps else "queued"
                 self.store.update_task(
                     group_id,
                     task_key,
-                    status="queued",
+                    status=next_status,
                     error="",
+                    pending_question={},
                     retry_count=next_retry,
                     brief=retry_brief,
                 )
-                self.store.update_group(group_id, status="running")
+                if group["status"] in {"completed", "cancelled"}:
+                    self.store.update_group(group_id, status="running", ended_at="")
                 self.store.append_message(
                     group_id,
                     message_id=f"boost_msg_{_digest([group_id, 'retry', task_key, next_retry])[:16]}",
@@ -1002,6 +1260,10 @@ class BoostGroupService:
                     receipt_text=f"已局部重试「{t['name']}」（第 {next_retry} 次）",
                 )
                 started = await self._schedule_locked(group_id, effect_prefix=f"{effect}:retry")
+                after_retry = self.store.get_task(group_id, task_key)
+                if after_retry and after_retry.get("status") == "failed" and after_retry.get("error"):
+                    raise ValueError(str(after_retry["error"]))
+                self._sync_group_status_locked(group_id)
                 response = {"group_id": group_id, "task_key": task_key, "retry_count": next_retry, "started_tasks": started}
 
             elif action == "add_task":
@@ -1035,7 +1297,8 @@ class BoostGroupService:
                 }
                 _validate_dag([*group["tasks"], new_task], existing_keys | {key})
                 self.store.add_task(group_id, new_task)
-                self.store.update_group(group_id, status="running")
+                if group["status"] in {"completed", "cancelled"}:
+                    self.store.update_group(group_id, status="running", ended_at="")
                 self.store.append_message(
                     group_id,
                     message_id=f"boost_msg_{_digest([group_id, 'add', key])[:16]}",
@@ -1047,6 +1310,7 @@ class BoostGroupService:
                     content=f"补派任务 @{name}：{new_task['goal'] or new_task['brief'][:100]}",
                 )
                 started = await self._schedule_locked(group_id, effect_prefix=f"{effect}:add")
+                self._sync_group_status_locked(group_id)
                 response = {"group_id": group_id, "added_task": key, "started_tasks": started}
 
             else:
@@ -1071,27 +1335,29 @@ class BoostGroupService:
             if not group or group["owner_session_id"] != owner_session_id:
                 raise ValueError(f"Boost group not found: {group_id}")
 
-            active_delegated = [
+            unfinished_delegated = [
                 f"{t['name']}({t['status']})"
                 for t in group["tasks"]
-                if not t["is_self_work"] and t["status"] in {"running", "queued", "waiting_deps", "awaiting_user"}
+                if not t["is_self_work"] and t["status"] in {"running", "queued", "waiting_deps", "awaiting_user", "failed"}
             ]
-            if active_delegated:
+            if unfinished_delegated:
                 raise ValueError(
-                    "Cannot deliver Boost group while delegated tasks are still active: "
-                    + ", ".join(active_delegated)
-                    + ". Wait for completion or stop unneeded tasks via boost_control first."
+                    "Cannot deliver Boost group while delegated tasks are still active or failed: "
+                    + ", ".join(unfinished_delegated)
+                    + ". Wait for completion, retry failed tasks, or stop unneeded tasks via boost_control first."
                 )
 
             summary = str(args.get("summary") or "").strip()
             for t in group["tasks"]:
                 if t["is_self_work"] and t["status"] == "running":
                     self.store.update_task(group_id, t["task_key"], status="completed")
+            now_done = utc_now_iso()
             self.store.update_group(
                 group_id,
                 status="completed",
                 delivery_summary=summary,
-                delivered_at=utc_now_iso(),
+                delivered_at=now_done,
+                ended_at=now_done,
             )
             self.store.append_message(
                 group_id,
@@ -1149,7 +1415,7 @@ class BoostGroupService:
                     if t["is_self_work"]:
                         continue
                     if t["status"] in {"running", "awaiting_user"} and t["session_id"]:
-                        await sm.command(
+                        res = await sm.command(
                             owner_id,
                             "session_send_message",
                             {
@@ -1160,6 +1426,10 @@ class BoostGroupService:
                             f"user_all:{req_id}:{t['task_key']}",
                             group["workspace_path"],
                         )
+                        try:
+                            _assert_command_delivered(res, f"notify '{t['name']}'")
+                        except ValueError:
+                            continue
                         self.store.update_task(group_id, t["task_key"], constraint_version_applied=ver)
                         woken.append(t["name"])
                     elif t["status"] == "completed":
@@ -1188,7 +1458,9 @@ class BoostGroupService:
                     )
             elif resolved_targets:
                 woken_names: list[str] = []
+                queued_names: list[str] = []
                 wake_commander = False
+                cap = self._effective_cap(group)
                 for key in resolved_targets:
                     t = by_key.get(key)
                     if t is None:
@@ -1197,11 +1469,39 @@ class BoostGroupService:
                     if t["is_self_work"]:
                         wake_commander = True
                     elif t["session_id"]:
-                        if group["status"] in {"completed", "cancelled"} and t["status"] in {"completed", "failed", "cancelled"}:
+                        reopening = t["status"] in {"completed", "failed", "cancelled"}
+                        if group["status"] in {"completed", "cancelled"} and reopening:
                             self._ensure_no_other_active_group(owner_id, exclude_group_id=group_id)
-                        if t["status"] in {"completed", "failed", "cancelled"}:
+                        if t["status"] == "awaiting_user":
+                            pq = t.get("pending_question") or {}
+                            pq_id = str(pq.get("id") or "").strip()
+                            pq_kind = str(pq.get("kind") or "clarification").strip()
+                            if pq_id and pq_kind == "clarification":
+                                await self._record_resume_baseline(group_id, key, t["session_id"])
+                                await self._port().answer(
+                                    t["session_id"],
+                                    {
+                                        "question_id": pq_id,
+                                        "answer": text,
+                                        "clientRequestId": f"boost_uans_{req_id}_{key}",
+                                        "background": True,
+                                    },
+                                )
+                                self.store.update_task(group_id, key, status="running", pending_question={}, error="")
+                                continue
+                        if reopening:
+                            fresh_group = self.store.get_group_snapshot(group_id, include_messages=False) or group
+                            active_now = self._active_delegated_count(fresh_group["tasks"], exclude_key=key)
+                            if active_now >= cap:
+                                usage = dict((self.store.get_task(group_id, key) or t).get("usage") or {})
+                                usage["pending_resume_message"] = f"[User command in Boost group]\n{text}"
+                                self.store.update_task(group_id, key, status="queued", error="", usage=usage)
+                                if group["status"] in {"completed", "cancelled"}:
+                                    self.store.update_group(group_id, status="running", ended_at="")
+                                queued_names.append(t["name"])
+                                continue
                             await self._record_resume_baseline(group_id, key, t["session_id"])
-                        await sm.command(
+                        res = await sm.command(
                             owner_id,
                             "session_send_message",
                             {
@@ -1212,16 +1512,22 @@ class BoostGroupService:
                             f"user_target:{req_id}:{key}",
                             group["workspace_path"],
                         )
-                        if t["status"] in {"completed", "failed", "cancelled"}:
+                        _assert_command_delivered(res, f"send message to '{t['name']}'")
+                        if reopening:
                             self.store.update_task(group_id, key, status="running", error="")
-                            self.store.update_group(group_id, status="running")
+                            if group["status"] in {"completed", "cancelled"}:
+                                self.store.update_group(group_id, status="running", ended_at="")
                     else:
                         self.store.update_task(
                             group_id,
                             key,
                             brief=(t["brief"] + f"\n\n[User requirement]\n{text}").strip(),
                         )
-                receipt_text = f"已送达原「{'、'.join(woken_names)}」任务" if woken_names else "已送达发起者统筹"
+                self._sync_group_status_locked(group_id)
+                if queued_names and len(queued_names) == len(woken_names):
+                    receipt_text = f"已排队等待并发槽位「{'、'.join(queued_names)}」"
+                else:
+                    receipt_text = f"已送达原「{'、'.join(woken_names)}」任务" if woken_names else "已送达发起者统筹"
                 msg = self.store.append_message(
                     group_id,
                     message_id=f"boost_umsg_{req_id}",
@@ -1281,20 +1587,38 @@ class BoostGroupService:
             task = next((t for t in group["tasks"] if t["task_key"] == task_key), None)
             if not task or not task.get("session_id"):
                 raise ValueError(f"Task '{task_key}' has no active session")
+            if task.get("status") != "awaiting_user":
+                raise ValueError(f"Task '{task['name']}' is not awaiting approval (status={task.get('status')})")
+            pq = task.get("pending_question") or {}
+            if pq.get("id") and question_id and str(pq.get("id")) != str(question_id):
+                raise ValueError("This approval request is no longer active")
+            resolved_answer = str(answer or "").strip()
+            options = pq.get("options") if isinstance(pq.get("options"), list) else []
+            option_ids = {str(opt.get("id") or "") for opt in options if isinstance(opt, dict) and opt.get("id")}
+            if resolved_answer == "allow" and option_ids and "allow" not in option_ids:
+                first_allow = next(
+                    (str(opt.get("id")) for opt in options if isinstance(opt, dict) and opt.get("decision") == "allow" and opt.get("id")),
+                    "",
+                )
+                if first_allow:
+                    resolved_answer = first_allow
             port = self._port()
             await self._record_resume_baseline(group_id, task_key, task["session_id"])
             res = await port.answer(
                 task["session_id"],
                 {
                     "question_id": question_id,
-                    "answer": answer,
+                    "answer": resolved_answer,
                     "clientRequestId": client_request_id or f"boost_ans_{_digest([group_id, task_key, question_id])[:16]}",
                     "background": True,
                 },
             )
             self.store.update_task(group_id, task_key, status="running", pending_question={})
-            if group["status"] == "blocked":
-                self.store.update_group(group_id, status="running")
+            self._sync_group_status_locked(group_id)
+            answer_label = next(
+                (str(opt.get("label") or resolved_answer) for opt in options if isinstance(opt, dict) and str(opt.get("id") or "") == resolved_answer),
+                resolved_answer,
+            )
             self.store.append_message(
                 group_id,
                 message_id=f"boost_msg_{_digest([group_id, 'approval', task_key, question_id])[:16]}",
@@ -1302,7 +1626,7 @@ class BoostGroupService:
                 sender_name="用户",
                 msg_kind="answer",
                 target_keys=[task_key],
-                content=f"审批回复 @{task['name']}：{answer}",
+                content=f"审批回复 @{task['name']}：{answer_label}",
                 receipt_text=f"已送达「{task['name']}」继续执行",
             )
             updated = self.store.get_group_snapshot(group_id) or group
@@ -1321,7 +1645,16 @@ class BoostGroupService:
         group = self.store.get_group_snapshot(group_id)
         if not group:
             return None
+        if group["status"] in {"completed", "cancelled"}:
+            return group
+        fresh_task = self.store.get_task(group_id, task["task_key"])
+        if not fresh_task or fresh_task["status"] == "cancelled":
+            return group
+        task = fresh_task
         status = str(event.get("status") or "")
+        if status in {"completed", "failed", "awaiting_user", "cancelled"}:
+            if self._is_stale_or_duplicate_event(task, event):
+                return group
         reply = str(event.get("final_reply") or "").strip()
 
         if status == "completed":
@@ -1358,7 +1691,10 @@ class BoostGroupService:
                 for asker_key in waiting_askers:
                     asker = self.store.get_task(group_id, asker_key)
                     if asker and asker.get("session_id"):
-                        await sm.command(
+                        reopen_asker = asker.get("status") in {"completed", "failed"}
+                        if reopen_asker:
+                            await self._record_resume_baseline(group_id, asker_key, asker["session_id"])
+                        res = await sm.command(
                             owner_session_id,
                             "session_send_message",
                             {
@@ -1369,6 +1705,12 @@ class BoostGroupService:
                             f"boost_peer_reply:{group_id}:{task['task_key']}:{asker_key}:{event_token}",
                             group["workspace_path"],
                         )
+                        try:
+                            _assert_command_delivered(res, f"forward answer to '{asker['name']}'")
+                        except ValueError:
+                            continue
+                        if reopen_asker:
+                            self.store.update_task(group_id, asker_key, status="running", error="")
             else:
                 msg_kind = "preview" if (task.get("role") == "ui" and updates.get("preview")) else "answer"
                 self.store.append_message(
@@ -1384,11 +1726,12 @@ class BoostGroupService:
 
             # Advance DAG downstream automatically
             await self._schedule_locked(group_id, effect_prefix=f"done_{task['task_key']}")
+            self._sync_group_status_locked(group_id)
 
             # Wake commander only when all delegated tasks have converged (anti-wakeup-storm)
             refreshed = self.store.get_group_snapshot(group_id) or group
             delegated = [t for t in refreshed["tasks"] if not t["is_self_work"]]
-            still_active = any(t["status"] in {"waiting_deps", "queued", "running", "awaiting_user"} for t in delegated)
+            still_active = any(t["status"] in {"waiting_deps", "queued", "running", "awaiting_user", "failed"} for t in delegated)
             if wake_owner and not still_active and refreshed["status"] == "running":
                 summary_lines = [
                     f"- {t['name']} ({t['task_key']}): {t['status']} — {t['latest_summary'][:240]}"
@@ -1403,16 +1746,16 @@ class BoostGroupService:
                         + f"\n\nInspect evidence if needed, verify against latest constraints, "
                         f"call boost_deliver(group_id='{group_id}', summary=...) and deliver the final response to the user."
                     ),
-                    f"boost_converged_{group_id}_{event.get('node_id')}",
+                    f"boost_converged_{group_id}_{event.get('node_id') or event.get('run_id')}",
                 )
 
         elif status == "failed":
             err = str(event.get("error") or "Task execution failed")
             self.store.update_task(group_id, task["task_key"], status="failed", error=err[:1000])
-            self.store.update_group(group_id, status="blocked")
+            self._sync_group_status_locked(group_id)
             self.store.append_message(
                 group_id,
-                message_id=f"boost_msg_{_digest([group_id, 'fail', task['task_key'], event.get('node_id')])[:16]}",
+                message_id=f"boost_msg_{_digest([group_id, 'fail', task['task_key'], event.get('node_id') or event.get('run_id')])[:16]}",
                 sender_kind="task",
                 sender_key=task["task_key"],
                 sender_name=task["name"],
@@ -1428,15 +1771,17 @@ class BoostGroupService:
                         "Other completed tasks remain preserved. Use boost_control(action='retry', task_key=...) "
                         "to retry locally, adjust dependencies, or report the blocker."
                     ),
-                    f"boost_failed_{group_id}_{task['task_key']}_{event.get('node_id')}",
+                    f"boost_failed_{group_id}_{task['task_key']}_{event.get('node_id') or event.get('run_id')}",
                 )
 
         elif status == "awaiting_user":
             pq = event.get("pending_question") or {}
             self.store.update_task(group_id, task["task_key"], status="awaiting_user", pending_question=pq)
-            self.store.update_group(group_id, status="blocked")
+            self._sync_group_status_locked(group_id)
             pq_kind = str(pq.get("kind") or "clarification")
-            prompt_text = str(pq.get("question") or pq.get("prompt") or pq.get("title") or "需要确认")
+            prompt_text = str(
+                pq.get("text") or pq.get("question") or pq.get("prompt") or pq.get("title") or "需要确认"
+            )
             self.store.append_message(
                 group_id,
                 message_id=f"boost_msg_{_digest([group_id, 'ask_user', task['task_key'], pq.get('id')])[:16]}",
@@ -1453,7 +1798,8 @@ class BoostGroupService:
                     (
                         f"[Boost task clarification in group {group_id}]\n"
                         f"Task '{task['name']}' (key={task['task_key']}) asks: {prompt_text}\n"
-                        f"Answer via boost_steer or task_answer_question if you know the answer, otherwise ask the user."
+                        f"Answer via boost_steer(group_id='{group_id}', targets=['{task['task_key']}'], kind='answer', message=...) "
+                        "if you know the answer, otherwise ask the user."
                     ),
                     f"boost_clarify_{group_id}_{task['task_key']}_{pq.get('id')}",
                 )
@@ -1461,6 +1807,7 @@ class BoostGroupService:
         elif status == "cancelled":
             if task["status"] != "cancelled":
                 self.store.update_task(group_id, task["task_key"], status="cancelled")
+            self._sync_group_status_locked(group_id)
 
         if status in {"completed", "failed", "awaiting_user", "cancelled"}:
             self._record_event_checkpoint(group_id, task["task_key"], event)
@@ -1487,12 +1834,9 @@ class BoostGroupService:
             return True
 
     @_run_on_owner_loop
-    async def reconcile_group(self, group_id: str) -> dict[str, Any] | None:
-        """Bidirectionally sync delegated tasks with live sessions:
-        - Heal tasks whose live session is actively running back to 'running'.
-        - Advance tasks whose live session reached a NEW terminal/awaiting checkpoint
-          (never replaying a stale checkpoint from before retry/resume)."""
-        group = self.store.get_group_snapshot(group_id)
+    async def reconcile_group(self, group_id: str, *, include_messages: bool = True) -> dict[str, Any] | None:
+        """Bidirectionally sync delegated tasks with live sessions and flush any pending commander wakeups."""
+        group = self.store.get_group_snapshot(group_id, include_messages=include_messages)
         if not group or group["status"] in {"completed", "cancelled"}:
             return group
         try:
@@ -1503,31 +1847,39 @@ class BoostGroupService:
         if host is None or not hasattr(host, "checkpoint"):
             return group
 
-        live_active = {"running", "finishing", "resumed", "queued", "starting"}
+        live_active = {"running", "resumed", "queued", "starting"}
         async with self._get_lock():
-            group = self.store.get_group_snapshot(group_id)
+            group = self.store.get_group_snapshot(group_id, include_messages=False)
             if not group or group["status"] in {"completed", "cancelled"}:
-                return group
+                return self.store.get_group_snapshot(group_id, include_messages=include_messages)
             healed = False
             for task in list(group.get("tasks") or []):
                 if task.get("is_self_work") or not task.get("session_id"):
                     continue
                 sid = task["session_id"]
                 try:
-                    live_status = host.status(sid) if callable(getattr(host, "status", None)) else ""
+                    live_status = (
+                        await asyncio.to_thread(host.status, sid)
+                        if callable(getattr(host, "status", None))
+                        else ""
+                    )
                     if live_status in live_active:
-                        if task.get("status") != "running":
-                            self.store.update_task(
-                                group_id,
-                                task["task_key"],
-                                status="running",
-                                error="",
-                                pending_question={},
-                            )
-                            if group.get("status") == "blocked":
-                                self.store.update_group(group_id, status="running")
-                                group["status"] = "running"
-                            healed = True
+                        task_status = task.get("status")
+                        if task_status in {"failed", "queued"}:
+                            live_run_id = self._live_run_id(host, sid)
+                            last_event_run = str((task.get("usage") or {}).get("last_event_run_id") or "")
+                            if not live_run_id or live_run_id != last_event_run:
+                                self.store.update_task(
+                                    group_id,
+                                    task["task_key"],
+                                    status="running",
+                                    error="",
+                                    pending_question={},
+                                )
+                                healed = True
+                        continue
+                    if live_status == "finishing":
+                        # Run is still tearing down after emitting its notification; do not touch state.
                         continue
 
                     task_status = task.get("status")
@@ -1541,7 +1893,7 @@ class BoostGroupService:
                         continue
                     if task_status == "failed" and cp_status != "completed":
                         continue
-                    if self._is_stale_checkpoint(task, cp):
+                    if self._is_stale_or_duplicate_event(task, cp):
                         continue
                     node_id = str((cp or {}).get("node_id") or "")
                     event = None
@@ -1559,32 +1911,53 @@ class BoostGroupService:
                         group["owner_session_id"],
                         task,
                         event,
-                        wake_owner=False,
+                        wake_owner=True,
                     )
                 except Exception:
                     logger.debug("Boost reconcile skipped for task %s (%s)", task.get("task_key"), sid, exc_info=True)
-            updated = self.store.get_group_snapshot(group_id)
+            self._sync_group_status_locked(group_id)
+            await self._flush_pending_wakeups_locked(group_id)
+            updated = self.store.get_group_snapshot(group_id, include_messages=include_messages)
             if healed and updated:
                 await self._publish(updated)
             return updated
 
-    async def _wake_owner(self, group: dict[str, Any], message: str, request_id: str) -> None:
+    async def _flush_pending_wakeups_locked(self, group_id: str) -> None:
+        group = self.store.get_group_snapshot(group_id, include_messages=False)
+        if not group or group["status"] in {"completed", "cancelled"}:
+            return
+        pending = self.store.list_pending_wakeups(group_id)
+        for item in pending:
+            if int(item.get("attempts") or 0) >= 20:
+                continue
+            await self._wake_owner(group, item["message"], item["request_id"])
+
+    async def _wake_owner(self, group: dict[str, Any], message: str, request_id: str) -> bool:
         port = self._port()
         owner_id = group["owner_session_id"]
+        group_id = group["group_id"]
         chat = self._sm().host.chat(owner_id)
         if not chat:
-            return
+            self.store.save_pending_wakeup(group_id, request_id, message, error="owner chat unavailable")
+            return False
+        if chat.get("pendingQuestion"):
+            self.store.save_pending_wakeup(group_id, request_id, message, error="owner awaiting_user")
+            return False
         try:
             await port.dispatch_agent_message(
                 owner_id,
                 message,
-                origin_session_id=group["group_id"],
+                origin_session_id=group_id,
                 client_request_id=request_id,
                 agent_message_kind="boost_group_event",
                 expected_version=self._sm().host.version(chat),
             )
-        except Exception:
-            logger.exception("Failed waking Boost commander %s for %s", owner_id, group["group_id"])
+            self.store.delete_pending_wakeup(request_id)
+            return True
+        except Exception as exc:
+            logger.exception("Failed waking Boost commander %s for %s", owner_id, group_id)
+            self.store.save_pending_wakeup(group_id, request_id, message, error=str(exc))
+            return False
 
     @staticmethod
     def _parse_mentions(text: str, tasks: list[dict[str, Any]]) -> list[str]:

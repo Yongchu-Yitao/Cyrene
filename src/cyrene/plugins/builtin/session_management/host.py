@@ -99,6 +99,14 @@ class WorkbenchHost:
                 presentation._delete(target)
             presentation._clear(owner)
             store.reset_owner(owner, targets)
+        try:
+            from cyrene.core.plugin import application_plugin_service
+
+            boost_svc = application_plugin_service("boost")
+            if boost_svc is not None and hasattr(boost_svc, "store") and hasattr(boost_svc.store, "delete_groups_for_owner"):
+                boost_svc.store.delete_groups_for_owner(owner)
+        except Exception:
+            pass
         return {"ok": True, "deletedTasks": len(existing)}
 
     def checkpoint(self, session_id):

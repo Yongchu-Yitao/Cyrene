@@ -131,3 +131,24 @@ test("paginated history window locks a completed Boost card right above the next
   assert.deepEqual(result.map(x => x.id), ["a3_deliver_tool", "a3_deliver", "boost-group:g_audio", "u4", "a4"]);
   assert.equal(result[2].isHistorical, true);
 });
+
+test("cancelled Boost card stays pinned at ended_at even if updated_at changes later", () => {
+  const timeline = [
+    { id: "u1", role: "user", content: "第一轮", createdAt: "2026-12-12T10:00:00Z" },
+    { id: "a1", role: "assistant", runId: "r1", content: "取消了", createdAt: "2026-12-12T10:05:00Z" },
+    { id: "u2", role: "user", content: "第二轮", createdAt: "2026-12-12T10:20:00Z" },
+    { id: "a2", role: "assistant", runId: "r2", content: "继续", createdAt: "2026-12-12T10:25:00Z" },
+  ];
+  const groups = [
+    {
+      group_id: "g_cancel",
+      status: "cancelled",
+      created_at: "2026-12-12T10:01:00Z",
+      ended_at: "2026-12-12T10:04:00Z",
+      updated_at: "2026-12-12T10:30:00Z",
+    },
+  ];
+  const result = insertBoostCardsIntoTimeline(timeline, groups);
+  assert.deepEqual(result.map(x => x.id), ["u1", "a1", "boost-group:g_cancel", "u2", "a2"]);
+  assert.equal(result[2].isHistorical, true);
+});

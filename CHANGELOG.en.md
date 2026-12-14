@@ -2,6 +2,29 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.7] - 2026-12-14
+
+### Features and interface updates
+
+#### 1. Boost execution and recovery
+
+- Improve retries, approval continuation and status synchronization by ignoring duplicate or stale completion, failure and pending-question notices while accepting new results within the same run. Reduce old errors overriding progress, repeated notifications and premature group completion.
+- Apply concurrency limits to retries and reopened tasks, queueing them when no slot is available. Keep groups blocked while failed tasks or unanswered questions remain.
+- Remove unstarted groups when no worker could be created. Do not report commands as successful when device mismatches or queue rejection prevent delivery. Reject self-dependent tasks.
+- Retain and retry undelivered completion, failure and clarification notices for the lead assistant. Where tasks share file ownership, require the earlier task to finish or be cancelled before handoff to reduce concurrent overwrites.
+- Unify highest-effort selection across the lead assistant and workers according to the current model's supported levels, including models without selectable effort.
+
+#### 2. Approval and task cards
+
+- Show actual approval options and scopes in command-group cards. Mark resolved or stale requests as handled, disable repeated submissions while busy and show operation errors directly.
+- Offer retries only for tasks still failed or cancelled, prevent duplicate submissions and display retry errors. Anchor finished cards using a stable end time to reduce movement after later updates.
+
+#### 3. Local and remote task responsiveness
+
+- Deliver messages to different tasks independently so a slow or offline remote device does not block other tasks' input or notifications, while preserving command ordering within each task.
+- Back off remote refresh attempts after connection failures and resume earlier when the device becomes active. Continue handling completed-task notifications and resource release independently.
+- Avoid unnecessary full-history reads when refreshing Boost lists and synchronizing status, reducing loading overhead for long task-group histories.
+
 ## [0.9.3.6] - 2026-12-13
 
 ### Features and interface updates

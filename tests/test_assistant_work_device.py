@@ -319,21 +319,36 @@ async def test_reconnection_during_retry_does_not_notify_user(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_monitoring_disconnect_notifies_without_claiming_task_stopped(tmp_path):
+async def test_monitoring_disconnect_notifies_without_claiming_task_stopped(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.session_management import remote_host
     from cyrene.plugins.builtin.session_management.service import SessionManagementService
+    now = 100
+    monkeypatch.setattr(remote_host, "monotonic", lambda: now)
     host, _ = host_at(tmp_path)
+    seen = {"peer": "old"}
+    monkeypatch.setattr(host, "_peer_last_seen", seen.get)
     service = SessionManagementService(tmp_path / 'service', host)
     host.create('assistant', 'task', 'Task', '/remote/work')
     service.store.register('task', 'assistant')
     service.store.save_remote_snapshot('task', {'status': 'running', 'checkpoint': {'node_id': 'last'}})
     host.refresh_task = AsyncMock(side_effect=ConnectionError('three retries exhausted'))
     service.notify_tasks = AsyncMock()
-    await host.refresh_remote(service)
-    await host.refresh_remote(service)
+    for count, delay in enumerate((5, 15, 60, 60), start=1):
+        assert await host.refresh_remote(service)
+        now += delay - 1
+        assert await host.refresh_remote(service)
+        assert host.refresh_task.await_count == service.notify_tasks.await_count == count
+        now += 1
     assert host.status('task') == 'running'
     assert host.checkpoint('task')['node_id'] == 'last'
     assert len(service.store.notifications()) == 1
-    assert service.notify_tasks.await_count == 2
+    # A newly seen peer bypasses the cooldown. Success restores normal polling.
+    now -= 1
+    seen["peer"] = "reconnected"
+    host.refresh_task = AsyncMock()
+    await host.refresh_remote(service)
+    await host.refresh_remote(service)
+    assert host.refresh_task.await_count == 2
 
 
 @pytest.mark.asyncio

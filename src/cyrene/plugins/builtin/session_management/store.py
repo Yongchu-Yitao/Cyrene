@@ -113,9 +113,13 @@ class Store:
                 self._session_ids_rev = rev
         return target in ids
 
-    def all_sessions(self):
+    def remote_sessions(self):
         with self.connect() as db:
-            return [dict(row) for row in db.execute("SELECT * FROM sessions")]
+            # Include paused queues: the peer may have accepted an input whose
+            # receipt was lost. Local sessions never have a remote snapshot.
+            return [dict(row) for row in db.execute("""
+                SELECT s.* FROM sessions s JOIN remote_task_snapshots r
+                ON r.target=s.id AND r.node=''""")]
 
     def remote_snapshot(self, target, node=""):
         with self.connect() as db:
@@ -195,7 +199,7 @@ class Store:
                 ON s.id=m.target AND s.owner=m.owner WHERE m.status='queued' AND s.paused=0
                 UNION ALL SELECT 1 FROM notifications WHERE delivered=0 LIMIT 1""").fetchone() is not None
 
-    def pending(self, target=None):
+    def pending(self, target=None, *, exclude=()):
         with self.connect() as db:
             return [
                 dict(r)
@@ -204,10 +208,11 @@ class Store:
                 JOIN sessions s ON s.id=m.target AND s.owner=m.owner
                 WHERE m.status='queued' AND s.paused=0 AND m.next_attempt<=?
                 AND (? IS NULL OR m.target=?)
+                AND m.target NOT IN (SELECT value FROM json_each(?))
                 AND NOT EXISTS (SELECT 1 FROM messages older WHERE older.target=m.target
                     AND older.status='queued' AND older.seq<m.seq)
                 ORDER BY m.seq LIMIT 32""",
-                    (time.time(), target, target),
+                    (time.time(), target, target, json.dumps(list(exclude))),
                 )
             ]
 
