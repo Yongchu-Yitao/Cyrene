@@ -8,7 +8,8 @@ failed() {
     echo CYRENE_CHANGES_FAILED >/dev/console
     panic "Failed to mount persistent root changes"
 }
-trap failed EXIT
+# Debian's initramfs klibc shell only accepts the numeric exit trap.
+trap failed 0
 device=/dev/disk/by-id/virtio-cyrene-changes
 wait_for_udev
 [ -b "$device" ]
@@ -27,4 +28,4 @@ mount -n -o move "$rootmnt" "$base/image"
 # A new APK replaces the lower filesystem. Do not persist references to its
 # inode numbers or file handles in the upper layer.
 mount -n -t overlay -o "noatime,index=off,metacopy=off,redirect_dir=nofollow,xino=off,lowerdir=$base/image,upperdir=$base/changes/upper,workdir=$base/changes/work" overlay "$rootmnt"
-trap - EXIT
+trap - 0

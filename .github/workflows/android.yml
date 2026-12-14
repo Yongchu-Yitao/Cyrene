@@ -58,7 +58,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Verify root changes survive image upgrade
-        run: sudo unshare --mount --propagation private sh mobile/runtime-image/desktop/test-root-upgrade.sh
+        run: |
+          if [ ! -x /usr/lib/klibc/bin/sh ]; then
+            sudo apt-get update
+            sudo apt-get install -y klibc-utils
+          fi
+          sudo unshare --mount --propagation private sh mobile/runtime-image/desktop/test-root-upgrade.sh
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

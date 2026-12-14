@@ -18,6 +18,7 @@
 - Improve activity-card persistence for consecutive tool operations so distinct tool-call records do not block one another, reducing gaps in the displayed execution history.
 - Exclude dependency and application-managed directories earlier in workspace watching, and combine rapid file changes to reduce repeated checks in large projects and bulk edits.
 - Reduce repeated tool and background-plugin lookups, and avoid initializing unused model connections during shutdown.
+- Fix compatibility of the Android persistent-root startup script with its runtime shell, and verify cross-version data preservation using the actual startup interpreter.
 
 ## [0.9.3.8] - 2026-12-14
 

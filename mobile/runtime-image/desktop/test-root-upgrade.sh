@@ -1,6 +1,6 @@
 #!/bin/sh
 # Linux integration test. Only disposable loop devices in a private mount namespace.
-# Run with sudo unshare --mount --propagation private sh test-root-upgrade.sh
+# Requires klibc-utils. Run with sudo unshare --mount --propagation private sh test-root-upgrade.sh
 set -eu
 work=$(mktemp -d)
 loop=
@@ -30,7 +30,8 @@ for version in old new; do
     mount -t tmpfs tmpfs "$work/run"
     : > "$work/cmdline"
     if [ "$version" = old ]; then echo cyrene_init_changes=1 > "$work/cmdline"; fi
-    sh "$work/mount"
+    # Match the initramfs interpreter, including its trap syntax.
+    /usr/lib/klibc/bin/sh "$work/mount"
     mount --move "$work/run" "$rootmnt/run"
     if [ "$version" = old ]; then
         echo custom > "$rootmnt/etc/config"
