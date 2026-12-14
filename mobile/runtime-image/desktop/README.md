@@ -25,7 +25,7 @@ in URLs, JavaScript, logs or public intents. See
   declared local-VM subtype; distribution review and OEM behavior need validation.
   Android 13+ notification permission must be granted for the notification to
   appear in the drawer; this change does not add a permission-prompt UI.
-- Versioned system overlay and independent persistent workspace disk mounted before backend startup.
+- Persistent OverlayFS root changes and a separate workspace disk mounted before backend startup.
 - Debug-only backend/import/tool probe. No model calls or credentials required.
 
 ## Current boundaries
@@ -39,7 +39,7 @@ the connected OnePlus device has no `/dev/kvm`. CPU inference replaces CUDA;
 MLX is unavailable in this Linux guest. Office host integration and native mobile
 audio/files still need bridges. Kotlin conversation/model configuration migration
 is not implemented. Workbench chat has been verified against a remote Gemma4 model,
-but background work is not guaranteed and the legacy Kotlin UI keeps its original execution path. Only the system overlay changes with the image revision. The sparse 8 GiB workspace disk is reused across APK upgrades. Existing single-disk test installations are not migrated. Allow space for both system versions during the first boot after an upgrade. The ARM64 experiment used about 4.1 GiB per 8 GiB disk. Android resources must be measured on hardware.
+but background work is not guaranteed and the legacy Kotlin UI keeps its original execution path. Only the lower image changes with the image revision. The sparse 8 GiB workspace disk and the separate root changes disk survive APK upgrades. Local changes and deletions mask the corresponding image paths. Temporary mounts and writes predating the persistent root layer are not imported. Allow space for both system versions during the first boot after an upgrade. The ARM64 experiment used about 4.1 GiB per 8 GiB disk. Android resources must be measured on hardware.
 
 ## Build
 

@@ -4,18 +4,18 @@ import java.io.File
 import java.io.RandomAccessFile
 
 /** Called under the VM ownership lock. A failed first boot cannot publish a partial disk. */
-internal class WorkspaceDisk(directory: File) {
-    val disk = File(directory, "workspace.qcow2")
-    private val fresh = File(directory, "workspace.initializing.qcow2")
+internal class WorkspaceDisk(directory: File, name: String = "workspace") {
+    val disk = File(directory, "$name.qcow2")
+    private val fresh = File(directory, "$name.initializing.qcow2")
 
-    fun prepare(): File {
+    fun prepare(capacity: Long = CAPACITY): File {
         if (disk.exists()) {
             check(disk.isFile && disk.length() > 0) { "Invalid workspace disk" }
             return disk
         }
         fresh.parentFile?.mkdirs()
         if (fresh.exists()) check(fresh.delete())
-        QcowOverlay.createBlank(fresh, CAPACITY)
+        QcowOverlay.createBlank(fresh, capacity)
         return fresh
     }
 

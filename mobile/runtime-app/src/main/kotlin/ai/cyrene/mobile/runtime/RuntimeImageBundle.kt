@@ -69,6 +69,7 @@ class RuntimeImageVerifier(private val context: Context) {
         val version = manifest.getString("version")
         require(ASSET_NAME_PATTERN.matches(version) && !version.startsWith("."))
         if (manifest.optBoolean("desktop_backend")) {
+            check(manifest.optBoolean("root_changes")) { "Rebuild the runtime with persistent root support" }
             check(manifest.optBoolean("workspace_disk")) { "Rebuild the runtime with workspace disk support" }
         }
         val output = File(context.filesDir, "qemu-system/$version").apply { mkdirs() }

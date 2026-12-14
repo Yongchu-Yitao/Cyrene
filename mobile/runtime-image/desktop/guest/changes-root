@@ -1,0 +1,30 @@
+#!/bin/sh
+# Debian local-bottom runs after the image is mounted, before /dev and /run
+# move into the new root. Keep both layers under /run for the entire boot.
+set -e
+case "${1:-}" in prereqs) exit 0 ;; esac
+. /scripts/functions
+failed() {
+    echo CYRENE_CHANGES_FAILED >/dev/console
+    panic "Failed to mount persistent root changes"
+}
+trap failed EXIT
+device=/dev/disk/by-id/virtio-cyrene-changes
+wait_for_udev
+[ -b "$device" ]
+case " $(cat /proc/cmdline) " in
+    *" cyrene_init_changes=1 "*) mke2fs -q -t ext4 -L CYRENE_CHANGES "$device" ;;
+esac
+
+base=/run/cyrene-root
+mkdir -m 0700 "$base"
+mkdir "$base/image"
+mkdir "$base/changes"
+mount -n -t ext4 -o noatime,discard,commit=30 "$device" "$base/changes"
+mkdir -p "$base/changes/upper"
+mkdir -p "$base/changes/work"
+mount -n -o move "$rootmnt" "$base/image"
+# A new APK replaces the lower filesystem. Do not persist references to its
+# inode numbers or file handles in the upper layer.
+mount -n -t overlay -o "noatime,index=off,metacopy=off,redirect_dir=nofollow,xino=off,lowerdir=$base/image,upperdir=$base/changes/upper,workdir=$base/changes/work" overlay "$rootmnt"
+trap - EXIT

@@ -18,6 +18,8 @@ def verify(assets):
         raise ValueError("Expected an ARM64 desktop image")
     if manifest.get("workspace_disk") is not True:
         raise ValueError("Rebuild the image with persistent workspace support")
+    if manifest.get("root_changes") is not True:
+        raise ValueError("Rebuild the image with persistent root support")
     entries = [manifest[key] for key in ("kernel", "initramfs", "rootfs", "host_resolver")]
     entries.extend(manifest["firmware"])
     for entry in entries:

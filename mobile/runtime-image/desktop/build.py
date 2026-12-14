@@ -94,8 +94,9 @@ def main():
             guest_arch=guest_arch,
             desktop_backend=True,
             workspace_disk=True,
+            root_changes=True,
             memory_mib=args.memory_mib,
-            kernel_append=f"console={console} root=LABEL=CYRENE_DESKTOP rootfstype=ext4 rootflags=noatime,commit=30 rw net.ifnames=0 panic=-1 loglevel=4 quiet",
+            kernel_append=f"console={console} root=LABEL=CYRENE_DESKTOP rootfstype=ext4 rootflags=noatime,commit=30 ro net.ifnames=0 panic=-1 loglevel=4 quiet",
         )
         for key in ("kernel", "initramfs", "rootfs"):
             manifest[key]["sha256"] = digest(output / manifest[key]["file"])

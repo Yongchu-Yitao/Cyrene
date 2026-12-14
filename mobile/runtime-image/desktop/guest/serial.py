@@ -46,6 +46,10 @@ def main():
     tty = termios.tcgetattr(0)
     tty[3] &= ~(termios.ECHO | termios.ICANON)
     termios.tcsetattr(0, termios.TCSANOW, tty)
+    # Never publish a blank changes disk if the early-boot hook was missing.
+    if not any(line.split()[1:3] == ["/", "overlay"] for line in Path("/proc/mounts").read_text().splitlines()):
+        print("CYRENE_CHANGES_FAILED", flush=True)
+        return
     try:
         mount_workspace("cyrene_init_workspace=1" in Path("/proc/cmdline").read_text().split())
     except (OSError, subprocess.CalledProcessError):

@@ -35,6 +35,7 @@ internal class QemuVirtualMachine(
     private val desktopPort: Int? = null,
     private val restore: Boolean = false,
     private val workspace: WorkspaceDisk,
+    private val changes: WorkspaceDisk,
 ) : AutoCloseable {
     private val executor = VMExecutor()
     private val vmThread = nativeVmThread
@@ -65,7 +66,10 @@ internal class QemuVirtualMachine(
         check(ownershipLock != null) { "Another Runtime process owns the Linux VM" }
         val dataDrive = if (bundle.desktopBackend) workspace.prepare() else null
         val initializing = dataDrive != null && dataDrive != workspace.disk
-        check(!restore || !initializing)
+        // Keep the file-level upper layer independent of both the image hash and /workspace.
+        val changeDrive = if (bundle.desktopBackend) changes.prepare(bundle.rootfsTemplate.length()) else null
+        val initChanges = changeDrive != null && changeDrive != changes.disk
+        check(!restore || (!initializing && !initChanges))
         rootfsDisk.parentFile?.mkdirs()
         if (socketPath.exists()) socketPath.delete()
         qmpPath.delete()
@@ -88,7 +92,9 @@ internal class QemuVirtualMachine(
             "-m", bundle.memoryMiB.toString(),
             "-kernel", bundle.kernel.absolutePath,
             "-initrd", bundle.initramfs.absolutePath,
-            "-append", bundle.kernelAppend + if (initializing) " cyrene_init_workspace=1" else "",
+            "-append", bundle.kernelAppend +
+                (if (initializing) " cyrene_init_workspace=1" else "") +
+                (if (initChanges) " cyrene_init_changes=1" else ""),
             "-nodefaults",
             "-display", "none",
             "-monitor", "none",
@@ -118,6 +124,10 @@ internal class QemuVirtualMachine(
             "-drive", "if=none,id=workspace,file=${dataDrive.absolutePath},format=qcow2,discard=unmap,cache=writeback",
             "-device", "virtio-blk-pci,drive=workspace,serial=cyrene-workspace",
         ))
+        if (changeDrive != null) parameters.addAll(listOf(
+            "-drive", "if=none,id=changes,file=${changeDrive.absolutePath},format=qcow2,discard=unmap,cache=writeback",
+            "-device", "virtio-blk-pci,drive=changes,serial=cyrene-changes",
+        ))
         if (restore) parameters.addAll(listOf("-loadvm", "cyrene-resume"))
         future = vmThread.submit {
             nativeResult = runCatching {
@@ -135,8 +145,9 @@ internal class QemuVirtualMachine(
         started = true
         if (restore) QmpConnection(qmpPath, deadlineEpochMs).use { it.command("cont") }
         val health = if (restore) ping(deadlineEpochMs) else waitForReady(deadlineEpochMs)
-        if (initializing) {
-            workspace.publish()
+        if (initializing || initChanges) {
+            if (initChanges) changes.publish()
+            if (initializing) workspace.publish()
             val directory = checkNotNull(workspace.disk.parentFile)
             val fd = android.system.Os.open(directory.absolutePath, android.system.OsConstants.O_RDONLY, 0)
             try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
@@ -182,6 +193,7 @@ internal class QemuVirtualMachine(
 
     private fun waitForReady(deadlineEpochMs: Long): VmHealth {
         val line = readUntil(deadlineEpochMs) {
+            check(it != "CYRENE_CHANGES_FAILED") { "Unable to mount persistent root changes" }
             check(it != "CYRENE_WORKSPACE_FAILED") { "Unable to mount the workspace disk" }
             it.startsWith("CYRENE_VM_READY ")
         }

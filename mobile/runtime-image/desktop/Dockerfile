@@ -52,8 +52,10 @@ RUN if [ "$TARGETARCH" = arm64 ]; then sed -i s/ttyS0/ttyAMA0/g /opt/cyrene-mobi
     && mkdir -p /etc/systemd/journald.conf.d \
     && printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\n' > /etc/systemd/journald.conf.d/cyrene.conf \
     && printf 'auto lo\niface lo inet loopback\nauto eth0\niface eth0 inet dhcp\n' > /etc/network-interfaces.cyrene \
-    && printf 'virtio_pci\nvirtio_blk\nvirtio_net\nvirtio_rng\next4\n' >> /etc/initramfs-tools/modules \
+    && printf 'virtio_pci\nvirtio_blk\nvirtio_net\nvirtio_rng\next4\noverlay\n' >> /etc/initramfs-tools/modules \
     && sed -i 's/^MODULES=.*/MODULES=list/' /etc/initramfs-tools/initramfs.conf \
+    && install -D -m 755 /opt/cyrene-mobile/changes-hook /etc/initramfs-tools/hooks/cyrene-changes \
+    && install -D -m 755 /opt/cyrene-mobile/changes-root /etc/initramfs-tools/scripts/local-bottom/cyrene-changes \
     && update-initramfs -u -k all
 
 FROM debian:bookworm-slim AS disk

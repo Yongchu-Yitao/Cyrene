@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 class QemuRuntimeManager(private val context: Context) {
     private val root = File(context.filesDir, "runtime").apply { mkdirs() }
     private val workspace = WorkspaceDisk(File(root, "vm-state"))
+    private val changes = WorkspaceDisk(File(root, "vm-state"), "root-changes")
     private val packageUpdateTime by lazy {
         context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
     }
@@ -419,7 +420,7 @@ class QemuRuntimeManager(private val context: Context) {
 
     private fun checkpointFingerprint(): String {
         val bundle = ensureImage()
-        return "v2:$packageUpdateTime:${workspace.disk.absolutePath}:${bundle.version}:${bundle.memoryMiB}:${writableDisk(bundle).absolutePath}"
+        return "v3:$packageUpdateTime:${changes.disk.absolutePath}:${workspace.disk.absolutePath}:${bundle.version}:${bundle.memoryMiB}:${writableDisk(bundle).absolutePath}"
     }
 
     /** Called only for an explicit user hibernation request, never an OS lifecycle callback. */
@@ -435,6 +436,7 @@ class QemuRuntimeManager(private val context: Context) {
             // The guest remains paused. Publish only after disk durability is established.
             java.io.RandomAccessFile(writableDisk(), "rw").use { it.fd.sync() }
             java.io.RandomAccessFile(workspace.disk, "rw").use { it.fd.sync() }
+            java.io.RandomAccessFile(changes.disk, "rw").use { it.fd.sync() }
             store.publish(CheckpointStore.Saved(checkpointFingerprint(), endpoint.token))
             android.util.Log.i("CyreneStartup", "hibernate_complete")
         }
@@ -445,11 +447,11 @@ class QemuRuntimeManager(private val context: Context) {
         if (current != null) return@synchronized current.ping(deadlineEpochMs)
         val bundle = ensureImage(report)
         ensureRootDisk(bundle)
-        val saved = checkpointStore().consume(checkpointFingerprint())?.takeIf { workspace.disk.isFile }
+        val saved = checkpointStore().consume(checkpointFingerprint())?.takeIf { workspace.disk.isFile && changes.disk.isFile }
         fun boot(resume: Boolean): VmHealth {
             report(StartupProgress(if (resume) "restore" else "boot"))
             val endpoint = if (bundle.desktopBackend) DesktopBackendEndpoint(if (resume) saved?.token else null) else null
-            val created = QemuVirtualMachine(context, bundle, writableDisk(bundle), endpoint?.port, resume, workspace)
+            val created = QemuVirtualMachine(context, bundle, writableDisk(bundle), endpoint?.port, resume, workspace, changes)
             try {
                 val health = created.start(if (resume) minOf(deadlineEpochMs, System.currentTimeMillis() + 60_000) else deadlineEpochMs)
                 vm = created; desktopEndpoint = endpoint

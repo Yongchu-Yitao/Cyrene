@@ -32,6 +32,28 @@ class WorkspaceDiskTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun systemChangesAreIndependentOfWorkspaceAndNewImageSize() {
+        val dir = Files.createTempDirectory("root-changes-test").toFile()
+        try {
+            val workspace = WorkspaceDisk(dir)
+            val changes = WorkspaceDisk(dir, "root-changes")
+            val capacity = 12L shl 30
+            val pending = changes.prepare(capacity)
+            assertNotEquals(workspace.prepare(), pending)
+            RandomAccessFile(pending, "r").use {
+                it.seek(24)
+                assertEquals(capacity, it.readLong())
+            }
+            changes.publish()
+            workspace.publish()
+            val before = changes.disk.readBytes()
+            val upgraded = WorkspaceDisk(dir, "root-changes")
+            assertEquals(changes.disk, upgraded.prepare(16L shl 30))
+            assertArrayEquals(before, upgraded.disk.readBytes())
+            assertNotEquals(workspace.disk, upgraded.disk)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun brokenExistingDiskIsNeverReformatted() {
         val dir = Files.createTempDirectory("workspace-test").toFile()
         try {

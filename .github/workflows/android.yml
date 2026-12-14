@@ -57,6 +57,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+      - name: Verify root changes survive image upgrade
+        run: sudo unshare --mount --propagation private sh mobile/runtime-image/desktop/test-root-upgrade.sh
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

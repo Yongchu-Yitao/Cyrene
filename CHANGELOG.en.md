@@ -12,10 +12,12 @@
 - Verify downloaded content, app version and signing identity before installation. Explain required install-source permission and incompatible signatures. Stop the workspace and sync data before updating, and restart it if installation is cancelled.
 - Publish Android release APKs with a fixed release signing identity. In-app updates match only the release ARM64 APK. Older debug installations may require a separate installation because their signature differs; the interface reports this clearly.
 
+- Resume interrupted APK downloads for the same release, restarting automatically when the server does not support ranges. Remove the additional 2 GiB size cap while still verifying the complete file against release metadata.
+
 #### 2. Android workspace persistence
 
 - Store workspace files, databases and settings on a separate sparse data disk, reused by subsequent upgrades using this layout. Remove old system files after the new system starts successfully.
-- Provide an 8 GiB data-disk capacity and improve data synchronization during first startup and hibernation recovery. Data from older single-disk test installations is not migrated automatically, and system-disk files outside the workspace are not retained across versions.
+- Provide an 8 GiB workspace data-disk capacity and improve startup and hibernation synchronization. Preserve local additions, edits and deletions in the Linux root filesystem across upgrades: local changes override matching image files, while untouched files update with the system. Temporary mounts and data from system disks predating this layout are not migrated automatically.
 
 #### 3. Narrow-screen workbench and task details
 
