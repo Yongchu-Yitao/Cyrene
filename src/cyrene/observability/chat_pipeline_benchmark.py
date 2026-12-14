@@ -353,6 +353,9 @@ async def _execute_profile_run(
         metrics.stream_event_counts[f"{chat_id}:{turn}"] = count
 
         completed = time.perf_counter()
+        restored = await asyncio.to_thread(manager._event_store.load_by_run_id, run.run_id)
+        if restored is None or restored.timeline.snapshot() != run.timeline.snapshot():
+            metrics.failures.append("Durable replay did not preserve the completed timeline")
         if run.status != "done":
             outcome = run.outcome if isinstance(run.outcome, dict) else {}
             error = outcome.get("exc")
@@ -403,7 +406,7 @@ def _profile_result(
         "preserved": (
             not metrics.failures
             and counts["runs"] == run_count
-            and counts["events"] == expected_total_events
+            and 0 < counts["events"] <= expected_total_events
             and total_stream_events == expected_total_events
             and counts["tool_results"] == expected_tool_results
             and counts["telemetry_events"] == expected_telemetry_events

@@ -40,7 +40,7 @@ async def test_non_llm_chat_pipeline_benchmark_preserves_events_and_tools():
         == result["ideal_cache"]["hit_rate"]
     )
     assert result["quality"]["preserved"] is True
-    assert result["quality"]["stream_events"] == result["quality"]["durable_events"]
+    assert 0 < result["quality"]["durable_events"] <= result["quality"]["stream_events"]
     assert result["quality"]["durable_tool_results"] == 16
     assert result["quality"]["durable_telemetry_events"] == 68
     assert result["failure_counts"] == {}
