@@ -1,6 +1,5 @@
 import { readTopbarMenuTop, readTopbarPortalTheme, topbarCandidates } from "./topbar-presentation.jsx"
 import { WorkbenchWindowControls } from "./window-controls.jsx"
-import { useMobileTopbar } from "./mobile-topbar.jsx"
 import { ProjectActionPopover } from "./project-action-popover.jsx"
 import { useTopbarMenus } from "./topbar-menus.jsx"
 import { useTopbarHoverPreview } from "./topbar-hover-preview.jsx"
@@ -92,30 +91,29 @@ function WorkbenchSessionMenuFileName({ name }) {
     </span>
   );
 }
-function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, activeTabKey, sessionCandidates, recentSessions, overflowSessions, browserOwners, pinnedResources, keyboardEnabled, onPinResource, onUnpinResource, onOpenPinnedResource, onOpenSession, onOpenBrowserPage, onStopSession, onTogglePinnedSession, onReorderPinnedSession, onMovePinnedSession, onRemoveSessionTab, onLoadSessionResources, onLoadSessionBrowserPreview, onOpenSessionResource, notifications, onReloadNotifications, onOpenNotification, onSearch, onSettings, onNewProject, onSelectProject, onEditProject, onEditMemory, onDeleteProject, onOpenPage, theme, actualTheme, onToggleTheme }) {
+function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeChatId, activeTabKey, sessionCandidates, recentSessions, overflowSessions, browserOwners, pinnedResources, keyboardEnabled, onPinResource, onUnpinResource, onOpenPinnedResource, onOpenSession, onOpenBrowserPage, onStopSession, onTogglePinnedSession, onReorderPinnedSession, onMovePinnedSession, onRemoveSessionTab, onLoadSessionResources, onLoadSessionBrowserPreview, onOpenSessionResource, notifications, onReloadNotifications, onOpenNotification, onSearch, onSettings, onNewProject, onSelectProject, onEditProject, onEditMemory, onDeleteProject, onOpenPage, theme, actualTheme, onToggleTheme }) {
   var { t } = workbenchServices.i18n().use();
   var dataState = workbenchServices.data().state;
   var pluginModules = Array.isArray(dataState.pluginModules) ? dataState.pluginModules : [];
   var browserAvailable = pluginModules.indexOf("browser") >= 0;
   var memoryAvailable = pluginModules.indexOf("memory") >= 0;
   var { candidates, selectedTabKey } = topbarCandidates(recentSessions, overflowSessions, sessionCandidates, activeTabKey, activePage, activeChatId);
-  var { compactTopbar, moreOpen, setMoreOpen, moreRef, projectActionAnchor, setProjectActionAnchor } = useMobileTopbar();
   var tabs = candidates;
   var overflowTabs = candidates;
   var centerTabs = candidates;
-  var currentMobileTab = candidates.find(item => wbTopbarTabKey(item) === selectedTabKey);
   var overflowGroups = wbSplitOverflowSessions(centerTabs);
   var resources = (Array.isArray(pinnedResources) ? pinnedResources : []).filter(function (resource) {
     return browserAvailable || !resource || resource.kind !== "browser";
   });
   var { hoverPreview, closeSessionPreview, scheduleSessionPreview } = useTopbarHoverPreview(onLoadSessionResources, readTopbarPortalTheme);
-  var { sessionMenu, resourceMenu, overflowMenu, resourceMenuRef, openSessionMenu, closeSessionMenu, runSessionMenuAction, openResourceMenu, closeResourceMenu, openOverflowMenu, closeOverflowMenu } = useTopbarMenus({ browserAvailable, onLoadSessionResources, onLoadSessionBrowserPreview, hoverPreview, closeSessionPreview, readTopbarPortalTheme, readTopbarMenuTop });
+  var { sessionMenu, resourceMenu, overflowMenu, resourceMenuRef, openSessionMenu, closeSessionMenu, runSessionMenuAction, openResourceMenu, closeResourceMenu, openOverflowMenu, closeOverflowMenu } = useTopbarMenus({ compact, browserAvailable, onLoadSessionResources, onLoadSessionBrowserPreview, hoverPreview, closeSessionPreview, readTopbarPortalTheme, readTopbarMenuTop });
   var [activityClock, setActivityClock] = useWorkbenchState(function () { return Date.now(); });
   var [resourceDropActive, setResourceDropActive] = useWorkbenchState(false);
   var [showExpandChatSide, setShowExpandChatSide] = useWorkbenchState(false);
   var [projectMenuOpen, setProjectMenuOpen] = useWorkbenchState(false);
   var [projectMenuClosing, setProjectMenuClosing] = useWorkbenchState(false);
   var [projectMenuStyle, setProjectMenuStyle] = useWorkbenchState(undefined);
+  var [projectActionAnchor, setProjectActionAnchor] = useWorkbenchState(null);
   var [projectActionId, setProjectActionId] = useWorkbenchState("");
   var [helpOpen, setHelpOpen] = useWorkbenchState(false);
   var [voiceCommand, setVoiceCommand] = useWorkbenchState(function () { return WbVoiceCommand.snapshot(); });
@@ -123,6 +121,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
   var [browserManagerMenu, setBrowserManagerMenu] = useWorkbenchState(null);
   var topbarRef = useWorkbenchRef(null);
   var projectMenuRef = useWorkbenchRef(null);
+  var projectPanelRef = useWorkbenchRef(null);
   var projectMenuCloseTimerRef = useWorkbenchRef(0);
   var browserManagerRef = useWorkbenchRef(null);
   var browserMenuCloseTimerRef = useWorkbenchRef(0);
@@ -190,10 +189,16 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
   useTopbarBrowserSubscription(browserAvailable, browserManagerMenu, browserManagerState, setBrowserManagerState, setBrowserManagerMenu, closeBrowserManagerMenu);
 
   useWorkbenchEffect(function () {
+    if (!compact || !projectMenuVisible) return undefined;
+    wbSetBrowserOverlayObscured(1);
+    return function () { wbSetBrowserOverlayObscured(-1); };
+  }, [compact, projectMenuVisible]);
+
+  useWorkbenchEffect(function () {
     if (!projectMenuOpen) return undefined;
     function closeProjectMenu(event) {
       if (event && event.key && event.key !== "Escape") return;
-      if (event && !event.key && event.type === "mousedown" && (projectMenuRef.current?.contains(event.target) || event.target.closest?.(".workbench-top-project-actions.is-floating"))) return;
+      if (event && !event.key && event.type === "mousedown" && (projectMenuRef.current?.contains(event.target) || projectPanelRef.current?.contains(event.target) || event.target.closest?.(".workbench-top-project-actions.is-floating"))) return;
       closeProjectMenuAnimated();
     }
     window.addEventListener("resize", closeProjectMenu);
@@ -601,6 +606,10 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
     if (["ArrowLeft", "ArrowRight", "Home", "End"].indexOf(key) < 0) return;
     var root = topbarRef.current;
     var items = root ? Array.prototype.slice.call(root.querySelectorAll("[data-workbench-topbar-item]")) : [];
+    if (compact) {
+      var tools = event.currentTarget.closest(".workbench-avatar-tools");
+      items = items.filter(function (node) { return node.closest(".workbench-avatar-tools") === tools; });
+    }
     if (!items.length) return;
     var current = items.indexOf(event.currentTarget);
     if (current < 0) return;
@@ -1174,25 +1183,80 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
     }
   }
 
-  return (
-    <div ref={topbarRef} className="workbench-topbar">
-      <WorkbenchWindowControls t={t} />
-      <div className="workbench-brand">
-        <div className="workbench-traffic-space"></div>
-        <WorkbenchTopbarLeftCluster
-          activePage={activePage}
-          activeProject={activeProject}
-          onOpenPage={onOpenPage}
-          onKeyDown={handleTopbarItemKeyDown}
-          t={t}
-          motherRef={projectMenuRef}
-        >
-        <div className="workbench-island workbench-island-project" ref={projectMenuRef}>
+  var projectPanel = projectMenuVisible && (
+    <div ref={projectPanelRef} className={"workbench-top-project-menu" + (projectMenuClosing ? " is-closing" : "")} style={projectMenuStyle} role="menu" aria-label={t("rail.projects")}>
+      <div className="workbench-top-project-menu-head">
+        <strong>{t("rail.projects")}</strong>
+        <button type="button" onClick={function () { closeProjectMenuAnimated(); if (onNewProject) onNewProject(); }}>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <span>{t("rail.newProject")}</span>
+        </button>
+      </div>
+      <div className="workbench-top-project-menu-list">
+        {(Array.isArray(projects) ? projects : []).map(function (project) {
+          var selected = activeProject && String(activeProject.id || "") === String(project.id || "");
+          var isCyrene = project.dataKey === "default" || project.name === "Cyrene";
+          var actionsOpen = projectActionId === project.id;
+          return (
+            <div key={project.id} className={"workbench-top-project-row" + (selected ? " active" : "") + (actionsOpen ? " menu-open" : "")}>
+              <button type="button" data-cyrene-node-id={"project_" + String(project.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100)} className="workbench-top-project-select" role="menuitemradio" aria-checked={selected} onClick={function () {
+                closeProjectMenuAnimated();
+                if (onSelectProject) onSelectProject(project.id);
+              }}>
+                <span
+                  className={"workbench-top-project-icon" + (isCyrene ? " logo" : "")}
+                  style={isCyrene ? undefined : { background: project.color || WorkbenchModel.projectGradient(project.id || project.name) }}
+                  aria-hidden="true"
+                >{isCyrene ? <span className="brand-mark" /> : WorkbenchModel.initials(project.name)}</span>
+                <span className="workbench-top-project-copy"><b>{project.name}</b><small>{WorkbenchModel.pathLabel(project.workspacePath, project.name)}</small></span>
+              </button>
+              <span className="workbench-top-project-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+              <button type="button" className="workbench-top-project-more" aria-label={t("rail.projectActions")} onClick={function (event) {
+                event.stopPropagation();
+                setProjectActionAnchor(event.currentTarget);
+                setProjectActionId(actionsOpen ? "" : project.id);
+              }}>
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+              </button>
+              {actionsOpen && (
+                <ProjectActionPopover anchor={projectActionAnchor} theme={readTopbarPortalTheme()} onClose={() => setProjectActionId("")}>
+                  <button type="button" role="menuitem" onClick={function () { closeProjectMenuAnimated(); if (onEditProject) onEditProject(project); }}>
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    <span>{t("rail.editProject")}</span>
+                  </button>
+                  {memoryAvailable ? <button type="button" role="menuitem" onClick={function () { closeProjectMenuAnimated(); if (onEditMemory) onEditMemory(project); }}>
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3 13.7 9.3 20 11l-6.3 1.7L12 19l-1.7-6.3L4 11l6.3-1.7Z"/><path d="M18.5 16.5 19 19l2.5.5L19 20l-.5 2.5L18 20l-2.5-.5L18 19Z"/></svg>
+                    <span>{t("rail.editMemory")}</span>
+                  </button> : null}
+                  {!isCyrene ? <button type="button" role="menuitem" className="danger" onClick={function () { closeProjectMenuAnimated(); if (onDeleteProject) onDeleteProject(project); }}>
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+                    <span>{t("rail.deleteProject")}</span>
+                  </button> : null}
+                </ProjectActionPopover>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+  var projectControls = (
+    <WorkbenchTopbarLeftCluster
+      compact={compact}
+      activePage={activePage}
+      activeProject={activeProject}
+      onOpenPage={onOpenPage}
+      onKeyDown={handleTopbarItemKeyDown}
+      t={t}
+      motherRef={projectMenuRef}
+    >
+      <div className="workbench-island workbench-island-project" ref={projectMenuRef}>
         <button
           data-cyrene-node-id="project_switcher"
+          role={compact ? "menuitem" : undefined}
           type="button"
           className={"workbench-brand-btn workbench-project-switcher-btn" + (projectMenuOpen ? " active" : "")}
-          onClick={function () { setMoreOpen(false); closeOverflowMenu(); if (projectMenuOpen) closeProjectMenuAnimated(); else openProjectMenu(); }}
+          onClick={function () { closeOverflowMenu(); if (projectMenuOpen) closeProjectMenuAnimated(); else openProjectMenu(); }}
           title={t("rail.projects")}
           aria-label={t("rail.projects")}
           aria-haspopup="menu"
@@ -1212,74 +1276,52 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>
           </span>
         </button>
-        {projectMenuVisible && (
-          <div className={"workbench-top-project-menu" + (projectMenuClosing ? " is-closing" : "")} style={projectMenuStyle} role="menu" aria-label={t("rail.projects")}>
-            <div className="workbench-top-project-menu-head">
-              <strong>{t("rail.projects")}</strong>
-              <button type="button" onClick={function () { closeProjectMenuAnimated(); if (onNewProject) onNewProject(); }}>
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 5v14M5 12h14"/></svg>
-                <span>{t("rail.newProject")}</span>
-              </button>
-            </div>
-            <div className="workbench-top-project-menu-list">
-              {(Array.isArray(projects) ? projects : []).map(function (project) {
-                var selected = activeProject && String(activeProject.id || "") === String(project.id || "");
-                var isCyrene = project.dataKey === "default" || project.name === "Cyrene";
-                var actionsOpen = projectActionId === project.id;
-                return (
-                  <div key={project.id} className={"workbench-top-project-row" + (selected ? " active" : "") + (actionsOpen ? " menu-open" : "")}>
-                    <button type="button" data-cyrene-node-id={"project_" + String(project.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100)} className="workbench-top-project-select" role="menuitemradio" aria-checked={selected} onClick={function () {
-                      closeProjectMenuAnimated();
-                      if (onSelectProject) onSelectProject(project.id);
-                    }}>
-                      <span
-                        className={"workbench-top-project-icon" + (isCyrene ? " logo" : "")}
-                        style={isCyrene ? undefined : { background: project.color || WorkbenchModel.projectGradient(project.id || project.name) }}
-                        aria-hidden="true"
-                      >{isCyrene ? <span className="brand-mark" /> : WorkbenchModel.initials(project.name)}</span>
-                      <span className="workbench-top-project-copy"><b>{project.name}</b><small>{WorkbenchModel.pathLabel(project.workspacePath, project.name)}</small></span>
-                    </button>
-                    <span className="workbench-top-project-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
-                    <button type="button" className="workbench-top-project-more" aria-label={t("rail.projectActions")} onClick={function (event) {
-                      event.stopPropagation();
-                      setProjectActionAnchor(event.currentTarget);
-                      setProjectActionId(actionsOpen ? "" : project.id);
-                    }}>
-                      <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
-                    </button>
-                    {actionsOpen && (
-                      <ProjectActionPopover anchor={projectActionAnchor} theme={readTopbarPortalTheme()} onClose={() => setProjectActionId("")}>
-                        <button type="button" role="menuitem" onClick={function () { closeProjectMenuAnimated(); if (onEditProject) onEditProject(project); }}>
-                          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-                          <span>{t("rail.editProject")}</span>
-                        </button>
-                        {memoryAvailable ? <button type="button" role="menuitem" onClick={function () { closeProjectMenuAnimated(); if (onEditMemory) onEditMemory(project); }}>
-                          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3 13.7 9.3 20 11l-6.3 1.7L12 19l-1.7-6.3L4 11l6.3-1.7Z"/><path d="M18.5 16.5 19 19l2.5.5L19 20l-.5 2.5L18 20l-2.5-.5L18 19Z"/></svg>
-                          <span>{t("rail.editMemory")}</span>
-                        </button> : null}
-                        {!isCyrene ? <button type="button" role="menuitem" className="danger" onClick={function () { closeProjectMenuAnimated(); if (onDeleteProject) onDeleteProject(project); }}>
-                          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-                          <span>{t("rail.deleteProject")}</span>
-                        </button> : null}
-                      </ProjectActionPopover>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-        </div>
-        </WorkbenchTopbarLeftCluster>
+        {!compact && projectPanel}
       </div>
-      <button type="button" className="workbench-mobile-current" aria-haspopup="menu" aria-expanded={!!overflowMenu}
-        title={t("workbench.sessionOverflow.title", "Tab Center")}
-        onClick={function (event) { closeProjectMenuAnimated(); setMoreOpen(false); if (overflowMenu) closeOverflowMenu(); else openOverflowMenu(event); }}>
-        <span>{currentMobileTab ? currentMobileTab.title : t("workbench.page.chat", "Conversation")}</span>
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-      </button>
+    </WorkbenchTopbarLeftCluster>
+  );
+  function renderAvatarMenu(controls) {
+    return (
+      <WorkbenchAvatarMenu
+        tools={controls ? <>{projectControls}{controls}</> : null}
+        user={dataState.user}
+        activePage={activePage}
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+        onOpenPage={onOpenPage}
+        onSettings={onSettings}
+        onOpenHelp={function () { setHelpOpen(true); }}
+        t={t}
+      />
+    );
+  }
+  // The key keeps terminal data and subscriptions alive when the dock moves
+  // between the first and last positions in the actions row.
+  var runtimeDock = (
+    <WorkbenchTopbarRuntimeDock
+      key="runtime-dock"
+      renderCompact={compact ? renderAvatarMenu : null}
+      activeProject={activeProject}
+      activePage={activePage}
+      candidates={candidates}
+      onOpenPage={onOpenPage}
+      onSettings={onSettings}
+      onKeyDown={handleTopbarItemKeyDown}
+      t={t}
+    />
+  );
+
+  return (
+    <div ref={topbarRef} className="workbench-topbar">
+      <WorkbenchWindowControls t={t} />
+      <div className="workbench-brand">
+        <div className="workbench-traffic-space"></div>
+        {!compact && projectControls}
+        {compact && projectPanel}
+      </div>
       <nav className="workbench-session-tabs workbench-island-nav" aria-label={t("workbench.recentSessions", "Recent sessions")}>
         <WorkbenchTopbarIsland
+          compact={compact}
           candidates={candidates}
           selectedTabKey={selectedTabKey}
           resources={resources}
@@ -1308,7 +1350,6 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
           t={t}
           onOpenTabCenter={function (event) {
             closeProjectMenuAnimated();
-            setMoreOpen(false);
             if (overflowMenu) closeOverflowMenu();
             else openOverflowMenu(event);
           }}
@@ -1329,27 +1370,8 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
           shelfDragHandlers={shelfDragHandlers}
         />
       </nav>
-      <div ref={moreRef} className={"workbench-topbar-extras" + (moreOpen ? " is-open" : "")}>
-      <button type="button" className="workbench-mobile-more" aria-label={t("common.more", "More")}
-        aria-expanded={moreOpen} aria-controls="workbench-topbar-extra-controls"
-        onClick={function () { closeProjectMenuAnimated(); closeOverflowMenu(); setMoreOpen(!moreOpen); }}>
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
-      </button>
-      <div id="workbench-topbar-extra-controls" className="workbench-topbar-extra-controls"
-        onClick={function (event) {
-          if (!moreOpen || event.target.closest('.workbench-help-popover, .workbench-notif-popover, .workbench-avatar-popover')) return;
-          if (event.target.closest('button, a[href]')) setMoreOpen(false);
-        }}>
       <div className="workbench-top-actions">
-        <WorkbenchTopbarRuntimeDock
-          activeProject={activeProject}
-          activePage={activePage}
-          candidates={candidates}
-          onOpenPage={onOpenPage}
-          onSettings={onSettings}
-          onKeyDown={handleTopbarItemKeyDown}
-          t={t}
-        />
+        {!compact && runtimeDock}
         {voiceCommand.ready ? (
           <button
             type="button"
@@ -1375,18 +1397,7 @@ function WorkbenchTopbar({ projects, activeProject, activePage, activeChatId, ac
           onControlledClose={function () { setHelpOpen(false); }}
           hideTrigger={true}
         />
-        <WorkbenchAvatarMenu
-          user={dataState.user}
-          activePage={activePage}
-          theme={theme}
-          onToggleTheme={onToggleTheme}
-          onOpenPage={onOpenPage}
-          onSettings={onSettings}
-          onOpenHelp={function () { setHelpOpen(true); }}
-          t={t}
-        />
-      </div>
-      </div>
+        {compact ? runtimeDock : renderAvatarMenu(null)}
       </div>
       {sessionMenuPortal}
       {overflowMenuPortal}

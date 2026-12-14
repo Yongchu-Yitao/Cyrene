@@ -1,4 +1,4 @@
-> 0.3.0 更新：运行时已作为 library 合入主 App。下面关于旧设备/双包的内容是历史记录；当前只构建并安装 `:app:assembleDebug` 的 APK。默认资产目录 `build/unified-assets`，或使用 `-PcyreneDesktopAssets`。
+> 0.3.0 更新：运行时已作为 library 合入主 App。下面关于旧设备/双包的内容是历史记录；本地调试使用 `:app:assembleDebug`，标签发布使用 `:app:assembleRelease` 和固定的 APK 签名。默认资产目录 `build/unified-assets`，或使用 `-PcyreneDesktopAssets`。
 
 # Full desktop backend on Android (experimental integration)
 
@@ -25,7 +25,7 @@ in URLs, JavaScript, logs or public intents. See
   declared local-VM subtype; distribution review and OEM behavior need validation.
   Android 13+ notification permission must be granted for the notification to
   appear in the drawer; this change does not add a permission-prompt UI.
-- Separate versioned persistent disk; the existing Alpine disk is not replaced.
+- Versioned system overlay and independent persistent workspace disk mounted before backend startup.
 - Debug-only backend/import/tool probe. No model calls or credentials required.
 
 ## Current boundaries
@@ -39,10 +39,7 @@ the connected OnePlus device has no `/dev/kvm`. CPU inference replaces CUDA;
 MLX is unavailable in this Linux guest. Office host integration and native mobile
 audio/files still need bridges. Kotlin conversation/model configuration migration
 is not implemented. Workbench chat has been verified against a remote Gemma4 model,
-but background work is not guaranteed and the legacy Kotlin UI keeps its original execution path. Every image revision gets a separate disk: existing data remains on
-its old disk and is **not automatically migrated**. Disk extraction keeps a template and writable disk. Zero regions are stored as
-sparse holes; worst-case storage remains twice configured disk size plus
-compressed assets. The ARM64 experiment used about 4.1 GiB per 8 GiB disk. Android resources must be measured on hardware.
+but background work is not guaranteed and the legacy Kotlin UI keeps its original execution path. Only the system overlay changes with the image revision. The sparse 8 GiB workspace disk is reused across APK upgrades. Existing single-disk test installations are not migrated. Allow space for both system versions during the first boot after an upgrade. The ARM64 experiment used about 4.1 GiB per 8 GiB disk. Android resources must be measured on hardware.
 
 ## Build
 

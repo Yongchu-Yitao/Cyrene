@@ -22,6 +22,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.ViewModelProvider
+import ai.cyrene.mobile.desktop.ApkUpdates
 import ai.cyrene.mobile.desktop.WorkbenchModel
 import ai.cyrene.mobile.desktop.WorkbenchProxy
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +52,10 @@ class DesktopWorkbenchActivity : ComponentActivity() {
     private var proxy: WorkbenchProxy? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var downloadUrl: String? = null
+    private val installer = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // The old process survives when the user cancels the system installer.
+        model.start()
+    }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         fileCallback?.onReceiveValue(uris.takeIf { it.isNotEmpty() }?.toTypedArray()); fileCallback = null
     }
@@ -77,6 +82,7 @@ class DesktopWorkbenchActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        scope.launch(Dispatchers.IO) { ApkUpdates.removeInstalled(applicationContext) }
         model = ViewModelProvider(this)[WorkbenchModel::class.java]
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -250,7 +256,14 @@ class DesktopWorkbenchActivity : ComponentActivity() {
                 }
             }
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (current.owns(request.url.toString())) return false
+                if (current.owns(request.url.toString())) {
+                    if (request.url.path != "/install-android-update") return false
+                    if (web === view && view.url == current.origin + "/" &&
+                        request.isForMainFrame && request.hasGesture()) {
+                        confirmUpdate(request.url.getQueryParameter("sha256").orEmpty())
+                    }
+                    return true
+                }
                 if (request.isForMainFrame && request.hasGesture() && request.url.scheme in EXTERNAL_SCHEMES) {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
                 }
@@ -336,6 +349,44 @@ class DesktopWorkbenchActivity : ComponentActivity() {
             }
         }
         poll(90)
+    }
+
+    private fun confirmUpdate(digest: String) {
+        val apk = ApkUpdates.ready(this, digest)
+        if (apk == null) {
+            android.widget.Toast.makeText(this, R.string.apk_invalid, android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle(getString(R.string.apk_install, apk.version))
+            .setMessage(R.string.apk_confirm)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                scope.launch {
+                    val preparing = android.app.AlertDialog.Builder(this@DesktopWorkbenchActivity)
+                        .setMessage(R.string.apk_preparing).setCancelable(false).show()
+                    try {
+                        if (!packageManager.canRequestPackageInstalls()) {
+                            android.widget.Toast.makeText(this@DesktopWorkbenchActivity,
+                                R.string.apk_permission, android.widget.Toast.LENGTH_LONG).show()
+                            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")))
+                            return@launch
+                        }
+                        val intent = ApkUpdates.installIntent(this@DesktopWorkbenchActivity, apk)
+                        model.stopForUpdate()
+                        installer.launch(intent)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        android.widget.Toast.makeText(this@DesktopWorkbenchActivity,
+                            R.string.apk_invalid, android.widget.Toast.LENGTH_LONG).show()
+                        model.start()
+                    } finally {
+                        preparing.dismiss()
+                    }
+                }
+            }.show()
     }
 
     private fun destroyWeb() {

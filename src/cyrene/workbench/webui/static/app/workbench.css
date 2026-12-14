@@ -703,8 +703,10 @@ html[data-platform="darwin"] .workbench-project-switcher-btn {
   cursor: pointer;
 }
 
-.workbench-top-project-row.active:not(:hover):not(.menu-open) .workbench-top-project-more:not(:focus-visible) {
-  display: none;
+@media (min-width: 768px) {
+  .workbench-top-project-row.active:not(:hover):not(.menu-open) .workbench-top-project-more:not(:focus-visible) {
+    display: none;
+  }
 }
 
 .workbench-top-project-row:hover .workbench-top-project-more,
@@ -9283,19 +9285,6 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   }
   .workbench-runtime-term-compact-count {
     display: inline;
-  }
-}
-
-@media (max-width: 760px) {
-  .workbench-left-view-sat,
-  .workbench-left-goo-stage,
-  .workbench-island.workbench-runtime-dock {
-    display: none;
-  }
-  .workbench-left-cluster.is-goo-ready .workbench-island.workbench-island-project {
-    background: var(--wb-card-bg);
-    border-color: var(--wb-island-border);
-    box-shadow: var(--wb-topbar-tab-shadow);
   }
 }
 

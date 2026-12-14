@@ -15,6 +15,7 @@ class WorkbenchModel(application: Application) : AndroidViewModel(application) {
     fun start() = session.start()
     fun resume() = session.resume()
     fun stop() = session.stop()
+    suspend fun stopForUpdate() = session.stopForUpdate()
 
     companion object {
         private var shared: WorkbenchSession? = null

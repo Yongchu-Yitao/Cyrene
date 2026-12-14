@@ -523,3 +523,45 @@ async def test_restored_pending_download_resumes(fresh_auto_state, monkeypatch, 
     assert pkg.read_bytes() == b"abc"
     assert updater._download_progress["verified"] is True
     assert updater._download_progress["actual_sha256"] == abc_sha
+
+
+async def test_android_manual_and_background_download_use_native_host(monkeypatch, tmp_path):
+    from cyrene.platform.native_browser import native_browser_host
+    from cyrene.platform.update_service import build_update_application_service, UpdateApplicationError
+
+    monkeypatch.setenv("CYRENE_UPDATE_PLATFORM", "android")
+    monkeypatch.setattr(updater, "TEMP_DIR", tmp_path)
+    info = _info()
+    info.asset_name = "Cyrene-2.0.0-android-arm64.apk"
+    info.download_url = "https://dl/" + info.asset_name
+    monkeypatch.setattr(updater, "_latest_update_info", info)
+    calls = []
+
+    async def request(payload, timeout):
+        calls.append(payload["method"])
+        assert payload["args"] == {"version": "2.0.0", "size": 1000, "sha256": SHA}
+        if payload["method"] == "apkDownload":
+            return {"ok": True, "downloaded": 256, "done": False}
+        return {"ok": True, "downloaded": 1000, "done": True, "sha256": SHA}
+
+    monkeypatch.setattr(native_browser_host, "request", request)
+    monkeypatch.setattr(updater, "_append_update_ready_notification", lambda info: None)
+    service = build_update_application_service(tmp_path / "notes")
+    updater._maybe_auto_download(info)
+    await updater._auto_download_task
+    assert service.progress()["verified"] and service.progress()["path"] == ""
+    assert (await service.download())["verified"]
+    assert calls == ["apkDownload", "apkProgress"] * 2
+    assert not (tmp_path / "updates").exists()
+    with pytest.raises(UpdateApplicationError) as error:
+        await service.restart()
+    assert error.value.code == "android_installer_required"
+
+
+def test_android_ignores_guest_download_receipts(monkeypatch, tmp_path):
+    monkeypatch.setenv("CYRENE_BROWSER_HOST", "android")
+    path = tmp_path / "Cyrene.AppImage"
+    path.write_bytes(b"old")
+    state = {"verified": True, "path": str(path), "sha256": hashlib.sha256(b"old").hexdigest()}
+    monkeypatch.setattr("cyrene.platform.settings_store.get", lambda key, default: state)
+    assert not updater.get_download_progress()["verified"]

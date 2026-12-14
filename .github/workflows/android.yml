@@ -31,6 +31,11 @@ on:
         type: string
         default: ''
   workflow_call:
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
     inputs:
       publish_release:
         description: Publish the verified APK to the calling tag release
@@ -133,6 +138,8 @@ jobs:
   apk:
     name: Test and package Android
     needs: image
+    env:
+      VARIANT: ${{ inputs.publish_release && 'release' || 'debug' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -152,19 +159,34 @@ jobs:
       - name: Verify signed inputs, test and assemble
         working-directory: mobile
         run: |
+          set -euo pipefail
           python3 ci/verify-runtime.py build/unified-assets
           ./gradlew -p buildSrc test --no-daemon
-          ./gradlew :app:testDebugUnitTest --tests 'ai.cyrene.mobile.desktop.*' :runtime-app:testDebugUnitTest :app:assembleDebug -Dorg.gradle.jvmargs=-Xmx6g --max-workers=2 --no-daemon
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify app/build/outputs/apk/debug/app-debug.apk
+          task=:app:assembleDebug
+          if [ "$VARIANT" = release ]; then task=:app:assembleRelease; fi
+          ./gradlew :app:testDebugUnitTest --tests 'ai.cyrene.mobile.desktop.*' :runtime-app:testDebugUnitTest "$task" -Dorg.gradle.jvmargs=-Xmx6g --max-workers=2 --no-daemon
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Cyrene-Android-debug.apk
           cp build/unified-assets/source-commit.txt dist/
           cp build/unified-assets/runtime/manifest.json dist/runtime-manifest.json
-          cd dist
-          sha256sum Cyrene-Android-debug.apk > Cyrene-Android-debug.apk.sha256
+      - name: Sign tag APK and check the release certificate
+        if: inputs.publish_release && startsWith(github.ref, 'refs/tags/v')
+        working-directory: mobile
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: bash ci/sign-apk.sh sign app/build/outputs/apk/release/app-release-unsigned.apk dist/Cyrene-Android-release.apk
+      - name: Verify debug build
+        if: ${{ !inputs.publish_release }}
+        working-directory: mobile
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify app/build/outputs/apk/debug/app-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Cyrene-Android-debug.apk
+      - name: Record the final signed APK digest
+        working-directory: mobile/dist
+        run: sha256sum "Cyrene-Android-$VARIANT.apk" > "Cyrene-Android-$VARIANT.apk.sha256"
       - uses: actions/upload-artifact@v7
         with:
-          name: Cyrene-Android-debug-${{ github.sha }}
+          name: Cyrene-Android-${{ env.VARIANT }}-${{ github.sha }}
           path: mobile/dist/
           compression-level: 0
           retention-days: 7
@@ -213,11 +235,17 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         with:
-          name: Cyrene-Android-debug-${{ steps.source.outputs.sha }}
+          name: Cyrene-Android-release-${{ steps.source.outputs.sha }}
           path: mobile/dist
           run-id: ${{ inputs.source_run || github.run_id }}
           github-token: ${{ github.token }}
-      - name: Verify release version, source and checksum
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager 'build-tools;35.0.0'
+      - name: Verify release version, source, checksum and signing certificate
         working-directory: mobile/dist
         shell: bash
         run: |
@@ -225,12 +253,13 @@ jobs:
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("../../pyproject.toml", "rb"))["project"]["version"])')"
           test "$RELEASE_TAG" = "v$version"
           test "$(cat source-commit.txt)" = "$(git rev-parse HEAD)"
-          sha256sum --check Cyrene-Android-debug.apk.sha256
-          name="Cyrene-${version}-android-arm64-debug.apk"
-          mv Cyrene-Android-debug.apk "$name"
+          sha256sum --check Cyrene-Android-release.apk.sha256
+          bash ../ci/sign-apk.sh verify Cyrene-Android-release.apk
+          name="Cyrene-${version}-android-arm64.apk"
+          mv Cyrene-Android-release.apk "$name"
           sha256sum "$name" > "$name.sha256"
       - name: Upload APK and checksum to the shared release
         working-directory: mobile/dist
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE_TAG" Cyrene-*-android-arm64-debug.apk Cyrene-*-android-arm64-debug.apk.sha256 --clobber
+        run: gh release upload "$RELEASE_TAG" Cyrene-*-android-arm64.apk Cyrene-*-android-arm64.apk.sha256 --clobber

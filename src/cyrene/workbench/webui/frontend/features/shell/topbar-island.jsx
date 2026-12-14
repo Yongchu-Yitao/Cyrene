@@ -289,11 +289,13 @@ function wbMeasureRect(ref, minVal, fallback) {
   return ref && ref.current ? Math.max(minVal, Math.ceil(ref.current.getBoundingClientRect().width)) : fallback;
 }
 
-function useMeasuredWidths(refs, depsKey) {
-  var [sizes, setSizes] = useWbState({ mainCore: 0, satExpanded: 136, browserExpanded: 36, notifExpanded: 54, statusExpanded: 36 });
+function useMeasuredWidths(refs, depsKey, compact) {
+  var [sizes, setSizes] = useWbState({ rowWidth: 0, mainCore: 0, satExpanded: 136, browserExpanded: 36, notifExpanded: 54, statusExpanded: 36 });
   useWbLayoutEffect(function () {
+    var nav = compact && refs.mainCore.current?.closest(".workbench-island-nav");
     function measure() {
       var next = {
+        rowWidth: nav ? nav.clientWidth : 0,
         mainCore: wbMeasureRect(refs.mainCore, 0, 0),
         satExpanded: wbMeasureRect(refs.sat, 36, 136),
         browserExpanded: wbMeasureRect(refs.browser, 36, 36),
@@ -301,18 +303,19 @@ function useMeasuredWidths(refs, depsKey) {
         statusExpanded: wbMeasureRect(refs.status, 36, 36),
       };
       setSizes(function (cur) {
-        var same = cur.mainCore === next.mainCore && cur.satExpanded === next.satExpanded && cur.browserExpanded === next.browserExpanded && cur.notifExpanded === next.notifExpanded && cur.statusExpanded === next.statusExpanded;
+        var same = cur.rowWidth === next.rowWidth && cur.mainCore === next.mainCore && cur.satExpanded === next.satExpanded && cur.browserExpanded === next.browserExpanded && cur.notifExpanded === next.notifExpanded && cur.statusExpanded === next.statusExpanded;
         return same ? cur : next;
       });
     }
     measure();
     if (typeof ResizeObserver === "undefined") return undefined;
     var ro = new ResizeObserver(measure);
+    if (nav) ro.observe(nav);
     [refs.mainCore, refs.sat, refs.browser, refs.notif, refs.status].forEach(function (ref) {
       if (ref && ref.current) ro.observe(ref.current);
     });
     return function () { ro.disconnect(); };
-  }, [depsKey]);
+  }, [depsKey, compact]);
   return sizes;
 }
 
@@ -589,6 +592,15 @@ function wbIslandGeometry(topo, sizes, notifSplit, statusSplit, sideSplit) {
   var pin = wbDropletSpan(topo.pinSplit, sizes.satExpanded, topo.mergedSlotW);
   var status = wbDropletSpan(statusSplit, sizes.statusExpanded, 36);
   var side = wbDropletSpan(sideSplit, 36, 36);
+  if (sizes.rowWidth) {
+    // Merged controls are already included in the main capsule. Keep its SVG
+    // backdrop and hit targets the same width as the remaining space.
+    var detachedWidth = [notif, pin, browser, status, side].reduce(function (total, part) {
+      return total + part.width + part.gap;
+    }, 0);
+    var minimum = leftSlot + rightSlot + 120;
+    mainWidth = Math.min(mainWidth, Math.max(minimum, sizes.rowWidth - detachedWidth));
+  }
   return Object.assign({
     ready: ready,
     notifWidth: notif.width,
@@ -678,7 +690,7 @@ function WorkbenchTopbarIsland(props) {
   var measureRefs = { mainCore: useWbRef(null), sat: useWbRef(null), browser: useWbRef(null), notif: useWbRef(null), status: useWbRef(null) };
   var topo = wbIslandTopology(props.candidates, props.selectedTabKey, props.resources, props.browserManager, dragInFlight, props.resourceDropActive, isNarrow, isMedium);
   var depsKey = wbIslandMeasureKey(topo, notifSplit, statusSplit, sideSplit, unreadCount, notifCtrl, statusCtrl, dragInFlight, props);
-  var sizes = useMeasuredWidths(measureRefs, depsKey);
+  var sizes = useMeasuredWidths(measureRefs, depsKey, props.compact);
   var geo = wbIslandGeometry(topo, sizes, notifSplit, statusSplit, sideSplit);
 
   return (
@@ -711,4 +723,4 @@ function WorkbenchTopbarIsland(props) {
   );
 }
 
-export { WorkbenchTopbarIsland };
+export { WorkbenchTopbarIsland, wbIslandGeometry };

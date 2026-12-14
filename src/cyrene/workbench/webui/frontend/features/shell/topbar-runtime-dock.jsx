@@ -2,6 +2,7 @@ import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
 import { pluginLocalizedField } from "../../platform/plugins.jsx"
 import { wbcSetPluginViewDrag, wbcSetResourceDrag } from "../../workbench-chat.jsx"
+import { WorkbenchAssetIcon } from "./topbar-session-view.jsx"
 import { readTopbarMenuTop, readTopbarPortalTheme } from "./topbar-presentation.jsx"
 
 var useDockEffect = React.useEffect;
@@ -205,8 +206,30 @@ function buildTerminalChipMeta(runningTerminals, isOpen, t) {
   };
 }
 
-function WorkbenchTerminalChip({ runningTerminals, isOpen, onClick, onKeyDown, t }) {
+function WorkbenchRuntimeMenuItem({ kind, label, title, count, isOpen, onClick, onKeyDown }) {
+  var terminal = kind === "terminal";
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      className="workbench-avatar-menu-item"
+      data-workbench-topbar-item={terminal ? "runtime-terminals" : "runtime-plugins"}
+      aria-haspopup="dialog"
+      aria-expanded={isOpen}
+      aria-label={title}
+      onClick={onClick}
+      onKeyDown={onKeyDown}
+    >
+      {terminal ? <WorkbenchTerminalIcon /> : <WorkbenchAssetIcon name="puzzle" />}
+      <span>{label}</span>
+      {count > 0 && <span className="workbench-avatar-tool-count">{count}</span>}
+    </button>
+  );
+}
+
+function WorkbenchTerminalChip({ compact, runningTerminals, isOpen, onClick, onKeyDown, t }) {
   var m = buildTerminalChipMeta(runningTerminals, isOpen, t);
+  if (compact) return <WorkbenchRuntimeMenuItem kind="terminal" label={m.idleLabel} title={m.tip} count={m.count} isOpen={isOpen} onClick={onClick} onKeyDown={onKeyDown} />;
   return (
     <button
       type="button"
@@ -234,10 +257,11 @@ function WorkbenchTerminalChip({ runningTerminals, isOpen, onClick, onKeyDown, t
   );
 }
 
-function WorkbenchPluginIconStack({ pluginTools, candidates, isOpen, onClick, onKeyDown, t }) {
+function WorkbenchPluginIconStack({ compact, pluginTools, candidates, isOpen, onClick, onKeyDown, t }) {
   var count = pluginTools.length;
-  var visible = pluginTools.slice(0, 3);
   var tip = t("workbench.runtimeDock.pluginsTip", { count: count }, "Plugins ({count})");
+  if (compact) return <WorkbenchRuntimeMenuItem kind="plugin" label={t("workbench.runtimeDock.plugins", "Plugins")} title={tip} count={count} isOpen={isOpen} onClick={onClick} onKeyDown={onKeyDown} />;
+  var visible = pluginTools.slice(0, 3);
 
   return (
     <button
@@ -528,7 +552,7 @@ function WorkbenchRuntimePopover({ menu, tab, setTab, dragging, projectId, termi
   ), document.body);
 }
 
-function WorkbenchTopbarRuntimeDock({ activeProject, activePage, candidates, onOpenPage, onSettings, onKeyDown, t }) {
+function WorkbenchTopbarRuntimeDock({ renderCompact, activeProject, activePage, candidates, onOpenPage, onSettings, onKeyDown, t }) {
   var projectId = String(activeProject && activeProject.id || "");
   var pop = useRuntimePopoverState();
   var [dragging, setDragging] = useDockState(false);
@@ -579,26 +603,33 @@ function WorkbenchTopbarRuntimeDock({ activeProject, activePage, candidates, onO
     }, activePage, onOpenPage);
   }
 
+  var compact = !!renderCompact;
+  var controls = (
+    <div className={compact ? "workbench-avatar-runtime" : "workbench-island workbench-runtime-dock"} role="group" aria-label={t("workbench.runtimeDock.title", "Terminals and plugins")}>
+      <WorkbenchTerminalChip
+        compact={compact}
+        runningTerminals={runningTerminals}
+        isOpen={pop.isOpen && pop.tab === "terminal"}
+        onClick={function (event) { pop.openOrToggle(event, "terminal"); }}
+        onKeyDown={onKeyDown}
+        t={t}
+      />
+      {!compact && <span className="workbench-island-sep" aria-hidden="true" />}
+      <WorkbenchPluginIconStack
+        compact={compact}
+        pluginTools={data.pluginTools}
+        candidates={candidates}
+        isOpen={pop.isOpen && pop.tab === "plugin"}
+        onClick={function (event) { pop.openOrToggle(event, "plugin"); }}
+        onKeyDown={onKeyDown}
+        t={t}
+      />
+    </div>
+  );
+  // The panel lives independently of the menu that launched it.
   return (
     <>
-      <div className="workbench-island workbench-runtime-dock" role="group" aria-label={t("workbench.runtimeDock.title", "Terminals and plugins")}>
-        <WorkbenchTerminalChip
-          runningTerminals={runningTerminals}
-          isOpen={pop.isOpen && pop.tab === "terminal"}
-          onClick={function (event) { pop.openOrToggle(event, "terminal"); }}
-          onKeyDown={onKeyDown}
-          t={t}
-        />
-        <span className="workbench-island-sep" aria-hidden="true" />
-        <WorkbenchPluginIconStack
-          pluginTools={data.pluginTools}
-          candidates={candidates}
-          isOpen={pop.isOpen && pop.tab === "plugin"}
-          onClick={function (event) { pop.openOrToggle(event, "plugin"); }}
-          onKeyDown={onKeyDown}
-          t={t}
-        />
-      </div>
+      {compact ? renderCompact(controls) : controls}
       <WorkbenchRuntimePopover
         menu={pop.menu}
         tab={pop.tab}

@@ -232,11 +232,29 @@ function commandGroupSubmeta(group, stats) {
   return parts;
 }
 
+function BoostMetaRow({ label, items, mono }) {
+  if (!items.length) return null;
+  return (
+    <div className="wbc-boost-meta-row">
+      <span className="wbc-boost-meta-label">{label}</span>
+      <div className="wbc-boost-meta-chips">
+        {items.map(function (item, idx) {
+          return (
+            <span key={idx + "-" + item} className={"wbc-boost-meta-chip" + (mono ? " mono" : "")} title={item}>
+              {item}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function BoostInlineDetail({ task, tasksByKey, onMention, onOpenChat, onRetry, onClose }) {
   if (!task) return null;
-  var files = Array.isArray(task.files) ? task.files : [];
+  var files = Array.isArray(task.files) ? task.files.filter(Boolean) : [];
   var deps = resolveDepNames(Array.isArray(task.depends_on) ? task.depends_on : [], tasksByKey);
-  var depText = deps.length > 0 ? wbcT("boost.dependsOn", "等待") + "：" + deps.join(" + ") : wbcT("boost.noDeps", "无依赖");
+  var inlineSingleFile = deps.length === 0 && files.length === 1;
   return (
     <div className="wbc-boost-detail-box">
       <div className="wbc-boost-detail-head">
@@ -249,9 +267,13 @@ function BoostInlineDetail({ task, tasksByKey, onMention, onOpenChat, onRetry, o
       </div>
       {task.goal ? <div className="wbc-boost-detail-goal">{task.goal}</div> : null}
       <div className="wbc-boost-detail-meta">
-        <span className="wbc-boost-meta-chip">{taskOwnerLabel(task)}</span>
-        <span className="wbc-boost-meta-chip">{depText}</span>
-        {files.length > 0 ? <span className="wbc-boost-meta-chip mono">{files.join(" · ")}</span> : null}
+        <div className="wbc-boost-meta-chips">
+          <span className="wbc-boost-meta-chip">{taskOwnerLabel(task)}</span>
+          {deps.length === 0 ? <span className="wbc-boost-meta-chip">{wbcT("boost.noDeps", "无依赖")}</span> : null}
+          {inlineSingleFile ? <span className="wbc-boost-meta-chip mono" title={files[0]}>{files[0]}</span> : null}
+        </div>
+        <BoostMetaRow label={wbcT("boost.dependsOn", "依赖")} items={deps} mono={false} />
+        {!inlineSingleFile ? <BoostMetaRow label={wbcT("boost.filesLabel", "文件")} items={files} mono={true} /> : null}
       </div>
     </div>
   );

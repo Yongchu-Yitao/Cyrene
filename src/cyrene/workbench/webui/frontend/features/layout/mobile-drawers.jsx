@@ -11,6 +11,13 @@ export function useMobileDrawers(page) {
   }, []);
   React.useEffect(() => { setSide(''); }, [page]);
   React.useEffect(() => {
+    if (!compact) return;
+    // The desktop switcher changes the rail view. Reveal that rail on phones.
+    const showRail = () => setSide('left');
+    window.addEventListener('workbench:rail-view-request', showRail);
+    return () => window.removeEventListener('workbench:rail-view-request', showRail);
+  }, [compact]);
+  React.useEffect(() => {
     if (!compact || side !== 'left') return;
     const selectSettingsTab = event => {
       const tab = event.target.closest?.('.settings-overlay-tab');

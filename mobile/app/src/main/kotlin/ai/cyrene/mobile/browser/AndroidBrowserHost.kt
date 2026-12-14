@@ -262,6 +262,10 @@ class AndroidBrowserHost(private val activity: Activity, private val workbench: 
         val session = args.optString("sessionId", "")
         require(session.length <= 256) { "Invalid browser session" }
         when (method) {
+            "apkDownload", "apkProgress" -> {
+                reply(ai.cyrene.mobile.desktop.ApkUpdates.request(activity.applicationContext, method, args))
+                return
+            }
             "state", "setContext" -> { reply(state(session)); return }
             "managerState" -> { reply(manager()); return }
             "setObscured" -> { obscured = args.optBoolean("obscured"); show(); reply(JSONObject().put("ok", true)); return }

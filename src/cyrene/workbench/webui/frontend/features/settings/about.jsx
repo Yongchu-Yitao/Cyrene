@@ -40,6 +40,7 @@ function AboutPanel(p) {
 
 
 function UpdateSection({ t, config }) {
+  const android = !!window.CyreneAndroid;
   var dataState = workbenchServices.data().state;
   var [checking, setChecking] = useStateSt(false);
   var [info, setInfo] = useStateSt(null);
@@ -55,14 +56,19 @@ function UpdateSection({ t, config }) {
 
   useEffectSt(function () { checkUpdate(); }, []);
   // 后台自动下载可能已完成/进行中，页面打开时恢复其状态（checkUpdate 失败也兜底）。
-  useEffectSt(function () { syncDownloadState(); }, []);
+  useEffectSt(function () { if (!android) syncDownloadState(); }, []);
   // Sync local toggle with config once it loads from the server.
   useEffectSt(function () { setBeta(!!(config && config.beta_updates)); }, [config && config.beta_updates]);
   useEffectSt(function () { setAutoUpdate(!!(!config || config.auto_update !== false)); }, [config && config.auto_update]);
 
-  function syncDownloadState() {
+  function syncDownloadState(release) {
     settingsFetch("/api/update/progress").then(function (r) { return r.json(); }).then(function (d) {
       if (!d || typeof d.done === "undefined") return;
+      if (android && (!release?.asset_sha256 || d.expected_sha256 !== release.asset_sha256)) {
+        setDownloaded(false);
+        setProgress({ downloaded: 0, total: 0, done: false });
+        return;
+      }
       setProgress(d);
       if (d.done) {
         setDownloading(false);
@@ -71,7 +77,7 @@ function UpdateSection({ t, config }) {
         } else if (d.verification_error) {
           setError(d.verification_error);
         }
-      } else if (d.downloaded > 0 && d.total > 0) {
+      } else if (android ? d.in_progress : d.downloaded > 0 && d.total > 0) {
         setDownloading(true);
       }
     }).catch(function () {});
@@ -82,7 +88,7 @@ function UpdateSection({ t, config }) {
     settingsFetch("/api/update/check").then(function (r) { return r.json(); }).then(function (d) {
       setInfo(d);
       if (d.error) setError(d.error);
-      syncDownloadState();
+      syncDownloadState(d);
     }).catch(function () { setError(t("settings.updateCheckFailed")); }).finally(function () { setChecking(false); });
   }
 
@@ -154,6 +160,11 @@ function UpdateSection({ t, config }) {
   }
 
   function confirmInstall() {
+    if (android) {
+      // Synchronous navigation preserves the user gesture for the native confirmation.
+      window.location.assign("/install-android-update?sha256=" + encodeURIComponent(info.asset_sha256));
+      return;
+    }
     var version = info && info.latest_version ? "v" + info.latest_version : "—";
     var confirmTitle = t("settings.updateConfirmTitle", { version: version }, "Install update to {version}?");
     var confirmBody = t("settings.updateConfirmRestart", null, "Cyrene will close and restart during installation.");
@@ -196,15 +207,17 @@ function UpdateSection({ t, config }) {
     : (info && info.update_available
       ? t("settings.updateAvailable")
       : (info ? t("settings.upToDate") : "—"));
-  var actionDisabled = checking || downloading || !!(info && info.update_available && !downloaded && !info.checksum_available);
-  var actionLabel = downloaded
-    ? t("settings.updateRestartNow")
+  const installReady = downloaded && (!android || (info?.asset_sha256 && progress.actual_sha256 === info.asset_sha256));
+  const canDownload = info?.update_available && (!android || info.checksum_available);
+  var actionDisabled = checking || downloading || !!(canDownload && !installReady && !info.checksum_available);
+  var actionLabel = installReady
+    ? t(android ? "settings.updateInstallApk" : "settings.updateRestartNow")
     : (checking
       ? t("settings.updateChecking")
-      : (info && info.update_available ? t("settings.updateToVersion", { version: lv }) : t("settings.checkForUpdates")));
+      : (canDownload ? t("settings.updateToVersion", { version: lv }) : t("settings.checkForUpdates")));
 
   if (downloading) actionLabel = t("settings.updateDownloading");
-  var actionHandler = downloaded ? confirmInstall : (info && info.update_available ? startDownload : checkUpdate);
+  var actionHandler = installReady ? confirmInstall : (canDownload ? startDownload : checkUpdate);
   var statusDetail = checking ? "" : (error || downloadStatus());
   var progressTotal = Number(progress.total || (info && info.asset_size) || 0);
   // A verified download is the terminal state. The last byte-progress event can
@@ -300,7 +313,7 @@ function UpdateSection({ t, config }) {
     </div>
     <div className="about-columns">
       <section className="about-options"><h3>{t("settings.updateSettings")}</h3>
-        <div className="about-group">{[[autoUpdate,toggleAutoUpdate,"autoUpdate"],[beta,toggleBeta,"betaUpdates"]].map(([checked,apply,key])=><div className="about-pref" key={key}><div><strong>{t("settings."+key)}</strong><small>{t("settings."+key+"Hint")}</small></div>{Toggle(checked,apply,checking||downloading,t("settings."+key))}</div>)}</div>
+        <div className="about-group">{[[autoUpdate,toggleAutoUpdate,"autoUpdate"],[beta,toggleBeta,"betaUpdates"]].map(([checked,apply,key])=><div className="about-pref" key={key}><div><strong>{t("settings."+key)}</strong><small>{t(android && key === "autoUpdate" ? "settings.autoUpdateApkHint" : "settings."+key+"Hint")}</small></div>{Toggle(checked,apply,checking||downloading,t("settings."+key))}</div>)}</div>
       </section>
       <section className="about-resources"><h3>{zh?"项目资源":"Project resources"}</h3>
         <div className="about-resource-grid">{relatedLinks.filter(x=>["docs","website","github"].includes(x.icon)).map(resource)}</div>

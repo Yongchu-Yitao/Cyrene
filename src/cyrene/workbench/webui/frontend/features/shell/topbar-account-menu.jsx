@@ -13,7 +13,7 @@ function ThemeModeIcon({ mode }) {
   return <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none" /></svg>;
 }
 
-function WorkbenchAvatarPopoverBody({ userName, avatarNode, theme, closing, onToggleTheme, onOpenPage, onSettings, onOpenHelp, onClose, t }) {
+function WorkbenchAvatarPopoverBody({ tools, userName, avatarNode, theme, closing, onToggleTheme, onOpenPage, onSettings, onOpenHelp, onClose, t }) {
   function run(action) {
     onClose();
     if (typeof action === "function") action();
@@ -42,6 +42,16 @@ function WorkbenchAvatarPopoverBody({ userName, avatarNode, theme, closing, onTo
         })}
       </div>
       <div className="workbench-session-menu-separator" />
+      {tools && (
+        <>
+          <div className="workbench-avatar-tools" onClickCapture={function (event) {
+            if (event.currentTarget.contains(event.target) && event.target.closest("button")) onClose();
+          }}>
+            {tools}
+          </div>
+          <div className="workbench-session-menu-separator" />
+        </>
+      )}
       <button type="button" role="menuitem" className="workbench-avatar-menu-item" onClick={function () { run(function () { onSettings && onSettings(); }); }}>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" /><circle cx="12" cy="12" r="3" /></svg>
         <span>{t("settings.title")}</span>
@@ -54,7 +64,7 @@ function WorkbenchAvatarPopoverBody({ userName, avatarNode, theme, closing, onTo
   );
 }
 
-function WorkbenchAvatarMenu({ user, activePage, theme, onToggleTheme, onOpenPage, onSettings, onOpenHelp, t }) {
+function WorkbenchAvatarMenu({ tools, user, activePage, theme, onToggleTheme, onOpenPage, onSettings, onOpenHelp, t }) {
   var [menuState, setMenuState] = useWbState("closed");
   var rootRef = useWbRef(null);
   var closeTimerRef = useWbRef(0);
@@ -102,11 +112,12 @@ function WorkbenchAvatarMenu({ user, activePage, theme, onToggleTheme, onOpenPag
     }
     function onKey(event) { if (event.key === "Escape") closeMenu(); }
     window.addEventListener("resize", closeMenu);
-    document.addEventListener("mousedown", onPointer);
+    // Drawer gestures can cancel the compatibility mousedown on blank space.
+    document.addEventListener("pointerdown", onPointer, true);
     document.addEventListener("keydown", onKey);
     return function () {
       window.removeEventListener("resize", closeMenu);
-      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("pointerdown", onPointer, true);
       document.removeEventListener("keydown", onKey);
     };
   }, [isOpen]);
@@ -133,6 +144,7 @@ function WorkbenchAvatarMenu({ user, activePage, theme, onToggleTheme, onOpenPag
       </button>
       {visible ? (
         <WorkbenchAvatarPopoverBody
+          tools={tools}
           userName={userName}
           avatarNode={avatarNode}
           theme={theme}

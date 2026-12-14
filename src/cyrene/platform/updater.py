@@ -105,13 +105,18 @@ class UpdateInfo:
 
 @dataclass
 class DownloadResult:
-    path: Path
+    path: Path | None  # Android keeps verified APKs in its private host storage.
     size: int
     sha256: str
 
 
 class UpdateDownloadInProgressError(ValueError):
     """请求下载时已有另一个下载任务正在进行（后台自动下载或手动下载）。"""
+
+
+def is_android_host() -> bool:
+    # sys.platform describes the Debian guest, not the APK that owns it.
+    return os.environ.get("CYRENE_UPDATE_PLATFORM", os.environ.get("CYRENE_BROWSER_HOST")) == "android"
 
 
 def _platform_filter() -> str:
@@ -124,6 +129,7 @@ def _platform_filter() -> str:
       - Windows x64:  ``Cyrene-<ver>-win-x64.exe`` (standard installer)
       - Windows ARM:  ``Cyrene-<ver>-win-arm64.exe`` (standard installer)
       - Linux:        ``Cyrene-<ver>-x64.AppImage``
+      - Android:      ``Cyrene-<ver>-android-arm64.apk``
 
     Windows 便携 Runtime 会设置 ``PORTABLE_EXECUTABLE_FILE``，此时匹配
     ``-portable.exe``；安装版则匹配标准安装器。Windows 自 0.6.0b0 起按架构
@@ -134,6 +140,8 @@ def _platform_filter() -> str:
     比较，故此处一律返回小写（旧实现返回的 ``x64.AppImage`` 含大写，永远匹配
     不到小写后的资产名，这里一并修正）。
     """
+    if is_android_host():
+        return "android-arm64.apk"
     if sys.platform == "darwin":
         return ".dmg"
     elif sys.platform == "win32":
@@ -245,6 +253,9 @@ async def check_for_update(include_prerelease: bool | None = None) -> UpdateInfo
 
             for asset in data.get("assets", []):
                 name: str = asset.get("name", "")
+                # Only the exact release APK is installable. Skip debug builds and checksum sidecars.
+                if is_android_host() and name.lower() != f"cyrene-{latest}-{platform_key}".lower():
+                    continue
                 if platform_key in name.lower():
                     asset_url = asset.get("browser_download_url", "")
                     asset_name = name
@@ -261,7 +272,7 @@ async def check_for_update(include_prerelease: bool | None = None) -> UpdateInfo
                     "Version {version} has no package for this platform ({platform}/{arch}; match token {token!r}).",
                     "该版本（{version}）暂无适配当前平台的安装包（{platform}/{arch}，匹配关键词 {token!r}）。",
                     version=latest,
-                    platform=sys.platform,
+                    platform="android" if is_android_host() else sys.platform,
                     arch=arch,
                     token=platform_key,
                 )
@@ -311,14 +322,48 @@ async def download_update(
     if not url:
         return None
 
-    dest = TEMP_DIR / "updates" / Path(url).name
-    dest.parent.mkdir(parents=True, exist_ok=True)
-
     _download_in_progress = True
     try:
+        if is_android_host():
+            info = get_cached_update_info()
+            if not info or not info.available or info.download_url != url or not info.asset_sha256:
+                raise ValueError(localized("Check for Android updates again.", "请重新检查 Android 更新。"))
+            return await _download_android(info, progress_callback)
+        dest = TEMP_DIR / "updates" / Path(url).name
+        dest.parent.mkdir(parents=True, exist_ok=True)
         return await _download_to(dest, url, progress_callback)
     finally:
         _download_in_progress = False
+
+
+async def _download_android(info: UpdateInfo, progress_callback) -> DownloadResult:
+    """Use the authenticated Workbench host channel. The APK never enters the VM."""
+    from cyrene.platform.native_browser import native_browser_host
+
+    args = {"version": info.latest_version, "size": info.asset_size, "sha256": info.asset_sha256}
+    method = "apkDownload"
+    # The startup check can finish before WebView attaches. A reconnect may
+    # also happen during a large download. Native starts are idempotent.
+    deadline = asyncio.get_running_loop().time() + 120
+    while True:
+        try:
+            state = await native_browser_host.request({"method": method, "args": args}, 15)
+        except (ConnectionError, TimeoutError):
+            if asyncio.get_running_loop().time() >= deadline:
+                raise ValueError(localized("Reopen Cyrene on Android.", "请重新打开安卓版 Cyrene。")) from None
+            method = "apkDownload"
+            await asyncio.sleep(1)
+            continue
+        if not state.get("ok"):
+            raise ValueError(state.get("error") or localized("APK download failed.", "APK 下载失败。"))
+        downloaded = int(state["downloaded"])
+        if progress_callback:
+            progress_callback(downloaded, info.asset_size)
+        if state.get("done"):
+            return DownloadResult(None, downloaded, str(state["sha256"]))
+        method = "apkProgress"
+        deadline = asyncio.get_running_loop().time() + 120
+        await asyncio.sleep(1)
 
 
 def is_download_in_progress() -> bool:
@@ -648,7 +693,7 @@ def _restore_download_state() -> None:
     恢复未完成的下载（部分文件 + 元数据），由检查循环续传。
     """
     global _state_restored
-    if _state_restored:
+    if _state_restored or is_android_host():
         return
     _state_restored = True
     try:
@@ -757,7 +802,10 @@ def _persist_download_state(info: UpdateInfo, result: DownloadResult) -> None:
 
 def get_download_progress() -> dict:
     _restore_download_state()
-    return dict(_download_progress)
+    progress = dict(_download_progress)
+    if is_android_host():
+        progress["in_progress"] = is_download_in_progress()
+    return progress
 
 
 class DownloadProgressRepository:
@@ -821,7 +869,7 @@ class DownloadProgressRepository:
     ) -> None:
         _download_progress.update({
             "done": True,
-            "path": str(result.path) if result else "",
+            "path": str(result.path) if result and result.path else "",
             "actual_sha256": result.sha256 if result else "",
             "verified": verified,
             "verification_error": verification_error,
@@ -952,7 +1000,9 @@ def _append_update_ready_notification(info: UpdateInfo) -> None:
             size=_format_bytes(info.asset_size),
         )
     body += localized(
+        ". Open Settings to install the APK." if is_android_host() else
         '. Open settings and select "Restart to update" to finish installing.',
+        "。请打开设置，在 Android 中确认安装。" if is_android_host() else
         "。打开设置点击「重启更新」即可完成安装。",
         language=language,
     )
@@ -1010,7 +1060,8 @@ async def _auto_download_latest(info: UpdateInfo) -> None:
         "path": "", "expected_sha256": info.asset_sha256,
         "actual_sha256": "", "verified": False, "verification_error": "",
     })
-    _persist_pending_state(info)
+    if not is_android_host():
+        _persist_pending_state(info)
     try:
         result = await download_update(
             info.download_url,
@@ -1022,7 +1073,7 @@ async def _auto_download_latest(info: UpdateInfo) -> None:
             ))
         progress.update({
             "done": True,
-            "path": str(result.path),
+            "path": str(result.path) if result.path else "",
             "actual_sha256": result.sha256,
         })
         if info.asset_size and result.size != info.asset_size:
@@ -1038,7 +1089,8 @@ async def _auto_download_latest(info: UpdateInfo) -> None:
         progress["verified"] = True
         # 清掉历史失败/冲突的残留文案，避免"验证失败"误显示在已就绪的包上。
         progress["verification_error"] = ""
-        _persist_download_state(info, result)
+        if result.path:
+            _persist_download_state(info, result)
         logger.info("Auto-downloaded update %s ready for install", info.latest_version)
         _append_update_ready_notification(info)
     except Exception as exc:

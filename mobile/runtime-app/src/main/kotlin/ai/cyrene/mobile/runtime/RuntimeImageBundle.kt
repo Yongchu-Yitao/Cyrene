@@ -66,7 +66,12 @@ class RuntimeImageVerifier(private val context: Context) {
 
         val manifest = JSONObject(manifestBytes.toString(Charsets.UTF_8))
         check(manifest.getString("schema") == "cyrene-runtime-image-v2") { "Unsupported runtime image schema" }
-        val output = File(context.filesDir, "qemu-image/${manifest.getString("version")}").apply { mkdirs() }
+        val version = manifest.getString("version")
+        require(ASSET_NAME_PATTERN.matches(version) && !version.startsWith("."))
+        if (manifest.optBoolean("desktop_backend")) {
+            check(manifest.optBoolean("workspace_disk")) { "Rebuild the runtime with workspace disk support" }
+        }
+        val output = File(context.filesDir, "qemu-system/$version").apply { mkdirs() }
         val pendingReceipts = LinkedHashMap<String, String>()
         val kernel = extractVerified(output, manifest.getJSONObject("kernel"), report, pendingReceipts)
         val initramfs = extractVerified(output, manifest.getJSONObject("initramfs"), report, pendingReceipts)

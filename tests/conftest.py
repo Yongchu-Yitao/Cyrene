@@ -120,7 +120,6 @@ _WORKBENCH_CHAT_SOURCE_FILES = (
 
 _WORKBENCH_SHELL_SOURCE_FILES = (
     "features/layout/workspace-drawers.jsx",
-    "features/shell/mobile-topbar.jsx",
     "features/shell/topbar-presentation.jsx",
     "shared/runtime/services.jsx",
     "shared/browser/overlays.jsx",

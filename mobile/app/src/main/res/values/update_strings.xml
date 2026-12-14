@@ -1,0 +1,9 @@
+<resources>
+    <string name="apk_install">Install Cyrene %1$s?</string>
+    <string name="apk_confirm">Cyrene will stop the workspace before opening the Android installer. Finish active tasks first.</string>
+    <string name="apk_permission">Allow Cyrene to install apps from this source, then tap Install update again.</string>
+    <string name="apk_invalid">Could not verify or install the APK. Please check for updates again.</string>
+    <string name="apk_signer">The APK signing key differs from this installation. Android cannot upgrade it.</string>
+    <string name="apk_download_failed">APK download failed. Check your network and available storage.</string>
+    <string name="apk_preparing">Checking update and saving workspace…</string>
+</resources>

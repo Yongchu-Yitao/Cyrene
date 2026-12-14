@@ -1106,7 +1106,7 @@
   },
   "src/cyrene/workbench/webui/frontend/features/settings/about.jsx::UpdateSection": {
     "lines": 322,
-    "decisions": 128,
+    "decisions": 137,
     "hooks": 17
   },
   "src/cyrene/workbench/webui/frontend/features/settings/agents.jsx::AgentsPanel": {
@@ -1310,7 +1310,7 @@
   "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar": {
     "lines": 1435,
     "decisions": 262,
-    "hooks": 29
+    "hooks": 31
   },
   "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.<anonymous>.<anonymous>#19": {
     "decisions": 48
@@ -1322,7 +1322,7 @@
     "decisions": 30
   },
   "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.handleTopbarItemKeyDown": {
-    "decisions": 29
+    "decisions": 30
   },
   "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.renderBrowserDownload": {
     "decisions": 37
@@ -1886,5 +1886,20 @@
   },
   "src/cyrene/workbench/webui/frontend/features/boost/boost-command-pane.jsx::BoostPaneHeader": {
     "decisions": 28
+  },
+  "src/cyrene/workbench/webui/frontend/features/boost/boost-command-pane.jsx::BoostInlineDetail": {
+    "decisions": 24
+  },
+  "src/cyrene/workbench/webui/frontend/features/shell/topbar-left-cluster.jsx::WorkbenchLeftViewTab": {
+    "decisions": 24
+  },
+  "src/cyrene/workbench/webui/frontend/features/shell/topbar-runtime-dock.jsx::WorkbenchTopbarRuntimeDock": {
+    "lines": 100
+  },
+  "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.<anonymous>.<anonymous>#20": {
+    "decisions": 48
+  },
+  "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.<anonymous>#36": {
+    "decisions": 30
   }
 }

@@ -861,27 +861,57 @@ html[data-theme="dark"] .workbench-shell {
 
 .wbc-boost-detail-meta {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 136px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.wbc-boost-meta-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 7px;
+}
+
+.wbc-boost-meta-label {
+  padding-top: 3px;
+  font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 620;
+  line-height: 1.4;
+  color: var(--wb-faint);
+  white-space: nowrap;
+}
+
+.wbc-boost-meta-chips {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
 }
 
 .wbc-boost-meta-chip {
-  height: 22px;
-  padding: 0 7px;
+  min-height: 22px;
+  max-width: 100%;
+  padding: 2px 7px;
   border-radius: 6px;
   background: var(--wb-card-bg);
-  color: var(--wb-faint);
+  color: var(--wb-muted);
   font-size: calc(11px * var(--wb-ui-font-scale, 1));
   font-weight: 540;
+  line-height: 1.4;
   display: inline-flex;
   align-items: center;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .wbc-boost-meta-chip.mono {
   font-family: var(--wb-mono, var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace));
   font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
-  color: var(--wb-muted);
+  color: var(--wb-text);
 }
 
 .wbc-boost-constraint-bar {

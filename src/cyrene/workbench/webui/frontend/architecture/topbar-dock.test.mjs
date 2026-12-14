@@ -25,7 +25,7 @@ function loadShellModule(relPath, stubs = {}) {
     exports: moduleObj.exports,
     React: reactStub,
     require: (id) => stubs[id] || {},
-    window: { addEventListener: () => {}, removeEventListener: () => {} },
+    window: { innerWidth: 1024, innerHeight: 210, addEventListener: () => {}, removeEventListener: () => {} },
     document: {},
     setTimeout,
     clearTimeout,
@@ -86,7 +86,75 @@ test("topbar places left switcher cluster at far-left and runtime dock with dual
   const dock = fs.readFileSync(path.join(FRONTEND_ROOT, "features/shell/topbar-runtime-dock.jsx"), "utf8")
 
   assert.match(topbar, /<WorkbenchTopbarLeftCluster[\s\S]*?<div className="workbench-island workbench-island-project"/)
-  assert.match(topbar, /<div className="workbench-top-actions">\s*<WorkbenchTopbarRuntimeDock/)
+  assert.match(topbar, /var runtimeDock = \(\s*<WorkbenchTopbarRuntimeDock/)
+  assert.match(topbar, /<div className="workbench-top-actions">\s*\{!compact && runtimeDock\}/)
+  assert.match(topbar, /<div className="workbench-brand">[\s\S]*?\{!compact && projectControls\}/)
   assert.match(dock, /aria-selected=\{isTerm\}/)
   assert.doesNotMatch(dock, /setTab\("all"\)/)
+})
+
+test("narrow rows reserve space for detached controls without double counting merged ones", () => {
+  const { wbIslandGeometry } = loadShellModule("features/shell/topbar-island.jsx")
+  const topology = { mergedSlotW: 48, pinSplit: false, browserSplit: false }
+  const sizes = { mainCore: 300, notifExpanded: 54, statusExpanded: 36, rowWidth: 374 }
+  const merged = wbIslandGeometry(topology, sizes, false, false, false)
+  assert.equal(merged.mainWidth, 374)
+  assert.equal(merged.mainStyle.width, "374px")
+  const split = wbIslandGeometry(topology, sizes, true, true, false)
+  assert.equal(split.mainWidth + split.notifWidth + split.notifGap + split.statusWidth + split.statusGap, 374)
+  // At extreme widths preserve usable buttons, with scrolling local to the row.
+  const crowded = wbIslandGeometry(topology, { ...sizes, rowWidth: 260 }, true, true, true)
+  assert.ok(crowded.mainWidth >= topology.mergedSlotW + 120)
+  const desktop = wbIslandGeometry(topology, { ...sizes, rowWidth: 0 }, false, false, false)
+  assert.equal(desktop.mainWidth, 300 + 6 + 36 + 48)
+})
+
+test("phones move project, view and runtime controls into the account menu", () => {
+  const topbar = fs.readFileSync(path.join(FRONTEND_ROOT, "features/shell/topbar.jsx"), "utf8")
+  const styles = ["workbench.css", "features/layout/mobile-drawers.css"]
+    .map(name => fs.readFileSync(path.join(FRONTEND_ROOT, name), "utf8")).join("\n")
+  assert.match(topbar, /<WorkbenchTopbarIsland\b/)
+  assert.match(topbar, /<WorkbenchAvatarMenu\s+tools=\{controls \? <>\{projectControls\}\{controls\}<\/> : null\}/)
+  assert.match(topbar, /<WorkbenchTopbarRuntimeDock\s+key="runtime-dock"\s+renderCompact=\{compact \? renderAvatarMenu : null\}/)
+  assert.match(topbar, /\{compact \? runtimeDock : renderAvatarMenu\(null\)\}/)
+  assert.match(topbar, /\{compact && projectPanel\}/)
+  const account = fs.readFileSync(path.join(FRONTEND_ROOT, "features/shell/topbar-account-menu.jsx"), "utf8")
+  assert.match(account, /\{visible \? \(\s*<WorkbenchAvatarPopoverBody/)
+  assert.match(account, /workbench-avatar-popover-profile[\s\S]*?workbench-avatar-theme-switch[\s\S]*?workbench-avatar-tools[\s\S]*?workbench-avatar-menu-item/)
+  assert.doesNotMatch(topbar, /workbench-mobile-(current|more)|workbench-topbar-extra-controls/)
+  assert.doesNotMatch(styles, /\.(?:workbench-session-tabs|workbench-runtime-dock|workbench-left-view-sat)\s*\{[^}]*display:\s*none/)
+})
+
+test("avatar menu handles outside presses before drawer gestures can suppress mouse events", () => {
+  const account = fs.readFileSync(path.join(FRONTEND_ROOT, "features/shell/topbar-account-menu.jsx"), "utf8")
+  assert.match(account, /!rootRef\.current\.contains\(event\.target\)\) closeMenu\(\)/)
+  assert.match(account, /document\.addEventListener\("pointerdown", onPointer, true\)/)
+  assert.match(account, /document\.removeEventListener\("pointerdown", onPointer, true\)/)
+})
+
+test("only compact tab centers shrink below the desktop minimum in a short window", () => {
+  let menu
+  const { useTopbarMenus } = loadShellModule("features/shell/topbar-menus.jsx", {
+    "../../workbench-chat.jsx": {
+      useWbcEffect() {},
+      useWbcLayoutEffect() {},
+      useWbcRef: current => ({ current }),
+      useWbcState: value => [value, next => { if (next) menu = next }],
+    },
+  })
+  for (const compact of [false, true]) {
+    menu = null
+    const menus = useTopbarMenus({
+      compact,
+      closeSessionPreview() {},
+      readTopbarMenuTop: () => 58,
+      readTopbarPortalTheme: () => ({}),
+    })
+    menus.openOverflowMenu({
+      preventDefault() {},
+      stopPropagation() {},
+      currentTarget: { getBoundingClientRect: () => ({ left: 260, width: 300 }) },
+    })
+    assert.equal(menu.height, compact ? 136 : 180)
+  }
 })

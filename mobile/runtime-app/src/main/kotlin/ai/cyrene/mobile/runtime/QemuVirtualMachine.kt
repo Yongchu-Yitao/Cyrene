@@ -28,12 +28,13 @@ data class VmHealth(
 
 data class VmCommandResult(val stdout: String, val stderr: String, val exitCode: Int)
 
-class QemuVirtualMachine(
+internal class QemuVirtualMachine(
     private val context: Context,
     private val bundle: RuntimeImageBundle,
     private val rootfsDisk: File,
     private val desktopPort: Int? = null,
     private val restore: Boolean = false,
+    private val workspace: WorkspaceDisk,
 ) : AutoCloseable {
     private val executor = VMExecutor()
     private val vmThread = nativeVmThread
@@ -62,6 +63,9 @@ class QemuVirtualMachine(
         ownershipFile = RandomAccessFile(File(context.filesDir, "qemu-process.lock"), "rw")
         ownershipLock = ownershipFile!!.channel.tryLock()
         check(ownershipLock != null) { "Another Runtime process owns the Linux VM" }
+        val dataDrive = if (bundle.desktopBackend) workspace.prepare() else null
+        val initializing = dataDrive != null && dataDrive != workspace.disk
+        check(!restore || !initializing)
         rootfsDisk.parentFile?.mkdirs()
         if (socketPath.exists()) socketPath.delete()
         qmpPath.delete()
@@ -84,7 +88,7 @@ class QemuVirtualMachine(
             "-m", bundle.memoryMiB.toString(),
             "-kernel", bundle.kernel.absolutePath,
             "-initrd", bundle.initramfs.absolutePath,
-            "-append", bundle.kernelAppend,
+            "-append", bundle.kernelAppend + if (initializing) " cyrene_init_workspace=1" else "",
             "-nodefaults",
             "-display", "none",
             "-monitor", "none",
@@ -110,6 +114,10 @@ class QemuVirtualMachine(
             "-overcommit", "mem-lock=off",
             "-L", bundle.directory.absolutePath,
         )
+        if (dataDrive != null) parameters.addAll(listOf(
+            "-drive", "if=none,id=workspace,file=${dataDrive.absolutePath},format=qcow2,discard=unmap,cache=writeback",
+            "-device", "virtio-blk-pci,drive=workspace,serial=cyrene-workspace",
+        ))
         if (restore) parameters.addAll(listOf("-loadvm", "cyrene-resume"))
         future = vmThread.submit {
             nativeResult = runCatching {
@@ -127,6 +135,17 @@ class QemuVirtualMachine(
         started = true
         if (restore) QmpConnection(qmpPath, deadlineEpochMs).use { it.command("cont") }
         val health = if (restore) ping(deadlineEpochMs) else waitForReady(deadlineEpochMs)
+        if (initializing) {
+            workspace.publish()
+            val directory = checkNotNull(workspace.disk.parentFile)
+            val fd = android.system.Os.open(directory.absolutePath, android.system.OsConstants.O_RDONLY, 0)
+            try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
+        }
+        if (bundle.desktopBackend) {
+            // Only this layout contains disposable system images. User disks live outside it.
+            bundle.directory.parentFile?.listFiles()?.filter { it.isDirectory && it != bundle.directory }
+                ?.forEach { it.deleteRecursively() }
+        }
         if (restore) {
             val console = if (armGuest) "ttyAMA0" else "ttyS0"
             // Update guest clock and ensure raw serial delivery in one roundtrip.
@@ -162,7 +181,10 @@ class QemuVirtualMachine(
     }
 
     private fun waitForReady(deadlineEpochMs: Long): VmHealth {
-        val line = readUntil(deadlineEpochMs) { it.startsWith("CYRENE_VM_READY ") }
+        val line = readUntil(deadlineEpochMs) {
+            check(it != "CYRENE_WORKSPACE_FAILED") { "Unable to mount the workspace disk" }
+            it.startsWith("CYRENE_VM_READY ")
+        }
         val parts = line.split(' ', limit = 4)
         check(parts.size == 4) { "Malformed QEMU guest ready response" }
         return VmHealth(parts[1], parts[2], parts[3]).also { lastHealth = it }

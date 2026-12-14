@@ -1,19 +1,18 @@
 /* A presentation-only overlay: desktop widths and persisted pane layouts survive. */
 @media (max-width: 767px) {
   /* Inherit through all controls and body-portaled menus, not just the topbar. */
-  html { -webkit-tap-highlight-color: transparent; }
+  html { -webkit-tap-highlight-color: transparent; --wb-mobile-top: 58px; }
   :where(button, a[href], [role="button"], summary):not(.wb-mobile-scrim) {
     transition: opacity 120ms ease-out;
   }
   :where(button, a[href], [role="button"], summary):not(:disabled):not([aria-disabled="true"]):not(.wb-mobile-scrim):active {
     opacity: .78;
   }
-  .workbench-shell[data-mobile-drawer] { --wb-topbar-height: 58px; --wb-mobile-top: 58px; --wb-mobile-travel: min(360px, calc(100vw - 36px)); padding-top: 0; height: 100dvh; overflow: hidden; }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar {
-    display: flex; overflow: visible; gap: 8px; padding-inline: 8px;
-    height: 58px; width: 100%; inset: 0 0 auto; -webkit-app-region: no-drag;
+  .workbench-shell[data-mobile-drawer] {
+    --wb-topbar-height: var(--wb-mobile-top);
+    --wb-mobile-travel: min(360px, calc(100vw - 36px));
+    padding-top: 0; height: 100dvh; overflow: hidden;
   }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar > * { flex-shrink: 0; }
   .workbench-shell[data-mobile-drawer] .workbench-grid.integrated-sidebars {
     --wb-rail-w: 0px; --wb-conversation-board-rail-reserve: 0px;
     display: block; isolation: auto; margin-top: 0; padding-top: var(--wb-mobile-top);
@@ -96,237 +95,101 @@
     background: transparent; border: 0; border-radius: 0; box-shadow: none;
     overflow: visible; padding-top: 0;
   }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar { scrollbar-width: none; }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar::-webkit-scrollbar { display: none; }
   .workbench-shell[data-mobile-drawer] [data-mobile-card] :is(pre, textarea, input, .wbc-table-wrap, .xterm, .cm-editor) { touch-action: auto; }
   .wb-mobile-accessibility { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .wb-mobile-accessibility:focus-within { inset: 58px 8px auto; width: auto; height: auto; clip-path: none; z-index: 260; background: var(--wb-surface); }
+  .wb-mobile-accessibility:focus-within { inset: var(--wb-mobile-top) 8px auto; width: auto; height: auto; clip-path: none; z-index: 260; background: var(--wb-surface); }
 }
 
-/* Reuse the same controls and popovers; only the narrow topbar is folded. */
-.workbench-mobile-current, .workbench-mobile-more { display: none; }
-.workbench-topbar-extras, .workbench-topbar-extra-controls { display: contents; }
+/* The account menu hosts the desktop project, view and runtime controls. */
 @media (max-width: 767px) {
-  .workbench-shell[data-mobile-drawer] .workbench-topbar { box-sizing: border-box; display: grid; grid-template-columns: 56px minmax(0, 1fr) 44px; }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar .workbench-session-tabs,
-  .workbench-shell[data-mobile-drawer] .workbench-traffic-space { display: none; }
-  .workbench-shell[data-mobile-drawer] .workbench-brand { min-width: 0; width: 100%; }
-  .workbench-shell[data-mobile-drawer] .workbench-island.workbench-island-project { margin: 0; padding: 0; width: 100%; max-width: 100%; height: 44px; border: 0; background: transparent; box-shadow: none; }
-  .workbench-shell[data-mobile-drawer] .workbench-brand-btn { min-width: 0; width: 100%; height: 44px; justify-content: center; gap: 6px; padding: 0 4px; }
-  .workbench-shell[data-mobile-drawer] .workbench-brand-btn strong { display: none; }
-  .workbench-shell[data-mobile-drawer] .workbench-brand-btn .workbench-top-project-icon { width: 24px; height: 24px; flex-shrink: 0; }
-  .workbench-shell[data-mobile-drawer] .workbench-mobile-current,
-  .workbench-shell[data-mobile-drawer] .workbench-mobile-more {
-    display: flex; align-items: center; justify-content: center; gap: 6px; height: 44px;
-    border: 0; border-radius: 10px; background: transparent; color: var(--wb-text); font: inherit; cursor: pointer;
+  .workbench-shell[data-mobile-drawer] .workbench-topbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 4px;
+    padding-inline: 8px;
   }
-  .workbench-shell[data-mobile-drawer] .workbench-mobile-current { width: 100%; min-width: 0; padding: 0 8px; }
-  .workbench-mobile-current span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .workbench-mobile-current svg { flex-shrink: 0; }
-  .workbench-shell[data-mobile-drawer] .workbench-mobile-more { width: 44px; }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar :is(.workbench-brand-btn, .workbench-mobile-current, .workbench-mobile-more) {
-    -webkit-tap-highlight-color: transparent;
-    border-radius: 10px;
-    transition: background-color 120ms ease-out;
+  .workbench-shell[data-mobile-drawer] .workbench-brand { padding-left: 0; gap: 0; }
+  .workbench-shell[data-mobile-drawer] .workbench-top-actions { padding-right: 0; }
+  .workbench-topbar .workbench-island-nav {
+    justify-content: safe center; overflow-x: auto; scrollbar-width: none;
+    -webkit-app-region: no-drag;
   }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar :is(.workbench-brand-btn, .workbench-mobile-current, .workbench-mobile-more):focus-visible {
-    outline: 2px solid currentColor; outline-offset: -2px;
+  .workbench-island-nav .workbench-island-cluster { flex: none; max-width: none; }
+  .workbench-island-nav .workbench-island-main-sizer { left: -9999px; }
+  .workbench-island-nav :is(.workbench-island-notif-toast-copy, .workbench-island-status-copy) {
+    max-width: 18vw;
   }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar :is(.workbench-brand-btn, .workbench-mobile-current, .workbench-mobile-more)[aria-expanded="true"] {
-    background-color: color-mix(in srgb, var(--wb-text) 5%, transparent);
+  html[data-platform="darwin"] .workbench-topbar .workbench-traffic-space { width: 68px; }
+  .workbench-topbar .workbench-top-project-menu,
+  .workbench-topbar .workbench-account-menu.workbench-avatar-popover,
+  .workbench-topbar .workbench-help-anchor.is-headless .workbench-help-popover {
+    position: fixed; top: var(--wb-mobile-top); right: 8px; left: auto;
+    max-height: calc(100dvh - var(--wb-mobile-top) - 8px); overflow-y: auto;
   }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar :is(.workbench-brand-btn, .workbench-mobile-current, .workbench-mobile-more):active {
-    background-color: color-mix(in srgb, var(--wb-text) 10%, transparent);
-    transition-duration: 60ms;
+  .workbench-topbar .workbench-top-project-menu {
+    width: min(360px, 100vw - 16px);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .workbench-shell[data-mobile-drawer] .workbench-topbar :is(.workbench-brand-btn, .workbench-mobile-current, .workbench-mobile-more) { transition: none; }
+  /* Touch users need both the selection indicator and the actions button. */
+  .workbench-topbar .workbench-top-project-row.active .workbench-top-project-check {
+    display: grid; margin-right: 0;
   }
-  .workbench-topbar-extras { display: block; justify-self: end; width: 44px; }
-  .workbench-topbar-extra-controls { display: block; position: absolute; top: 58px; left: 8px; right: 8px; visibility: hidden; pointer-events: none; }
-  .workbench-topbar-extras.is-open .workbench-topbar-extra-controls {
-    display: flex; visibility: visible; pointer-events: auto; flex-wrap: wrap; align-items: center; gap: 12px; position: absolute;
-    top: 58px; right: 8px; left: 8px; padding: 12px; border: 1px solid var(--wb-flyout-border);
-    border-radius: 18px; background: var(--wb-flyout-bg); box-shadow: var(--wb-flyout-shadow); z-index: 210;
-    transform-origin: top center; animation: wb-island-popover-open 200ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  .workbench-topbar .workbench-top-project-more {
+    opacity: 1; flex-basis: 40px; width: 40px; height: 40px; margin-right: 0;
   }
-  .workbench-topbar-extra-controls .workbench-resource-shelf { flex: 1 1 100%; min-width: 0; max-width: 100%; overflow-x: auto; }
-  .workbench-topbar-extra-controls .workbench-resource-shelf:not(:has(button)) { display: none; }
-  .workbench-topbar-extra-controls .workbench-top-actions { flex-wrap: wrap; margin: 0; gap: 8px; }
-  .workbench-topbar-extra-controls .workbench-icon-btn,
-  .workbench-topbar-extra-controls .workbench-avatar-btn { min-width: 44px; min-height: 44px; }
-  .workbench-shell[data-mobile-drawer] .workbench-island-project .workbench-top-project-menu,
-  html[data-platform="darwin"] .workbench-shell[data-mobile-drawer] .workbench-island-project .workbench-top-project-menu { position: fixed; top: 58px; left: 8px; right: 8px; width: auto; max-width: none; max-height: calc(100dvh - 74px); overflow-y: auto; transform-origin: top center; }
-  .workbench-session-overflow-menu { width: calc(100vw - 16px) !important; max-width: calc(100vw - 16px); }
-  .workbench-session-overflow-group-items { grid-template-columns: minmax(0, 1fr) !important; }
+  .workbench-topbar .workbench-avatar-popover {
+    gap: 0; padding: 8px; overscroll-behavior: contain;
+  }
+  .workbench-topbar .workbench-avatar-popover > * { flex-shrink: 0; }
+  .workbench-avatar-popover .workbench-avatar-theme-switch {
+    margin: 6px 2px 4px;
+    background: color-mix(in srgb, var(--wb-modal-seg-bg) 68%, transparent);
+  }
+  .workbench-avatar-popover .workbench-session-menu-separator { margin: 6px 8px; }
+  .workbench-topbar .workbench-avatar-popover .workbench-avatar-tools .workbench-island-project {
+    display: block; width: 100%; max-width: none; height: auto;
+    padding: 0; border: 0; background: transparent; box-shadow: none;
+  }
+  .workbench-topbar .workbench-avatar-popover :is(.workbench-avatar-menu-item, .workbench-island-project .workbench-project-switcher-btn) {
+    height: 40px; padding-inline: 10px; gap: 11px;
+    font-size: calc(13px * var(--wb-ui-font-scale, 1)); font-weight: 550;
+    text-align: left; border-radius: 8px;
+  }
+  .workbench-avatar-popover .workbench-avatar-menu-item :is(svg, .workbench-asset-icon),
+  .workbench-avatar-popover .workbench-project-switcher-btn .workbench-top-project-icon,
+  .workbench-avatar-popover .workbench-project-switcher-btn .workbench-top-project-icon .brand-mark {
+    width: 17px; height: 17px; flex: 0 0 17px;
+  }
+  .workbench-avatar-popover .workbench-project-switcher-btn .workbench-top-project-icon:not(.logo) {
+    border-radius: 5px; font-size: 9px;
+  }
+  .workbench-avatar-popover .workbench-avatar-menu-item .workbench-avatar-view-check {
+    margin-left: auto; color: var(--wb-accent);
+  }
+  .workbench-avatar-tool-count {
+    margin-left: auto; min-width: 18px; padding-inline: 5px; border-radius: 9px;
+    background: var(--wb-control-bg); color: var(--wb-muted); text-align: center;
+    font-size: calc(11px * var(--wb-ui-font-scale, 1)); line-height: 18px;
+    font-variant-numeric: tabular-nums;
+  }
+  .workbench-session-overflow-group-items { grid-template-columns: minmax(0, 1fr); }
+  .workbench-session-overflow-menu.split-scroll { min-height: 0; }
+  .workbench-session-menu-portal :is(.workbench-runtime-popover, .workbench-pinned-popover,
+    .workbench-island-notif-popover, .workbench-status-popover),
+  .workbench-browser-manager-layer .workbench-browser-manager-menu {
+    box-sizing: border-box; max-height: calc(100dvh - var(--wb-mobile-top) - 8px); overflow-y: auto;
+  }
+  .workbench-island-notif-popover .workbench-notif-tabs {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0;
+  }
+  .workbench-island-notif-popover .workbench-notif-tab {
+    min-width: 0; padding-inline: 2px; font-size: clamp(11px, 3.25vw, 13px);
+  }
+  .workbench-island-notif-popover .workbench-notif-tab > span:first-child {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
 }
 
-@media (max-width: 767px) {
-  .workbench-topbar-extra-controls .workbench-help-popover,
-  .workbench-topbar-extra-controls .workbench-notif-popover {
-    position: fixed; top: 122px; left: 8px; right: 8px; width: auto;
-    max-width: calc(100vw - 16px); max-height: calc(100dvh - 138px); overflow-y: auto;
-  }
-}
-
-@media (max-width: 767px) {
-  .workbench-topbar-extras.is-open .workbench-topbar-extra-controls {
-    display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto;
-  }
-  .workbench-topbar-extra-controls .workbench-resource-shelf { flex: 0 0 auto; width: auto; }
-  .workbench-topbar-extra-controls .workbench-top-actions,
-  .workbench-topbar-extra-controls .workbench-top-action-group { display: contents; }
-  .workbench-topbar-extra-controls .workbench-help-anchor,
-  .workbench-topbar-extra-controls .workbench-notif-anchor,
-  .workbench-topbar-extra-controls .workbench-avatar-anchor { flex: 1 0 64px; min-width: 0; width: auto; }
-  .workbench-topbar-extra-controls .workbench-help-anchor.is-headless { flex: 0 0 0; width: 0; min-width: 0; }
-  .workbench-topbar-extra-controls .workbench-avatar-popover { position: fixed; top: 122px; left: auto; right: 8px; }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar-extra-controls .workbench-icon-btn,
-  .workbench-shell[data-mobile-drawer] .workbench-topbar-extra-controls .workbench-avatar-btn {
-    display: grid; grid-template-rows: 30px 18px; justify-items: center; align-items: center;
-    flex: 1 0 64px; width: 100%; height: 76px; min-height: 76px; max-height: none; gap: 8px;
-    padding: 10px 4px; border: 0; border-radius: 12px; box-sizing: border-box;
-    background: var(--wb-control-bg); color: var(--wb-text);
-  }
-  .workbench-topbar-extra-controls .workbench-icon-btn::after,
-  .workbench-topbar-extra-controls .workbench-avatar-btn::after {
-    content: attr(title); grid-row: 2; font-size: 12px; line-height: 18px; white-space: nowrap;
-    max-width: 100%; overflow: hidden; text-overflow: ellipsis; text-align: center;
-  }
-  .workbench-topbar-extra-controls .workbench-icon-btn > svg,
-  .workbench-topbar-extra-controls .workbench-avatar-btn > :first-child { grid-row: 1; grid-column: 1; align-self: center; justify-self: center; }
-  .workbench-topbar-extra-controls .workbench-avatar-btn > :first-child { width: 30px; height: 30px; box-sizing: border-box; }
-}
-
-@media (max-width: 767px) {
-  .workbench-shell[data-mobile-drawer] .workbench-topbar-extra-controls .workbench-theme-btn { display: none; }
-
-  /* Mobile help is a compact sheet. Its close control must not inherit the
-     icon-and-label tile used by the topbar overflow menu. */
-  .workbench-topbar-extra-controls .workbench-help-popover {
-    overflow: hidden;
-  }
-  .workbench-topbar-extra-controls .workbench-help-popover-arrow {
-    display: none;
-  }
-  .workbench-topbar-extra-controls .workbench-help-head {
-    min-height: 56px;
-    padding: 8px 10px 4px 16px;
-    box-sizing: border-box;
-  }
-  .workbench-topbar-extra-controls .workbench-help-head b {
-    font-size: calc(18px * var(--wb-ui-font-scale, 1));
-  }
-  .workbench-shell[data-mobile-drawer] .workbench-topbar-extra-controls .workbench-help-head > .workbench-icon-btn {
-    display: inline-flex;
-    flex: 0 0 44px;
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    min-height: 44px;
-    padding: 0;
-    gap: 0;
-    border-radius: 12px;
-    background: transparent;
-  }
-  .workbench-topbar-extra-controls .workbench-help-head > .workbench-icon-btn::after {
-    display: none;
-    content: none;
-  }
-  .workbench-topbar-extra-controls .workbench-help-head > .workbench-icon-btn > svg {
-    grid-row: auto;
-    grid-column: auto;
-  }
-  .workbench-topbar-extra-controls .workbench-help-body {
-    padding: 0 12px 12px;
-    overscroll-behavior: contain;
-    touch-action: pan-y;
-  }
-  .workbench-topbar-extra-controls .workbench-help-section-title {
-    padding: 8px 4px;
-  }
-  .workbench-topbar-extra-controls .workbench-help-quick {
-    gap: 0;
-  }
-  .workbench-topbar-extra-controls .workbench-help-quick-item {
-    grid-template-columns: 40px minmax(0, 1fr) 16px;
-    min-height: 64px;
-    gap: 12px;
-    padding: 8px 4px;
-    touch-action: manipulation;
-  }
-  .workbench-topbar-extra-controls .workbench-help-quick-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 11px;
-  }
-  .workbench-topbar-extra-controls .workbench-help-quick-main small {
-    display: -webkit-box;
-    overflow: hidden;
-    white-space: normal;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
-  .workbench-topbar-extra-controls .workbench-help-divider {
-    margin: 8px 4px;
-  }
-  .workbench-topbar-extra-controls .workbench-help-shortcut,
-  .workbench-topbar-extra-controls .workbench-help-link {
-    min-height: 44px;
-    padding: 6px 4px;
-    box-sizing: border-box;
-  }
-  .workbench-topbar-extra-controls .workbench-help-foot {
-    padding: 10px 16px;
-  }
-
-  /* Give every notification filter the same row, center and text baseline.
-     The responsive font range keeps the longest English label on one line. */
-  .workbench-topbar-extra-controls .workbench-notif-popover {
-    overflow: hidden;
-  }
-  .workbench-topbar-extra-controls .workbench-notif-head {
-    min-height: 56px;
-    padding: 10px 16px 4px;
-    box-sizing: border-box;
-  }
-  .workbench-topbar-extra-controls .workbench-notif-tabs {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr)) 44px;
-    align-items: stretch;
-    gap: 0;
-    padding: 0 8px;
-  }
-  .workbench-topbar-extra-controls .workbench-notif-tab,
-  .workbench-topbar-extra-controls .workbench-notif-settings {
-    width: 100%;
-    min-width: 0;
-    height: 48px;
-    margin: 0;
-    padding: 0 2px;
-    box-sizing: border-box;
-    align-items: center;
-    justify-content: center;
-    touch-action: manipulation;
-  }
-  .workbench-topbar-extra-controls .workbench-notif-tab {
-    font-size: clamp(11px, 3.25vw, 13px);
-    line-height: 1;
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-  }
-  .workbench-topbar-extra-controls .workbench-notif-tab > span {
-    display: block;
-    width: 100%;
-    overflow: hidden;
-    text-align: center;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .workbench-topbar-extra-controls .workbench-notif-tab.active::after {
-    left: 6px;
-    right: 6px;
-  }
+@media (max-width: 440px) {
+  .workbench-topbar .workbench-island-context.workbench-session-tab { gap: 4px; padding-inline: 5px; }
 }
 
 .workbench-top-project-actions.is-floating {
@@ -414,13 +277,6 @@
   .wbp-hm-cell { min-width: 0; border-radius: 2px; }
   .wbp-lists { margin-top: 24px; gap: 24px; }
   .wbp-toolbar-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; }
-}
-
-@media (max-width: 767px) {
-  /* Child dialogs remain usable after the action menu closes. */
-  .workbench-topbar-extra-controls :is(.workbench-help-popover, .workbench-notif-popover) {
-    visibility: visible; pointer-events: auto; top: 58px; max-height: calc(100dvh - 74px);
-  }
 }
 
 /* Share desktop materials and control styling; only reflow narrow content. */

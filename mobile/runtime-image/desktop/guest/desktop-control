@@ -14,7 +14,7 @@ case "${1:-}" in
     systemctl start --no-block cyrene-desktop
     ;;
   stop)
-    systemctl stop cyrene-desktop 2>/dev/null || true
+    systemctl stop cyrene-desktop
     rm -f /run/cyrene/backend.env
     ;;
   status)

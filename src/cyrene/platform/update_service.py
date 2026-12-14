@@ -102,7 +102,7 @@ class DownloadCoordinator:
         if result and verified:
             return {
                 "ok": True,
-                "path": str(result.path),
+                "path": str(result.path) if result.path else "",
                 "size": result.size,
                 "sha256": result.sha256,
                 "verified": True,
@@ -270,6 +270,11 @@ class UpdateApplicationService:
         return self.downloads.progress.snapshot()
 
     async def restart(self) -> dict[str, Any]:
+        if updater.is_android_host():
+            raise UpdateApplicationError(
+                localized("Install from Android settings in Cyrene.", "请在安卓版 Cyrene 的设置中确认安装。"),
+                409, "android_installer_required",
+            )
         return await self.installer.schedule(self.downloads.progress)
 
 

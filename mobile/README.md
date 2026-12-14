@@ -9,7 +9,7 @@ Android 上的桌面 Workbench：复用现有前端，在本机 ARM64 QEMU / Deb
 
 ## 单 APK
 
-只安装 `app/build/outputs/apk/debug/app-debug.apk`。运行时模块现在是 Android Library，
+从 GitHub Release 安装 `Cyrene-<版本>-android-arm64.apk`。运行时模块是 Android Library，
 其签名镜像、JNI 引擎和后台服务随主 APK 打包；无需另外安装 Runtime APK。
 运行时仍在私有 `:qemu` 进程中运行，主界面通过 Binder 和带认证的回环代理访问它。
 
@@ -42,7 +42,7 @@ Android 的 `versionName` 在 Gradle 配置时读取主仓库 `pyproject.toml` �
 
 从 beta19 开始，主仓库 `release.yml` 的 `build-android` 任务会调用同一套 Android
 镜像构建、测试和打包流程，与 macOS、Windows、Linux 一起出现在发布任务图中。
-推送版本标签后，验证通过的实验 APK 和 SHA-256 校验文件会自动上传到同一 GitHub Release，
+推送版本标签后，验证通过的正式 APK 和 SHA-256 校验文件会自动上传到同一 GitHub Release，
 最终发布汇总包含 Android；Android 构建或上传失败时，整次发布不会报告为全部成功。
 平时的分支和 PR 仍运行 Android CI，但不会创建或修改 Release。
 手动运行发布工作流时可选择 `android` 仅验证 Android 构建；只有版本标签运行会上传安装包。
@@ -51,10 +51,32 @@ Android 的 `versionName` 在 Gradle 配置时读取主仓库 `pyproject.toml` �
 直接补传已通过构建的 APK。补传会核对来源任务成功状态、标签提交、版本和校验和；
 不会重新构建，也不会把其他提交的 APK 上传到该版本。
 
+## 应用内更新与数据盘
+
+标签发布使用 `assembleRelease`。CI 通过 GitHub Actions Secrets 中的
+`ANDROID_KEYSTORE_BASE64`（PKCS12 文件的单行 Base64）和 `ANDROID_KEYSTORE_PASSWORD`
+签名，密钥别名为 `cyrene-release`。密钥库和私钥使用同一密码。密钥文件及密码不得提交到仓库。
+`ci/sign-apk.sh` 会在签名后和发布前比对固定的证书 SHA-256 指纹。
+密钥缺失或证书不匹配时停止发布。分支上的手动调试构建不使用发布密钥。
+
+覆盖安装要求相同的应用 ID 和签名，并且新版的 `versionCode` 更高。
+运行时镜像使用单独的签名，每次构建生成。应用内更新只匹配正式 ARM64 APK。
+
+共享后端按用户设置检查版本，通过已认证的 Workbench 宿主通道请求 Android 下载。
+原生层直接从主仓库下载到应用私有目录，检查大小、SHA-256、包名、版本和签名。
+应用运行时可自动下载。点击「设置 → 关于 → 安装更新」后，按提示允许此来源安装应用，
+再确认安装。安装前会停止后端并同步磁盘，取消系统安装会重新启动工作区。
+
+首次启动创建按需增长的 8 GiB 独立数据盘 `runtime/vm-state/workspace.qcow2`，
+挂载到 `/workspace`，其中 `.cyrene-desktop` 保存数据库、设置和默认工作区。
+后续覆盖安装复用该盘。系统镜像和写入层按版本存放于 `qemu-system`，
+新镜像成功启动后清理旧系统目录。写在系统盘其他位置的文件不会跨镜像保留。
+旧单盘测试数据不迁移。开发时需要重新构建带 `workspace_disk` 标识的镜像。
+
 ## 验证与边界
 
 运行时测试使用 `:runtime-app:testDebugUnitTest`；安装验证必须在未安装旧 Runtime 包的设备上进行。
-Debug 包仅供实验，正式发布还需配置发布签名和完整验收。当前 QEMU 为软件模拟，
+Debug 包仅供实验。发布前应使用同一密钥签名的两个连续版本在真机验证覆盖升级、取消安装和数据保留。当前 QEMU 为软件模拟，
 不能把 ARM64 或 8 GB 模拟器验证等同于真机性能保证。此前 MCP/Chromium 联合探测存在
 原生 SIGILL 问题，单 APK 整合不代表这些限制已经解决。
 
@@ -63,7 +85,7 @@ Debug 包仅供实验，正式发布还需配置发布签名和完整验收。�
 
 ## Android 外壳职责
 
-仅维护 Workbench WebView、系统文件选择/保存、键盘避让、外部链接、
+维护 Workbench WebView、APK 下载与系统安装、系统文件选择/保存、键盘避让、外部链接、
 Binder 生命周期与内置 ARM64 运行时。模型配置、会话、工具和 Agent 逻辑全部由共享 Python 后端负责。
 旧 Kotlin Agent、模型配置/OAuth、会话数据库、桌面连接客户端与独立更新器及其测试已移除。
 旧设备数据不会被主动删除或自动迁移。详见[收尾记录](../project-notes/android-shell-cleanup.zh-CN.md)。

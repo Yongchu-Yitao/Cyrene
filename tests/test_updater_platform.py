@@ -397,3 +397,33 @@ def test_update_available_appends_workbench_notification_once(tmp_path, monkeypa
     assert "Cyrene-2.0.0-mac.dmg" in item["body"]
     assert item["meta"]["category"] == "app_update"
     assert item["meta"]["checksumAvailable"] is True
+
+
+@pytest.mark.parametrize("has_apk", [True, False])
+async def test_android_guest_requires_release_apk_for_exact_tag(monkeypatch, has_apk):
+    _set_platform(monkeypatch, "linux", "aarch64")
+    monkeypatch.setenv("CYRENE_UPDATE_PLATFORM", "android")
+    apk = "Cyrene-1.2.3.4-android-arm64.apk"
+    names = [
+        apk + ".sha256", apk.replace(".apk", "-debug.apk"),
+        apk.replace("arm64", "x86_64"), apk.replace("3.4", "3.3"),
+    ]
+    if has_apk:
+        names.append(apk)
+
+    async def fetch(client, include_prerelease):
+        return {"tag_name": "v1.2.3.4", "assets": RELEASE_ASSETS + [
+            dict(name=name, browser_download_url="https://dl/" + name, size=10, digest="sha256:" + "a"*64)
+            for name in names
+        ]}
+
+    monkeypatch.setattr(updater, "_current_version", lambda: "1.2.3.3")
+    monkeypatch.setattr(updater, "_fetch_target_release", fetch)
+    info = await updater.check_for_update(False)
+    assert info.available
+    if has_apk:
+        assert info.asset_name == apk
+        assert info.asset_sha256 == "a" * 64
+    else:
+        assert "android" in info.error
+        assert not info.asset_name and not info.download_url

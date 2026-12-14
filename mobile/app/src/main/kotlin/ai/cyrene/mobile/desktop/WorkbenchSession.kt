@@ -52,6 +52,12 @@ internal class WorkbenchSession(
         }
     }
 
+    suspend fun stopForUpdate() {
+        stop()
+        job?.join()
+        check(mutable.value.phase == "stopped") { "Unable to stop the workspace" }
+    }
+
     fun stop() {
         val previous = job
         mutable.value.proxy?.close()

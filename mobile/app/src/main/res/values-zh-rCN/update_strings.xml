@@ -1,0 +1,9 @@
+<resources>
+    <string name="apk_install">安装 Cyrene %1$s？</string>
+    <string name="apk_confirm">Cyrene 将停止工作区并打开 Android 系统安装器。请先完成正在运行的任务。</string>
+    <string name="apk_permission">请允许 Cyrene 安装此来源的应用，再返回点击「安装更新」。</string>
+    <string name="apk_invalid">无法校验或安装 APK，请重新检查更新。</string>
+    <string name="apk_signer">APK 签名与当前应用不同，Android 无法覆盖安装。</string>
+    <string name="apk_download_failed">APK 下载失败，请检查网络和剩余存储空间。</string>
+    <string name="apk_preparing">正在校验更新并保存工作区…</string>
+</resources>

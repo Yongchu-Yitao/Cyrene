@@ -16,6 +16,8 @@ def verify(assets):
     manifest = json.loads((runtime / "manifest.json").read_text())
     if manifest.get("desktop_backend") is not True or manifest.get("guest_arch") != "aarch64":
         raise ValueError("Expected an ARM64 desktop image")
+    if manifest.get("workspace_disk") is not True:
+        raise ValueError("Rebuild the image with persistent workspace support")
     entries = [manifest[key] for key in ("kernel", "initramfs", "rootfs", "host_resolver")]
     entries.extend(manifest["firmware"])
     for entry in entries:

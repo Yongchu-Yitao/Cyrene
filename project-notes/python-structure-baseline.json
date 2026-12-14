@@ -469,10 +469,10 @@
     "decisions": 25
   },
   "src/cyrene/platform/updater.py": {
-    "module_lines": 1104
+    "module_lines": 1156
   },
   "src/cyrene/platform/updater.py::_restore_download_state": {
-    "decisions": 21
+    "decisions": 22
   },
   "src/cyrene/plugins/application.py::PluginApplicationHost": {
     "methods": 37,
@@ -507,7 +507,7 @@
     "decisions": 21
   },
   "src/cyrene/plugins/builtin/cyrene_application/updates.py::handler": {
-    "decisions": 37
+    "decisions": 39
   },
   "src/cyrene/plugins/builtin/cyrene_browser/browser_screenshot.py::_tool_browser_screenshot": {
     "lines": 130

@@ -22,28 +22,27 @@ Cyrene/
 构建会复制同一 checkout 的 `src/cyrene/` 和必要项目文件；不会复制 `mobile/`、
 开发者数据库、工作目录或本地环境。仍可用 `--source` 显式指定另一个 checkout。
 
-## 自动更新范围
+## 自动构建与发布
 
 `main` 上的 `mobile/`、`src/cyrene/`、Python 依赖声明/锁文件、默认人格、LICENSE
 或 Android workflow 更新时，会触发 **Android single APK**；相关 PR 同样触发，
-也支持 Actions 页面手动运行。仅修改文档不会重建大镜像。
+分支和 PR 只执行编译和单元测试。版本标签和手动构建会执行下列打包流程。
 
 1. ARM64 Linux runner 构建当前提交的 Workbench，执行移动手势测试和镜像打包边界测试。
 2. 从当前共享后端生成新的 Debian ARM64 镜像，并用本次运行的临时 RSA 密钥签名。
 3. x64 Linux runner 验证签名和所有输入摘要，运行选定 Android 单元测试并构建单 APK。
 4. 校验 APK 签名，上传 APK、SHA-256、运行时 manifest 和准确的 Git 提交号。
 
-从 Actions 对应成功运行的 `Cyrene-Android-debug-<commit>` artifact 下载。
-APK 保留 7 天，中间运行时资源保留 3 天。失败运行不会标记为成功交付。
-临时私钥在任务结束时删除，不上传 artifact，不需要仓库签名 secrets。
+标签构建使用固定 APK 发布签名，产物为 `Cyrene-Android-release-<commit>`。
+发布和补传时会校验证书指纹。分支手动构建只生成 `Cyrene-Android-debug-<commit>`。
+APK 保留 7 天，中间运行时资源保留 3 天。镜像签名私钥在任务结束时删除。
+安装和数据盘说明见 [Android 发布与更新](../mobile/README.md#应用内更新与数据盘)。
 
-这些实验包使用 CI 的调试签名。不同次构建的签名可能变化，覆盖安装需要签名一致。
-正式分发需要另行配置持久发行签名、版本号递增和发布策略。
 Android 显示版本 `versionName` 已直接读取根目录 `pyproject.toml` 的 `[project].version`；
 Android 安装更新序号 `versionCode` 由统一版本自动派生，不单独维护。
 显示版本读取失败或版本格式超出编码范围会中止构建，不会回退到旧移动端版本。
 规则与边界见[Android 外壳收尾记录](android-shell-cleanup.zh-CN.md)。
-自动构建不等于自动更新已安装的手机 App，也没有添加应用内更新器。
+共享后端负责检查更新，Android 原生层下载并校验当前标签的 ARM64 APK，安装由用户在系统安装器确认。
 
 ## 本地构建
 

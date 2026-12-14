@@ -41,6 +41,7 @@ function wbReadMaxMotherWidth(motherNode) {
 function useMeasuredMotherWidth(motherRef, sizerRef, depsKey) {
   var [width, setWidth] = useLeftState(0);
   useLeftLayoutEffect(function () {
+    if (!sizerRef.current) return;
     function measure() {
       var sizer = sizerRef && sizerRef.current;
       var mother = motherRef && motherRef.current;
@@ -114,26 +115,33 @@ function WorkbenchLeftGooStage({ ready, satWidth, satGap, motherWidth }) {
   );
 }
 
-function WorkbenchLeftViewTab({ selected, split, itemId, label, onClick, onKeyDown, icon }) {
+function WorkbenchLeftViewTab({ compact, selected, split, itemId, label, onClick, onKeyDown, icon }) {
   return (
     <button
       type="button"
-      role="tab"
-      aria-selected={selected}
+      role={compact ? "menuitemradio" : "tab"}
+      aria-checked={compact ? selected : undefined}
+      aria-selected={compact ? undefined : selected}
       aria-label={label}
       title={label}
       tabIndex={split ? 0 : -1}
       data-workbench-topbar-item={split ? itemId : undefined}
-      className={"workbench-left-view-btn" + (selected ? " is-selected" : "")}
+      className={compact ? "workbench-avatar-menu-item" : "workbench-left-view-btn" + (selected ? " is-selected" : "")}
       onClick={onClick}
       onKeyDown={onKeyDown}
     >
       {icon}
+      {compact && <span>{label}</span>}
+      {compact && selected && (
+        <svg className="workbench-avatar-view-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m3 8 3.2 3.2L13 4.5" />
+        </svg>
+      )}
     </button>
   );
 }
 
-function WorkbenchLeftViewButtons({ split, activeView, onSelectView, onKeyDown, t }) {
+function WorkbenchLeftViewButtons({ compact, split, activeView, onSelectView, onKeyDown, t }) {
   var chatIcon = (
     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z" />
@@ -146,9 +154,9 @@ function WorkbenchLeftViewButtons({ split, activeView, onSelectView, onKeyDown, 
     </svg>
   );
   return (
-    <div className={"workbench-left-view-body" + (split ? " is-visible" : "")} role="tablist" aria-label={t("workbench.topbar.viewSwitcher", "Switch conversations and files")}>
-      <WorkbenchLeftViewTab selected={activeView === "chat"} split={split} itemId="rail-view-chat" label={t("workbench.topbar.viewChats", "Conversations")} onClick={function () { onSelectView("chat"); }} onKeyDown={onKeyDown} icon={chatIcon} />
-      <WorkbenchLeftViewTab selected={activeView === "file"} split={split} itemId="rail-view-file" label={t("workbench.topbar.viewFiles", "Files")} onClick={function () { onSelectView("file"); }} onKeyDown={onKeyDown} icon={filesIcon} />
+    <div className={compact ? undefined : "workbench-left-view-body" + (split ? " is-visible" : "")} role={compact ? "group" : "tablist"} aria-label={t("workbench.topbar.viewSwitcher", "Switch conversations and files")}>
+      <WorkbenchLeftViewTab compact={compact} selected={activeView === "chat"} split={split} itemId="rail-view-chat" label={t("workbench.topbar.viewChats", "Conversations")} onClick={function () { onSelectView("chat"); }} onKeyDown={onKeyDown} icon={chatIcon} />
+      <WorkbenchLeftViewTab compact={compact} selected={activeView === "file"} split={split} itemId="rail-view-file" label={t("workbench.topbar.viewFiles", "Files")} onClick={function () { onSelectView("file"); }} onKeyDown={onKeyDown} icon={filesIcon} />
     </div>
   );
 }
@@ -167,7 +175,7 @@ function WorkbenchLeftProjectSizer({ sizerRef, label }) {
   );
 }
 
-function WorkbenchTopbarLeftCluster({ activePage, activeProject, onOpenPage, onKeyDown, t, motherRef, children }) {
+function WorkbenchTopbarLeftCluster({ compact, activePage, activeProject, onOpenPage, onKeyDown, t, motherRef, children }) {
   var fallbackRef = useLeftRef(null);
   var sizerRef = useLeftRef(null);
   var targetRef = motherRef || fallbackRef;
@@ -182,11 +190,14 @@ function WorkbenchTopbarLeftCluster({ activePage, activeProject, onOpenPage, onK
     window.dispatchEvent(new CustomEvent("workbench:rail-view-request", { detail: { view: view } }));
   }
 
+  var views = <WorkbenchLeftViewButtons compact={compact} split={geo.split} activeView={railState.view} onSelectView={selectView} onKeyDown={onKeyDown} t={t} />;
+  if (compact) return <>{children}{geo.split && views}</>;
+
   return (
     <div className={geo.clusterCls} style={geo.clusterStyle}>
       <WorkbenchLeftGooStage ready={geo.ready} satWidth={geo.satWidth} satGap={geo.satGap} motherWidth={motherWidth} />
       <div className={geo.satCls} style={geo.satStyle} aria-hidden={!geo.split}>
-        <WorkbenchLeftViewButtons split={geo.split} activeView={railState.view} onSelectView={selectView} onKeyDown={onKeyDown} t={t} />
+        {views}
       </div>
       {children}
       <WorkbenchLeftProjectSizer sizerRef={sizerRef} label={projectLabel} />

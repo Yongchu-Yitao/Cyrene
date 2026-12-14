@@ -461,7 +461,7 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
     appearance: { theme: theme, actualTheme: actualTheme, onToggleTheme: onToggleTheme },
     presentation: modulePresentation,
     navigation: {
-      fullPage: fullPage, railCollapsed: railCollapsed,
+      fullPage: fullPage, railCollapsed: railCollapsed, compact: mobileDrawers.compact,
       enabledModules: enabledModules,
       openPage: handleOpenPage, closePage: function () { setFullPage(null); },
       openSettings: openSettings, navigate: navigateFromSearch,

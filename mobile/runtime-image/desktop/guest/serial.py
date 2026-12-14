@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import termios
+import time
+from pathlib import Path
 
 VERSION = f"debian12-desktop-{platform.machine()}-v1"
 REQUEST_ID_RE = re.compile(r"[a-zA-Z0-9_]+")
@@ -16,10 +18,39 @@ def encode(value):
     return base64.b64encode(value).decode() if value else "-"
 
 
+WORKSPACE_DEVICE = Path("/dev/disk/by-id/virtio-cyrene-workspace")
+
+
+def mount_workspace(initialize):
+    """Only the host's unpublished first-boot disk may ever be formatted."""
+    if os.path.ismount("/workspace"):
+        return
+    deadline = time.monotonic() + 30
+    while not WORKSPACE_DEVICE.is_block_device():
+        if time.monotonic() >= deadline:
+            raise OSError("Missing workspace disk")
+        time.sleep(0.1)
+    if initialize:
+        # Never repeat mkfs if systemd restarts the serial process in this boot.
+        Path("/run/cyrene-workspace-init").touch(exist_ok=False)
+        subprocess.run(["mkfs.ext4", "-q", "-F", "-L", "CYRENE_DATA", str(WORKSPACE_DEVICE)], check=True)
+    subprocess.run(["mount", "-t", "ext4", "-o", "noatime,discard",
+                    str(WORKSPACE_DEVICE), "/workspace"], check=True)
+    if not os.path.ismount("/workspace"):
+        raise OSError("Workspace mount failed")
+    if initialize:
+        os.sync()
+
+
 def main():
     tty = termios.tcgetattr(0)
     tty[3] &= ~(termios.ECHO | termios.ICANON)
     termios.tcsetattr(0, termios.TCSANOW, tty)
+    try:
+        mount_workspace("cyrene_init_workspace=1" in Path("/proc/cmdline").read_text().split())
+    except (OSError, subprocess.CalledProcessError):
+        print("CYRENE_WORKSPACE_FAILED", flush=True)
+        return
     subprocess.run(["ip", "addr", "replace", "10.0.2.15/24", "dev", "eth0"], check=False)
     subprocess.run(["ip", "link", "set", "eth0", "up"], check=False)
     subprocess.run(["ip", "route", "replace", "default", "via", "10.0.2.2", "dev", "eth0"], check=False)

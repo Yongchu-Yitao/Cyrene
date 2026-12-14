@@ -82,7 +82,7 @@ async def handler(args: dict[str, Any], _context: PluginContext) -> str:
             progress.update({
                 "downloaded": downloaded.size,
                 "done": True,
-                "path": str(downloaded.path),
+                "path": str(downloaded.path) if downloaded.path else "",
                 "actual_sha256": downloaded.sha256,
             })
             if info.asset_size and downloaded.size != info.asset_size:
@@ -94,6 +94,8 @@ async def handler(args: dict[str, Any], _context: PluginContext) -> str:
             progress["verified"] = True
             result = envelope("success", op_id, "Verified update package downloaded.", effects=[{"version": info.latest_version, "size": downloaded.size, "sha256": downloaded.sha256}])
         elif operation == "install":
+            if updater.is_android_host():
+                raise ValueError("Confirm installation in Settings in the Android app.")
             progress = updater.get_download_progress()
             if not progress.get("done") or not progress.get("verified"):
                 raise ValueError("a verified update package must be downloaded first")

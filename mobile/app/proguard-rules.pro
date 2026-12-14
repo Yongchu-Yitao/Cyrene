@@ -3,3 +3,5 @@
 -keepclassmembers class ai.cyrene.mobile.browser.AndroidBrowserHost {
     @android.webkit.JavascriptInterface <methods>;
 }
+# Limbo calls the Java callbacks by their original names through JNI.
+-keep class com.max2idea.android.limbo.jni.VMExecutor { *; }

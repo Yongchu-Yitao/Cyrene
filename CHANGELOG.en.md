@@ -2,6 +2,26 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.8] - 2026-12-14
+
+### Features and interface updates
+
+#### 1. Android in-app updates
+
+- Check for, download and install new APK versions from Settings → About, with download progress and preparation status. Installation proceeds through Android's system installer after user confirmation.
+- Verify downloaded content, app version and signing identity before installation. Explain required install-source permission and incompatible signatures. Stop the workspace and sync data before updating, and restart it if installation is cancelled.
+- Publish Android release APKs with a fixed release signing identity. In-app updates match only the release ARM64 APK. Older debug installations may require a separate installation because their signature differs; the interface reports this clearly.
+
+#### 2. Android workspace persistence
+
+- Store workspace files, databases and settings on a separate sparse data disk, reused by subsequent upgrades using this layout. Remove old system files after the new system starts successfully.
+- Provide an 8 GiB data-disk capacity and improve data synchronization during first startup and hibernation recovery. Data from older single-disk test installations is not migrated automatically, and system-disk files outside the workspace are not retained across versions.
+
+#### 3. Narrow-screen workbench and task details
+
+- Refine the narrow-screen top bar, avatar tools, project menus and runtime-status access. Improve drawer and popup layering around the embedded browser.
+- Group Boost task ownership, dependencies and files into clearer detail rows. Show multiple entries separately and retain full-name tooltips for long file paths.
+
 ## [0.9.3.7] - 2026-12-14
 
 ### Features and interface updates

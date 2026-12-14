@@ -48,5 +48,30 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(any(item.startswith("mlx") for item in result))
 
 
+class WorkspaceMountTests(unittest.TestCase):
+    def test_format_is_only_for_first_boot(self):
+        from unittest.mock import patch
+        serial = load("desktop_serial", HERE / "guest/serial.py")
+        for initialize in [True, False]:
+            with patch.object(Path, "is_block_device", return_value=True), \
+                    patch.object(Path, "touch"), patch.object(serial.os, "sync"), \
+                    patch.object(serial.os.path, "ismount", side_effect=[False, True]), \
+                    patch.object(serial.subprocess, "run") as run:
+                serial.mount_workspace(initialize)
+                commands = [call.args[0][0] for call in run.call_args_list]
+                self.assertEqual(commands, ["mkfs.ext4", "mount"] if initialize else ["mount"])
+                self.assertEqual(run.call_args.args[0][-1], "/workspace")
+
+    def test_mount_failure_does_not_format_or_accept_empty_workspace(self):
+        from unittest.mock import patch
+        serial = load("desktop_serial", HERE / "guest/serial.py")
+        with patch.object(Path, "is_block_device", return_value=True), \
+                patch.object(serial.os.path, "ismount", return_value=False), \
+                patch.object(serial.subprocess, "run") as run:
+            with self.assertRaises(OSError):
+                serial.mount_workspace(False)
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], ["mount"])
+
+
 if __name__ == "__main__":
     unittest.main()

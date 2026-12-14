@@ -9,12 +9,12 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Shared QEMU system VM hosted by the separately-signed Runtime APK.
- * Android owns the control plane and shared workspace; every Bash command runs
- * inside the signed Alpine guest through a private serial protocol.
+ * Private QEMU service. The versioned system overlay and persistent workspace
+ * share the VM ownership lock, serial channel and hibernation checkpoint.
  */
 class QemuRuntimeManager(private val context: Context) {
     private val root = File(context.filesDir, "runtime").apply { mkdirs() }
+    private val workspace = WorkspaceDisk(File(root, "vm-state"))
     private val packageUpdateTime by lazy {
         context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
     }
@@ -184,14 +184,13 @@ class QemuRuntimeManager(private val context: Context) {
 
     private fun desktopStop(request: GuestRequest): GuestResponse = synchronized(vmLock) {
         if (ensureImage().desktopBackend && vm != null) {
-            val result = checkNotNull(vm).execute("/opt/cyrene-mobile/desktop-control stop", request.deadlineEpochMs)
+            val result = checkNotNull(vm).execute("/opt/cyrene-mobile/desktop-control stop && sync", request.deadlineEpochMs)
             check(result.exitCode == 0) { "Unable to stop desktop backend" }
         }
         success(request, JSONObject().put("ready", false))
     }
 
     private fun mount(request: GuestRequest): GuestResponse {
-        ensureRootDisk()
         val guest = ensureVm(request.deadlineEpochMs)
         mounted += request.sessionId
         return success(request, JSONObject()
@@ -398,7 +397,7 @@ class QemuRuntimeManager(private val context: Context) {
             guest(request, "du -sk . | awk '{print \$1 * 1024}'").stdout.trim().toLongOrNull() ?: 0
         } else 0
         return success(request, JSONObject().put("active_sessions", mounted.size).put("vm_running", vm != null)
-            .put("workspace_bytes", bytes).put("workspace_capacity_bytes", backingDisk().length())
+            .put("workspace_bytes", bytes).put("workspace_capacity_bytes", WorkspaceDisk.CAPACITY)
             .put("free_bytes", root.usableSpace))
     }
 
@@ -420,7 +419,7 @@ class QemuRuntimeManager(private val context: Context) {
 
     private fun checkpointFingerprint(): String {
         val bundle = ensureImage()
-        return "v1:$packageUpdateTime:${bundle.version}:${bundle.memoryMiB}:${writableDisk(bundle).absolutePath}"
+        return "v2:$packageUpdateTime:${workspace.disk.absolutePath}:${bundle.version}:${bundle.memoryMiB}:${writableDisk(bundle).absolutePath}"
     }
 
     /** Called only for an explicit user hibernation request, never an OS lifecycle callback. */
@@ -435,6 +434,7 @@ class QemuRuntimeManager(private val context: Context) {
             current.suspendToDisk(System.currentTimeMillis() + 120_000)
             // The guest remains paused. Publish only after disk durability is established.
             java.io.RandomAccessFile(writableDisk(), "rw").use { it.fd.sync() }
+            java.io.RandomAccessFile(workspace.disk, "rw").use { it.fd.sync() }
             store.publish(CheckpointStore.Saved(checkpointFingerprint(), endpoint.token))
             android.util.Log.i("CyreneStartup", "hibernate_complete")
         }
@@ -445,11 +445,11 @@ class QemuRuntimeManager(private val context: Context) {
         if (current != null) return@synchronized current.ping(deadlineEpochMs)
         val bundle = ensureImage(report)
         ensureRootDisk(bundle)
-        val saved = checkpointStore().consume(checkpointFingerprint())
+        val saved = checkpointStore().consume(checkpointFingerprint())?.takeIf { workspace.disk.isFile }
         fun boot(resume: Boolean): VmHealth {
             report(StartupProgress(if (resume) "restore" else "boot"))
             val endpoint = if (bundle.desktopBackend) DesktopBackendEndpoint(if (resume) saved?.token else null) else null
-            val created = QemuVirtualMachine(context, bundle, writableDisk(bundle), endpoint?.port, resume)
+            val created = QemuVirtualMachine(context, bundle, writableDisk(bundle), endpoint?.port, resume, workspace)
             try {
                 val health = created.start(if (resume) minOf(deadlineEpochMs, System.currentTimeMillis() + 60_000) else deadlineEpochMs)
                 vm = created; desktopEndpoint = endpoint
@@ -469,23 +469,11 @@ class QemuRuntimeManager(private val context: Context) {
     }
 
     private fun writableDisk(bundle: RuntimeImageBundle = ensureImage()) =
-        File(root, "vm-state/${bundle.version}-rootfs.qcow2")
-
-    // Preserve any legacy mutable raw disk as the overlay backing; fresh installs
-    // point directly at the verified read-only template without copying 8 GiB twice.
-    private fun backingDisk(bundle: RuntimeImageBundle = ensureImage()): File =
-        rootfsDisk(bundle).takeIf(File::isFile) ?: bundle.rootfsTemplate
+        File(bundle.directory, "system.qcow2")
 
     private fun ensureRootDisk(bundle: RuntimeImageBundle = ensureImage()) {
-        val overlay = writableDisk(bundle)
-        if (overlay.isFile) return
-        val backing = backingDisk(bundle)
-        overlay.parentFile?.mkdirs()
-        QcowOverlay.create(backing, overlay)
+        QcowOverlay.create(bundle.rootfsTemplate, writableDisk(bundle))
     }
-
-    private fun rootfsDisk(bundle: RuntimeImageBundle = ensureImage()) =
-        File(root, "vm-state/${bundle.version}-rootfs.ext4")
 
     private fun path(request: GuestRequest, raw: String): String {
         ensureMounted(request)

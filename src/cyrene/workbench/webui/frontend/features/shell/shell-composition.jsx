@@ -125,6 +125,7 @@ function WorkbenchShellTopbar({ context }) {
   var sessions = context.sessions;
   var dialogs = context.dialogs;
   return <WorkbenchTopbar
+    compact={navigation.compact}
     projects={context.store.projects}
     activeProject={context.store.activeProject}
     activePage={navigation.fullPage}

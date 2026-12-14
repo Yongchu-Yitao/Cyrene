@@ -1,12 +1,15 @@
 [Unit]
 Description=Full Cyrene Python backend
 After=local-fs.target
+ConditionPathIsMountPoint=/workspace
 
 [Service]
 EnvironmentFile=/run/cyrene/backend.env
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=CYRENE_STARTUP_PROGRESS_PATH=/run/cyrene/startup-progress.json
 Environment=CYRENE_BROWSER_HOST=android
+Environment=CYRENE_UPDATE_PLATFORM=android
+Environment=CYRENE_USER_DATA_DIR=/workspace/.cyrene-desktop
 Environment=CYRENE_WEB_HOST=0.0.0.0
 WorkingDirectory=/workspace
 ExecStart=/usr/local/bin/python -m cyrene --port 4243
