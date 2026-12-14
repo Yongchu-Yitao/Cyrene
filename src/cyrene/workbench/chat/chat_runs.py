@@ -89,10 +89,13 @@ _DURABLE_RETENTION_DAYS = 7
 _MAX_RETAINED_RUNS_PER_CHAT = 50
 _MAX_RETAINED_ERROR_RUNS_PER_CHAT = 20
 _DELETE_CHUNK_SIZE = 500
-_DURABLE_EVENT_BATCH_INTERVAL_SECONDS = 1.0
+_DURABLE_EVENT_BATCH_INTERVAL_SECONDS = 2.0
 _DURABLE_EVENT_BATCH_MAX = 512
 _DURABLE_EVENT_BUSY_TIMEOUT_SECONDS = 1.0
-_LIVE_CHECKPOINT_BATCH_INTERVAL_SECONDS = 0.2
+_LIVE_CHECKPOINT_BATCH_INTERVAL_SECONDS = 0.5
+_COMPLETED_RUN_RETAINED_EVENTS = 16
+_TERMINAL_COMPACT_TYPES = frozenset({"saved", "error", "interrupted", "awaiting_user"})
+_LAST_ONLY_COMPACT_TYPES = frozenset({"plan", "plan_progress", "workspace_changes", "reply_done", "message.completed"})
 DURABLE_EVENT_PREFIX = b"CYE1"
 _COMPRESS_EVENT_MIN_BYTES = 512
 _BATCHABLE_DURABLE_EVENT_TYPES = frozenset({
@@ -200,9 +203,12 @@ def _trim_durable_events(
     conn: sqlite3.Connection,
     run_id: str,
     last_seq: int,
+    *,
+    keep: int | None = None,
 ) -> None:
     """Match the live ring buffer: retain ack plus the newest events."""
-    cutoff = int(last_seq) - (_MAX_BUFFER_EVENTS - 1)
+    limit = _MAX_BUFFER_EVENTS if keep is None else max(2, int(keep))
+    cutoff = int(last_seq) - (limit - 1)
     if cutoff < 2:
         return
     rows = conn.execute(
@@ -250,6 +256,47 @@ def _stat_file_identity(path: str) -> tuple[int, int] | None:
     except OSError:
         return None
     return (st.st_dev, st.st_ino)
+
+
+def _compact_finalized_run_events(conn: sqlite3.Connection, run: "ChatRun", now_iso: str) -> None:
+    """Collapse completed-run streaming deltas into ack snapshot + tail markers."""
+    if run.seq <= _COMPLETED_RUN_RETAINED_EVENTS or not run.events:
+        return
+    noop_patch = {
+        "version": 2,
+        "runId": run.run_id,
+        "revision": run.timeline.revision,
+        "status": run.timeline.status,
+        "messages": [],
+        "removedMessageIds": [],
+    }
+    last_by_type: dict[str, dict[str, Any]] = {}
+    terminal: list[dict[str, Any]] = []
+    for event in run.events[1:]:
+        etype = str(event.get("type") or "")
+        if etype in _TERMINAL_COMPACT_TYPES:
+            terminal.append(event)
+        elif etype in _LAST_ONLY_COMPACT_TYPES:
+            last_by_type[etype] = event
+    kept = sorted(
+        {int(ev.get("_seq") or 0): ev for ev in (*last_by_type.values(), *terminal)}.values(),
+        key=lambda ev: int(ev.get("_seq") or 0),
+    )
+    ack = {**run.events[0], "timeline": run.timeline.snapshot()}
+    conn.execute("DELETE FROM workbench_chat_run_events WHERE run_id = ? AND seq > 1", (run.run_id,))
+    conn.execute(
+        "INSERT OR REPLACE INTO workbench_chat_run_events(run_id, seq, event_json, created_at) VALUES (?, 1, ?, ?)",
+        (run.run_id, _encode_durable_event(ack), now_iso),
+    )
+    if kept:
+        conn.executemany(
+            "INSERT OR REPLACE INTO workbench_chat_run_events(run_id, seq, event_json, created_at) VALUES (?, ?, ?, ?)",
+            [(run.run_id, int(ev.get("_seq") or 0), _encode_durable_event({**ev, "timeline": noop_patch}), now_iso) for ev in kept],
+        )
+    conn.execute(
+        "UPDATE workbench_chat_runs SET replay_base_seq = MAX(replay_base_seq, ?) WHERE run_id = ?",
+        (int(run.seq), run.run_id),
+    )
 
 
 def _delete_run_ids(conn: sqlite3.Connection, run_ids: list[str]) -> None:
@@ -357,10 +404,15 @@ class ChatRunEventStore:
                 _prune_excess_chat_runs(conn, cid, status="error", keep=_MAX_RETAINED_ERROR_RUNS_PER_CHAT)
                 _prune_excess_chat_runs(conn, cid, keep=_MAX_RETAINED_RUNS_PER_CHAT)
             for row in conn.execute(
-                "SELECT run_id, last_seq FROM workbench_chat_runs WHERE (last_seq - replay_base_seq) >= ?",
+                "SELECT run_id, last_seq FROM workbench_chat_runs WHERE completed_at = '' AND (last_seq - replay_base_seq) >= ?",
                 (_MAX_BUFFER_EVENTS,),
             ).fetchall():
                 _trim_durable_events(conn, str(row["run_id"]), int(row["last_seq"]))
+            for row in conn.execute(
+                "SELECT run_id, last_seq FROM workbench_chat_runs WHERE completed_at != '' AND (last_seq - replay_base_seq) >= ? LIMIT 200",
+                (_COMPLETED_RUN_RETAINED_EVENTS,),
+            ).fetchall():
+                _trim_durable_events(conn, str(row["run_id"]), int(row["last_seq"]), keep=_COMPLETED_RUN_RETAINED_EVENTS)
         fresh_identity = _stat_file_identity(self._resolved_path) if self._resolved_path else None
         if fresh_identity is not None:
             with _EVENT_STORE_SCHEMA_LOCK:
@@ -436,7 +488,7 @@ class ChatRunEventStore:
                 """,
                 (last_seq, last_seq, rid),
             )
-            hysteresis = 256 if _MAX_BUFFER_EVENTS > 64 else 0
+            hysteresis = 1024 if _MAX_BUFFER_EVENTS > 64 else 0
             if last_seq >= _MAX_BUFFER_EVENTS and (last_seq - base_seq) >= (_MAX_BUFFER_EVENTS + hysteresis):
                 _trim_durable_events(conn, rid, last_seq)
                 self._replay_base_seq[rid] = max(base_seq, int(last_seq) - (_MAX_BUFFER_EVENTS - 1))
@@ -473,6 +525,7 @@ class ChatRunEventStore:
 
     def finalize(self, run: "ChatRun") -> None:
         outcome = run.outcome if isinstance(run.outcome, dict) else {}
+        now_iso = datetime.now(timezone.utc).isoformat()
         with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
                 """
@@ -483,13 +536,15 @@ class ChatRunEventStore:
                 """,
                 (
                     run.status,
-                    datetime.now(timezone.utc).isoformat(),
+                    now_iso,
                     run.termination_reason,
                     str(outcome.get("kind") or ""),
                     run.seq,
                     run.run_id,
                 ),
             )
+            _compact_finalized_run_events(conn, run, now_iso)
+            self._replay_base_seq.pop(str(run.run_id), None)
             if run.status == "error":
                 _prune_excess_chat_runs(
                     conn, run.chat_id, status="error", keep=_MAX_RETAINED_ERROR_RUNS_PER_CHAT

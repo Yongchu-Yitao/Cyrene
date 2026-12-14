@@ -36,15 +36,16 @@ class WorkDeviceUnavailable(ConnectionError):
     retryable = False
 
 
-async def retry_task_request(operation, *, timeout=10):
+async def retry_task_request(operation, *, timeout=10, attempts=4):
     import httpx
-    for attempt in range(4):
+    total = max(1, int(attempts))
+    for attempt in range(total):
         try:
             return await asyncio.wait_for(operation(), timeout=timeout)
         except (ConnectionError, TimeoutError, httpx.TransportError) as exc:
             if isinstance(exc, WorkDeviceUnavailable):
                 raise
-            if attempt == 3:
+            if attempt == total - 1:
                 raise WorkDeviceUnavailable(f"首次请求失败，自动重试 3 次后仍未能确认工作设备响应：{exc}") from exc
             await asyncio.sleep(1)
 

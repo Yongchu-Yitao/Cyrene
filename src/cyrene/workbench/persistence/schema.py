@@ -153,6 +153,7 @@ _RUN_EVENT_COLUMNS = (
 )
 
 _INBOX_DURABLE_RETENTION_DAYS = 30
+_AGENT_RUN_EVENTS_RETENTION_DAYS = 7
 
 _SCHEMA_LOCK = threading.Lock()
 _WRITE_LOCKS_GUARD = threading.Lock()
@@ -429,12 +430,16 @@ def _ensure_inbox_schema(conn: sqlite3.Connection) -> None:
         """,
         (cutoff,),
     )
+    run_events_cutoff = (
+        datetime.now(timezone.utc)
+        - timedelta(days=_AGENT_RUN_EVENTS_RETENTION_DAYS)
+    ).isoformat()
     conn.execute(
         """
         DELETE FROM workbench_agent_run_events
         WHERE created_at GLOB '????-??-*' AND created_at < ?
         """,
-        (cutoff,),
+        (run_events_cutoff,),
     )
 
 
@@ -476,8 +481,11 @@ def _ensure_schema_key(db_path: str | Path) -> tuple[str, tuple[int, int] | None
             try:
                 with sqlite3.connect(path, timeout=5) as conn:
                     conn.execute("PRAGMA busy_timeout = 5000")
+                    if conn.execute("PRAGMA page_count").fetchone()[0] == 0:
+                        conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
                     conn.execute("PRAGMA journal_mode = WAL")
                     conn.execute("PRAGMA synchronous = NORMAL")
+                    conn.execute("PRAGMA journal_size_limit = 67108864")
                     # Include BEGIN in the script: sqlite3.executescript()
                     # otherwise commits a pending transaction before running.
                     # IMMEDIATE serializes schema inspection and ALTER TABLE
@@ -507,6 +515,11 @@ def _ensure_schema_key(db_path: str | Path) -> tuple[str, tuple[int, int] | None
                         (outbox_cutoff,),
                     )
                     conn.commit()
+                    if (
+                        conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+                        and conn.execute("PRAGMA freelist_count").fetchone()[0] > 1024
+                    ):
+                        conn.execute("PRAGMA incremental_vacuum(4096)")
                 break
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower() or attempt == 5:
@@ -533,6 +546,8 @@ def _open_raw_connection(path: str, busy_timeout_ms: int) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA temp_store = MEMORY")
     conn.execute("PRAGMA cache_size = -16000")
+    conn.execute("PRAGMA mmap_size = 268435456")
+    conn.execute("PRAGMA journal_size_limit = 67108864")
     return conn
 
 

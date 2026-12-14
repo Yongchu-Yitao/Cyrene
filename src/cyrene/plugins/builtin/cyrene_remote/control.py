@@ -644,6 +644,7 @@ class RemoteControlStore:
         self._lock = threading.RLock()
         self._short_pairings: dict[str, dict[str, Any]] = {}
         self._short_pairing_attempts: dict[str, list[float]] = {}
+        self._audit_writes = 0
         self._initialize()
 
     @property
@@ -656,6 +657,7 @@ class RemoteControlStore:
         conn.execute("PRAGMA busy_timeout = 30000")
         conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("PRAGMA journal_size_limit = 16777216")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
@@ -744,6 +746,11 @@ class RemoteControlStore:
                     "SELECT 1 FROM remote_catalog_state WHERE singleton = 1"
                 ).fetchone()
                 if has_settings is not None and has_catalog is not None:
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_remote_audit_events_created "
+                        "ON remote_audit_events(created_at DESC)"
+                    )
+                    self._prune_audit_events_locked(conn)
                     identity = _remote_db_identity(self.remote_db_path)
                     if identity is not None:
                         with _INITIALIZED_REMOTE_DBS_LOCK:
@@ -814,6 +821,8 @@ class RemoteControlStore:
                     detail_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_remote_audit_events_created
+                    ON remote_audit_events(created_at DESC);
 
                 CREATE TABLE IF NOT EXISTS remote_catalog_state (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -1784,6 +1793,15 @@ class RemoteControlStore:
                 ),
             )
 
+    @staticmethod
+    def _prune_audit_events_locked(conn: sqlite3.Connection, *, keep: int = 2000) -> None:
+        cutoff = conn.execute(
+            "SELECT created_at FROM remote_audit_events ORDER BY created_at DESC LIMIT 1 OFFSET ?",
+            (max(1, int(keep)),),
+        ).fetchone()
+        if cutoff is not None:
+            conn.execute("DELETE FROM remote_audit_events WHERE created_at <= ?", (cutoff[0],))
+
     def audit(
         self,
         event_type: str,
@@ -1811,6 +1829,10 @@ class RemoteControlStore:
                     utc_iso(),
                 ),
             )
+            self._audit_writes += 1
+            if self._audit_writes >= 256:
+                self._audit_writes = 0
+                self._prune_audit_events_locked(conn)
 
     def list_audit_events(self, *, limit: int = 200) -> list[dict[str, Any]]:
         safe_limit = max(1, min(int(limit), 500))
@@ -2419,12 +2441,13 @@ class RemoteGateway:
             kind="command",
             payload=body,
         )
-        self.store.audit(
-            "remote_command_sent",
-            peer_device_id=peer_device_id,
-            command=command,
-            outcome="pending",
-        )
+        if str(command) != "tasks.snapshot":
+            self.store.audit(
+                "remote_command_sent",
+                peer_device_id=peer_device_id,
+                command=command,
+                outcome="pending",
+            )
         try:
             inline_request = getattr(self.relay, "request", None)
             if callable(inline_request):

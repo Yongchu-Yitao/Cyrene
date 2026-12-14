@@ -199,6 +199,9 @@ class TelemetryRepository:
                 db.execute(
                     f"ALTER TABLE llm_latency_events ADD COLUMN {name} {definition}"
                 )
+        db.execute("CREATE INDEX IF NOT EXISTS idx_llm_latency_created ON llm_latency_events(created_at)")
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        db.execute("DELETE FROM llm_latency_events WHERE created_at < ?", (cutoff,))
         identity = _db_identity(db_path)
         if identity is not None:
             with _DDL_LOCK:

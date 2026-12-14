@@ -584,14 +584,25 @@ def peek_messages(
     file_limit = visible_limit + 1
     newest: list[tuple[int, str, Path]] = []
     file_count = 0
-    for path in _inbox_path(agent_name, session_id).glob("msg_*.json"):
-        file_count += 1
-        sequence, name = _message_file_sort_key(path)
-        candidate = (sequence, name, path)
-        if len(newest) < file_limit:
-            heapq.heappush(newest, candidate)
-        else:
-            heapq.heappushpop(newest, candidate)
+    inbox_dir = _inbox_path(agent_name, session_id)
+    try:
+        with os.scandir(inbox_dir) as it:
+            for entry in it:
+                name = entry.name
+                if not (name.startswith("msg_") and name.endswith(".json")):
+                    continue
+                file_count += 1
+                try:
+                    sequence = int(name[4:-5].rsplit("_", 1)[-1])
+                except ValueError:
+                    sequence = -1
+                candidate = (sequence, name, Path(entry.path))
+                if len(newest) < file_limit:
+                    heapq.heappush(newest, candidate)
+                else:
+                    heapq.heappushpop(newest, candidate)
+    except OSError:
+        pass
 
     messages = _load_messages_from_files(
         path for _sequence, _name, path in sorted(newest)

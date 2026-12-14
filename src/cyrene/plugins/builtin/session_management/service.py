@@ -552,11 +552,14 @@ class SessionManagementService:
             self.store.notify(*notice)
 
     def work_device_unavailable(self, owner_id, target, error):
-        owner, chat = self.host.chat(owner_id), self.host.chat(target)
+        owner, chat = self.host.chat_metadata(owner_id), self.host.chat_metadata(target)
         if not owner or not chat or not chat.get("workDevice"):
             return False
         notice = self.store.remote_snapshot(target, "connection_notice")
-        self.host.port().service.repository.mutate_one(target, lambda c: c.update(workDeviceError=error))
+        if chat.get("workDeviceError") != error:
+            repo = self.host.port().service.repository
+            mutator = getattr(repo, "mutate_metadata", None) or repo.mutate_one
+            mutator(target, lambda c: c.update(workDeviceError=error))
         if notice.get("active"):
             return True
         generation = int(notice.get("generation", 0)) + 1
@@ -637,7 +640,11 @@ class SessionManagementService:
                     active = True
                 if active:
                     # Snapshot commits also signal changed. Bound the refresh rate.
-                    await asyncio.sleep(1)
+                    delay = self.host.next_refresh_delay() if hasattr(self.host, "next_refresh_delay") else 1.0
+                    if delay > 1.0:
+                        await wait_for_database_change(changed, timeout=delay)
+                    else:
+                        await asyncio.sleep(1)
                 else:
                     await wait_for_database_change(changed)
 

@@ -365,3 +365,146 @@ def test_terminal_printable_runs_preserve_control_and_utf8_boundaries():
         assert [line["text"] for line in lines] == expected
         assert lines[-1]["endSeq"] == len(data)
         assert parser.current_line()["text"] == ""
+
+
+@pytest.mark.asyncio
+async def test_completed_run_compacts_streaming_deltas_preserving_exact_replay(tmp_path):
+    from cyrene.workbench.chat.chat_runs import ChatRun, ChatRunEventStore, ChatRunManager
+
+    db_path = str(tmp_path / "compact-finalize.sqlite3")
+    store = ChatRunEventStore(db_path)
+    run = ChatRun("chat_compact", {"type": "ack", "chatId": "chat_compact"})
+    await run.configure_event_store(store)
+    await run.publish({"type": "reasoning_start"})
+    for i in range(40):
+        await run.publish({"type": "reasoning_delta", "delta": f"r{i} "})
+    await run.publish({"type": "reasoning_done"})
+    await run.publish({"type": "reply_start"})
+    for i in range(40):
+        await run.publish({"type": "reply_delta", "delta": f"t{i} "})
+    await run.publish({"type": "reply_done", "response": "".join(f"t{i} " for i in range(40))})
+    await run.publish({"type": "saved"})
+    await run.flush_event_store()
+    run.status = "done"
+    run.outcome = {"kind": "reply"}
+    store.finalize(run)
+
+    with sqlite3.connect(db_path) as conn:
+        row_count = conn.execute(
+            "SELECT COUNT(*) FROM workbench_chat_run_events WHERE run_id = ?", (run.run_id,)
+        ).fetchone()[0]
+    assert row_count <= 4
+
+    restored = store.load_by_run_id(run.run_id)
+    assert restored is not None
+    assert restored.timeline.messages() == run.timeline.messages()
+    manager = ChatRunManager()
+    emitted = [json.loads(line) async for line in manager.stream(restored)]
+    assert any(ev["type"] == "timeline_snapshot" for ev in emitted)
+    assert emitted[-1]["type"] == "saved"
+    await run.inbox.close()
+    await manager.shutdown()
+
+
+def test_run_timeline_bounds_huge_tool_preview():
+    from cyrene.workbench.chat.run_timeline import RunTimeline
+
+    timeline = RunTimeline("run_huge_preview")
+    timeline.apply({"type": "tool.started", "toolCallId": "call_pdf", "name": "WebFetch"})
+    huge_pdf = "%PDF-1.5\n" + ("A" * 500_000)
+    timeline.apply({
+        "type": "tool.completed",
+        "toolCallId": "call_pdf",
+        "name": "WebFetch",
+        "outputSummary": {"operation": "invoke", "name": "WebFetch", "result": huge_pdf},
+    })
+    preview = timeline.messages()[0]["trace"][0]["preview"]
+    assert preview.startswith("%PDF-1.5\n")
+    assert len(preview) <= 800
+
+
+def test_remote_audit_pruning_and_index(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.cyrene_remote.control import RemoteControlStore
+
+    monkeypatch.setenv("CYRENE_REMOTE_KEYRING", "0")
+    db_path = str(tmp_path / "remote.sqlite3")
+    store = RemoteControlStore(db_path)
+    with sqlite3.connect(store.remote_db_path) as conn:
+        idx = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_remote_audit_events_created'"
+        ).fetchone()
+        assert idx is not None
+        conn.executemany(
+            "INSERT INTO remote_audit_events(event_id, event_type, created_at) VALUES (?, 'test', ?)",
+            [(f"ev_{i:05d}", f"2026-12-14T00:{i // 60:02d}:{i % 60:02d}+00:00") for i in range(2500)],
+        )
+        store._prune_audit_events_locked(conn)
+        remaining = conn.execute("SELECT COUNT(*) FROM remote_audit_events").fetchone()[0]
+    assert remaining <= 2000
+
+
+def test_schema_enables_incremental_auto_vacuum_and_mmap(tmp_path):
+    from cyrene.workbench.persistence.schema import connect, ensure_schema
+
+    db_path = tmp_path / "fresh.sqlite3"
+    ensure_schema(db_path)
+    with connect(db_path) as conn:
+        assert conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+        assert conn.execute("PRAGMA journal_size_limit").fetchone()[0] == 67108864
+        conn.close()
+
+
+def test_inbox_peek_messages_uses_scandir_and_bounds_window(tmp_path, monkeypatch):
+    from cyrene.platform import inbox
+
+    monkeypatch.setattr(inbox, "INBOX_DIR", tmp_path)
+    assert inbox.peek_messages("main", "missing_session")["messages"] == []
+    agent_dir = tmp_path / "sess1" / "main"
+    agent_dir.mkdir(parents=True)
+    for i in range(1, 6):
+        (agent_dir / f"msg_{i:03d}.json").write_text(
+            json.dumps({"message_id": f"msg_{i:03d}", "round_id": "r1", "content": f"m{i}"}),
+            encoding="utf-8",
+        )
+    res = inbox.peek_messages("main", "sess1", round_id="r1", limit=3)
+    assert [m["message_id"] for m in res["messages"]] == ["msg_{i:03d}".format(i=i) for i in (3, 4, 5)]
+    assert res["historyWindowTruncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_remote_offline_backoff_uses_single_probe_and_longer_delay(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from cyrene.plugins.builtin.session_management import remote_host
+
+    now = 100.0
+    monkeypatch.setattr(remote_host, "monotonic", lambda: now)
+    calls: list[int] = []
+
+    class DummyHost(remote_host.RemoteAwareHost):
+        def remote(self, target):
+            return {"device_id": "peer1", "project_id": "p1"}
+
+        def cached(self, target, node=""):
+            return {"status": "running"}
+
+        async def refresh_task(self, target, *, attempts=4):
+            calls.append(attempts)
+            raise ConnectionError("offline")
+
+        async def capture_cached_notification(self, service, record):
+            return None
+
+    host = DummyHost(lambda: SimpleNamespace())
+    host.task_store = SimpleNamespace(remote_sessions=lambda: [{"id": "t1", "owner": "a"}])
+    monkeypatch.setattr(host, "_peer_last_seen", lambda _d: "ts0")
+    svc = SimpleNamespace(
+        target_lock=lambda _t: __import__("asyncio").Lock(),
+        work_device_unavailable=lambda *a: True,
+        notify_tasks=AsyncMock(),
+    )
+    assert await host.refresh_remote(svc) is True
+    assert calls == [4]
+    assert host.next_refresh_delay() > 1.0
+    now += 6.0
+    assert await host.refresh_remote(svc) is True
+    assert calls == [4, 1]

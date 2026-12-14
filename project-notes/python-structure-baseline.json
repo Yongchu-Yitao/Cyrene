@@ -1217,13 +1217,13 @@
     "decisions": 21
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py": {
-    "module_lines": 2774
+    "module_lines": 2797
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteControlStore": {
-    "methods": 40
+    "methods": 41
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteControlStore._initialize": {
-    "lines": 157
+    "lines": 164
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteControlStore.complete_pairing_response": {
     "decisions": 22
@@ -1593,7 +1593,7 @@
     "decisions": 21
   },
   "src/cyrene/workbench/chat/chat_runs.py": {
-    "module_lines": 2085
+    "module_lines": 2131
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRun": {
     "fields": 40
@@ -2225,5 +2225,8 @@
   },
   "src/cyrene/plugins/builtin/cyrene_boost/store.py::BoostStore._init_schema": {
     "lines": 111
+  },
+  "src/cyrene/workbench/persistence/schema.py::_ensure_schema_key": {
+    "decisions": 21
   }
 }

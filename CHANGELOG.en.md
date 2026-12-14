@@ -19,6 +19,8 @@
 - Exclude dependency and application-managed directories earlier in workspace watching, and combine rapid file changes to reduce repeated checks in large projects and bulk edits.
 - Reduce repeated tool and background-plugin lookups, and avoid initializing unused model connections during shutdown.
 - Fix compatibility of the Android persistent-root startup script with its runtime shell, and verify cross-version data preservation using the actual startup interpreter.
+- Further compact intermediate streaming records for finished tasks while retaining conversation snapshots and key outcomes, and bound tool-activity previews to reduce storage and loading overhead from long replies and large tool outputs.
+- Optimize inbox reads and offline-device checks, avoid rewriting unchanged connection details, reduce routine status-query logs and prune expired diagnostics to lower long-term disk and background overhead.
 
 ## [0.9.3.8] - 2026-12-14
 

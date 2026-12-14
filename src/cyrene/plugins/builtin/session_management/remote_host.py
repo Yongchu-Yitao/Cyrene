@@ -139,20 +139,29 @@ class RemoteAwareHost(WorkbenchHost):
     def notification(self, target, node_id):
         return self.cached(target, node_id).get("notification") if self.remote(target) else super().notification(target, node_id)
 
-    async def remote_call(self, target, command, payload=None, key=""):
+    def _set_chat_field(self, target, field, value):
+        repo = self.port().service.repository
+        current = self.chat_metadata(target)
+        if current is not None and current.get(field) == value:
+            return
+        mutator = getattr(repo, "mutate_metadata", None) or repo.mutate_one
+        mutator(target, lambda c: c.update({field: value}))
+
+    async def remote_call(self, target, command, payload=None, key="", *, attempts=4):
         device = self.remote(target)
         if not device:
             raise ValueError("Task no longer has a remote execution device")
         from cyrene.plugins.builtin.cyrene_remote.task_execution import retry_task_request
         return await retry_task_request(lambda: task_request()(device["device_id"], command,
-            {"task_id": target, **(payload or {})}, project_id=device["project_id"], key=key))
+            {"task_id": target, **(payload or {})}, project_id=device["project_id"], key=key),
+            attempts=attempts)
 
     def recovered(self, target):
         self._refresh_failures.pop(target, None)
         notice = self.cached(target, "connection_notice")
         if notice.get("active"):
             self.task_store.save_remote_snapshot(target, {**notice, "active": False}, "connection_notice")
-        self.port().service.repository.mutate_one(target, lambda c: c.update(workDeviceError=""))
+        self._set_chat_field(target, "workDeviceError", "")
 
     async def deliver(self, owner, target, message_id, payload):
         device = self.remote(target)
@@ -217,19 +226,21 @@ class RemoteAwareHost(WorkbenchHost):
         if not self.remote(target):
             return await super().stop(target)
         if self.cached(target).get("remote_released"):
-            self.port().service.repository.mutate_one(target, lambda c: c.update(workDeviceStopped=True))
+            self._set_chat_field(target, "workDeviceStopped", True)
             return False
         result = await self.remote_call(target, "tasks.stop", key="task-stop-" + uuid4().hex)
-        self.port().service.repository.mutate_one(target, lambda c: c.update(workDeviceStopped=True))
+        self._set_chat_field(target, "workDeviceStopped", True)
         # Acknowledged stop is distinct from pausing an undelivered local input.
         self.task_store.save_remote_snapshot(target, {**self.cached(target), "status": "stopped"})
         self.recovered(target)
         await self.refresh_task(target)
         return result["stopped"]
 
-    async def refresh_task(self, target):
+    async def refresh_task(self, target, *, attempts=4):
         previous = self.cached(target)
-        snapshot = await self.remote_call(target, "tasks.snapshot", {"message_ids": self.task_store.queued_ids(target)})
+        snapshot = await self.remote_call(
+            target, "tasks.snapshot", {"message_ids": self.task_store.queued_ids(target)}, attempts=attempts,
+        )
         if snapshot.get("exists") is False:
             if self.cached(target) != previous:
                 return  # A newer dispatch owns the execution state.
@@ -323,7 +334,10 @@ class RemoteAwareHost(WorkbenchHost):
                         "running", "awaiting_user", "offline", "dispatching", "stopped",
                     }
                     if active:
-                        await self.refresh_task(target)
+                        if failures > 0:
+                            await self.refresh_task(target, attempts=1)
+                        else:
+                            await self.refresh_task(target)
                 if active:
                     await self.capture_cached_notification(service, record)
                 async with lock:
@@ -351,7 +365,7 @@ class RemoteAwareHost(WorkbenchHost):
                 return True
             except Exception as exc:
                 active = True  # Retry local persistence/publication failures, including after completion.
-                self.port().service.repository.mutate_one(target, lambda c, error=str(exc): c.update(workDeviceError=error))
+                self._set_chat_field(target, "workDeviceError", str(exc))
                 if self.cached(target).get("connection_error") != str(exc):
                     self.task_store.save_remote_snapshot(target, {**self.cached(target), "connection_error": str(exc)})
                     service.delivery_failed({"id": "offline:" + target, "owner": record["owner"], "target": target}, str(exc))
@@ -363,6 +377,17 @@ class RemoteAwareHost(WorkbenchHost):
             del self._refresh_failures[stale]
         results = await asyncio.gather(*(refresh(record) for record in records))
         return any(results)
+
+    def next_refresh_delay(self) -> float:
+        """Sleep longer between offline backoff checks while still noticing reconnections quickly."""
+        if not self._refresh_failures:
+            return 1.0
+        now = monotonic()
+        records = self.task_store.remote_sessions()
+        if any(row["id"] not in self._refresh_failures for row in records):
+            return 1.0
+        earliest = min(retry_at for _f, retry_at, _s in self._refresh_failures.values())
+        return min(5.0, max(1.0, earliest - now))
 
     async def capture_cached_notification(self, service, record):
         target = record["id"]

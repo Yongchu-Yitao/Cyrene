@@ -89,6 +89,33 @@ def _settle_running_trace(record: dict[str, Any], status: str, at: str) -> None:
             trace[i] = {**entry, "status": status, "endedAt": at}
 
 
+_TRACE_PREVIEW_LIMIT = 800
+
+
+def _bound_preview(value: Any, limit: int = _TRACE_PREVIEW_LIMIT) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value[:limit]
+    if isinstance(value, dict):
+        for key in ("result", "message", "error", "output", "stderr", "stdout"):
+            preferred = value.get(key)
+            if isinstance(preferred, (str, int, float, bool)):
+                text = str(preferred)
+                if text:
+                    return text[:limit]
+        parts: list[str] = []
+        total = 0
+        for k, v in value.items():
+            seg = f"{k}: {v[:limit] if isinstance(v, str) else str(v)[:limit]}"
+            parts.append(seg)
+            total += len(seg)
+            if total >= limit:
+                break
+        return ", ".join(parts)[:limit]
+    return str(value)[:limit]
+
+
 def _apply_bash_tool_details(record, entry, kind, payload):
     if entry["text"] != "Bash":
         return
@@ -250,9 +277,13 @@ class RunTimeline:
             status = str(payload.get("status") or ("completed" if kind in {"tool.completed", "tool_call_finished"} else "running"))
             if entry.get("status") != "running" and entry.get("endedAt") and status == "running":
                 status = str(entry["status"])
+            raw_preview = payload.get("outputSummary")
+            if raw_preview is None or raw_preview == "":
+                raw_preview = payload.get("inputSummary")
+            preview_text = _bound_preview(raw_preview) if (raw_preview is not None and raw_preview != "") else _bound_preview(entry.get("preview"))
             entry.update(text=str(payload.get("name") or payload.get("tool") or entry.get("text") or "tool"), status=status,
                          failed=bool(payload.get("failed") or status in {"failed", "error"}),
-                         preview=str(payload.get("outputSummary") or payload.get("inputSummary") or entry.get("preview") or ""))
+                         preview=preview_text)
             if payload.get("detailKey"):
                 entry["detailKey"] = str(payload["detailKey"])
             _apply_bash_tool_details(record, entry, kind, payload)
