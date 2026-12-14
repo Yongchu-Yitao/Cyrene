@@ -1231,3 +1231,72 @@ async def test_plugin_application_host_shutdown_times_out_hung_pack_and_stops_ot
     await asyncio.wait_for(host.shutdown(timeout_seconds=0.05), timeout=2.0)
     assert stopped == ["first"]
     assert host._started is False
+
+
+@pytest.mark.asyncio
+async def test_boost_teardown_only_persists_events_and_stop_discards_old_queue(tmp_path):
+    host = Host(tmp_path)
+    service = await service_at(tmp_path, host)
+    try:
+        result = await create(service, message="old work")
+        target = result["session_id"]
+        host.chats[target]["boostGroupId"] = "group"
+        host.notification = lambda sid, node: {"status": "cancelled", "node_id": node, "run_id": "old"}
+        seen = []
+
+        async def observe(owner, sid, event, chat):
+            seen.append(event["status"])
+            return True
+
+        service.add_task_event_observer(observe)
+        await service.capture_notification(target, "cancel")
+        assert not seen
+        assert len(service.store.notifications()) == 1
+        await service.command("a", "session_stop", {"session_id": target, "discard_pending": True}, "stop", ".")
+        assert service.store.message(result["message_id"])["status"] == "cancelled"
+        await service.command("a", "session_send_message", {"session_id": target, "message": "new work"}, "new", ".")
+        await service.tick()
+        assert seen == ["cancelled"]
+        assert not service.store.notifications()
+        assert [delivery[3]["content"] for delivery in host.deliveries] == ["new work"]
+
+        async def reject(*args):
+            raise ValueError("conversation_unfinished_run")
+
+        host.deliver = reject
+        await service.command("a", "session_send_message", {"session_id": target, "message": "bad"}, "bad", ".")
+        await service.tick()
+        assert seen == ["cancelled", "failed"]
+        assert not service.store.notifications()
+    finally:
+        await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_boost_recovery_only_settles_matching_ownerless_restart(tmp_path):
+    lock = asyncio.Lock()
+    calls = []
+    done = asyncio.Event()
+    done.set()
+    old = SimpleNamespace(chat_id="child", done=done, termination_reason="process_restarted")
+
+    def settle(target, **kwargs):
+        assert lock.locked()
+        calls.append((target, kwargs))
+        return True
+
+    runtime = SimpleNamespace(_chat_lock=lambda _: lock, stop_interrupted=settle)
+    manager = SimpleNamespace(get=lambda _: None, get_replayable_by_run_id=lambda _: old, conversation_runtime=runtime)
+    host = WorkbenchHost(lambda: SimpleNamespace(run_manager=manager))
+    host.checkpoint = lambda _: {"status": "running", "run_id": "previous"}
+    host.chat_metadata = lambda _: {"boostGroupId": "group"}
+    await host._settle_interrupted("child")
+    assert calls == [("child", {"expected_run_id": "previous", "reason": "process_restarted"})]
+    old.termination_reason = "user_interrupted"
+    with pytest.raises(ValueError, match="Unconfirmed"):
+        await host._settle_interrupted("child")
+    old.termination_reason = "process_restarted"
+    manager.get = lambda _: old
+    with pytest.raises(ValueError, match="Unconfirmed"):
+        await host._settle_interrupted("child")
+    assert len(calls) == 1

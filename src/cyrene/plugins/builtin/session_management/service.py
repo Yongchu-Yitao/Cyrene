@@ -266,7 +266,10 @@ class SessionManagementService:
             result = organize_task(self.store, self.host, owner, target, args)
         elif operation == "session_send_message":
             result = await self._enqueue(owner, target, args, key, workspace)
-            if self.host.status(target) == "running":
+            # Boost invokes commands while reserving scheduler slots. Leave
+            # admission to the delivery worker instead of awaiting a worker
+            # that may be calling back into its commander.
+            if args.get("agent_message_kind") != "boost_worker_message" and self.host.status(target) == "running":
                 # Admit updates to ready running tasks during this tool call.
                 # Durable ordering/retries still cover blocked targets and crashes.
                 for row in self.store.pending(target=target):
@@ -276,7 +279,7 @@ class SessionManagementService:
         elif operation == "session_answer_question":
             result = await self.host.answer(owner, target, args["question_id"], args["answer"], "managed_answer_" + digest(key)[:24])
         elif operation == "session_stop":
-            self.store.pause(target)
+            self.store.pause(target, discard_pending=bool(args.get("discard_pending")))
             stopped = await self.host.stop(target)
             result = {
                 "session_id": target,
@@ -455,25 +458,8 @@ class SessionManagementService:
         event = await asyncio.to_thread(self.host.notification, target, node_id)
         if event and self.store.session(target) == record and self.host.chat_metadata(target):
             event = {**event, "session_id": target}
-            observers = list(self._task_event_observers)
-            try:
-                from cyrene.core.plugin import application_plugin_service
-
-                boost_svc = application_plugin_service("boost")
-                boost_handler = getattr(boost_svc, "handle_task_event", None)
-                if callable(boost_handler) and boost_handler not in observers:
-                    observers.append(boost_handler)
-            except Exception:
-                pass
-            handled_by_observer = False
-            for observer in tuple(observers):
-                try:
-                    if await observer(owner, target, event, chat):
-                        handled_by_observer = True
-                except Exception:
-                    logger.exception("Task event observer failed for %s", target)
-            if handled_by_observer:
-                return
+            # Never await Boost on the worker's teardown path. Its stop command
+            # may itself be waiting for this run to finish.
             event_id = "managed_event_" + digest([target, self.host.version(chat), event.get("run_id"), event.get("node_id"), event["status"]])
             self.store.notify(
                 event_id,
@@ -481,9 +467,37 @@ class SessionManagementService:
                 target,
                 {
                     "event": event,
+                    "target_version": self.host.version(chat),
                     "owner_version": self.host.version(self.host.chat_metadata(owner)),
                 },
             )
+
+    async def _notify_observers(self, row, payload):
+        event = payload.get("event") or {}
+        if event.get("phase") not in {None, "delivery"} or not event.get("session_id"):
+            return False
+        owner, target = row["owner"], row["target"]
+        chat = self.host.chat_metadata(target)
+        if not chat:
+            return False
+        if "target_version" in payload and self.host.version(chat) != payload["target_version"]:
+            return True
+        owner_chat = self.host.chat_metadata(owner)
+        if (not owner_chat or self.host.version(owner_chat) != payload["owner_version"]
+                or chat.get(OWNER) != owner):
+            return True
+        observers = list(self._task_event_observers)
+        if chat.get("boostGroupId"):
+            from cyrene.core.plugin import application_plugin_service
+
+            handler = getattr(application_plugin_service("boost"), "handle_task_event", None)
+            if callable(handler) and handler not in observers:
+                observers.append(handler)
+        handled = False
+        for observer in observers:
+            if await observer(owner, target, event, chat):
+                handled = True
+        return handled
 
     async def notify_tasks(self):
         # Notifications only serialize with each other; host.notify checks owner
@@ -514,7 +528,9 @@ class SessionManagementService:
                 remaining = True
                 continue
             try:
-                if await self.host.notify(row["owner"], row["target"], row["id"], json.loads(row["payload"])):
+                payload = json.loads(row["payload"])
+                if (await self._notify_observers(row, payload)
+                        or await self.host.notify(row["owner"], row["target"], row["id"], payload)):
                     self.store.acknowledge(row["id"])
                     self._notification_failures.pop(row["id"], None)
                 else:

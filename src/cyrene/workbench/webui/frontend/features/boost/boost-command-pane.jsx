@@ -3,6 +3,7 @@
 import { wbcRenderMarkdown, wbcT } from "../../workbench-chat.jsx"
 import {
   answerBoostApproval,
+  boostSlotUsage,
   retryBoostTask,
   sendBoostGroupMessage,
   useBoostGroup,
@@ -108,6 +109,8 @@ function roleIcon(role, ownerKind) {
 
 function statusLabel(status) {
   var keys = {
+    starting: "boost.status.starting",
+    stopping: "boost.status.stopping",
     running: "boost.status.running",
     queued: "boost.status.queued",
     waiting_deps: "boost.status.waiting",
@@ -173,7 +176,7 @@ function BoostDetailActions({ task, onMention, onOpenChat, onRetry, onClose }) {
           {BOOST_ICONS.chatOpen}
         </button>
       ) : null}
-      {task.status === "failed" ? (
+      {task.status === "failed" || task.status === "cancelled" ? (
         <button
           type="button"
           className="wbc-boost-act-btn is-sm is-accent"
@@ -223,9 +226,9 @@ function commandGroupSubmeta(group, stats) {
   if (stats.total > 0) {
     parts.push(stats.completed + " / " + stats.total + " " + wbcT("boost.summaryDone", "项已完成"));
   }
-  if (stats.running > 0 && group.status !== "completed") {
-    parts.push(stats.running + " " + wbcT("boost.summaryRunning", "项运行中"));
-  } else if (stats.failed > 0) {
+  var usage = boostSlotUsage(group);
+  if (usage) parts.push(wbcT("boost.slotsUsed", "子任务并发") + " " + usage);
+  if (stats.failed > 0) {
     parts.push(stats.failed + " " + wbcT("boost.summaryFailed", "项失败"));
   }
   if (!parts.length && stats.total > 0) {
@@ -368,7 +371,11 @@ function BoostDispatchCard({ group, msg, tasksByKey, selectedKey, onSelectTask }
                     <span className="wbc-boost-dispatch-dot" aria-hidden="true" />
                     <span>{"@" + t.name}</span>
                   </span>
-                  {deps.length > 0 ? <span className="wbc-boost-dispatch-dep">{wbcT("boost.waitingDepsShort", "等待：") + deps.join(" + ")}</span> : null}
+                  {deps.length > 0 ? (
+                    <span className="wbc-boost-dispatch-dep" title={wbcT("boost.waitingDepsShort", "等待：") + deps.join(" + ")}>
+                      {wbcT("boost.waitingDepsShort", "等待：") + deps.join(" + ")}
+                    </span>
+                  ) : null}
                 </span>
                 {(t.goal || t.brief) ? <span className="wbc-boost-dispatch-desc">{t.goal || t.brief}</span> : null}
               </button>

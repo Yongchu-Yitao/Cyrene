@@ -171,9 +171,18 @@ class Store:
             raise ValueError("Task is not owned by this assistant")
         return dict(row)
 
-    def pause(self, target):
+    def pause(self, target, *, discard_pending=False):
         with self.connect() as db:
             db.execute("UPDATE sessions SET paused=1 WHERE id=?", (target,))
+            if discard_pending:
+                db.execute("UPDATE messages SET status='cancelled' WHERE target=? AND status='queued'", (target,))
+
+    def latest_message(self, target):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT id,status,error FROM messages WHERE target=? ORDER BY seq DESC LIMIT 1", (target,)
+            ).fetchone()
+            return dict(row) if row else None
 
     def enqueue(self, owner, target, message_id, payload, *, retry_at=0):
         with self.connect() as db:

@@ -863,8 +863,30 @@ html[data-theme="dark"] .workbench-shell {
   flex-direction: column;
   gap: 6px;
   max-height: 136px;
+  overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: thin;
+}
+
+.wbc-boost-detail-meta::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.wbc-boost-detail-meta::-webkit-scrollbar-thumb {
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wb-text) 18%, transparent);
+  background-clip: content-box;
+}
+
+.wbc-boost-detail-meta::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--wb-text) 30%, transparent);
+  background-clip: content-box;
+}
+
+.wbc-boost-detail-meta::-webkit-scrollbar-track,
+.wbc-boost-detail-meta::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .wbc-boost-meta-row {
@@ -935,30 +957,54 @@ html[data-theme="dark"] .workbench-shell {
   white-space: nowrap;
 }
 
-/* 5. Calm Chat-First Stream (mockup lines 726, 1231-1382) */
+/* 5. Calm Chat-First Stream */
 .wbc-boost-stream {
-  padding: 4px 14px 10px;
+  padding: 4px 12px 10px 14px;
   display: flex;
   flex-direction: column;
   gap: 14px;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-width: thin;
+  overscroll-behavior: contain;
   font-size: 12.5px;
 }
 
 .wbc-boost-stream::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 .wbc-boost-stream::-webkit-scrollbar-thumb {
-  background: var(--wb-line-2);
-  border-radius: 99px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wb-text) 18%, transparent);
+  background-clip: content-box;
+}
+
+.wbc-boost-stream::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--wb-text) 30%, transparent);
+  background-clip: content-box;
+}
+
+.wbc-boost-stream::-webkit-scrollbar-track,
+.wbc-boost-stream::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wbc-boost-stream,
+  .wbc-boost-detail-meta {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--wb-text) 18%, transparent) transparent;
+  }
 }
 
 .wbc-boost-msg {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -970,6 +1016,7 @@ html[data-theme="dark"] .workbench-shell {
 }
 
 .wbc-boost-msg-head {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -982,16 +1029,21 @@ html[data-theme="dark"] .workbench-shell {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .wbc-boost-sender {
   font-weight: 600;
   color: var(--wb-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .wbc-boost-tag {
   height: 18px;
+  max-width: 100%;
   padding: 0 6px;
   border-radius: 5px;
   background: var(--wb-modal-soft);
@@ -1000,6 +1052,7 @@ html[data-theme="dark"] .workbench-shell {
   color: var(--wb-faint);
   display: inline-flex;
   align-items: center;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1015,6 +1068,10 @@ html[data-theme="dark"] .workbench-shell {
 
 /* Flat .m-surface bubble */
 .wbc-boost-surface-bubble {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   padding: 11px 12px;
   border: 0;
   border-radius: 14px;
@@ -1070,6 +1127,8 @@ html[data-theme="dark"] .workbench-shell {
 }
 
 .wbc-boost-dispatch-list {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -1077,6 +1136,10 @@ html[data-theme="dark"] .workbench-shell {
 
 .wbc-boost-dispatch-item {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   padding: 8px 10px;
   border: 1px solid transparent;
   border-radius: 10px;
@@ -1101,10 +1164,13 @@ html[data-theme="dark"] .workbench-shell {
 }
 
 .wbc-boost-dispatch-item-top {
+  width: 100%;
+  min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
 }
 
 .wbc-boost-dispatch-mention {
@@ -1112,9 +1178,17 @@ html[data-theme="dark"] .workbench-shell {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
   font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
   font-weight: 700;
   color: var(--bc, var(--wb-accent));
+}
+
+.wbc-boost-dispatch-mention > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wbc-boost-dispatch-dot {
@@ -1126,6 +1200,8 @@ html[data-theme="dark"] .workbench-shell {
 }
 
 .wbc-boost-dispatch-desc {
+  width: 100%;
+  min-width: 0;
   font-size: calc(11.8px * var(--wb-ui-font-scale, 1));
   line-height: 1.5;
   color: var(--boost-text-2);
@@ -1134,16 +1210,23 @@ html[data-theme="dark"] .workbench-shell {
   -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .wbc-boost-dispatch-dep {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
   color: var(--wb-faint);
   background: var(--wb-modal-soft);
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 5px;
   font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 0 0 auto;
 }
 
 .wbc-boost-contract-wrap {
@@ -1207,8 +1290,15 @@ html[data-theme="dark"] .workbench-shell {
 }
 
 .wbc-boost-md {
+  min-width: 0;
+  max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.wbc-boost-md pre {
+  max-width: 100%;
+  overflow-x: auto;
 }
 .wbc-boost-md > :first-child { margin-top: 0; }
 .wbc-boost-md > :last-child { margin-bottom: 0; }

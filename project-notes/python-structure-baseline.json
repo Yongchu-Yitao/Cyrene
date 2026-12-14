@@ -1446,7 +1446,7 @@
     "decisions": 25
   },
   "src/cyrene/plugins/builtin/session_management/store.py::Store": {
-    "methods": 30
+    "methods": 31
   },
   "src/cyrene/plugins/contributions.py::_validate_project_tools": {
     "decisions": 36
@@ -1879,7 +1879,7 @@
     "methods": 36
   },
   "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService": {
-    "methods": 34
+    "methods": 35
   },
   "src/cyrene/core/context/body.py::sync_bodies": {
     "decisions": 24
@@ -2169,10 +2169,10 @@
     "lines": 108
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py": {
-    "module_lines": 1972
+    "module_lines": 1984
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService": {
-    "methods": 39
+    "methods": 45
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._resolve_highest_effort": {
     "decisions": 31
@@ -2186,12 +2186,13 @@
     "decisions": 40
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.steer": {
-    "lines": 176,
-    "decisions": 56,
+    "lines": 183,
+    "decisions": 59,
     "nesting": 7
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.ask": {
-    "lines": 117
+    "lines": 119,
+    "decisions": 21
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.control": {
     "lines": 232,
@@ -2199,17 +2200,18 @@
     "nesting": 6
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.user_message": {
-    "lines": 194,
-    "decisions": 44,
+    "lines": 201,
+    "decisions": 47,
     "nesting": 9
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._apply_task_event_locked": {
-    "lines": 182,
-    "decisions": 55
+    "lines": 198,
+    "decisions": 63,
+    "nesting": 6
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.reconcile_group": {
     "decisions": 37,
-    "nesting": 6
+    "nesting": 7
   },
   "src/cyrene/workbench/persistence/history_window.py::chat_window": {
     "decisions": 21
@@ -2218,7 +2220,7 @@
     "decisions": 24
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService._is_stale_or_duplicate_event": {
-    "decisions": 24
+    "decisions": 26
   },
   "src/cyrene/plugins/builtin/cyrene_boost/service.py::BoostGroupService.answer_approval": {
     "decisions": 31
@@ -2227,6 +2229,18 @@
     "lines": 111
   },
   "src/cyrene/workbench/persistence/schema.py::_ensure_schema_key": {
+    "decisions": 21
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/reconciliation.py::worker_evidence": {
+    "decisions": 39
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/stopping.py::stop_workers": {
+    "decisions": 36
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/store.py::BoostStore": {
+    "methods": 26
+  },
+  "src/cyrene/plugins/builtin/session_management/host.py::WorkbenchHost._deliver": {
     "decisions": 21
   }
 }

@@ -4,8 +4,11 @@ import asyncio
 from copy import deepcopy
 import hashlib
 import json
+import logging
 
 from .inspection import NOTIFICATION_REPLY_CHARS, content_page, final_reply
+
+logger = logging.getLogger(__name__)
 
 KIND = "assistant-task"
 OWNER = "assistantOwnerSessionId"
@@ -125,6 +128,37 @@ class WorkbenchHost:
             result[target] = (checkpoint, status)
         return result
 
+    def interrupted_run(self, target, checkpoint):
+        """Confirm a local orphan by its durable run, never just by elapsed time."""
+        run_id = checkpoint.get("run_id")
+        if not run_id or checkpoint.get("status") != "running":
+            return ""
+        manager = self.port().run_manager
+        if manager.get(target) or (self.chat_metadata(target) or {}).get("workDevice"):
+            return ""
+        run = manager.get_replayable_by_run_id(run_id)
+        if (run and run.chat_id == target and run.done.is_set()
+                and run.termination_reason in {"process_restarted", "shutdown_timeout"}):
+            return run_id
+        return ""
+
+    async def _settle_interrupted(self, target):
+        # Caller holds session_admission. Re-check the exact checkpoint under
+        # the same bridge lock as foreground sends. Never replay old tools.
+        manager = self.port().run_manager
+        runtime = manager.conversation_runtime
+        async with runtime._chat_lock(target):
+            checkpoint = await asyncio.to_thread(self.checkpoint, target)
+            run_id = await asyncio.to_thread(self.interrupted_run, target, checkpoint)
+            if not run_id or manager.get(target):
+                raise ValueError("Unconfirmed unfinished run; inspect the task before resuming")
+            stopped = await asyncio.to_thread(
+                runtime.stop_interrupted, target, reason="process_restarted", expected_run_id=run_id,
+            )
+            if not stopped:
+                raise ValueError("Interrupted task changed before recovery")
+            logger.info("Settled interrupted Boost run %s for %s", run_id, target)
+
     def status(self, session_id):
         port = self.port()
         chat = self.chat(session_id)
@@ -172,6 +206,8 @@ class WorkbenchHost:
             run = port.run_manager.get(target)
             if run is not None and (run.status != "running" or not run.ready.is_set()):
                 return False
+            if run is None and status == "running" and chat.get("boostGroupId"):
+                await self._settle_interrupted(target)
             is_project_boost = False
             if chat.get("boostGroupId"):
                 owner_chat = self.chat(owner) or {}

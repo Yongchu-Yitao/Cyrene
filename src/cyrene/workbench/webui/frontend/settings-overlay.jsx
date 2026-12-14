@@ -63,7 +63,7 @@ var SETTINGS_TAB_MODULES = {
   maps: ["map"],
   models: ["model"],
   media: ["media"],
-  agents: ["response_style", "proactive", "soul", "skills", "subagent"],
+  agents: ["response_style", "proactive", "soul", "skills", "subagent", "boost"],
   voice: ["voice"],
   channels: ["channels"],
   remote: ["remote"],

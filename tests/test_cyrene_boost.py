@@ -62,7 +62,7 @@ class _FakeSM:
                 "boostTaskKey": args.get("boost_task_key", ""),
                 "workspaceOverride": args.get("workspace_path", workspace),
             }
-            return {"session_id": sid, "status": "queued"}
+            return {"session_id": sid, "status": "running"}
         if operation == "session_send_message":
             return {"session_id": args["session_id"], "status": "delivered"}
         if operation == "session_stop":
@@ -1445,3 +1445,220 @@ async def test_boost_p1_effort_resolution_device_mismatch_and_p2_scheduling_guar
     await svc.handle_task_event("chat_p2", p_api_sid, {"status": "completed", "node_id": "n_p_api_1", "final_reply": "items: []"}, {"id": p_api_sid})
     assert svc.store.get_task(pgid, "ui")["status"] == "running"
     assert len(sm.owner_wakeups) == wakes_before_peer_reply
+
+
+async def _worker_group(tmp_path, *, limit=2, durable=False):
+    chat = {"id": "owner", "kind": "chat", "projectId": "p", "workspaceOverride": str(tmp_path)}
+    sm = _FakeSM({"owner": chat}, str(tmp_path))
+    if durable:
+        command = sm.command
+
+        async def enqueue(*args):
+            result = await command(*args)
+            if args[1] == "session_create":
+                result.update(status="queued", message_id="msg_" + result["session_id"])
+            return result
+
+        sm.command = enqueue
+    svc = BoostGroupService(tmp_path / "scheduler", lambda: sm)
+    response = await svc.dispatch(
+        "owner", {"title": "Workers", "concurrency": limit, "tasks": [
+            {"key": "plan", "name": "Plan", "goal": "Plan"},
+            {"key": "road", "name": "Road", "goal": "Road"},
+            {"key": "review", "name": "Review", "goal": "Review", "depends_on": ["plan"]},
+        ]}, workspace=str(tmp_path), effect="dispatch",
+    )
+    return svc, sm, response["group_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["stop_task", "stop_group"])
+async def test_stop_allows_teardown_callback_and_ignores_late_peer_reply(tmp_path, action):
+    import asyncio
+
+    svc, sm, gid = await _worker_group(tmp_path)
+    plan = svc.store.get_task(gid, "plan")["session_id"]
+    road = svc.store.get_task(gid, "road")["session_id"]
+    await svc.ask(plan, "road", "contract?", effect="ask")
+    original = sm.command
+
+    async def stop(owner, operation, args, effect, workspace):
+        if operation == "session_stop":
+            sid = args["session_id"]
+            assert not svc._get_lock().locked()
+            assert svc.store.find_task_by_session(sid)["status"] == "stopping"
+            assert args["discard_pending"]
+            await svc.handle_task_event(owner, sid, {"status": "cancelled", "node_id": "stop"}, {})
+            if sid == plan:
+                await svc.handle_task_event(owner, road, {
+                    "status": "completed", "node_id": "done", "final_reply": "road done",
+                }, {})
+        return await original(owner, operation, args, effect, workspace)
+
+    sm.command = stop
+    args = {"action": action, "group_id": gid, "task_key": "plan"}
+    async with asyncio.timeout(3):
+        result = await svc.control("owner", args, effect="stop", workspace=str(tmp_path))
+    assert result["status"] == "cancelled"
+    assert svc.store.get_task(gid, "review")["status"] == "cancelled"
+    assert svc.store.get_task(gid, "plan")["status"] == "cancelled"
+    assert not any(op == "session_send_message" and data["session_id"] == plan
+                   for _, op, data, *_ in sm.commands)
+    if action == "stop_task":
+        assert svc.store.get_task(gid, "road")["status"] == "completed"
+    else:
+        assert svc.store.get_group(gid)["status"] == "cancelled"
+    count = len(sm.commands)
+    assert await svc.control("owner", args, effect="stop", workspace=str(tmp_path)) == result
+    assert len(sm.commands) == count
+
+
+@pytest.mark.asyncio
+async def test_stop_timeout_keeps_capacity_until_confirmed(tmp_path, monkeypatch):
+    import asyncio
+    from cyrene.plugins.builtin.cyrene_boost import stopping
+
+    svc, sm, gid = await _worker_group(tmp_path, limit=1)
+    original = sm.command
+
+    async def hang(*args):
+        if args[1] == "session_stop":
+            await asyncio.Event().wait()
+        return await original(*args)
+
+    monkeypatch.setattr(stopping, "STOP_TIMEOUT", 0.02)
+    sm.command = hang
+    with pytest.raises(ValueError, match="unconfirmed"):
+        await svc.control("owner", {"group_id": gid, "action": "stop_task", "task_key": "plan"},
+                          effect="stop", workspace=str(tmp_path))
+    sm.host.checkpoint = lambda sid: {}
+    sm.host.status = lambda sid: "running"
+    sm.store = SimpleNamespace(session=lambda sid: {"paused": True})
+    await svc.reconcile_group(gid)
+    assert svc.store.get_task(gid, "plan")["status"] == "stopping"
+    assert svc.store.get_task(gid, "road")["status"] == "queued"
+    sm.host.status = lambda sid: "cancelled"
+    await svc.reconcile_group(gid)
+    assert svc.store.get_task(gid, "plan")["status"] == "cancelled"
+    assert svc.store.get_task(gid, "road")["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_delivery_failure_releases_reserved_slot_and_stale_notice_cannot_revert_retry(tmp_path):
+    svc, sm, gid = await _worker_group(tmp_path, limit=1, durable=True)
+    plan = svc.store.get_task(gid, "plan")
+    assert plan["status"] == "starting"
+    sid = plan["session_id"]
+    latest = {"id": "old", "status": "failed"}
+    sm.store = SimpleNamespace(latest_message=lambda _: latest)
+    failure = {"status": "failed", "phase": "delivery", "message_id": "old", "error": "rejected"}
+    await svc.handle_task_event("owner", sid, failure, {})
+    assert svc.store.get_task(gid, "plan")["status"] == "failed"
+    assert svc.store.get_task(gid, "road")["status"] == "starting"
+    await svc.control("owner", {"group_id": gid, "action": "retry", "task_key": "plan"},
+                      effect="retry", workspace=str(tmp_path))
+    assert svc.store.get_task(gid, "plan")["status"] == "queued"
+    road = svc.store.get_task(gid, "road")["session_id"]
+    await svc.handle_task_event("owner", road, {"status": "completed", "node_id": "road-done"}, {})
+    latest["id"] = "new"
+    await svc.handle_task_event("owner", sid, failure, {})
+    assert svc.store.get_task(gid, "plan")["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_restarted_worker_is_not_live_and_retry_ignores_old_run(tmp_path):
+    svc, sm, gid = await _worker_group(tmp_path)
+    sid = svc.store.get_task(gid, "plan")["session_id"]
+    sm.host.status = lambda _: "running"
+    sm.host.checkpoint = lambda _: {"status": "running", "node_id": "leaf", "run_id": "lost"}
+    sm.host.interrupted_run = lambda target, cp: cp["run_id"] if target == sid else ""
+    await svc.reconcile_group(gid)
+    assert svc.store.get_task(gid, "plan")["status"] == "failed"
+    await svc.control("owner", {"group_id": gid, "action": "retry", "task_key": "plan"},
+                      effect="retry", workspace=str(tmp_path))
+    await svc.handle_task_event("owner", sid, {"status": "cancelled", "run_id": "lost", "node_id": "late"}, {})
+    assert svc.store.get_task(gid, "plan")["status"] == "running"
+    await svc.handle_task_event("owner", sid, {"status": "completed", "run_id": "new", "node_id": "done"}, {})
+    assert svc.store.get_task(gid, "plan")["status"] == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested,expanded", [(6, 6), (None, 8)])
+async def test_boost_saved_limit_resizes_existing_group_without_interrupting_workers(
+    tmp_path, monkeypatch, isolated_plugin_settings, requested, expanded,
+):
+    from fastapi import APIRouter
+    from cyrene.core import plugin
+    from cyrene.platform import config_store, settings_service
+    from cyrene.platform.config_integration_service import ConfigIntegrationApplicationService, ConfigIntegrationError
+    from cyrene.plugins.builtin.cyrene_boost import application_setup
+
+    services = {}
+    application_setup(SimpleNamespace(
+        router=APIRouter(), data_directory=tmp_path, expose_frontend=lambda name: None,
+        provide=services.__setitem__, on_startup=lambda fn: None, on_shutdown=lambda fn: None,
+    ))
+    scope = SimpleNamespace(active_services=services)
+    monkeypatch.setattr(plugin, "application_plugin_scope", lambda: scope)
+    svc = services["boost"]
+    sm = _FakeSM({"owner": {"id": "owner", "kind": "chat", "projectId": "p"}}, str(tmp_path))
+    svc._sm_provider = lambda: sm
+    settings = ConfigIntegrationApplicationService(SimpleNamespace(), settings_service.publish_settings_changed)
+    key = "boost_max_concurrency"
+    assert settings_service.read_public("runtime")["values"][key] == 4
+    result = await svc.dispatch("owner", {
+        "title": "Pool", "self_work": {"key": "main", "name": "Main"},
+        **({"concurrency": requested} if requested is not None else {}),
+        "tasks": [{"key": f"t{i}", "name": f"Task {i}", "goal": "work"} for i in range(10)],
+    }, effect="pool", workspace=str(tmp_path))
+    gid = result["group_id"]
+    assert len(result["started_tasks"]) == 4
+
+    await settings.update_config({key: 8})
+    # Force a fresh read of the isolated encrypted file, not just the in-memory value.
+    monkeypatch.setattr(config_store, "_cache", None)
+    assert settings_service.read_public("runtime")["values"][key] == 8
+    assert svc.store.get_group(gid)["effective_concurrency"] == expanded
+    assert len(sm.commands) == expanded
+    assert (await svc.inspect("owner", {"group_id": gid}))["effective_concurrency"] == expanded
+
+    for value in [0, 13, 1.5]:
+        with pytest.raises(ConfigIntegrationError):
+            await settings.update_config({key: value})
+    assert settings_store.get(key) == 8
+    await settings.update_config({key: 1})
+    assert svc.store.get_group(gid)["effective_concurrency"] == 1
+    assert len(sm.commands) == expanded
+    for i in range(expanded):
+        sid = svc.store.get_task(gid, f"t{i}")["session_id"]
+        await svc.handle_task_event("owner", sid, {"status": "completed", "node_id": f"done{i}"}, {})
+        assert len(sm.commands) == expanded + int(i == expanded - 1)
+    assert svc.store.get_task(gid, f"t{expanded}")["status"] == "running"
+    assert all(op == "session_create" for _, op, *_ in sm.commands)
+
+    # Simulate an offline change between launches, without the settings event.
+    settings_store.set_(key, 12)
+    snapshot = await svc.reconcile_group(gid)
+    assert snapshot["effective_concurrency"] == (requested or 12)
+    assert len(sm.commands) == 10
+
+
+@pytest.mark.asyncio
+async def test_queued_worker_cannot_bypass_limit_on_repeated_mentions(tmp_path):
+    svc, sm, gid = await _worker_group(tmp_path, limit=1)
+    plan = svc.store.get_task(gid, "plan")["session_id"]
+    await svc.handle_task_event("owner", plan, {"status": "completed", "node_id": "plan1"}, {})
+    road = svc.store.get_task(gid, "road")["session_id"]
+    assert road
+    await svc.user_message(gid, "first", targets=["plan"], client_request_id="first")
+    await svc.user_message(gid, "second", targets=["plan"], client_request_id="second")
+    await svc.steer("owner", {"group_id": gid, "targets": ["plan"], "message": "third"},
+                    workspace=str(tmp_path), effect="third")
+    assert svc.store.get_task(gid, "plan")["status"] == "queued"
+    assert len(sm.commands) == 2
+    await svc.handle_task_event("owner", road, {"status": "completed", "node_id": "road1"}, {})
+    assert len(sm.commands) == 3
+    _, op, args, *_ = sm.commands[-1]
+    assert op == "session_send_message" and args["session_id"] == plan
+    assert all(text in args["message"] for text in ("first", "second", "third"))
+    assert svc.store.get_task(gid, "review")["status"] == "queued"

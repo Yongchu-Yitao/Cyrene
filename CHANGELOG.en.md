@@ -2,6 +2,28 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.10] - 2026-12-14
+
+### Features and interface updates
+
+#### 1. Boost stopping and recovery
+
+- Show pending stop confirmation for individual and whole-group stops, marking cancellation only after execution is confirmed stopped. Preserve feedback on timeouts or unconfirmed stops instead of presenting still-running work as finished.
+- Cancel queued work when stopping a group, and cancel dependent waiting tasks when stopping an individual task. Stopping no longer holds up other task-status updates for extended periods.
+- Improve recovery after application restarts: confirm interruption before continuing the original task session, preserve existing work and avoid replaying old tool operations.
+- Deliver completion and failure notifications independently to reduce waits between task teardown, stopping and coordination. Reconcile active groups in the background to recover missing status updates and continue scheduling.
+
+#### 2. Concurrency and progress
+
+- Display delegated slots used and the limit in task cards and command groups. Distinguish starting, running, awaiting-user and unconfirmed-stop states; the lead assistant's own work does not consume a delegated slot.
+- Raising the concurrency setting admits ready tasks up to the group's requested amount. Lowering it preserves running tasks and applies the new limit as slots become available. Queued retries and added instructions continue to respect dependencies and capacity.
+- Load Boost concurrency settings correctly and clarify how setting changes apply.
+
+#### 3. Task interface details
+
+- Allow retrying cancelled tasks from their details to resume unfinished work.
+- Refine Boost cards, command groups and composer layout. Preserve full dependency text in hover hints when space is limited.
+
 ## [0.9.3.9] - 2026-12-14
 
 ### Features and interface updates

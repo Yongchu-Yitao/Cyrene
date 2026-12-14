@@ -4,6 +4,16 @@ import { workbenchServices } from "../../shared/runtime/services.jsx"
 
 var { useCallback, useEffect, useRef, useState } = React;
 
+// Match the scheduler's reserved worker slots. The commander can work
+// in parallel, but never consumes a delegated slot.
+export function boostSlotUsage(group) {
+  if (!group || !group.effective_concurrency || !["running", "blocked"].includes(group.status)) return "";
+  var used = (group.tasks || []).filter(function (task) {
+    return !task.is_self_work && ["starting", "running", "awaiting_user", "stopping"].includes(task.status);
+  }).length;
+  return used + "/" + group.effective_concurrency;
+}
+
 function apiBase(path) {
   return path;
 }

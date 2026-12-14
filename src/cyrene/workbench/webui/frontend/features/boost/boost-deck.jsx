@@ -1,7 +1,7 @@
 /** Main-thread redesigned Boost Task Group card (turn-anchored, collapsible when historical). */
 
 import { wbcT } from "../../workbench-chat.jsx"
-import { useBoostGroups, useOpenBoostGroupIds } from "./boost-api.jsx"
+import { boostSlotUsage, useBoostGroups, useOpenBoostGroupIds } from "./boost-api.jsx"
 import { insertBoostCardsIntoTimeline } from "./boost-timeline.mjs"
 
 var { useMemo, useState } = React;
@@ -67,6 +67,8 @@ function formatDurationHuman(startIso, endIso) {
 
 function taskStatusText(status) {
   var keys = {
+    starting: "boost.status.starting",
+    stopping: "boost.status.stopping",
     running: "boost.status.running",
     queued: "boost.status.queued",
     waiting_deps: "boost.status.waiting",
@@ -104,7 +106,8 @@ function groupMetaText(group, prog) {
   }
   var parts = [];
   if (prog.completed) parts.push(prog.completed + " " + wbcT("boost.summaryDone", "项已完成"));
-  if (prog.running) parts.push(prog.running + " " + wbcT("boost.summaryRunning", "项运行中"));
+  var usage = boostSlotUsage(group);
+  if (usage) parts.push(wbcT("boost.slotsUsed", "子任务并发") + " " + usage);
   if (prog.waiting) parts.push(prog.waiting + " " + wbcT("boost.summaryWaiting", "项等待中"));
   if (prog.failed) parts.push(prog.failed + " " + wbcT("boost.summaryFailed", "项失败"));
   return parts.join(" · ") || (prog.total + " " + wbcT("boost.summaryTasks", "项任务"));

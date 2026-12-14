@@ -515,6 +515,12 @@ class BoostStore:
             )
             return int(cur.rowcount or 0)
 
+    def active_group_ids(self) -> list[str]:
+        with self._conn() as conn:
+            return [row[0] for row in conn.execute(
+                "SELECT group_id FROM boost_groups WHERE status IN ('running','blocked')"
+            )]
+
     def list_groups_for_owner(
         self,
         owner_session_id: str,
