@@ -7,14 +7,17 @@ import { acceptsAssistantScope } from "./assistant-scope.mjs"
 import { graphActivationListener } from "./context-graph-activation.jsx";
 import { beginFloatingPanelSplit as beginFloatingPaneHandoff, restoreFloatingPanelSplit as restoreFloatingPaneHandoff, abandonFloatingPaneHandoff } from "./floating-pane-handoff.jsx"
 import { useWbcSplitSelection } from "./split-selection-state.jsx"
-import { useWbcChatProjections, useWbcDraftAgentBinding, useWbcSplitSide } from "./page-state.jsx"
+import { useWbcChatProjections, useWbcDraftAgentBinding, useWbcSplitSide, wbcHandleWorkspaceTabRequest, wbcOpenPluginViewCard, wbcPruneDisabledPluginResources, wbcSerializePaneCardSummary } from "./page-state.jsx"
 import { resolveRefreshedChatSelection as wbcResolveRefreshedChatSelection } from "./behavior.mjs"
 import { wbcWorkspaceSurfaceDescriptor, useWbcWorkspaceSurfaceState, useWbcSurfaceIntentListener, useWbcResourceObservations, wbcOpenStartedWorkspace } from "./workspace-surface-controller.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { wbcSaveDraftAgentBinding } from "./capabilities.jsx"
 import { PluginFrontendService, PluginView } from "../../platform/plugins.jsx"
 import { WbcVoice, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcPaneCardLocation, wbcChatCache, wbcChatSideDropZone, wbcChatSideZoneRect, wbcClampSideSplitWidth, wbcClampSideSplitWidthForPage, wbcDefaultPaneLayout, wbcErrorText, wbcFileViewKind, wbcHasChatDrag, wbcHasPluginViewDrag, wbcHasResourceDrag, wbcHasSplitDrag, wbcLastChatByProject, wbcLoadDraftAgentBinding, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcNotifyBrowserWindowInteraction, wbcOpenAgentDetail, wbcPreserveLiveTimelineAnchors, wbcReadChatDrag, wbcReadPluginViewDrag, wbcT } from "../../workbench-chat.jsx"
-import { WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSideAgentSplit, WbcSideAgentSplitHost, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, wbcArtifactFileKey, wbcChatArtifactFiles } from "./split-pane.jsx"
+import { WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, wbcArtifactFileKey, wbcChatArtifactFiles } from "./split-pane.jsx"
+import { useSideChatController } from "../side-chat/side-chat-controller.jsx"
+import { WbcSideChatPane } from "../side-chat/side-chat-pane.jsx"
+import { SIDE_CHAT_CLIENT_ACTION, removeSideChatCardFromLayouts, replaceSideChatCardInLayouts } from "../side-chat/side-chat-api.jsx"
 import { WorkbenchChatRuntimes, wbcRuntimePresenceSnapshot, wbcSameRuntimePresence } from "./file-resources.jsx"
 
 import { WorkbenchFileDropOverlay, useWorkbenchFileDrop } from "../../shared/file-drop.jsx"
@@ -35,7 +38,7 @@ import { wbcLoadSubagents, wbcMarkViewerFileRead, wbcOpenProjectFile, wbcOpenVie
 import { useWbcRuntimePageHooks, wbcMergeChatSummary } from "./runtime-page-hooks.jsx"
 import { wbcCloseDeletedChatSplits, wbcClosePaneCard, wbcCreatePaneConversation, wbcMovePaneCard, wbcMovePaneCardOtherSide, wbcOpenPaneContent, wbcPaneContentCard, wbcPaneLayoutFor, wbcPaneOwnerKey, wbcProjectPaneOwnerKey, wbcResizePaneRow, wbcRestoreTerminalReplacement, wbcSwapPaneCards, wbcUpdatePaneCard, wbcUpdatePaneLayout } from "./pane-layout-controller.jsx"
 import { wbcClosePaneCardsWithConfirmation } from "./pane-close-controller.jsx"
-import { wbcCloseActiveSplit, wbcCloseMainConversationSplit, wbcCloseNamedSplit, wbcCloseResourceSplit, wbcDeleteSideAgent, wbcRestoreSplitState, wbcSelectArtifact, wbcSelectChange, wbcSelectResourceSplit, wbcSelectSideAgent, wbcSplitStateSnapshot, wbcUpdateSideAgent } from "./split-selection-controller.jsx"
+import { wbcCloseActiveSplit, wbcCloseMainConversationSplit, wbcCloseNamedSplit, wbcCloseResourceSplit, wbcRestoreSplitState, wbcSelectArtifact, wbcSelectChange, wbcSelectResourceSplit, wbcSplitStateSnapshot } from "./split-selection-controller.jsx"
 import { wbcAnswerQuestionForChat, wbcHandleCreateChat, wbcHandleEditMessage, wbcHandleGuidance, wbcHandleRename, wbcHandleRenameChat, wbcHandleRetryMessage, wbcOpenQuickRename } from "./chat-action-controller.jsx"
 import { useWbcLiveEventController } from "./live-event-controller.jsx"
 import { WbcSurfaceHost } from "./dynamic-surfaces.jsx"
@@ -77,6 +80,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   var agentsAvailable = pluginModules.indexOf("agents") >= 0;
   var mapAvailable = pluginModules.indexOf("map") >= 0;
   var browserAvailable = pluginModules.indexOf("browser") >= 0;
+  var sideChatAvailable = pluginModules.indexOf("side_chat") >= 0;
   var memoryAvailable = pluginModules.indexOf("memory") >= 0;
   var knowledgeAvailable = pluginModules.indexOf("knowledge") >= 0;
   pinnedSessions = pinnedSessions || {};
@@ -510,15 +514,8 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     query.addEventListener("change", update);
     return function () { query.removeEventListener("change", update); };
   }, []);
-  var [sideAgents, setSideAgents] = useWbcState([]);
-  var [sideAgentsLoading, setSideAgentsLoading] = useWbcState(false);
-  var [sideAgentCreating, setSideAgentCreating] = useWbcState(false);
-  var [activeSideAgentByChat, setActiveSideAgentByChat] = useWbcState({});
-  // Selecting a side question in the right-hand list opens its conversation
-  // beside the main thread. Keep this separate from the remembered list
-  // selection so creating/loading an agent never opens the split by itself.
   var splitSelection = useWbcSplitSelection();
-  var { sideAgentSplitByChat, artifactSplitByChat, changeSplitByChat, resourceSplitByChat } = splitSelection;
+  var { artifactSplitByChat, changeSplitByChat, resourceSplitByChat } = splitSelection;
   // Artifacts use the same resizable detail track as side conversations. Store
   // only the stable file key so refreshed chat payloads can supply fresh URLs.
   // Map, browser, viewer and subagent details share the same right-side split
@@ -645,37 +642,26 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     setActiveRuntime(runtimeEngine.get(activeChatId));
   }, [activeChatId]);
 
-  useWbcEffect(function () {
-    var chatId = String(activeChatId || "");
-    var cancelled = false;
-    if (!chatId) {
-      setSideAgents([]);
-      setSideAgentsLoading(false);
-      return undefined;
-    }
-    // Never let the previous conversation's side questions leak into the next
-    // conversation while its request is in flight.
-    setSideAgents([]);
-    setSideAgentsLoading(true);
-    model.listSideAgents(chatId).then(function (agents) {
-      if (!cancelled && activeChatIdRef.current === chatId) {
-        setSideAgents(agents);
-        if (agents.length) {
-          setActiveSideAgentByChat(function (current) {
-            if (agents.some(function (agent) { return agent.id === current[chatId]; })) {
-              return current;
-            }
-            return Object.assign({}, current, { [chatId]: agents[agents.length - 1].id });
-          });
-        }
-      }
-    }).catch(function () {
-      if (!cancelled && activeChatIdRef.current === chatId) setSideAgents([]);
-    }).finally(function () {
-      if (!cancelled && activeChatIdRef.current === chatId) setSideAgentsLoading(false);
-    });
-    return function () { cancelled = true; };
-  }, [activeChatId]);
+  function replaceSideChatCardPayload(draftId, persistedId) {
+    setPaneLayoutsByChat(function (current) { return replaceSideChatCardInLayouts(current, draftId, persistedId); });
+  }
+  function closeSideChatCard(targetId) {
+    setPaneLayoutsByChat(function (current) { return removeSideChatCardFromLayouts(current, targetId, wbcDefaultPaneLayout); });
+  }
+  var sideChatController = useSideChatController({
+    enabled: sideChatAvailable,
+    activeChat: activeChat,
+    activeChatId: activeChatId,
+    activeChatIdRef: activeChatIdRef,
+    ensureChat: ensureChat,
+    openPaneContent: openPaneContent,
+    replaceSideChatCardPayload: replaceSideChatCardPayload,
+    closeSideChatCard: closeSideChatCard,
+    setSideTab: setSideTab,
+    setError: setError,
+    setErrorKind: setErrorKind,
+  });
+  var sideChats = sideChatController.sideChats;
   // Holds a chat id requested by global search until the chat list is loaded.
   var pendingChatIdRef = useWbcRef("");
   // A topbar context-menu action can navigate to another conversation and
@@ -1259,32 +1245,20 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   }, [knowledgeAvailable]);
 
   useWbcEffect(function () {
-    if (mapAvailable && browserAvailable) return;
-    var blockedKinds = new Set([].concat(mapAvailable ? [] : ["map"], browserAvailable ? [] : ["browser"]));
-    splitSelection.pruneResources(function (value) { return value && blockedKinds.has(value.type); });
-    setPaneLayoutsByChat(function (current) {
-      var next = Object.assign({}, current);
-      var changed = false;
-      Object.keys(current).forEach(function (key) {
-        var layout = current[key] || {};
-        var left = (layout.left || []).filter(function (card) { return !blockedKinds.has(card && card.kind); });
-        var right = (layout.right || []).filter(function (card) { return !blockedKinds.has(card && card.kind); });
-        if (left.length === (layout.left || []).length && right.length === (layout.right || []).length) return;
-        if (!left.length && right.length) { left = right; right = []; }
-        next[key] = left.length || right.length
-          ? Object.assign({}, layout, { left: left, right: right })
-          : wbcDefaultPaneLayout(String(key).indexOf("project:") === 0 ? "" : key);
-        changed = true;
-      });
-      return changed ? next : current;
+    wbcPruneDisabledPluginResources({
+      mapAvailable: mapAvailable,
+      browserAvailable: browserAvailable,
+      sideChatAvailable: sideChatAvailable,
+      splitSelection: splitSelection,
+      setPaneLayoutsByChat: setPaneLayoutsByChat,
+      sideTab: sideTab,
+      setSideTab: setSideTab,
+      browserRestoredRef: browserRestoredRef,
+      setBrowserActiveByChat: setBrowserActiveByChat,
+      setBrowserWindowModeByChat: setBrowserWindowModeByChat,
+      defaultPaneLayout: wbcDefaultPaneLayout,
     });
-    if ((!mapAvailable && sideTab === "map") || (!browserAvailable && sideTab === "browser")) setSideTab("");
-    if (!browserAvailable) {
-      browserRestoredRef.current = {};
-      setBrowserActiveByChat({});
-      setBrowserWindowModeByChat({});
-    }
-  }, [mapAvailable, browserAvailable]);
+  }, [mapAvailable, browserAvailable, sideChatAvailable]);
 
   function ensureChat() {
     if (activeChatId) return Promise.resolve(activeChatId);
@@ -1380,41 +1354,30 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     });
   }
 
-  function handleAskSelection(text) {
+  function handleAskSelection(text, meta) {
+    if (!sideChatAvailable) return null;
     var quote = String(text || "").trim().slice(0, 12000);
-    var parentChatId = String(activeChatIdRef.current || "");
-    if (!quote || !parentChatId || sideAgentCreating) {
-      return Promise.resolve(null);
-    }
-    setSideAgentCreating(true);
-    setSideVisible(true);
-    return model.createSideAgent(parentChatId, quote).then(function (agent) {
-      if (activeChatIdRef.current !== parentChatId) return agent;
-      setSideAgents(function (current) {
-        return current.some(function (item) { return item.id === agent.id; })
-          ? current
-          : current.concat([agent]);
-      });
-      setActiveSideAgentByChat(function (current) {
-        return Object.assign({}, current, { [parentChatId]: agent.id });
-      });
-      setSideTab("side-agents");
-      return agent;
-    }).catch(function (err) {
-      setErrorKind("message");
-      setError(wbcErrorText(err));
-      throw err;
-    }).finally(function () {
-      setSideAgentCreating(false);
+    if (!quote) return null;
+    return sideChatController.openNewSideChat({
+      quote: quote,
+      sourceMessageId: meta && meta.sourceMessageId || "",
+    });
+  }
+
+  function handleClientCommand(descriptor, payload) {
+    if (!descriptor || descriptor.client_action !== SIDE_CHAT_CLIENT_ACTION || !sideChatAvailable) return;
+    var hasInitial = payload && (String(payload.message || "").trim() || (Array.isArray(payload.attachments) && payload.attachments.length));
+    sideChatController.openNewSideChat({
+      quote: "",
+      initialSubmission: hasInitial ? payload : null,
     });
   }
 
   function splitSelectionContext() {
     return {
       model: model, activeChatIdRef: activeChatIdRef, splitChatId: splitChatId,
-      sideAgentSplitByChat: sideAgentSplitByChat, artifactSplitByChat: artifactSplitByChat,
+      artifactSplitByChat: artifactSplitByChat,
       changeSplitByChat: changeSplitByChat, resourceSplitByChat: resourceSplitByChat,
-      setSideAgents: setSideAgents, setActiveSideAgentByChat: setActiveSideAgentByChat,
       splitSelection: splitSelection,
       setSideTab: setSideTab, setViewerFile: setViewerFile,
       setFloatingConversationPanelOpen: setFloatingConversationPanelOpen,
@@ -1423,9 +1386,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       closeActiveSplit: closeActiveSplit,
     };
   }
-  function updateSideAgent(value) { return wbcUpdateSideAgent(splitSelectionContext(), value); }
-  function deleteSideAgent(id) { return wbcDeleteSideAgent(splitSelectionContext(), id); }
-  function selectSideAgent(id) { return wbcSelectSideAgent(splitSelectionContext(), id); }
   function selectArtifact(file) { return wbcSelectArtifact(splitSelectionContext(), file); }
   function selectChange(change) { return wbcSelectChange(splitSelectionContext(), change); }
   function selectResourceSplit(type, payload, skipPane) { return wbcSelectResourceSplit(splitSelectionContext(), type, payload, skipPane); }
@@ -1496,7 +1456,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     return {
       canClosePaneCard: canClosePaneCard,
       project: project, chatCache: chatCache, activeChat: activeChat,
-      artifactItems: artifactItems, terminals: terminals, sideAgents: sideAgents,
+      artifactItems: artifactItems, terminals: terminals, sideChats: sideChats,
       activeChatIdRef: activeChatIdRef, paneCardDetachRef: paneCardDetachRef,
       paneCardDragImageCleanupRef: paneCardDragImageCleanupRef,
       paneLayoutFor: paneLayoutFor, setPaneCardDragId: setPaneCardDragId,
@@ -1954,10 +1914,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     && browserWindowMode !== "maximized"
   );
   var conversationLoading = loading || chatLoading;
-  var splitSideAgentId = sideAgentSplitByChat[activeChatId] || "";
-  var splitSideAgent = sideAgents.find(function (agent) {
-    return String(agent && agent.id || "") === String(splitSideAgentId);
-  }) || null;
   var artifactItems = wbcChatArtifactFiles(visibleChat || selectedChatSummary);
   var splitArtifactKey = artifactSplitByChat[activeChatId] || "";
   var splitArtifactItem = artifactItems.find(function (item) {
@@ -2041,25 +1997,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     });
     if (!projectionTools.length) return undefined;
     var layoutId = "pane:" + String(projectId || "project") + ":" + String(activeChatId || "workspace");
-    var cards = paneLayout.left.concat(paneLayout.right).map(function (card) {
-      var payload = card && card.payload;
-      var state = payload && typeof payload === "object" && payload.state && typeof payload.state === "object"
-        ? payload.state : {};
-      return {
-        card_id: String(card && card.id || ""),
-        kind: card && card.kind === "plugin-view" ? "plugin-view"
-          : card && card.kind === "chat" ? "chat"
-          : card && card.kind === "terminal" ? "terminal"
-          : card && (card.kind === "file" || card.kind === "viewer") ? "file" : "other",
-        chat_id: card && card.kind === "chat" ? String(card.payload || "") : "",
-        pack_id: card && card.kind === "plugin-view" ? String(payload && (payload.packId || payload.pack_id) || "") : "",
-        view_id: card && card.kind === "plugin-view" ? String(payload && (payload.viewId || payload.view_id) || "") : "",
-        instance_id: card && card.kind === "plugin-view" ? String(payload && (payload.instanceId || payload.instance_id) || "") : "",
-        device_id: card && card.kind === "plugin-view" ? String(state.device_id || payload && (payload.instanceId || payload.instance_id) || "") : "",
-        session_id: card && card.kind === "plugin-view" ? String(state.session_id || "") : "",
-        meta: Object.assign({}, card && card.meta || {}),
-      };
-    });
+    var cards = paneLayout.left.concat(paneLayout.right).map(wbcSerializePaneCardSummary);
     var timer = window.setTimeout(function () {
       projectionTools.forEach(function (tool) {
         var key = String(tool.pack_id || "") + ":" + String(tool.layout_projection_method || "") + ":" + layoutId;
@@ -2150,8 +2088,8 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         selectResourceSplit("browser", payload);
       } else if (type === "subagents") {
         selectResourceSplit("subagents", true);
-      } else if (type === "side-agent") {
-        selectSideAgent(payload);
+      } else if (type === "side-chat" && sideChatAvailable) {
+        openPaneContent("side-chat", payload, { side: "right" });
       }
     }, sourceChatId, sourceChatSnapshot);
   }
@@ -2215,12 +2153,19 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onDelete={handleDelete}
         onCompact={handleCompact}
         compactBusy={compactBusy}
-        sideAgents={sideAgents}
-        sideAgentsLoading={sideAgentsLoading}
-        activeSideAgentId={splitSideAgentId}
-        onSelectSideAgent={function (agentId) { openPanelContent("side-agent", agentId); }}
-        onUpdateSideAgent={updateSideAgent}
-        onDeleteSideAgent={deleteSideAgent}
+        sideChatAvailable={sideChatAvailable}
+        sideChats={sideChats}
+        sideChatsLoading={sideChatController.loading}
+        activeSideChatId={sideChatController.activeId}
+        onSelectSideChat={function (targetId) {
+          sideChatController.setActiveId(targetId);
+          openPanelContent("side-chat", targetId);
+        }}
+        onCreateSideChat={sideChatAvailable ? function () {
+          sideChatController.openNewSideChat({ quote: "" });
+          if (floating) setFloatingConversationPanelOpen(false);
+        } : null}
+        onDeleteSideChat={sideChatController.deleteSideChat}
         terminals={terminals}
         terminalsLoading={terminalsLoading}
         onSelectTerminal={function (terminalId) { openTerminal(terminalId, "right"); }}
@@ -2249,6 +2194,8 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       promoteSourceLeft: true,
     });
   }
+
+  var askSelectionHandler = sideChatAvailable ? handleAskSelection : null;
 
   function renderActiveConversationCard(card, gripActions) {
     if (renderConversation && (activeChatId || requestedChatId)) return renderConversation({
@@ -2279,8 +2226,8 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onRetryClearAnimationEnd={handleRetryClearAnimationEnd}
         retryClearingMessageIds={retryClearingMessageIds}
         onEditMessage={handleEditMessage}
-        onAskSelection={handleAskSelection}
-        sideAgentCreating={sideAgentCreating}
+        onAskSelection={askSelectionHandler}
+        onClientCommand={handleClientCommand}
         onConversationContextMenu={openPageContextMenu}
         onRename={handleRename}
         onDelete={handleDelete}
@@ -2356,75 +2303,25 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   }
 
   useWbcEffect(function () {
-    var request = workspaceTabRequest;
-    var item = request && request.item;
-    if (!request || !item || String(item.projectId || "") !== String(projectId || "")) return;
-    var locations = Array.isArray(item.locations) ? item.locations : [];
-    var location = locations.find(function (entry) {
-      return String(entry && entry.ownerChatId || "") === String(activeChatId || "");
-    }) || locations[0];
-    function complete() {
-      if (onWorkspaceTabRequestHandled) onWorkspaceTabRequestHandled(request.id);
-    }
-    if (request.action === "open" && item.kind === "chat") {
-      var targetChatId = String(item.id || "");
-      if (!targetChatId) {
-        complete();
-        return;
-      }
-      if (targetChatId === String(activeChatId || "")) {
-        complete();
-        return;
-      }
-      var chatAvailable = chatsProjectIdRef.current === String(projectId || "")
-        && chats.some(function (chat) { return String(chat && chat.id || "") === targetChatId; });
-      if (chatAvailable) {
-        selectChat(targetChatId);
-        return;
-      }
-      if (!loading && chatsProjectIdRef.current === String(projectId || "")
-        && workspaceTabRefreshRequestRef.current !== request.id) {
-        workspaceTabRefreshRequestRef.current = request.id;
-        refreshChats(targetChatId).then(function (list) {
-          if (!list.some(function (chat) { return String(chat && chat.id || "") === targetChatId; })) complete();
-        }).catch(complete);
-      }
-      return;
-    }
-    if (!location) {
-      complete();
-      return;
-    }
-    if (request.action === "open") {
-      var ownerChatId = String(location.ownerChatId || "");
-      if (!ownerChatId) {
-        if (!projectPaneActiveRef.current) activateProjectPaneWorkspace();
-        setSelectedWorkspaceTabKey(String(item.kind || "") + ":" + String(item.id || ""));
-        complete();
-        return;
-      }
-      if (ownerChatId !== String(activeChatId || "")) {
-        selectChat(ownerChatId);
-        return;
-      }
-      setSelectedWorkspaceTabKey(String(item.kind || "") + ":" + String(item.id || ""));
-      complete();
-      return;
-    }
-    if (request.action === "close") {
-      var ownerKey = paneOwnerKey(location.ownerChatId);
-      var ownerLayout = paneLayoutsByChat[ownerKey] || (ownerKey === paneOwnerKey(activeChatId) ? paneLayout : null);
-      var card = ownerLayout && ownerLayout.left.concat(ownerLayout.right).find(function (candidate) {
-        return String(candidate && candidate.id || "") === String(location.paneCardId || "");
-      });
-      if (!card) {
-        complete();
-        return;
-      }
-      Promise.resolve(closePaneCardWithConfirmation(card, location.ownerChatId)).then(complete, complete);
-      return;
-    }
-    complete();
+    wbcHandleWorkspaceTabRequest({
+      workspaceTabRequest: workspaceTabRequest,
+      projectId: projectId,
+      activeChatId: activeChatId,
+      chats: chats,
+      loading: loading,
+      chatsProjectIdRef: chatsProjectIdRef,
+      workspaceTabRefreshRequestRef: workspaceTabRefreshRequestRef,
+      projectPaneActiveRef: projectPaneActiveRef,
+      paneLayoutsByChat: paneLayoutsByChat,
+      paneLayout: paneLayout,
+      selectChat: selectChat,
+      refreshChats: refreshChats,
+      activateProjectPaneWorkspace: activateProjectPaneWorkspace,
+      setSelectedWorkspaceTabKey: setSelectedWorkspaceTabKey,
+      paneOwnerKey: paneOwnerKey,
+      closePaneCardWithConfirmation: closePaneCardWithConfirmation,
+      onWorkspaceTabRequestHandled: onWorkspaceTabRequestHandled,
+    });
   }, [workspaceTabRequest && workspaceTabRequest.id, projectId, activeChatId, chats, loading, workspaceTabsProjectionKey]);
 
   function renderPaneCard(card, side, columnLength, dropKey) {
@@ -2483,35 +2380,40 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onSplitDragEnd={handlePaneCardDragEnd}
         menuDisabled={singlePane}
       />;
-    } else if (card.kind === "side-agent") {
-      var paneAgent = sideAgents.find(function (agent) {
-        return String(agent && agent.id || "") === String(card.payload || "");
-      }) || null;
+    } else if (card.kind === "side-chat" && sideChatAvailable) {
+      var paneSideChat = sideChatController.findSideChat(card.payload);
       grip = <WbcSplitGripBar
         dragSource={card.id}
         menuDisabled={singlePane}
         onToggleSide={move}
         onClose={close}
         onOpenConversationPanel={panelSuppressedByPins ? null : function () {
-          setSideTab("side-agents");
+          setSideTab("side-chats");
           setFloatingConversationPanelOpen(true);
         }}
         onSplitPointerDown={pointerDown}
         onSplitDragStart={dragStart}
         onSplitDragEnd={handlePaneCardDragEnd}
       />;
-      content = paneAgent ? <WbcSideAgentSplit
-        agent={paneAgent}
-        agents={sideAgents}
+      content = paneSideChat ? <WbcSideChatPane
+        sideChat={paneSideChat}
+        sideChats={sideChats}
         project={project}
+        runtimeEngine={runtimeEngine}
+        initialSubmission={sideChatController.getInitialSubmission(paneSideChat)}
+        onConsumeInitialSubmission={sideChatController.consumeInitialSubmission}
+        onEnsurePersisted={sideChatController.ensurePersisted}
         onOpenFile={function (file) { openContentFromPaneCard(card, "file", file); }}
-        onUpdate={updateSideAgent}
-        onSelect={function (agentId) {
+        onOpenBoost={function (payload) { openContentFromPaneCard(card, "boost", payload); }}
+        onUpdate={sideChatController.updateSideChat}
+        onSelect={function (targetId) {
+          sideChatController.setActiveId(targetId);
           updatePaneCard(card.id, function (current) {
-            return Object.assign({}, current, { payload: agentId });
+            return Object.assign({}, current, { payload: targetId });
           });
         }}
-        onClose={close}
+        onCreateNew={function () { sideChatController.openNewSideChat({ quote: "" }); }}
+        onDelete={sideChatController.deleteSideChat}
       /> : null;
     } else if (card.kind === "surface") {
       grip = <WbcSplitGripBar
@@ -2894,79 +2796,19 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onDeleteTerminal={deleteTerminal}
         onUpdateTerminalLayout={updateTerminalLayout}
         onOpenPluginView={function (payload, options) {
-          var ownerScope = String(options && options.ownerScope || payload && payload.paneOwnerScope || "chat");
-          var projectOwned = ownerScope === "project";
-          var projectOwnerId = projectOwned ? projectPaneOwnerKey() : "";
-          var requestedOptions = Object.assign({}, options || {}, projectOwned ? {
-            ownerChatId: projectOwnerId,
-          } : {});
-          var payloadPackId = String(payload && (payload.packId || payload.pack_id) || "");
-          var payloadViewId = String(payload && (payload.viewId || payload.view_id) || "");
-          var payloadInstanceId = String(payload && (payload.instanceId || payload.instance_id) || "");
-          function matchesRequestedPlugin(card) {
-            var candidate = card && card.kind === "plugin-view" ? card.payload || {} : {};
-            return card && card.kind === "plugin-view"
-              && String(candidate.packId || candidate.pack_id || "") === payloadPackId
-              && String(candidate.viewId || candidate.view_id || "") === payloadViewId
-              && String(candidate.instanceId || candidate.instance_id || "") === payloadInstanceId;
-          }
-          if (options && options.replaceWorkspace) {
-            var replacementLayout = paneLayoutFor(projectOwned ? projectOwnerId : activeChatId);
-            var replacedCards = replacementLayout.left.concat(replacementLayout.right);
-            if (projectOwned) {
-              Object.keys(paneLayoutsByChat).forEach(function (ownerId) {
-                if (ownerId === projectOwnerId) return;
-                var layout = paneLayoutsByChat[ownerId] || {};
-                replacedCards = replacedCards.concat(
-                  (layout.left || []).concat(layout.right || []).filter(matchesRequestedPlugin)
-                );
-              });
-            }
-            var closedCardIds = {};
-            replacedCards.forEach(function (existingCard) {
-              var existingCardId = String(existingCard && existingCard.id || "");
-              if (existingCardId && closedCardIds[existingCardId]) return;
-              if (existingCardId) closedCardIds[existingCardId] = true;
-              var existingState = existingCard && existingCard.kind === "plugin-view"
-                && existingCard.payload && existingCard.payload.state || {};
-              var closeMethod = String(existingState && existingState.closeMethod || "");
-              var closeSessionId = String(existingState && existingState.session_id || "");
-              if (!closeMethod || !closeSessionId) return;
-              PluginFrontendService.call(
-                String(existingCard.payload && existingCard.payload.packId || ""),
-                closeMethod,
-                { session_id: closeSessionId },
-                projectId
-              ).catch(function () {});
-            });
-            if (projectOwned) {
-              setPaneLayoutsByChat(function (current) {
-                var next = {};
-                Object.keys(current).forEach(function (ownerId) {
-                  var layout = current[ownerId] || {};
-                  next[ownerId] = Object.assign({}, layout, {
-                    left: (layout.left || []).filter(function (card) {
-                      return ownerId === projectOwnerId || !matchesRequestedPlugin(card);
-                    }),
-                    right: (layout.right || []).filter(function (card) {
-                      return ownerId === projectOwnerId || !matchesRequestedPlugin(card);
-                    }),
-                  });
-                });
-                return next;
-              });
-            }
-          }
-          activateWorkspace();
-          if (projectOwned) activateProjectPaneWorkspace();
-          var openedCard = openPaneContent("plugin-view",
-            Object.assign({ projectId: projectId }, payload || {}),
-            requestedOptions
-          );
-          if (projectOwned && openedCard) {
-            setSelectedWorkspaceTabKey("plugin-view:" + String(openedCard.id || ""));
-          }
-          return openedCard;
+          return wbcOpenPluginViewCard({
+            projectId: projectId,
+            activeChatId: activeChatId,
+            paneLayoutsByChat: paneLayoutsByChat,
+            projectPaneOwnerKey: projectPaneOwnerKey,
+            paneLayoutFor: paneLayoutFor,
+            setPaneLayoutsByChat: setPaneLayoutsByChat,
+            activateWorkspace: activateWorkspace,
+            activateProjectPaneWorkspace: activateProjectPaneWorkspace,
+            openPaneContent: openPaneContent,
+            setSelectedWorkspaceTabKey: setSelectedWorkspaceTabKey,
+            pluginFrontendService: PluginFrontendService,
+          }, payload, options);
         }}
         onOpenSplit={function (chatId, options) {
           activateWorkspace();
@@ -3037,21 +2879,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onGoalChanged={applyGoalChanged}
       />
       {!projectPaneOnly && !floatingConversationPanelOpen && !splitDetailOpen ? renderConversationPanel(false) : null}
-      {false ? <><WbcSideAgentSplitHost
-        agent={splitSideAgent}
-        agents={sideAgents}
-        width={sideAgentSplitWidth}
-        project={project}
-        onOpenFile={openViewer}
-        onUpdate={updateSideAgent}
-        onSelect={selectSideAgent}
-        onResize={resizeSideAgentSplit}
-        onClose={closeSideAgentSplit}
-        splitSide={splitSide}
-        onToggleSide={toggleSplitSide}
-        onSplitDragStart={handleSplitDragStart}
-        onSplitDragEnd={handleSplitDragEnd}
-      />
+      {false ? <>
       <WbcArtifactSplitHost
         file={splitArtifact}
         items={artifactItems}

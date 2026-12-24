@@ -715,17 +715,17 @@ html[data-theme="dark"] .wbc-selection-menu {
 }
 
 .wbc-browser-window.maximized .wbc-browser-window-bar {
+  position: relative;
   height: 58px;
   min-height: 58px;
   flex-basis: 58px;
   box-sizing: border-box;
-  gap: 6px;
+  gap: 10px;
   margin: 0;
-  padding: 6px 12px;
+  padding: 0 14px;
   border: 0;
-  border-bottom: 1px solid var(--wb-line);
   border-radius: 0;
-  background: var(--wb-card-bg-strong);
+  background: var(--wb-main-bg);
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -779,38 +779,57 @@ html[data-platform="darwin"] .wbc-browser-window.maximized .wbc-browser-window-b
 }
 
 .wbc-browser-window.maximized .wbc-browser-window-title {
-  height: 34px;
+  height: auto;
   align-items: flex-start;
   flex-direction: column;
   justify-content: center;
-  gap: 2px;
+  gap: 0;
+  line-height: 1.18;
 }
 
 .wbc-browser-maximized-picker {
   min-width: 0;
-  height: 46px;
-  min-height: 46px;
+  height: 36px;
+  min-height: 36px;
+  max-width: min(460px, 100%);
+  box-sizing: border-box;
   display: flex;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
+  margin-right: auto;
   align-items: center;
   gap: 8px;
-  padding: 5px 8px;
-  border: 0;
+  padding: 3px 10px 3px 12px;
+  border: 1px solid var(--wb-line);
   border-radius: 11px;
-  background: transparent;
+  background: var(--wb-card-bg);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
   color: inherit;
   text-align: left;
   cursor: pointer;
   -webkit-app-region: no-drag;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .wbc-browser-maximized-picker:hover,
 .wbc-browser-maximized-picker[aria-expanded="true"] {
-  background: transparent;
+  border-color: var(--wb-line-2);
+  background: color-mix(in srgb, var(--wb-control-hover-bg) 42%, var(--wb-card-bg));
 }
 
 .wbc-browser-maximized-picker:focus-visible {
-  outline: none;
+  outline: 2px solid color-mix(in srgb, var(--wb-accent) 42%, transparent);
+  outline-offset: 1px;
+}
+
+html[data-theme="dark"] .wbc-browser-maximized-picker {
+  border-color: color-mix(in srgb, var(--wb-line-2) 76%, var(--wb-surface));
+  background: color-mix(in srgb, var(--wb-card-bg) 48%, var(--wb-surface));
+  box-shadow: none;
+}
+
+html[data-theme="dark"] .wbc-browser-maximized-picker:hover,
+html[data-theme="dark"] .wbc-browser-maximized-picker[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--wb-card-bg) 72%, var(--wb-surface));
 }
 
 .wbc-browser-maximized-chevron {
@@ -913,32 +932,77 @@ html[data-platform="darwin"] .wbc-browser-window.maximized .wbc-browser-window-b
 }
 
 .wbc-browser-window.maximized .wbc-browser-window-actions {
-  height: 46px;
-  gap: 3px;
+  height: auto;
+  gap: 6px;
 }
 
-.wbc-browser-window.maximized .wbc-browser-window-actions button {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+.wbc-browser-window.maximized .wbc-browser-action-group {
+  height: 36px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--wb-card-bg);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
 }
 
-.wbc-browser-window.maximized .wbc-browser-window-actions button svg,
-.wbc-browser-split .wbc-side-agent-split-head > .wbc-browser-split-action svg,
-.wbc-browser-split .wbc-side-agent-split-head > .wbc-side-agent-split-close svg {
-  width: 16px;
-  height: 16px;
-  stroke-width: 1.9;
+.wbc-browser-window.maximized .wbc-browser-action-group > .wbc-browser-split-action {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
 }
 
-.wbc-browser-window.maximized .wbc-browser-window-actions button:hover {
+.wbc-browser-window.maximized .wbc-browser-action-group > .wbc-browser-split-action:hover {
   border-color: transparent;
-  background: color-mix(in srgb, var(--wb-control-hover-bg) 30%, transparent);
+  background: color-mix(in srgb, var(--wb-control-hover-bg) 68%, transparent);
+  box-shadow: none;
 }
 
-.wbc-browser-window.maximized .wbc-browser-window-actions button.active {
+.wbc-browser-window.maximized .wbc-browser-window-actions button svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.85;
+  flex: 0 0 auto;
+}
+
+.wbc-browser-window.maximized .wbc-browser-window-actions .wbc-browser-size-toggle.is-maximized {
+  width: auto;
+  height: 36px;
+  padding: 0 12px 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--wb-line);
+  border-radius: 11px;
+  background: var(--wb-card-bg);
   color: var(--wb-text);
-  background: color-mix(in srgb, var(--wb-control-hover-bg) 24%, transparent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
+}
+
+.wbc-browser-window.maximized .wbc-browser-window-actions .wbc-browser-size-toggle.is-maximized:hover {
+  border-color: var(--wb-line-2);
+  background: color-mix(in srgb, var(--wb-control-hover-bg) 56%, var(--wb-card-bg));
+}
+
+html[data-theme="dark"] .wbc-browser-window.maximized .wbc-browser-action-group,
+html[data-theme="dark"] .wbc-browser-window.maximized .wbc-browser-window-actions .wbc-browser-size-toggle.is-maximized {
+  border-color: color-mix(in srgb, var(--wb-line-2) 76%, var(--wb-surface));
+  background: color-mix(in srgb, var(--wb-card-bg) 48%, var(--wb-surface));
+  box-shadow: none;
+}
+
+html[data-theme="dark"] .wbc-browser-window.maximized .wbc-browser-action-group > .wbc-browser-split-action:hover {
+  background: color-mix(in srgb, var(--wb-text) 9%, transparent);
+}
+
+html[data-theme="dark"] .wbc-browser-window.maximized .wbc-browser-window-actions .wbc-browser-size-toggle.is-maximized:hover {
+  background: color-mix(in srgb, var(--wb-card-bg) 72%, var(--wb-surface));
+}
+
+@media (max-width: 560px) {
+  .wbc-browser-window.maximized .wbc-browser-window-actions .wbc-browser-size-toggle.is-maximized {
+    width: 36px;
+    padding: 0;
+  }
 }
 
 .wbc-browser-maximized-menu {

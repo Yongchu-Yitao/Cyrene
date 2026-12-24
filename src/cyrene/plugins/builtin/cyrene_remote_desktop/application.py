@@ -15,7 +15,63 @@ def _object(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
-def _session_frontend_methods(service: RemoteDesktopService) -> dict[str, Any]:
+def _sync_remote_desktop_island(
+    service: RemoteDesktopService,
+    island_handle: Any,
+) -> None:
+    if island_handle is None:
+        return
+    try:
+        listing = service.list_sessions()
+        sessions = [
+            item
+            for item in (listing.get("sessions") or [])
+            if isinstance(item, dict)
+            and str(item.get("state") or "") in {"connected", "connecting", "reconnecting"}
+        ]
+    except Exception:
+        return
+    if not sessions:
+        island_handle.dismiss("remote_session")
+        return
+    primary = sessions[0]
+    device_name = str(primary.get("device_name") or primary.get("title") or "Remote").strip()
+    latency = primary.get("latency_ms")
+    badge = f"{int(latency)}ms" if isinstance(latency, (int, float)) and latency > 0 else (
+        f"+{len(sessions) - 1}" if len(sessions) > 1 else ""
+    )
+    items = [
+        {
+            "id": str(item.get("session_id") or ""),
+            "title": str(item.get("device_name") or item.get("title") or "Remote"),
+            "subtitle": str(item.get("transport_kind") or item.get("state") or ""),
+            "badge": str(item.get("state") or ""),
+            "active": str(item.get("state") or "") == "connected",
+        }
+        for item in sessions[:6]
+    ]
+    metrics = [{"label": "Sessions", "value": str(len(sessions))}]
+    if isinstance(latency, (int, float)) and latency > 0:
+        metrics.append({"label": "Latency", "value": f"{int(latency)} ms"})
+    island_handle.update(
+        "remote_session",
+        label=device_name,
+        badge=badge,
+        tone="green" if str(primary.get("state") or "") == "connected" else "amber",
+        indicator="pulse" if str(primary.get("state") or "") == "connected" else "spinner",
+        popover_data={
+            "subtitle": device_name,
+            "metrics": metrics,
+            "items": items,
+        },
+        state={"session_id": str(primary.get("session_id") or "")},
+    )
+
+
+def _session_frontend_methods(
+    service: RemoteDesktopService,
+    island_handle: Any = None,
+) -> dict[str, Any]:
     async def cards_list(arguments: Any, _metadata: Any) -> dict[str, Any]:
         return await service.cards()
 
@@ -23,18 +79,35 @@ def _session_frontend_methods(service: RemoteDesktopService) -> dict[str, Any]:
         return await service.prepare(str(_object(arguments).get("device_id") or ""))
 
     async def connect(arguments: Any, _metadata: Any) -> dict[str, Any]:
-        return await service.connect(_object(arguments))
+        result = await service.connect(_object(arguments))
+        _sync_remote_desktop_island(service, island_handle)
+        return result
 
     async def reconnect(arguments: Any, _metadata: Any) -> dict[str, Any]:
         values = _object(arguments)
-        return await service.reconnect(
+        result = await service.reconnect(
             str(values.get("session_id") or ""),
             dict(values.get("offer") or {}),
             dict(values.get("viewport") or {}),
         )
+        _sync_remote_desktop_island(service, island_handle)
+        return result
 
     async def disconnect(arguments: Any, _metadata: Any) -> dict[str, Any]:
-        return await service.disconnect(str(_object(arguments).get("session_id") or ""))
+        result = await service.disconnect(str(_object(arguments).get("session_id") or ""))
+        _sync_remote_desktop_island(service, island_handle)
+        return result
+
+    async def disconnect_all(_arguments: Any, _metadata: Any) -> dict[str, Any]:
+        listing = service.list_sessions()
+        disconnected: list[str] = []
+        for item in listing.get("sessions") or []:
+            sid = str(item.get("session_id") or "") if isinstance(item, dict) else ""
+            if sid:
+                await service.disconnect(sid)
+                disconnected.append(sid)
+        _sync_remote_desktop_island(service, island_handle)
+        return {"ok": True, "disconnected": disconnected}
 
     async def session_get(arguments: Any, _metadata: Any) -> dict[str, Any]:
         return service.get_session(str(_object(arguments).get("session_id") or ""))
@@ -80,6 +153,7 @@ def _session_frontend_methods(service: RemoteDesktopService) -> dict[str, Any]:
         "remoteDesktop.session.connect": connect,
         "remoteDesktop.session.reconnect": reconnect,
         "remoteDesktop.session.disconnect": disconnect,
+        "remoteDesktop.island.disconnectAll": disconnect_all,
         "remoteDesktop.session.get": session_get,
         "remoteDesktop.display.list": displays,
         "remoteDesktop.display.select": display_select,
@@ -250,7 +324,7 @@ def setup_application(context: PluginApplicationContext) -> None:
     context.expose_frontend("remote_desktop")
     register_routes(context.router, service)
     methods = {
-        **_session_frontend_methods(service),
+        **_session_frontend_methods(service, context.topbar_island),
         **_clipboard_image_frontend_methods(service),
         **_clipboard_file_frontend_methods(service),
         **_observation_frontend_methods(service),

@@ -640,6 +640,56 @@ class ChatRepository:
                 conn.close()
 
 
+def read_side_chat_summaries(db_path: str | Path, parent_chat_id: str) -> list[dict[str, Any]]:
+    """Read side-chat summaries for one parent conversation via partial index."""
+    parent = str(parent_chat_id or '').strip()
+    if not parent:
+        return []
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT chat_id, payload_json, summary_json FROM workbench_chats "
+            "WHERE json_extract(payload_json, '$.kind') = 'side-chat' "
+            "AND json_extract(payload_json, '$.parentChatId') = ? "
+            "ORDER BY ordinal, chat_id",
+            (parent,),
+        ).fetchall()
+        result: list[dict[str, Any]] = []
+        for chat_id, payload_json, summary_json in rows:
+            chat = json.loads(str(payload_json))
+            if not isinstance(chat, dict):
+                continue
+            chat['id'] = str(chat_id)
+            try:
+                summary = json.loads(str(summary_json or '{}'))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                summary = {}
+            chat['_messageProjection'] = summary if isinstance(summary, dict) else {}
+            result.append(chat)
+        return result
+    finally:
+        conn.close()
+
+
+def list_side_chat_ids(db_path: str | Path, parent_chat_id: str) -> list[str]:
+    """List side-chat IDs belonging to one parent conversation via partial index."""
+    parent = str(parent_chat_id or '').strip()
+    if not parent:
+        return []
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT chat_id FROM workbench_chats "
+            "WHERE json_extract(payload_json, '$.kind') = 'side-chat' "
+            "AND json_extract(payload_json, '$.parentChatId') = ? "
+            "ORDER BY ordinal, chat_id",
+            (parent,),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+    finally:
+        conn.close()
+
+
 def save_commit_event(conn, target, commit_event):
     if isinstance(commit_event, dict):
         event_id = str(commit_event.get('event_id') or '').strip()

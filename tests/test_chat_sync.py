@@ -224,31 +224,41 @@ def test_window_positions_follow_filtered_rows_and_context_activity(sync_app):
     assert all("_windowOrdinal" not in row for row in result["messages"])
 
 
-def test_opening_side_agent_list_reads_only_matching_message_windows(sync_app):
-    from cyrene.workbench.http.workbench.chat_routes.side_agents_routes import register_side_agents_routes
+def test_opening_side_chat_list_reads_only_matching_message_windows(sync_app):
+    from cyrene.plugins.builtin.cyrene_side_chat.routes import register_side_chat_routes
+    from cyrene.plugins.builtin.cyrene_side_chat.service import SideChatService
 
     f = sync_app
     rows = [{"id": str(i), "role": "user" if i == 0 else "assistant", "content": str(i)} for i in range(170)]
     for chat_id, parent in [("side", "a"), ("unrelated", "b")]:
-        f.repo.insert({"id": chat_id, "parentChatId": parent, "kind": "side-agent", "messages": rows})
+        f.repo.insert({"id": chat_id, "parentChatId": parent, "kind": "side-chat", "messages": rows})
     f.repo.read = Mock(side_effect=AssertionError("Full store read"))
     f.repo.message_window = Mock(wraps=f.repo.message_window)
+    f.service.db_path = f.repo._db_path
+    f.service.public_chat_light = lambda chat: {"id": chat["id"], "kind": chat.get("kind"), "parentChatId": chat.get("parentChatId")}
     for name in ["chat_soul_active", "chat_workspace_active", "chat_short_term_memory_active",
                  "chat_project_memory_active", "create_chat"]:
         setattr(f.service, name, Mock())
+    side_service = SideChatService(lambda: SimpleNamespace(service=f.service))
     router = APIRouter()
-    register_side_agents_routes(router, f.context)
+    register_side_chat_routes(router, side_service)
     app = FastAPI()
     app.include_router(router)
     with TestClient(app) as client:
-        response = client.get("/api/workbench/chats/a/side-agents", params={"window": 64})
+        light = client.get("/api/workbench/chats/a/side-chats")
+        assert light.status_code == 200
+        assert [item["id"] for item in light.json()["sideChats"]] == ["side"]
+        assert "messages" not in light.json()["sideChats"][0]
+        f.repo.read.assert_not_called()
+        f.repo.get.assert_not_called()
+
+        response = client.get("/api/workbench/chats/a/side-chats", params={"window": 64})
         assert response.status_code == 200
-        agent, = response.json()["agents"]
-        assert agent["id"] == "side"
-        assert agent["messages"] == rows[-64:]
-        assert agent["historyOrdinals"] == list(range(106, 170))
-        assert agent["historyAnchor"] == rows[0]
-        assert agent["historyAnchorOrdinal"] == 0
+        side_chat, = response.json()["sideChats"]
+        assert side_chat["id"] == "side"
+        assert side_chat["messages"] == rows[-64:]
+        assert side_chat["historyOrdinals"] == list(range(106, 170))
+        assert side_chat["historyAnchor"] == rows[0]
+        assert side_chat["historyAnchorOrdinal"] == 0
         f.repo.message_window.assert_called_once_with("side", 64)
         f.repo.get.assert_not_called()
-        assert client.get("/api/workbench/chats/a/side-agents").json()["agents"][0]["messages"] == rows

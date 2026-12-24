@@ -14,6 +14,7 @@ import { useHistoryWindow } from "./history-window.jsx"
 import { useMainTranscriptResize } from "./transcript-resize-hooks.jsx"
 import { WbcBrowserRestoreButton, wbcBrowserPictureInPictureAvailable, wbcBrowserPresentationMode, wbcBrowserRestoreIfAvailable, wbcBrowserTitlebarActions, wbcBrowserTitlebarHandlers } from "../../shared/browser/presentation.jsx"
 
+import { WbcSideChatSelectionMenu, useSideChatSelection, wbcSelectionTextRect } from "../side-chat/side-chat-selection.jsx"
 import { permissionOptionLabel } from "./behavior.mjs"
 
 export { wbcBrowserPictureInPictureAvailable, wbcBrowserPresentationMode };
@@ -1185,9 +1186,11 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
               <button type="button" onClick={maximizeBrowserWindow} title={wbcT("workbenchChat.browserMaximize", "Maximize")} aria-label={wbcT("workbenchChat.browserMaximize", "Maximize")}>{WBC_ICONS.windowMaximize}</button>
             ) : (
               <React.Fragment>
-                <button type="button" className="wbc-browser-split-action" onClick={function (event) { browserTabs.refresh(displayActiveBrowserTab, event); }} title={wbcT("browser.context.reload", "Reload")} aria-label={wbcT("browser.context.reload", "Reload")}>{FloatingBrowserIcon ? <FloatingBrowserIcon name="reload" size={15} /> : WBC_ICONS.retry}</button>
-                <button type="button" className={"wbc-browser-split-action" + (displayActiveBrowserTab.muted ? " active" : "")} onClick={function (event) { browserTabs.toggleMute(displayActiveBrowserTab, event); }} title={displayActiveBrowserTab.muted ? wbcT("browser.context.unmute", "Unmute") : wbcT("browser.context.mute", "Mute")} aria-label={displayActiveBrowserTab.muted ? wbcT("browser.context.unmute", "Unmute") : wbcT("browser.context.mute", "Mute")}>{FloatingBrowserIcon ? <FloatingBrowserIcon name={displayActiveBrowserTab.muted ? "muted" : "volume"} size={15} /> : null}</button>
-                <WbcBrowserRestoreButton available={browserPictureInPictureAvailable} onRestore={restoreBrowserWindow} icon={WBC_ICONS.x} title={wbcT("workbenchChat.browserRestoreSize", "Restore")} />
+                <span className="wbc-browser-action-group">
+                  <button type="button" className="wbc-browser-split-action" onClick={function (event) { browserTabs.refresh(displayActiveBrowserTab, event); }} title={wbcT("browser.context.reload", "Reload")} aria-label={wbcT("browser.context.reload", "Reload")}>{FloatingBrowserIcon ? <FloatingBrowserIcon name="reload" size={15} /> : WBC_ICONS.retry}</button>
+                  <button type="button" className={"wbc-browser-split-action" + (displayActiveBrowserTab.muted ? " active" : "")} onClick={function (event) { browserTabs.toggleMute(displayActiveBrowserTab, event); }} title={displayActiveBrowserTab.muted ? wbcT("browser.context.unmute", "Unmute") : wbcT("browser.context.mute", "Mute")} aria-label={displayActiveBrowserTab.muted ? wbcT("browser.context.unmute", "Unmute") : wbcT("browser.context.mute", "Mute")}>{FloatingBrowserIcon ? <FloatingBrowserIcon name={displayActiveBrowserTab.muted ? "muted" : "volume"} size={15} /> : null}</button>
+                </span>
+                <WbcBrowserRestoreButton available={browserPictureInPictureAvailable} onRestore={restoreBrowserWindow} className="wbc-browser-split-action wbc-browser-size-toggle is-maximized" icon={WBC_ICONS.windowCollapse} label={wbcT("workbenchChat.browserRestoreSize", "Restore")} title={wbcT("workbenchChat.browserRestoreSize", "Restore")} />
               </React.Fragment>
             )}
           </div>
@@ -1341,34 +1344,6 @@ export function wbcShouldStickToConversationBottom(wasSticking, previousScrollTo
   // gesture must not reacquire the tail merely because it is within 2px.
   if (bottomDistance === 0 || (bottomDistance <= 2 && hasPreviousTop && currentTop > previousTop)) return true;
   return wasSticking === true;
-}
-
-function wbcSelectionTextRect(range) {
-  if (!range) return null;
-  var rects = typeof range.getClientRects === "function" ? range.getClientRects() : null;
-  var fragments = [];
-  for (var i = 0; rects && i < rects.length; i += 1) {
-    var fragment = rects[i];
-    if (!fragment || fragment.width <= 0 || fragment.height <= 0) continue;
-    fragments.push(fragment);
-  }
-  if (!fragments.length && typeof range.getBoundingClientRect === "function") {
-    var fallback = range.getBoundingClientRect();
-    if (fallback && (fallback.width > 0 || fallback.height > 0)) fragments.push(fallback);
-  }
-  if (!fragments.length) return null;
-
-  var left = fragments[0].left;
-  var top = fragments[0].top;
-  var right = fragments[0].right;
-  var bottom = fragments[0].bottom;
-  for (var j = 1; j < fragments.length; j += 1) {
-    left = Math.min(left, fragments[j].left);
-    top = Math.min(top, fragments[j].top);
-    right = Math.max(right, fragments[j].right);
-    bottom = Math.max(bottom, fragments[j].bottom);
-  }
-  return { left: left, top: top, right: right, bottom: bottom, width: right - left, height: bottom - top };
 }
 
 function wbcSyncAgentCursorRunning(isRunning) {
@@ -1834,11 +1809,35 @@ function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClear
   </React.Fragment>;
 }
 
-function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, errorKind, onRetry, onSend, onGuidance, onInterrupt, onAnswer, onRetryMessage, onRetryClearAnimationEnd, retryClearingMessageIds, onEditMessage, onAskSelection, sideAgentCreating, onConversationContextMenu, onRename, onDelete, onOpenFile, onOpenBoost, onOpenDroppedChat, sideVisible, sidePanelTabExpanded, onToggleSide, browserState, browserSessionId, browserVisible, browserWindowMode, onBrowserMaximize, onBrowserRestore, onBrowserTakeoverComplete, splitOpen, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail }) {
+function wbcMainSurfaceOptions(surface, composerChat) {
+  var secondary = Boolean(surface);
+  var cfg = surface || {};
+  return {
+    secondary: secondary,
+    rootTag: secondary ? "aside" : "main",
+    className: "wbc-main" + (cfg.className ? " " + cfg.className : ""),
+    ariaLabel: cfg.ariaLabel || undefined,
+    header: cfg.header || null,
+    stageClass: "wbc-thread-stage" + (secondary ? " wbc-chat-split-stage" : ""),
+    emptyTitle: cfg.emptyTitle || wbcT("workbenchChat.emptyTitle", "Start a new chat"),
+    emptyBody: cfg.emptyBody || wbcT("workbenchChat.emptyBody", "Conversations are bound to the current workspace, so the agent can read and work with project context."),
+    composerKey: cfg.composerKey || ("main-composer:" + String(composerChat && composerChat.id || "new")),
+    draftNamespace: cfg.composerDraftNamespace,
+    excludeClientCommands: cfg.composerExcludeClientCommands,
+    autoFocus: Boolean(cfg.composerAutoFocus),
+    placeholder: cfg.composerPlaceholder,
+    leadingAttachment: cfg.composerLeadingAttachment || null,
+  };
+}
+
+function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, errorKind, onRetry, onSend, onGuidance, onInterrupt, onClientCommand, onAnswer, onRetryMessage, onRetryClearAnimationEnd, retryClearingMessageIds, onEditMessage, onAskSelection, onConversationContextMenu, onRename, onDelete, onOpenFile, onOpenBoost, onOpenDroppedChat, sideVisible, sidePanelTabExpanded, onToggleSide, browserState, browserSessionId, browserVisible, browserWindowMode, onBrowserMaximize, onBrowserRestore, onBrowserTakeoverComplete, splitOpen, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail, surface }) {
   // The lightweight list item already contains every Composer preference.
   // Keep using it while the full transcript hydrates so switching chats never
   // paints a temporary "new chat" Composer with global/default settings.
   var composerChat = chat || chatSummary || null;
+  var surfaceCfg = wbcMainSurfaceOptions(surface, composerChat);
+  var isSecondary = surfaceCfg.secondary;
+  var RootTag = surfaceCfg.rootTag;
   // Composer, browser surfaces and layout only observe semantic transitions.
   var runtime = useWbcConversationRuntime(composerChat, runtimeEngine, true);
   var running = !!runtime;
@@ -1864,14 +1863,14 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   var avoidanceApplyingRafRef = useWbcRef(0);
 
   useWbcEffect(function () {
-    wbcSyncAgentCursorRunning(running === true);
-  }, [running]);
+    if (!isSecondary) wbcSyncAgentCursorRunning(running === true);
+  }, [running, isSecondary]);
 
   useWbcEffect(function () {
     return function () {
-      wbcSyncAgentCursorRunning(false);
+      if (!isSecondary) wbcSyncAgentCursorRunning(false);
     };
-  }, []);
+  }, [isSecondary]);
   const history = useHistoryWindow(chat, scrollRef, stickRef, runtime?.retryTruncateAfterMessageId);
   const visibleChat = useWbcMemo(() => chat && history.messages !== chat.messages
     ? {...chat, messages:history.messages} : chat, [chat, history.messages]);
@@ -1882,7 +1881,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
 
   var resizeAvoidanceRef = useMainTranscriptResize(scrollRef, mainRef, stickRef, chat && chat.id);
 
-  useWbcComposerReserveHeight(mainRef, chat && chat.id);
+  useWbcComposerReserveHeight(mainRef, composerChat && composerChat.id, isSecondary);
 
   // Expanded side-panel content owns the whole right-side corridor below the
   // conversation card, leaving no room for a floating browser there. Hide the
@@ -2181,87 +2180,12 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
     scheduleBrowserAvoidance();
   }, [messages.length, runtime && runtime.progress && runtime.progress.length, runtime && runtime.activities && runtime.activities.length, browserVisible, browserWindowMode, sideVisible]);
 
-  useWbcEffect(function () {
-    var thread = scrollRef.current;
-    if (!thread || !onAskSelection) {
-      setSelectionMenu(null);
-      return undefined;
-    }
-
-    function readSelection() {
-      var selection = window.getSelection && window.getSelection();
-      if (!selection || selection.isCollapsed || !selection.rangeCount) {
-        setSelectionMenu(null);
-        return;
-      }
-      if (
-        !selection.anchorNode
-        || !selection.focusNode
-        || !thread.contains(selection.anchorNode)
-        || !thread.contains(selection.focusNode)
-      ) {
-        setSelectionMenu(null);
-        return;
-      }
-      var text = String(selection.toString() || "").trim().slice(0, 12000);
-      if (!text) {
-        setSelectionMenu(null);
-        return;
-      }
-      var rect = wbcSelectionTextRect(selection.getRangeAt(0));
-      if (!rect) {
-        setSelectionMenu(null);
-        return;
-      }
-      setSelectionMenu({
-        text: text,
-        left: Math.max(92, Math.min(window.innerWidth - 92, rect.left + rect.width / 2)),
-        top: rect.bottom + 10,
-        placement: "below",
-      });
-    }
-
-    function handlePointerUp(event) {
-      if (selectionMenuRef.current && selectionMenuRef.current.contains(event.target)) return;
-      window.setTimeout(readSelection, 0);
-    }
-    function handleKeyUp(event) {
-      if (event.key === "Escape") {
-        setSelectionMenu(null);
-        return;
-      }
-      if (event.shiftKey || event.key.indexOf("Arrow") >= 0) {
-        window.setTimeout(readSelection, 0);
-      }
-    }
-    function closeOutside(event) {
-      if (selectionMenuRef.current && selectionMenuRef.current.contains(event.target)) return;
-      setSelectionMenu(null);
-    }
-    function closeMenu() { setSelectionMenu(null); }
-
-    thread.addEventListener("pointerup", handlePointerUp);
-    thread.addEventListener("keyup", handleKeyUp);
-    thread.addEventListener("scroll", closeMenu, { passive: true });
-    document.addEventListener("pointerdown", closeOutside, true);
-    window.addEventListener("resize", closeMenu);
-    return function () {
-      thread.removeEventListener("pointerup", handlePointerUp);
-      thread.removeEventListener("keyup", handleKeyUp);
-      thread.removeEventListener("scroll", closeMenu);
-      document.removeEventListener("pointerdown", closeOutside, true);
-      window.removeEventListener("resize", closeMenu);
-    };
-  }, [chat && chat.id, onAskSelection]);
-
-  function askAboutSelection() {
-    if (!selectionMenu || sideAgentCreating) return;
-    var selectedText = selectionMenu.text;
-    setSelectionMenu(null);
-    var selection = window.getSelection && window.getSelection();
-    if (selection) selection.removeAllRanges();
-    onAskSelection(selectedText);
-  }
+  var { selectionMenu, selectionMenuRef, askAboutSelection } = useSideChatSelection({
+    enabled: !!onAskSelection,
+    threadRef: scrollRef,
+    chatId: chat && chat.id,
+    onAskSelection: onAskSelection,
+  });
 
   function followOnSubmit(callback) {
     return callback && ((...args) => {
@@ -2285,13 +2209,13 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   }
 
   function handleChatDragEnter(event) {
-    if (!wbcHasChatDrag(event)) return;
+    if (!onOpenDroppedChat || !wbcHasChatDrag(event)) return;
     event.preventDefault();
     setChatDropActive(true);
   }
 
   function handleChatDragOver(event) {
-    if (!wbcHasChatDrag(event)) return;
+    if (!onOpenDroppedChat || !wbcHasChatDrag(event)) return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
     setChatDropActive(true);
@@ -2303,7 +2227,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   }
 
   function handleChatDrop(event) {
-    if (!wbcHasChatDrag(event)) return;
+    if (!onOpenDroppedChat || !wbcHasChatDrag(event)) return;
     event.preventDefault();
     event.stopPropagation();
     setChatDropActive(false);
@@ -2311,43 +2235,25 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
     if (payload && onOpenDroppedChat) onOpenDroppedChat(payload.id);
   }
 
-  var selectionMenuPortal = selectionMenu && typeof ReactDOM !== "undefined" && document.body
-    ? ReactDOM.createPortal((
-      <div
-        ref={selectionMenuRef}
-        className={"wbc-selection-menu " + selectionMenu.placement}
-        style={{ left: selectionMenu.left + "px", top: selectionMenu.top + "px" }}
-        role="toolbar"
-        aria-label={wbcT("workbenchChat.selection.actions", "Selection actions")}
-      >
-        <button
-          type="button"
-          onMouseDown={function (event) { event.preventDefault(); }}
-          onClick={askAboutSelection}
-          disabled={sideAgentCreating}
-        >
-          <span aria-hidden="true">{WBC_ICONS.chat}</span>
-          <span>{sideAgentCreating
-            ? wbcT("workbenchChat.sideAgent.creating", "Creating…")
-            : wbcT("workbenchChat.selection.askInSidebar", "Ask in sidebar")}</span>
-        </button>
-      </div>
-    ), document.body)
-    : null;
+  var selectionMenuPortal = (
+    <WbcSideChatSelectionMenu menu={selectionMenu} menuRef={selectionMenuRef} onAsk={askAboutSelection} />
+  );
 
-  if (!project) {
+  if (!project && !isSecondary) {
     return <main className="wbc-main"><div className="workbench-empty">{wbcT("workbenchChat.noProject", "Select a project first.")}</div></main>;
   }
 
   return (
-    <main
+    <RootTag
       ref={mainRef}
-      className={"wbc-main" + (chatDropActive ? " chat-drop-active" : "")}
+      className={surfaceCfg.className + (chatDropActive ? " chat-drop-active" : "")}
+      aria-label={surfaceCfg.ariaLabel}
       onDragEnter={handleChatDragEnter}
       onDragOver={handleChatDragOver}
       onDragLeave={handleChatDragLeave}
       onDrop={handleChatDrop}
     >
+      {surfaceCfg.header}
       {chatDropActive && (
         <div className="wbc-chat-open-drop-hint" role="status">
           {wbcT("workbenchChat.dropToOpen", "Release to open this conversation")}
@@ -2355,7 +2261,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
       )}
       {error && <WbcErrorNotice message={error} kind={errorKind} onRetry={onRetry} retryBlockedReason={errorKind === "message" && running ? wbcT("workbenchChat.error.retryWaiting", "Waiting for the run to end") : ""} onDiagnose={() => openDoctor(failureScope(project, chat, error))} />}
       <div
-        className={"wbc-thread-stage" + (browserWindowMode === "maximized" ? " browser-window-maximized" : "")}
+        className={surfaceCfg.stageClass + (browserWindowMode === "maximized" ? " browser-window-maximized" : "")}
         ref={stageRef}
       >
       <div
@@ -2372,7 +2278,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
         }}
         onContextMenu={onConversationContextMenu}
       >
-        {loading && !chat && (
+        {loading && (!chat || (isSecondary && !Array.isArray(chat.messages))) && (
           <div className="wbc-empty-thread wbc-loading-thread" role="status">
             <span className="wbc-spinner" aria-hidden="true"></span>
             <b>{wbcT("workbenchChat.loadingConversation", "Loading conversation…")}</b>
@@ -2381,8 +2287,8 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
         {messages.length === 0 && !runtime && !loading && !error && (
           <div className="wbc-empty-thread">
             <div className="wbc-empty-icon">{WBC_ICONS.chat}</div>
-            <b>{wbcT("workbenchChat.emptyTitle", "Start a new chat")}</b>
-            <p>{wbcT("workbenchChat.emptyBody", "Conversations are bound to the current workspace, so the agent can read and work with project context.")}</p>
+            <b>{surfaceCfg.emptyTitle}</b>
+            <p>{surfaceCfg.emptyBody}</p>
           </div>
         )}
         <WbcConversationMessages
@@ -2399,34 +2305,41 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
       </div>
       <WbcConversationNavigator threadRef={scrollRef} chatId={chat && chat.id} messagesRevision={projection.durableMessages} />
       {selectionMenuPortal}
-      <div className="wbc-browser-movement-region">
-        <WbcBrowserFloatingSurface
-          browserState={browserState}
-          browserSessionId={browserSessionId}
-          visible={floatingBrowserVisible}
-          mode={browserWindowMode}
-          composerDocked={!sideVisible}
-          runtime={runtime}
-          running={running}
-          latestAssistantReplyId={latestAssistantReplyId}
-          latestAssistantReplyText={latestAssistantReplyText}
-          onSend={sendFromThread}
-          onGuidance={guideFromThread}
-          onInterrupt={onInterrupt}
-          onMaximize={onBrowserMaximize}
-          onRestore={onBrowserRestore}
-          onTakeoverComplete={onBrowserTakeoverComplete}
-        />
-      </div>
+      {!isSecondary && (
+        <div className="wbc-browser-movement-region">
+          <WbcBrowserFloatingSurface
+            browserState={browserState}
+            browserSessionId={browserSessionId}
+            visible={floatingBrowserVisible}
+            mode={browserWindowMode}
+            composerDocked={!sideVisible}
+            runtime={runtime}
+            running={running}
+            latestAssistantReplyId={latestAssistantReplyId}
+            latestAssistantReplyText={latestAssistantReplyText}
+            onSend={sendFromThread}
+            onGuidance={guideFromThread}
+            onInterrupt={onInterrupt}
+            onMaximize={onBrowserMaximize}
+            onRestore={onBrowserRestore}
+            onTakeoverComplete={onBrowserTakeoverComplete}
+          />
+        </div>
+      )}
       </div>
       <WbcComposer
-        key={"main-composer:" + String(composerChat && composerChat.id || "new")}
+        key={surfaceCfg.composerKey}
         chat={composerChat}
         project={project}
         runtime={runtime}
         running={running}
         error={error}
         errorKind={errorKind}
+        draftNamespace={surfaceCfg.draftNamespace}
+        excludeClientCommands={surfaceCfg.excludeClientCommands}
+        autoFocus={surfaceCfg.autoFocus}
+        placeholder={surfaceCfg.placeholder}
+        leadingAttachment={surfaceCfg.leadingAttachment}
         topOverlay={showScrollToBottom ? (
           <WbcScrollToBottomButton onClick={scrollToConversationBottom} />
         ) : null}
@@ -2434,12 +2347,13 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
         onAnswer={answerFromThread}
         onGuidance={guideFromThread}
         onInterrupt={onInterrupt}
+        onClientCommand={onClientCommand}
         draftAgent={draftAgent}
         onDraftAgentChange={onDraftAgentChange}
         onSwitchAgent={onSwitchAgent}
         onOpenAgentDetail={onOpenAgentDetail}
       />
-    </main>
+    </RootTag>
   );
 }
 
@@ -2602,4 +2516,4 @@ function wbcValidateElicitationForm(fields, values) {
 // clarification (ask_user). Renders the question + option buttons inline at the
 // bottom of the thread; each answer resumes the same round server-side.
 
-export { useWbcComposerReserveHeight, WbcMain, WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcIsLiveAgentRequest, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionLabel, wbcQuestionOptionValue, wbcValidateElicitationForm, wbcVoiceQuestionText }
+export { useWbcComposerReserveHeight, WbcConversationMessages, WbcMain, WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcIsLiveAgentRequest, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionLabel, wbcQuestionOptionValue, wbcSelectionTextRect, wbcValidateElicitationForm, wbcVoiceQuestionText }

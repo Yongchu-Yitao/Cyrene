@@ -39,6 +39,7 @@ class PluginApplicationContext:
         default_factory=dict
     )
     registry: Any | None = None
+    topbar_island: Any | None = None
 
     @staticmethod
     def _name(value: str, label: str) -> str:

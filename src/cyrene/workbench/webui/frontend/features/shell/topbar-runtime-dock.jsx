@@ -4,6 +4,25 @@ import { pluginLocalizedField } from "../../platform/plugins.jsx"
 import { wbcSetPluginViewDrag, wbcSetResourceDrag } from "../../workbench-chat.jsx"
 import { WorkbenchAssetIcon } from "./topbar-session-view.jsx"
 import { readTopbarMenuTop, readTopbarPortalTheme } from "./topbar-presentation.jsx"
+import { useTopbarVisibility } from "./topbar-visibility-store.jsx"
+import { openTopbarContextMenu } from "./topbar-context-menu.jsx"
+import {
+  pluginIslandGlyph,
+  resolveIslandTone,
+  resolveIslandText,
+  WorkbenchPluginIslandSizer,
+  WorkbenchPluginIslandDroplet,
+  WorkbenchPluginIslandPopover,
+  computePluginIslandPopoverAnchor,
+} from "./topbar-plugin-island.jsx"
+import {
+  buildPluginIslandCandidates,
+  useIslandExpirationClock,
+  useRightClusterMeasurements,
+  useAnimatedPluginIslandSlots,
+  WorkbenchRightGooStage,
+  allocatePluginIslands,
+} from "./topbar-right-goo.jsx"
 
 var useDockEffect = React.useEffect;
 var useDockRef = React.useRef;
@@ -41,19 +60,7 @@ function readVisiblePluginTools(snapshot) {
 }
 
 function pluginToolGlyph(tool) {
-  var iconName = String(tool && (tool.icon_name || tool.iconName) || "").trim();
-  if (iconName === "monitor" || iconName === "desktop" || iconName === "devices") {
-    return <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></svg>;
-  }
-  if (iconName === "chart" || iconName === "sigma" || iconName === "usage") {
-    return <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M18 5H7l6 7-6 7h11" /></svg>;
-  }
-  if (iconName === "globe" || iconName === "browser") {
-    return <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></svg>;
-  }
-  var text = String(tool && (tool.icon_text || tool.iconText || tool.icon) || "").trim();
-  if (text) return <span className="workbench-runtime-glyph-text">{text.slice(0, 2)}</span>;
-  return <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" /></svg>;
+  return pluginIslandGlyph(tool);
 }
 
 function isPluginToolActive(tool, candidates) {
@@ -79,8 +86,8 @@ function dispatchRuntimeAction(detail, activePage, onOpenPage) {
 
 function useRuntimeDockData(projectId, popoverOpen) {
   var [terminals, setTerminals] = useDockState([]);
-  var [pluginTools, setPluginTools] = useDockState(function () {
-    return readVisiblePluginTools(workbenchServices.plugins().snapshot());
+  var [pluginSnapshot, setPluginSnapshot] = useDockState(function () {
+    return workbenchServices.plugins().snapshot();
   });
 
   function refreshTerminals() {
@@ -130,12 +137,16 @@ function useRuntimeDockData(projectId, popoverOpen) {
   }, [popoverOpen]);
 
   useDockEffect(function () {
-    return workbenchServices.plugins().subscribe(function (snapshot) {
-      setPluginTools(readVisiblePluginTools(snapshot));
-    });
+    return workbenchServices.plugins().subscribe(setPluginSnapshot);
   }, []);
 
-  return { terminals: terminals, pluginTools: pluginTools, refreshTerminals: refreshTerminals };
+  return {
+    terminals: terminals,
+    pluginTools: readVisiblePluginTools(pluginSnapshot),
+    topbarIslands: Array.isArray(pluginSnapshot && pluginSnapshot.topbarIslands) ? pluginSnapshot.topbarIslands : [],
+    topbarIslandStates: pluginSnapshot && pluginSnapshot.topbarIslandStates && typeof pluginSnapshot.topbarIslandStates === "object" ? pluginSnapshot.topbarIslandStates : {},
+    refreshTerminals: refreshTerminals,
+  };
 }
 
 function useRuntimePopoverState() {
@@ -178,6 +189,56 @@ function useRuntimePopoverState() {
   }
 
   return { menu: menu, tab: tab, setTab: setTab, isOpen: !!(menu && !menu.closing), openOrToggle: openOrToggle, close: close };
+}
+
+function usePluginIslandPopoverState(topbarIslands, topbarIslandStates) {
+  var [popover, setPopover] = useDockState(null);
+  var closeTimerRef = useDockRef(0);
+
+  useDockEffect(function () {
+    return function () { if (closeTimerRef.current) clearTimeout(closeTimerRef.current); };
+  }, []);
+
+  function close() {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    var reduced = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) { closeTimerRef.current = 0; setPopover(null); return; }
+    setPopover(function (cur) { return cur ? Object.assign({}, cur, { closing: true }) : cur; });
+    closeTimerRef.current = setTimeout(function () { closeTimerRef.current = 0; setPopover(null); }, 150);
+  }
+
+  function openOrToggle(event, slot) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (popover && !popover.closing && popover.key === slot.key) { close(); return; }
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = 0;
+    var popCfg = slot.decl && slot.decl.popover;
+    var widthPx = popCfg && popCfg.mode === "view" ? (Number(popCfg.width) || 360) : 320;
+    var anchor = computePluginIslandPopoverAnchor(event.currentTarget, widthPx);
+    setPopover(Object.assign({}, anchor, {
+      key: slot.key,
+      decl: slot.decl,
+      state: slot.state,
+      closing: false,
+      dragging: false,
+    }));
+  }
+
+  function setDragging(flag) {
+    setPopover(function (cur) { return cur ? Object.assign({}, cur, { dragging: !!flag }) : cur; });
+  }
+
+  var livePopover = null;
+  if (popover) {
+    var freshDecl = (topbarIslands || []).find(function (item) {
+      return String(item && item.key || (item.pack_id + "/" + item.id)) === popover.key;
+    }) || popover.decl;
+    var freshState = (topbarIslandStates && topbarIslandStates[popover.key]) || popover.state;
+    livePopover = Object.assign({}, popover, { decl: freshDecl, state: freshState });
+  }
+
+  return { popover: livePopover, openKey: livePopover && !livePopover.closing ? livePopover.key : "", openOrToggle: openOrToggle, close: close, setDragging: setDragging };
 }
 
 function WorkbenchTerminalIcon() {
@@ -227,19 +288,21 @@ function WorkbenchRuntimeMenuItem({ kind, label, title, count, isOpen, onClick, 
   );
 }
 
-function WorkbenchTerminalChip({ compact, runningTerminals, isOpen, onClick, onKeyDown, t }) {
+function WorkbenchTerminalChip({ compact, runningTerminals, isOpen, onClick, onContextMenu, onKeyDown, t }) {
   var m = buildTerminalChipMeta(runningTerminals, isOpen, t);
   if (compact) return <WorkbenchRuntimeMenuItem kind="terminal" label={m.idleLabel} title={m.tip} count={m.count} isOpen={isOpen} onClick={onClick} onKeyDown={onKeyDown} />;
   return (
     <button
       type="button"
       data-workbench-topbar-item="runtime-terminals"
+      data-cyrene-context-menu="true"
       className={m.cls}
       aria-haspopup="dialog"
       aria-expanded={isOpen}
       aria-label={m.tip}
       title={m.tip}
       onClick={onClick}
+      onContextMenu={onContextMenu}
       onKeyDown={onKeyDown}
     >
       {m.hasRunning ? <span className="workbench-runtime-live-dot" aria-hidden="true" /> : null}
@@ -257,7 +320,7 @@ function WorkbenchTerminalChip({ compact, runningTerminals, isOpen, onClick, onK
   );
 }
 
-function WorkbenchPluginIconStack({ compact, pluginTools, candidates, isOpen, onClick, onKeyDown, t }) {
+function WorkbenchPluginIconStack({ compact, pluginTools, overflowCount, candidates, isOpen, onClick, onContextMenu, onKeyDown, t }) {
   var count = pluginTools.length;
   var tip = t("workbench.runtimeDock.pluginsTip", { count: count }, "Plugins ({count})");
   if (compact) return <WorkbenchRuntimeMenuItem kind="plugin" label={t("workbench.runtimeDock.plugins", "Plugins")} title={tip} count={count} isOpen={isOpen} onClick={onClick} onKeyDown={onKeyDown} />;
@@ -267,12 +330,14 @@ function WorkbenchPluginIconStack({ compact, pluginTools, candidates, isOpen, on
     <button
       type="button"
       data-workbench-topbar-item="runtime-plugins"
-      className={"workbench-runtime-plugin-btn" + (isOpen ? " active" : "")}
+      data-cyrene-context-menu="true"
+      className={"workbench-runtime-plugin-btn" + (isOpen ? " active" : "") + (overflowCount > 0 ? " has-overflow-islands" : "")}
       aria-haspopup="dialog"
       aria-expanded={isOpen}
       aria-label={tip}
       title={tip}
       onClick={onClick}
+      onContextMenu={onContextMenu}
       onKeyDown={onKeyDown}
     >
       <span className="workbench-runtime-plugin-stack" aria-hidden="true">
@@ -294,6 +359,7 @@ function WorkbenchPluginIconStack({ compact, pluginTools, candidates, isOpen, on
         )}
       </span>
       <span className="workbench-runtime-plugin-count">{count}</span>
+      {overflowCount > 0 ? <span className="workbench-runtime-overflow-dot" aria-hidden="true" /> : null}
     </button>
   );
 }
@@ -395,20 +461,33 @@ function WorkbenchRuntimeTerminalList({ terminals, onOpenTerminal, onDeleteTermi
   );
 }
 
-function buildPluginRowMeta(tool, active, t) {
-  var canDrag = String(tool && tool.presentation || "") !== "collection" && !!(tool && tool.pack_id && tool.view);
+function resolveLivePluginRowInfo(liveIsland) {
+  if (!liveIsland || !liveIsland.active) return { hasLive: false, subtitle: "", badge: "" };
+  var copy = resolveIslandText(liveIsland.decl, liveIsland.state);
+  var popSub = liveIsland.state && liveIsland.state.popover_data && liveIsland.state.popover_data.subtitle;
+  return { hasLive: true, subtitle: String(popSub || copy.label || ""), badge: copy.badge };
+}
+
+function canDragPluginTool(tool) {
+  return !!(tool && tool.pack_id && tool.view && String(tool.presentation || "") !== "collection");
+}
+
+function buildPluginRowMeta(tool, active, liveIsland, t) {
+  var canDrag = canDragPluginTool(tool);
+  var live = resolveLivePluginRowInfo(liveIsland);
+  var isRunning = active || live.hasLive;
   return {
     title: pluginLocalizedField(tool, "title") || tool.id || tool.pack_id,
-    subtitle: pluginLocalizedField(tool, "subtitle") || tool.pack_id,
+    subtitle: live.subtitle || pluginLocalizedField(tool, "subtitle") || tool.pack_id,
     canDrag: canDrag,
     rowCls: "workbench-runtime-row" + (canDrag ? " is-draggable" : ""),
-    pillCls: "workbench-runtime-status-pill" + (active ? " is-active" : ""),
-    pillText: active ? t("workbench.runtimeDock.running", "Running") : t("workbench.runtimeDock.ready", "Ready"),
+    pillCls: "workbench-runtime-status-pill" + (isRunning ? " is-active" : ""),
+    pillText: live.badge || (isRunning ? t("workbench.runtimeDock.running", "Running") : t("workbench.runtimeDock.ready", "Ready")),
   };
 }
 
-function WorkbenchRuntimePluginRow({ tool, index, projectId, active, onOpenPlugin, onStartDrag, onEndDrag, t }) {
-  var m = buildPluginRowMeta(tool, active, t);
+function WorkbenchRuntimePluginRow({ tool, index, projectId, active, liveIsland, onOpenPlugin, onStartDrag, onEndDrag, t }) {
+  var m = buildPluginRowMeta(tool, active, liveIsland, t);
   function handleDragStart(event) {
     if (!m.canDrag) return;
     wbcSetPluginViewDrag(event, buildDockPluginDragPayload(tool, projectId));
@@ -443,8 +522,40 @@ function WorkbenchRuntimePluginRow({ tool, index, projectId, active, onOpenPlugi
   );
 }
 
-function WorkbenchRuntimePluginList({ pluginTools, projectId, candidates, onOpenPlugin, onStartDrag, onEndDrag, onSettings, t }) {
-  if (!pluginTools.length) {
+function WorkbenchRuntimeIslandRow({ item, onSelectIsland, t }) {
+  var copy = resolveIslandText(item.decl, item.state);
+  var tone = resolveIslandTone(item.decl, item.state);
+  var popSub = item.state && item.state.popover_data && item.state.popover_data.subtitle;
+  var subtitle = String(popSub || (copy.label !== copy.title ? copy.label : "") || pluginLocalizedField(item.decl, "subtitle") || item.decl.pack_id);
+  var pillText = copy.badge || (item.active ? t("workbench.runtimeDock.running", "Running") : t("workbench.runtimeDock.ready", "Ready"));
+  return (
+    <div className="workbench-runtime-row">
+      <div
+        role="button"
+        tabIndex={0}
+        className="workbench-runtime-row-main"
+        onClick={function (event) { onSelectIsland(event, item); }}
+        onKeyDown={function (event) {
+          if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelectIsland(event, item); }
+        }}
+      >
+        <span className={"workbench-runtime-row-badge workbench-pi-row-badge tone-" + tone} aria-hidden="true">
+          {pluginIslandGlyph(item.decl)}
+        </span>
+        <span className="workbench-runtime-row-copy">
+          <b>{copy.title}</b>
+          <small>{subtitle}</small>
+        </span>
+      </div>
+      <span className={"workbench-runtime-status-pill" + (item.active ? " is-active" : "")}>{pillText}</span>
+    </div>
+  );
+}
+
+function WorkbenchRuntimePluginList({ pluginTools, overflowIslands, allLiveIslands, projectId, candidates, onOpenPlugin, onSelectIsland, onStartDrag, onEndDrag, onSettings, t }) {
+  var menuIslands = Array.isArray(overflowIslands) ? overflowIslands : [];
+  var liveList = Array.isArray(allLiveIslands) ? allLiveIslands : [];
+  if (!pluginTools.length && !menuIslands.length) {
     return (
       <div className="workbench-runtime-empty">
         <b>{t("workbench.runtimeDock.noPlugins", "No plugin views available")}</b>
@@ -459,8 +570,17 @@ function WorkbenchRuntimePluginList({ pluginTools, projectId, candidates, onOpen
   }
   return (
     <div className="workbench-runtime-list">
+      {menuIslands.length > 0 ? (
+        <div className="workbench-runtime-section">
+          <div className="workbench-runtime-section-title">{t("workbench.pluginIsland.menuSection", "Live plugin islands")}</div>
+          {menuIslands.map(function (item) {
+            return <WorkbenchRuntimeIslandRow key={item.key} item={item} onSelectIsland={onSelectIsland} t={t} />;
+          })}
+        </div>
+      ) : null}
       {pluginTools.map(function (tool, index) {
         var key = String(tool.pack_id || "") + ":" + String(tool.id || tool.view || index);
+        var liveIsland = liveList.find(function (item) { return item.decl && item.decl.pack_id === tool.pack_id; }) || null;
         return (
           <WorkbenchRuntimePluginRow
             key={key}
@@ -468,6 +588,7 @@ function WorkbenchRuntimePluginList({ pluginTools, projectId, candidates, onOpen
             index={index}
             projectId={projectId}
             active={isPluginToolActive(tool, candidates)}
+            liveIsland={liveIsland}
             onOpenPlugin={onOpenPlugin}
             onStartDrag={onStartDrag}
             onEndDrag={onEndDrag}
@@ -504,7 +625,7 @@ function WorkbenchRuntimePopoverHeader({ tab, setTab, terminalCount, pluginCount
   );
 }
 
-function WorkbenchRuntimePopover({ menu, tab, setTab, dragging, projectId, terminals, pluginTools, candidates, onClose, onCreateTerminal, onOpenTerminal, onDeleteTerminal, onOpenPlugin, onStartDrag, onEndDrag, onSettings, t }) {
+function WorkbenchRuntimePopover({ menu, tab, setTab, dragging, projectId, terminals, pluginTools, overflowIslands, allLiveIslands, candidates, onClose, onCreateTerminal, onOpenTerminal, onDeleteTerminal, onOpenPlugin, onSelectIsland, onStartDrag, onEndDrag, onSettings, t }) {
   useDockEffect(function () {
     if (!menu) return undefined;
     wbSetBrowserOverlayObscured(1);
@@ -545,110 +666,140 @@ function WorkbenchRuntimePopover({ menu, tab, setTab, dragging, projectId, termi
         {tab === "terminal" ? (
           <WorkbenchRuntimeTerminalList terminals={terminals} onOpenTerminal={onOpenTerminal} onDeleteTerminal={onDeleteTerminal} onStartDrag={onStartDrag} onEndDrag={onEndDrag} t={t} />
         ) : (
-          <WorkbenchRuntimePluginList pluginTools={pluginTools} projectId={projectId} candidates={candidates} onOpenPlugin={onOpenPlugin} onStartDrag={onStartDrag} onEndDrag={onEndDrag} onSettings={onSettings} t={t} />
+          <WorkbenchRuntimePluginList
+            pluginTools={pluginTools}
+            overflowIslands={overflowIslands}
+            allLiveIslands={allLiveIslands}
+            projectId={projectId}
+            candidates={candidates}
+            onOpenPlugin={onOpenPlugin}
+            onSelectIsland={onSelectIsland}
+            onStartDrag={onStartDrag}
+            onEndDrag={onEndDrag}
+            onSettings={onSettings}
+            t={t}
+          />
         )}
       </div>
     </div>
   ), document.body);
 }
 
-function WorkbenchTopbarRuntimeDock({ renderCompact, activeProject, activePage, candidates, onOpenPage, onSettings, onKeyDown, t }) {
-  var projectId = String(activeProject && activeProject.id || "");
-  var pop = useRuntimePopoverState();
-  var [dragging, setDragging] = useDockState(false);
-  var data = useRuntimeDockData(projectId, pop.isOpen);
-  var runningTerminals = data.terminals.filter(dockTerminalRunning);
+function WorkbenchRightMotherCapsule({ compact, motherRef, showTerminal, showPlugins, runningTerminals, pluginTools, overflowCount, candidates, pop, onOpenContextMenu, onKeyDown, t }) {
+  var renderTerm = compact || showTerminal;
+  var renderPlugins = compact || showPlugins;
+  if (!renderTerm && !renderPlugins) return null;
+  var termOpen = pop.isOpen && pop.tab === "terminal";
+  var plugOpen = pop.isOpen && pop.tab === "plugin";
+  return (
+    <div ref={compact ? undefined : motherRef} className={compact ? "workbench-avatar-runtime" : "workbench-island workbench-runtime-dock"} role="group" aria-label={t("workbench.runtimeDock.title", "Terminals and plugins")}>
+      {renderTerm && <WorkbenchTerminalChip compact={compact} runningTerminals={runningTerminals} isOpen={termOpen} onClick={function (e) { pop.openOrToggle(e, "terminal"); }} onContextMenu={function (e) { onOpenContextMenu(e, { kind: "terminal" }); }} onKeyDown={onKeyDown} t={t} />}
+      {!compact && showTerminal && showPlugins && <span className="workbench-island-sep" aria-hidden="true" />}
+      {renderPlugins && <WorkbenchPluginIconStack compact={compact} pluginTools={pluginTools} overflowCount={overflowCount} candidates={candidates} isOpen={plugOpen} onClick={function (e) { pop.openOrToggle(e, "plugin"); }} onContextMenu={function (e) { onOpenContextMenu(e, { kind: "plugin-menu" }); }} onKeyDown={onKeyDown} t={t} />}
+    </div>
+  );
+}
 
-  function handleStartDrag() {
-    if (activePage !== "chat" && onOpenPage) onOpenPage("chat");
-    window.requestAnimationFrame(function () { setDragging(true); });
-  }
-
-  function handleEndDrag() {
-    setDragging(false);
-    pop.close();
-  }
-
-  function handleOpenTerminal(terminal) {
-    pop.close();
-    dispatchRuntimeAction({ type: "open-terminal", terminalId: String(terminal.id || ""), side: "right" }, activePage, onOpenPage);
-  }
-
-  function handleCreateTerminal() {
-    pop.close();
-    dispatchRuntimeAction({ type: "create-terminal", side: "right" }, activePage, onOpenPage);
-  }
-
-  function handleDeleteTerminal(terminal) {
+function createRuntimeDockActions({ activePage, onOpenPage, pop, islandPop, setDragging, refreshTerminals }) {
+  function deleteTerminal(terminal) {
     var terminalId = String(terminal && terminal.id || "");
     if (!terminalId) return;
     pop.close();
     var evt = new CustomEvent("workbench:runtime-dock-action", { detail: { type: "delete-terminal", terminalId: terminalId }, cancelable: true });
     window.dispatchEvent(evt);
-    if (!evt.defaultPrevented) {
-      window.dispatchEvent(new CustomEvent("workbench:terminal-deleting", { detail: { terminalId: terminalId } }));
-      var svc = workbenchServices.terminal();
-      if (svc && svc.Client && typeof svc.Client.remove === "function") {
-        svc.Client.remove(terminalId).then(data.refreshTerminals).catch(function () {});
-      }
+    if (evt.defaultPrevented) return;
+    window.dispatchEvent(new CustomEvent("workbench:terminal-deleting", { detail: { terminalId: terminalId } }));
+    var svc = workbenchServices.terminal();
+    if (svc && svc.Client && typeof svc.Client.remove === "function") {
+      svc.Client.remove(terminalId).then(refreshTerminals).catch(function () {});
     }
   }
-
-  function handleOpenPlugin(tool) {
-    pop.close();
-    dispatchRuntimeAction({
-      type: "open-plugin",
-      tool: tool,
-      openOptions: { replaceWorkspace: false, side: "right", ownerScope: "chat" },
-    }, activePage, onOpenPage);
+  function openIslandSplitView(decl, state) {
+    islandPop.close();
+    var viewId = String(decl && decl.popover && decl.popover.view || "");
+    if (!viewId) return;
+    var tool = { pack_id: decl.pack_id, id: decl.id, view: viewId, title: decl.title, subtitle: decl.subtitle, i18n: decl.i18n, state: state && state.state != null ? state.state : null };
+    dispatchRuntimeAction({ type: "open-plugin", tool: tool, openOptions: { replaceWorkspace: false, side: "right", ownerScope: "chat" } }, activePage, onOpenPage);
   }
+  return {
+    startDrag: function () { if (activePage !== "chat" && onOpenPage) onOpenPage("chat"); window.requestAnimationFrame(function () { setDragging(true); }); },
+    endDrag: function () { setDragging(false); pop.close(); },
+    startIslandDrag: function () { if (activePage !== "chat" && onOpenPage) onOpenPage("chat"); window.requestAnimationFrame(function () { islandPop.setDragging(true); }); },
+    endIslandDrag: function () { islandPop.setDragging(false); islandPop.close(); },
+    openTerminal: function (terminal) { pop.close(); dispatchRuntimeAction({ type: "open-terminal", terminalId: String(terminal.id || ""), side: "right" }, activePage, onOpenPage); },
+    createTerminal: function () { pop.close(); dispatchRuntimeAction({ type: "create-terminal", side: "right" }, activePage, onOpenPage); },
+    deleteTerminal: deleteTerminal,
+    openPlugin: function (tool) { pop.close(); dispatchRuntimeAction({ type: "open-plugin", tool: tool, openOptions: { replaceWorkspace: false, side: "right", ownerScope: "chat" } }, activePage, onOpenPage); },
+    openIslandSplitView: openIslandSplitView,
+    selectOverflowIsland: function (event, item) { pop.close(); islandPop.openOrToggle(event, item); },
+  };
+}
 
-  var compact = !!renderCompact;
-  var controls = (
-    <div className={compact ? "workbench-avatar-runtime" : "workbench-island workbench-runtime-dock"} role="group" aria-label={t("workbench.runtimeDock.title", "Terminals and plugins")}>
-      <WorkbenchTerminalChip
-        compact={compact}
-        runningTerminals={runningTerminals}
-        isOpen={pop.isOpen && pop.tab === "terminal"}
-        onClick={function (event) { pop.openOrToggle(event, "terminal"); }}
-        onKeyDown={onKeyDown}
-        t={t}
-      />
-      {!compact && <span className="workbench-island-sep" aria-hidden="true" />}
-      <WorkbenchPluginIconStack
-        compact={compact}
-        pluginTools={data.pluginTools}
-        candidates={candidates}
-        isOpen={pop.isOpen && pop.tab === "plugin"}
-        onClick={function (event) { pop.openOrToggle(event, "plugin"); }}
-        onKeyDown={onKeyDown}
-        t={t}
-      />
+function WorkbenchRightDesktopCluster({ clusterRef, gooReady, animatedSlots, eligibleIslands, hasMother, motherWidth, mother, islandPop, pop, onMeasureIsland, onKeyDown }) {
+  var cls = "workbench-right-cluster" + (gooReady ? " is-goo-ready" : "") + (animatedSlots.length ? " has-plugin-islands" : "");
+  return (
+    <div ref={clusterRef} className={cls}>
+      <WorkbenchRightGooStage ready={gooReady} slots={animatedSlots} hasMother={hasMother} motherWidth={motherWidth} />
+      {animatedSlots.map(function (slot) {
+        return (
+          <WorkbenchPluginIslandDroplet
+            key={slot.key}
+            slot={slot}
+            isOpen={islandPop.openKey === slot.key}
+            onToggle={function (event, item) { pop.close(); islandPop.openOrToggle(event, item); }}
+            onContextMenu={function (event, item) { openTopbarContextMenu(event, { kind: "plugin-island", slot: item }); }}
+            onKeyDown={onKeyDown}
+          />
+        );
+      })}
+      {mother}
+      {eligibleIslands.map(function (item) {
+        return <WorkbenchPluginIslandSizer key={item.key} decl={item.decl} state={item.state} onMeasure={onMeasureIsland} />;
+      })}
     </div>
   );
-  // The panel lives independently of the menu that launched it.
+}
+
+function WorkbenchTopbarRuntimeDock({ renderCompact, activeProject, activePage, candidates, onOpenPage, onSettings, onKeyDown, t }) {
+  var projectId = String(activeProject && activeProject.id || "");
+  var pop = useRuntimePopoverState();
+  var [dragging, setDragging] = useDockState(false);
+  var [measuredWidths, setMeasuredWidths] = useDockState({});
+  var clusterRef = useDockRef(null);
+  var motherRef = useDockRef(null);
+  var visibility = useTopbarVisibility();
+  var data = useRuntimeDockData(projectId, pop.isOpen);
+  var islandPop = usePluginIslandPopoverState(data.topbarIslands, data.topbarIslandStates);
+  var nowMs = useIslandExpirationClock(data.topbarIslandStates);
+  var runningTerminals = data.terminals.filter(dockTerminalRunning);
+  var compact = !!renderCompact;
+  var hasMother = visibility.showTerminal || visibility.showPlugins;
+
+  function handleMeasureIsland(key, width) {
+    setMeasuredWidths(function (prev) {
+      if (prev[key] === width) return prev;
+      var next = Object.assign({}, prev);
+      next[key] = width;
+      return next;
+    });
+  }
+
+  var islandSet = buildPluginIslandCandidates(data.topbarIslands, data.topbarIslandStates, projectId, visibility.hiddenIslands, measuredWidths, nowMs);
+  var measureDeps = [visibility.showTerminal, visibility.showPlugins, runningTerminals.length, data.pluginTools.length, islandSet.eligible.length].join(":");
+  var metrics = useRightClusterMeasurements(clusterRef, motherRef, measureDeps);
+  var allocation = compact ? { docked: [], overflow: islandSet.allLive } : allocatePluginIslands(islandSet.eligible, metrics.budgetPx, visibility.widthOverrides);
+  var animatedSlots = useAnimatedPluginIslandSlots(allocation.docked);
+  var dockedKeys = new Set(allocation.docked.map(function (item) { return item.key; }));
+  var menuOverflowIslands = islandSet.allLive.filter(function (item) { return !dockedKeys.has(item.key); });
+  var actions = createRuntimeDockActions({ activePage: activePage, onOpenPage: onOpenPage, pop: pop, islandPop: islandPop, setDragging: setDragging, refreshTerminals: data.refreshTerminals });
+  var mother = <WorkbenchRightMotherCapsule compact={compact} motherRef={motherRef} showTerminal={visibility.showTerminal} showPlugins={visibility.showPlugins} runningTerminals={runningTerminals} pluginTools={data.pluginTools} overflowCount={menuOverflowIslands.length} candidates={candidates} pop={pop} onOpenContextMenu={openTopbarContextMenu} onKeyDown={onKeyDown} t={t} />;
+  var gooReady = !compact && (hasMother ? metrics.motherWidth > 0 : animatedSlots.length > 0);
+
   return (
     <>
-      {compact ? renderCompact(controls) : controls}
-      <WorkbenchRuntimePopover
-        menu={pop.menu}
-        tab={pop.tab}
-        setTab={pop.setTab}
-        dragging={dragging}
-        projectId={projectId}
-        terminals={data.terminals}
-        pluginTools={data.pluginTools}
-        candidates={candidates}
-        onClose={pop.close}
-        onCreateTerminal={handleCreateTerminal}
-        onOpenTerminal={handleOpenTerminal}
-        onDeleteTerminal={handleDeleteTerminal}
-        onOpenPlugin={handleOpenPlugin}
-        onStartDrag={handleStartDrag}
-        onEndDrag={handleEndDrag}
-        onSettings={function () { pop.close(); if (onSettings) onSettings("plugins"); }}
-        t={t}
-      />
+      {compact ? renderCompact(mother) : <WorkbenchRightDesktopCluster clusterRef={clusterRef} gooReady={gooReady} animatedSlots={animatedSlots} eligibleIslands={islandSet.eligible} hasMother={hasMother} motherWidth={metrics.motherWidth} mother={mother} islandPop={islandPop} pop={pop} onMeasureIsland={handleMeasureIsland} onKeyDown={onKeyDown} />}
+      <WorkbenchRuntimePopover menu={pop.menu} tab={pop.tab} setTab={pop.setTab} dragging={dragging} projectId={projectId} terminals={data.terminals} pluginTools={data.pluginTools} overflowIslands={menuOverflowIslands} allLiveIslands={islandSet.allLive} candidates={candidates} onClose={pop.close} onCreateTerminal={actions.createTerminal} onOpenTerminal={actions.openTerminal} onDeleteTerminal={actions.deleteTerminal} onOpenPlugin={actions.openPlugin} onSelectIsland={actions.selectOverflowIsland} onStartDrag={actions.startDrag} onEndDrag={actions.endDrag} onSettings={function () { pop.close(); if (onSettings) onSettings("plugins"); }} t={t} />
+      <WorkbenchPluginIslandPopover popover={islandPop.popover} projectId={projectId} onClose={islandPop.close} onOpenSplitView={actions.openIslandSplitView} onStartDrag={actions.startIslandDrag} onEndDrag={actions.endIslandDrag} t={t} />
     </>
   );
 }

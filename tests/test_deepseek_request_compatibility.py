@@ -183,3 +183,56 @@ def test_empty_tool_reasoning_does_not_silently_disable_thinking():
     # A different call must never borrow another call's reasoning.
     messages[0]['tool_calls'][0]['function']['arguments'] = '{"task_id":"t2"}'
     assert 'reasoning_content' not in restore_reasoning(messages, context, 'deepseek-flash')[0]
+
+
+def test_prior_completed_turn_reasoning_is_stripped_while_active_turn_preserved():
+    nodes = [
+        SimpleNamespace(id="root", value={"role": "system", "content": ""}),
+        SimpleNamespace(id="u1", value={"role": "user", "content": "turn 1", "run_id": "r1"}),
+        SimpleNamespace(id="a1", value={
+            "role": "assistant", "content": "", "run_id": "r1", "model": "deepseek-flash",
+            "reasoning": "turn 1 thinking",
+            "reasoning_details": [{"type": "reasoning.text", "text": "turn 1 thinking"}],
+            "tool_calls": [{"id": "c1", "name": "Bash", "arguments": {"command": "ls"}}],
+        }),
+        SimpleNamespace(id="t1", value={
+            "role": "tool_results", "run_id": "r1",
+            "results": [{"call_id": "c1", "name": "Bash", "success": True, "value": {"stdout": "ok"}}],
+        }),
+        SimpleNamespace(id="a1f", value={"role": "assistant", "content": "turn 1 done", "run_id": "r1", "model": "deepseek-flash"}),
+        SimpleNamespace(id="u2", value={"role": "user", "content": "turn 2", "run_id": "r2"}),
+        SimpleNamespace(id="a2", value={
+            "role": "assistant", "content": "", "run_id": "r2", "model": "deepseek-flash",
+            "reasoning": "turn 2 thinking",
+            "reasoning_details": [{"type": "reasoning.text", "text": "turn 2 thinking"}],
+            "tool_calls": [{"id": "c2", "name": "Bash", "arguments": {"command": "pwd"}}],
+        }),
+        SimpleNamespace(id="t2", value={
+            "role": "tool_results", "run_id": "r2",
+            "results": [{"call_id": "c2", "name": "Bash", "success": True, "value": {"stdout": "/tmp"}}],
+        }),
+        SimpleNamespace(id="ref2", value={
+            "role": "context", "content": "<current_time>now</current_time>",
+            "context_kind": "current_time", "context_lifecycle": "reference", "run_id": "r2",
+        }),
+    ]
+    messages = project_model_messages(nodes)
+    assistants = [m for m in messages if m.get("role") == "assistant"]
+    assert len(assistants) == 3
+    # Turn 1 assistant tool call and final reply must not carry historical reasoning_details.
+    assert "reasoning_details" not in assistants[0]
+    assert "reasoning_details" not in assistants[1]
+    # Active Turn 2 assistant tool call must preserve reasoning_details even across mid-turn reference context.
+    assert assistants[2]["reasoning_details"] == [{"type": "reasoning.text", "text": "turn 2 thinking"}]
+
+    # DeepSeek adapter must keep thinking enabled (prior turn missing reasoning must NOT disable thinking)
+    # and convert active turn's reasoning_details to reasoning_content.
+    context = PluginContext(tree=SimpleNamespace(get_path=lambda *_: nodes), tree_id="t", node_id="ref2")
+    restored = restore_reasoning(messages, context, "deepseek-flash")
+    adapted = payload(restored)
+    assert "thinking" not in adapted
+    assert adapted["reasoning_effort"] == "high"
+    adapted_assistants = [m for m in adapted["messages"] if m.get("role") == "assistant"]
+    assert "reasoning_content" not in adapted_assistants[0]
+    assert "reasoning_content" not in adapted_assistants[1]
+    assert adapted_assistants[2]["reasoning_content"] == "turn 2 thinking"

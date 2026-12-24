@@ -2,6 +2,35 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.11] - 2026-12-24
+
+### Features and interface updates
+
+#### 1. Side conversations and split views
+
+- Create independent side conversations from selected text or `/side`, branching from the current chat context and continuing follow-up questions within that branch.
+- List, create and delete side conversations, expand or collapse quoted content, and inherit the parent model, workspace and permissions. Refine split selection and card dragging for opening branches and resources.
+- Refresh side-chat, quote, attachment, composer and card styling for clearer layout and interaction feedback.
+
+#### 2. Top-bar plugin access
+
+- Plugins can provide active top-bar entries as full pills or dots, with access to their split-view surfaces.
+- Add display controls to hide the terminal, plugin menu or individual entries, switch presentation and restore defaults. Refine arrangement, space allocation, menus and window controls.
+- Improve remote-desktop and other plugin status presentation and access.
+
+#### 3. Browser keyboard controls
+
+- Add key presses, shortcuts, key-down and key-up actions, and character-by-character input that preserves existing content, supporting page shortcuts, canvases, terminals and custom keyboard interactions.
+- Update desktop and Android browser keyboard handling and presentation, operation guidance and localized tool names.
+
+#### 4. Long conversations, tool output and approvals
+
+- Refine context estimation and compaction, retaining head-and-tail previews for oversized recent tool results. Show projected tool content in context usage and detail views.
+- Bound command-output capture and persistence, retaining beginning and end sections with truncation notices and references for inspecting larger captured results, reducing memory and storage pressure.
+- Restore DeepSeek reasoning within the active turn while avoiding repeated reasoning from completed historical turns and preserving tool continuation.
+- Fix approval rendering of commands, paths, dollar signs and backticks so requested operations remain readable.
+- Improve permission classification for multiline commands and read-only file checks, reducing false positives while retaining checks for file-changing operations.
+
 ## [0.9.3.10] - 2026-12-14
 
 ### Features and interface updates

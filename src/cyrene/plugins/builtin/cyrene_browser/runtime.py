@@ -11,6 +11,7 @@ Tools exposed to the agent (see ``tools.py``):
   - ``browser_screenshot`` — screenshot the current page or a provided URL
   - ``browser_click`` / ``browser_click_ref`` / ``browser_click_at``
   - ``browser_type`` / ``browser_type_ref``
+  - ``browser_key_press`` / ``browser_key_down`` / ``browser_key_up`` / ``browser_key_type``
   - ``browser_wait`` / ``browser_network_log``
 
 The ``_BrowserSession`` implementation is only used outside Electron. If optional
@@ -77,6 +78,10 @@ _BROWSER_ERROR_MESSAGES: dict[str, tuple[str, str]] = {
     "BROWSER_INSPECT_FAILED": (
         "Unable to inspect the page.",
         "无法检查页面。",
+    ),
+    "BROWSER_KEY_FAILED": (
+        "The browser could not send the keyboard input.",
+        "浏览器无法发送键盘输入。",
     ),
     "BROWSER_NETWORK_LOG_FAILED": (
         "The browser network log could not be read.",
@@ -153,6 +158,10 @@ _BROWSER_ERROR_MESSAGES: dict[str, tuple[str, str]] = {
     "INVALID_ELEMENT_REF": (
         "The browser element ref is invalid.",
         "浏览器元素 ref 无效。",
+    ),
+    "INVALID_KEY": (
+        "The requested keyboard key is invalid or unsupported.",
+        "请求的键盘按键无效或不受支持。",
     ),
     "INVALID_TARGET_URL": (
         "The target URL is invalid.",
@@ -2413,6 +2422,240 @@ class _BrowserSession:
             await self._emit_frame("type", target=ref, box=box, url=page.url, title=title)
             return {"ok": True, "url": page.url, "title": title}
 
+    async def _focus_ref_for_key(self, page: Any, ref: str) -> dict[str, Any] | None:
+        normalized = str(ref or "").strip()
+        if not normalized:
+            return None
+        entry = self._snapshot_ref_entry(normalized)
+        selector = f'[data-cyrene-ref="{normalized.removeprefix("e").removeprefix("E")}"]'
+        if entry and entry.get("nested") and entry.get("frame") is not None:
+            el = entry["frame"].locator(selector)
+        else:
+            el = page.locator(selector)
+        box = await el.bounding_box()
+        if box is None:
+            raise LookupError("Element not found")
+        await el.focus()
+        return box
+
+    async def press_key(
+        self,
+        key: str,
+        *,
+        modifiers: list[str] | None = None,
+        repeat: int = 1,
+        hold_ms: int = 0,
+        ref: str = "",
+    ) -> dict[str, Any]:
+        if not await self._wait_for_control():
+            return {
+                "ok": False,
+                "url": self._safe_url(),
+                "title": "",
+                "error": _user_control_message(),
+                "code": "BROWSER_USER_CONTROLLED",
+            }
+        parsed_mods, main_key, display = _normalize_playwright_key(
+            key, modifiers, allow_chord=True
+        )
+        repeat_n = int(repeat)
+        hold_n = int(hold_ms)
+        if repeat_n < 1 or repeat_n > 50:
+            raise ValueError("repeat must be between 1 and 50")
+        if hold_n < 0 or hold_n > 5000:
+            raise ValueError("hold_ms must be between 0 and 5000")
+        async with self._action_lock:
+            page = await self.page()
+            try:
+                box = await self._focus_ref_for_key(page, ref)
+            except LookupError:
+                return _browser_failure(
+                    "TARGET_NOT_FOUND",
+                    "The browser element was not found.",
+                    "未找到浏览器元素。",
+                    url=page.url,
+                    title=await page.title(),
+                )
+            self._invalidate_snapshot()
+            is_non_ascii = len(main_key) == 1 and ord(main_key) > 0x7E
+            has_command_mod = any(mod in {"Control", "Alt", "Meta"} for mod in parsed_mods)
+            for idx in range(repeat_n):
+                if is_non_ascii and not has_command_mod:
+                    await page.keyboard.insert_text(main_key)
+                else:
+                    pressed: list[str] = []
+                    try:
+                        for mod in parsed_mods:
+                            if mod == main_key:
+                                continue
+                            await page.keyboard.down(mod)
+                            pressed.append(mod)
+                        await page.keyboard.down(main_key)
+                        if hold_n > 0:
+                            await page.wait_for_timeout(hold_n)
+                        await page.keyboard.up(main_key)
+                    finally:
+                        for mod in reversed(pressed):
+                            await page.keyboard.up(mod)
+                if repeat_n > 1 and idx < repeat_n - 1:
+                    await page.wait_for_timeout(15)
+            if main_key == "Enter":
+                try:
+                    await page.wait_for_load_state(timeout=3000)
+                except Exception:
+                    pass
+            title = await page.title()
+            await self._emit_frame("key", target=display, box=box, url=page.url, title=title)
+            return {
+                "ok": True,
+                "key": display,
+                "repeat": repeat_n,
+                "holdMs": hold_n,
+                "url": page.url,
+                "title": title,
+                "box": box,
+            }
+
+    async def key_down(self, key: str, *, ref: str = "") -> dict[str, Any]:
+        if not await self._wait_for_control():
+            return {
+                "ok": False,
+                "url": self._safe_url(),
+                "title": "",
+                "error": _user_control_message(),
+                "code": "BROWSER_USER_CONTROLLED",
+            }
+        _mods, main_key, display = _normalize_playwright_key(
+            key, None, allow_chord=False
+        )
+        if len(main_key) == 1 and ord(main_key) > 0x7E:
+            raise ValueError("Only physical/ASCII keys can be held down")
+        async with self._action_lock:
+            page = await self.page()
+            try:
+                box = await self._focus_ref_for_key(page, ref)
+            except LookupError:
+                return _browser_failure(
+                    "TARGET_NOT_FOUND",
+                    "The browser element was not found.",
+                    "未找到浏览器元素。",
+                    url=page.url,
+                    title=await page.title(),
+                )
+            self._invalidate_snapshot()
+            await page.keyboard.down(main_key)
+            title = await page.title()
+            await self._emit_frame("key", target=display, box=box, url=page.url, title=title)
+            return {
+                "ok": True,
+                "key": display,
+                "url": page.url,
+                "title": title,
+                "box": box,
+            }
+
+    async def key_up(self, key: str) -> dict[str, Any]:
+        if not await self._wait_for_control():
+            return {
+                "ok": False,
+                "url": self._safe_url(),
+                "title": "",
+                "error": _user_control_message(),
+                "code": "BROWSER_USER_CONTROLLED",
+            }
+        _mods, main_key, display = _normalize_playwright_key(
+            key, None, allow_chord=False
+        )
+        if len(main_key) == 1 and ord(main_key) > 0x7E:
+            raise ValueError("Only physical/ASCII keys can be released")
+        async with self._action_lock:
+            self._invalidate_snapshot()
+            page = await self.page()
+            await page.keyboard.up(main_key)
+            title = await page.title()
+            await self._emit_frame("key", target=display, url=page.url, title=title)
+            return {
+                "ok": True,
+                "key": display,
+                "url": page.url,
+                "title": title,
+            }
+
+    async def type_keys(
+        self, text: str, *, delay_ms: int = 0, ref: str = ""
+    ) -> dict[str, Any]:
+        if not await self._wait_for_control():
+            return {
+                "ok": False,
+                "url": self._safe_url(),
+                "title": "",
+                "error": _user_control_message(),
+                "code": "BROWSER_USER_CONTROLLED",
+            }
+        if not isinstance(text, str) or not text:
+            raise ValueError("text must be a non-empty string")
+        if len(text) > 4000:
+            raise ValueError("text length must not exceed 4000 characters")
+        delay_n = int(delay_ms)
+        if delay_n < 0 or delay_n > 200:
+            raise ValueError("delay_ms must be between 0 and 200")
+        if len(text) * delay_n > 30000:
+            raise ValueError("Total key typing delay must not exceed 30000ms")
+        async with self._action_lock:
+            page = await self.page()
+            try:
+                box = await self._focus_ref_for_key(page, ref)
+            except LookupError:
+                return _browser_failure(
+                    "TARGET_NOT_FOUND",
+                    "The browser element was not found.",
+                    "未找到浏览器元素。",
+                    url=page.url,
+                    title=await page.title(),
+                )
+            self._invalidate_snapshot()
+            run: list[str] = []
+            run_is_ascii: bool | None = None
+
+            async def _flush() -> None:
+                if not run:
+                    return
+                chunk = "".join(run)
+                if run_is_ascii:
+                    await page.keyboard.type(chunk, delay=delay_n)
+                else:
+                    if delay_n > 0:
+                        for idx, ch in enumerate(chunk):
+                            await page.keyboard.insert_text(ch)
+                            if idx < len(chunk) - 1:
+                                await page.wait_for_timeout(delay_n)
+                    else:
+                        await page.keyboard.insert_text(chunk)
+                run.clear()
+
+            i = 0
+            while i < len(text):
+                ch = text[i]
+                if ch == "\r" and i + 1 < len(text) and text[i + 1] == "\n":
+                    i += 1
+                    continue
+                is_ascii = (0x20 <= ord(ch) <= 0x7E) or ch in ("\n", "\r", "\t")
+                if run_is_ascii is not None and is_ascii != run_is_ascii:
+                    await _flush()
+                run_is_ascii = is_ascii
+                run.append(ch)
+                i += 1
+            await _flush()
+            title = await page.title()
+            await self._emit_frame("key", target=f"{len(text)} chars", box=box, url=page.url, title=title)
+            return {
+                "ok": True,
+                "length": len(text),
+                "url": page.url,
+                "title": title,
+                "box": box,
+            }
+
     async def prepare_file_upload(self, ref: str) -> dict[str, Any]:
         """Resolve a Playwright file input without opening a native picker."""
         if not await self._wait_for_control():
@@ -3688,6 +3931,351 @@ async def type_ref(ref: str, text: str, *, submit: bool = False) -> dict[str, An
             "BROWSER_TYPE_FAILED",
             "The browser could not enter text in that element.",
             "浏览器无法在该元素中输入文本。",
+        )
+
+
+_PW_MODIFIER_ORDER = ("Control", "Alt", "Shift", "Meta")
+_PW_MODIFIER_ALIASES: dict[str, str] = {
+    "shift": "Shift",
+    "shiftleft": "Shift",
+    "shiftright": "Shift",
+    "control": "Control",
+    "ctrl": "Control",
+    "controlleft": "Control",
+    "controlright": "Control",
+    "alt": "Alt",
+    "option": "Alt",
+    "opt": "Alt",
+    "altleft": "Alt",
+    "altright": "Alt",
+    "meta": "Meta",
+    "command": "Meta",
+    "cmd": "Meta",
+    "super": "Meta",
+    "metaleft": "Meta",
+    "metaright": "Meta",
+}
+_PW_NAMED_KEYS: dict[str, str] = {
+    "enter": "Enter",
+    "return": "Enter",
+    "escape": "Escape",
+    "esc": "Escape",
+    "tab": "Tab",
+    "backspace": "Backspace",
+    "delete": "Delete",
+    "del": "Delete",
+    "insert": "Insert",
+    "ins": "Insert",
+    "space": "Space",
+    "spacebar": "Space",
+    "arrowup": "ArrowUp",
+    "up": "ArrowUp",
+    "arrowdown": "ArrowDown",
+    "down": "ArrowDown",
+    "arrowleft": "ArrowLeft",
+    "left": "ArrowLeft",
+    "arrowright": "ArrowRight",
+    "right": "ArrowRight",
+    "home": "Home",
+    "end": "End",
+    "pageup": "PageUp",
+    "pgup": "PageUp",
+    "pagedown": "PageDown",
+    "pgdown": "PageDown",
+    "plus": "+",
+    "minus": "-",
+}
+_PW_FUNCTION_KEY_RE = re.compile(r"^f([1-9]|1[0-9]|2[0-4])$", re.IGNORECASE)
+
+
+def _normalize_pw_modifier(name: str) -> str | None:
+    if not isinstance(name, str):
+        return None
+    key = name.strip().lower()
+    if not key:
+        return None
+    if key in {"controlormeta", "cmdorctrl"}:
+        return "Meta" if platform.system() == "Darwin" else "Control"
+    return _PW_MODIFIER_ALIASES.get(key)
+
+
+def _normalize_playwright_key(
+    raw_key: str,
+    modifiers: list[str] | None = None,
+    *,
+    allow_chord: bool = True,
+) -> tuple[list[str], str, str]:
+    """Parse and normalize a key or chord for Playwright keyboard calls."""
+    if not isinstance(raw_key, str) or not raw_key:
+        raise ValueError("key must be a non-empty string")
+    if raw_key == " ":
+        mod_tokens: list[str] = []
+        key_token = " "
+    elif raw_key == "+":
+        mod_tokens = []
+        key_token = "+"
+    else:
+        trimmed = raw_key.strip()
+        if not trimmed:
+            raise ValueError("key must not be empty")
+        if trimmed == "+":
+            mod_tokens = []
+            key_token = "+"
+        elif trimmed.endswith("++"):
+            prefix = trimmed[:-2]
+            if not prefix or prefix.endswith("+"):
+                raise ValueError("Invalid key chord")
+            parts = prefix.split("+")
+            if any(not part.strip() for part in parts):
+                raise ValueError("Invalid key chord")
+            mod_tokens = [part.strip() for part in parts]
+            key_token = "+"
+        else:
+            parts = trimmed.split("+")
+            if any(not part.strip() for part in parts):
+                raise ValueError("Invalid key chord")
+            mod_tokens = [part.strip() for part in parts[:-1]]
+            key_token = parts[-1].strip()
+
+    extra = list(modifiers or [])
+    if not allow_chord and (mod_tokens or extra):
+        raise ValueError("Chords and modifiers are not supported for this operation")
+
+    mod_set: set[str] = set()
+    for token in [*mod_tokens, *extra]:
+        normalized_mod = _normalize_pw_modifier(token)
+        if normalized_mod is None:
+            raise ValueError(f"Unknown modifier: {token}")
+        mod_set.add(normalized_mod)
+
+    if key_token == " ":
+        main_key = "Space"
+    elif key_token == "+":
+        main_key = "+"
+    else:
+        lower = key_token.lower()
+        if lower in {"controlormeta", "cmdorctrl"}:
+            main_key = "Meta" if platform.system() == "Darwin" else "Control"
+        elif lower in _PW_MODIFIER_ALIASES:
+            main_key = _PW_MODIFIER_ALIASES[lower]
+        elif lower in _PW_NAMED_KEYS:
+            main_key = _PW_NAMED_KEYS[lower]
+        elif (fn_match := _PW_FUNCTION_KEY_RE.match(key_token)) is not None:
+            main_key = f"F{fn_match.group(1)}"
+        elif len(key_token) == 1 and ord(key_token) >= 0x21:
+            main_key = key_token
+        else:
+            raise ValueError(f"Unsupported key: {key_token}")
+
+    ordered_mods = [mod for mod in _PW_MODIFIER_ORDER if mod in mod_set]
+    display = "+".join([*ordered_mods, main_key])
+    return ordered_mods, main_key, display
+
+
+async def press_key(
+    key: str,
+    *,
+    modifiers: list[str] | None = None,
+    repeat: int = 1,
+    hold_ms: int = 0,
+    ref: str = "",
+) -> dict[str, Any]:
+    """Press a keyboard key or shortcut chord in the current browser tab."""
+    if electron_browser_available():
+        try:
+            payload: dict[str, Any] = {
+                "key": key,
+                "modifiers": list(modifiers or []),
+                "repeat": repeat,
+                "holdMs": hold_ms,
+            }
+            if ref:
+                payload["ref"] = ref
+            timeout = max(30.0, (max(1, int(repeat)) * (max(0, int(hold_ms)) + 100)) / 1000.0 + 15.0)
+            result = _sanitize_browser_result(
+                await _electron_browser_rpc("keyPress", payload, timeout=timeout),
+                "The browser could not send the keyboard input.",
+                "浏览器无法发送键盘输入。",
+            )
+            if result.get("ok") is True:
+                await _emit_electron_frame("key", result, target=str(result.get("key") or key), box=result.get("box"))
+            return result
+        except Exception as exc:
+            logger.warning("Electron press_key failed (%s)", exc)
+            return _electron_browser_failure(exc)
+    if _ensure_playwright() is None:
+        return {
+            "ok": False,
+            "error": browser_runtime_unavailable_message(),
+            "code": "BROWSER_RUNTIME_UNAVAILABLE",
+        }
+    session = _get_session()
+    if session._page is None:
+        return _browser_failure(
+            "NO_BROWSER_PAGE",
+            "No page is open. Call browser_navigate first.",
+            "当前没有打开的页面。请先调用 browser_navigate。",
+        )
+    try:
+        return await session.press_key(
+            key, modifiers=modifiers, repeat=repeat, hold_ms=hold_ms, ref=ref
+        )
+    except ValueError:
+        return _browser_failure(
+            "INVALID_KEY",
+            "The requested keyboard key is invalid or unsupported.",
+            "请求的键盘按键无效或不受支持。",
+        )
+    except Exception as exc:
+        logger.warning("Playwright press_key failed: %s", exc)
+        return _browser_failure(
+            "BROWSER_KEY_FAILED",
+            "The browser could not send the keyboard input.",
+            "浏览器无法发送键盘输入。",
+        )
+
+
+async def key_down(key: str, *, ref: str = "") -> dict[str, Any]:
+    """Press and hold a single keyboard key until key_up is called."""
+    if electron_browser_available():
+        try:
+            payload: dict[str, Any] = {"key": key}
+            if ref:
+                payload["ref"] = ref
+            result = _sanitize_browser_result(
+                await _electron_browser_rpc("keyDown", payload),
+                "The browser could not send the keyboard input.",
+                "浏览器无法发送键盘输入。",
+            )
+            if result.get("ok") is True:
+                await _emit_electron_frame("key", result, target=str(result.get("key") or key), box=result.get("box"))
+            return result
+        except Exception as exc:
+            logger.warning("Electron key_down failed (%s)", exc)
+            return _electron_browser_failure(exc)
+    if _ensure_playwright() is None:
+        return {
+            "ok": False,
+            "error": browser_runtime_unavailable_message(),
+            "code": "BROWSER_RUNTIME_UNAVAILABLE",
+        }
+    session = _get_session()
+    if session._page is None:
+        return _browser_failure(
+            "NO_BROWSER_PAGE",
+            "No page is open. Call browser_navigate first.",
+            "当前没有打开的页面。请先调用 browser_navigate。",
+        )
+    try:
+        return await session.key_down(key, ref=ref)
+    except ValueError:
+        return _browser_failure(
+            "INVALID_KEY",
+            "The requested keyboard key is invalid or unsupported.",
+            "请求的键盘按键无效或不受支持。",
+        )
+    except Exception as exc:
+        logger.warning("Playwright key_down failed: %s", exc)
+        return _browser_failure(
+            "BROWSER_KEY_FAILED",
+            "The browser could not send the keyboard input.",
+            "浏览器无法发送键盘输入。",
+        )
+
+
+async def key_up(key: str) -> dict[str, Any]:
+    """Release a single keyboard key previously held with key_down."""
+    if electron_browser_available():
+        try:
+            result = _sanitize_browser_result(
+                await _electron_browser_rpc("keyUp", {"key": key}),
+                "The browser could not send the keyboard input.",
+                "浏览器无法发送键盘输入。",
+            )
+            if result.get("ok") is True:
+                await _emit_electron_frame("key", result, target=str(result.get("key") or key))
+            return result
+        except Exception as exc:
+            logger.warning("Electron key_up failed (%s)", exc)
+            return _electron_browser_failure(exc)
+    if _ensure_playwright() is None:
+        return {
+            "ok": False,
+            "error": browser_runtime_unavailable_message(),
+            "code": "BROWSER_RUNTIME_UNAVAILABLE",
+        }
+    session = _get_session()
+    if session._page is None:
+        return _browser_failure(
+            "NO_BROWSER_PAGE",
+            "No page is open. Call browser_navigate first.",
+            "当前没有打开的页面。请先调用 browser_navigate。",
+        )
+    try:
+        return await session.key_up(key)
+    except ValueError:
+        return _browser_failure(
+            "INVALID_KEY",
+            "The requested keyboard key is invalid or unsupported.",
+            "请求的键盘按键无效或不受支持。",
+        )
+    except Exception as exc:
+        logger.warning("Playwright key_up failed: %s", exc)
+        return _browser_failure(
+            "BROWSER_KEY_FAILED",
+            "The browser could not send the keyboard input.",
+            "浏览器无法发送键盘输入。",
+        )
+
+
+async def type_keys(
+    text: str, *, delay_ms: int = 0, ref: str = ""
+) -> dict[str, Any]:
+    """Send trusted per-character keystrokes to the focused browser element."""
+    if electron_browser_available():
+        try:
+            payload: dict[str, Any] = {"text": text, "delayMs": delay_ms}
+            if ref:
+                payload["ref"] = ref
+            timeout = max(30.0, (len(text) * max(int(delay_ms), 10)) / 1000.0 + 15.0)
+            result = _sanitize_browser_result(
+                await _electron_browser_rpc("keyType", payload, timeout=timeout),
+                "The browser could not send the keyboard input.",
+                "浏览器无法发送键盘输入。",
+            )
+            if result.get("ok") is True:
+                await _emit_electron_frame("key", result, target=f"{len(text)} chars", box=result.get("box"))
+            return result
+        except Exception as exc:
+            logger.warning("Electron type_keys failed (%s)", exc)
+            return _electron_browser_failure(exc)
+    if _ensure_playwright() is None:
+        return {
+            "ok": False,
+            "error": browser_runtime_unavailable_message(),
+            "code": "BROWSER_RUNTIME_UNAVAILABLE",
+        }
+    session = _get_session()
+    if session._page is None:
+        return _browser_failure(
+            "NO_BROWSER_PAGE",
+            "No page is open. Call browser_navigate first.",
+            "当前没有打开的页面。请先调用 browser_navigate。",
+        )
+    try:
+        return await session.type_keys(text, delay_ms=delay_ms, ref=ref)
+    except ValueError:
+        return _browser_failure(
+            "INVALID_KEY",
+            "The requested keyboard key is invalid or unsupported.",
+            "请求的键盘按键无效或不受支持。",
+        )
+    except Exception as exc:
+        logger.warning("Playwright type_keys failed: %s", exc)
+        return _browser_failure(
+            "BROWSER_KEY_FAILED",
+            "The browser could not send the keyboard input.",
+            "浏览器无法发送键盘输入。",
         )
 
 

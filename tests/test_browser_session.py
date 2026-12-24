@@ -1934,3 +1934,215 @@ async def test_browser_plugin_lifecycle_finishes_agent_owned_tabs(monkeypatch, t
 
     assert finish.await_count == 2
     finish.assert_awaited_with("chat-browser", "run-browser")
+
+
+async def test_browser_key_tools_are_registered_main_only():
+    from cyrene.plugins.builtin.cyrene_browser import plugin_pack
+
+    by_name = {plugin.name: plugin for plugin in plugin_pack.plugins}
+    for name in (
+        "browser_key_press",
+        "browser_key_down",
+        "browser_key_up",
+        "browser_key_type",
+    ):
+        assert name in by_name
+        assert by_name[name].metadata.get("main_only") is True
+
+
+async def test_browser_key_tools_in_high_risk_replay_list():
+    from cyrene.plugins.builtin.cyrene_skills.replay import HIGH_RISK_TOOLS
+
+    assert {
+        "browser_key_press",
+        "browser_key_down",
+        "browser_key_up",
+        "browser_key_type",
+    } <= HIGH_RISK_TOOLS
+
+
+async def test_browser_key_electron_rpc_routing_and_frames(monkeypatch):
+    from cyrene.plugins.builtin.cyrene_browser import runtime
+
+    rpc_calls = []
+    frames = []
+
+    async def fake_rpc(method, args, timeout=30.0):
+        rpc_calls.append((method, args, timeout))
+        if method == "keyPress":
+            return {"ok": True, "key": "Control+a", "url": "https://example.com", "title": "Ex", "box": {"x": 1, "y": 2, "w": 3, "h": 4}}
+        if method == "keyDown":
+            return {"ok": True, "key": "Shift", "url": "https://example.com", "title": "Ex"}
+        if method == "keyUp":
+            return {"ok": True, "key": "Shift", "url": "https://example.com", "title": "Ex"}
+        return {"ok": True, "length": 5, "url": "https://example.com", "title": "Ex"}
+
+    async def fake_emit(action, result, *, target=None, box=None):
+        frames.append((action, target, box))
+
+    monkeypatch.setattr(runtime, "electron_browser_available", lambda: True)
+    monkeypatch.setattr(runtime, "_electron_browser_rpc", fake_rpc)
+    monkeypatch.setattr(runtime, "_emit_electron_frame", fake_emit)
+
+    assert (await runtime.press_key("Control+a", modifiers=["Shift"], repeat=2, hold_ms=100, ref="e5"))["ok"] is True
+    assert (await runtime.key_down("Shift", ref="e5"))["ok"] is True
+    assert (await runtime.key_up("Shift"))["ok"] is True
+    assert (await runtime.type_keys("hi 世界", delay_ms=20, ref="e9"))["ok"] is True
+
+    assert rpc_calls[0][0] == "keyPress"
+    assert rpc_calls[0][1] == {"key": "Control+a", "modifiers": ["Shift"], "repeat": 2, "holdMs": 100, "ref": "e5"}
+    assert rpc_calls[0][2] >= 15.0
+    assert rpc_calls[1][0:2] == ("keyDown", {"key": "Shift", "ref": "e5"})
+    assert rpc_calls[2][0:2] == ("keyUp", {"key": "Shift"})
+    assert rpc_calls[3][0:2] == ("keyType", {"text": "hi 世界", "delayMs": 20, "ref": "e9"})
+    assert [f[0] for f in frames] == ["key", "key", "key", "key"]
+
+
+async def test_playwright_keyboard_session_operations(monkeypatch):
+    from unittest.mock import AsyncMock
+    from cyrene.plugins.builtin.cyrene_browser import runtime
+
+    actions = []
+
+    class FakeKeyboard:
+        async def down(self, key):
+            actions.append(("down", key))
+
+        async def up(self, key):
+            actions.append(("up", key))
+
+        async def type(self, text, delay=0):
+            actions.append(("type", text, delay))
+
+        async def insert_text(self, text):
+            actions.append(("insert_text", text))
+
+    class FakeLocator:
+        async def bounding_box(self):
+            return {"x": 10, "y": 20, "width": 100, "height": 40}
+
+        async def focus(self):
+            actions.append(("focus",))
+
+    class FakePage:
+        url = "https://example.com"
+        keyboard = FakeKeyboard()
+
+        def locator(self, selector):
+            actions.append(("locator", selector))
+            return FakeLocator()
+
+        async def title(self):
+            return "Test"
+
+        async def wait_for_timeout(self, ms):
+            actions.append(("wait", ms))
+
+        async def wait_for_load_state(self, timeout=3000):
+            actions.append(("load_state", timeout))
+
+    session = runtime._BrowserSession()
+    session._page = FakePage()
+    session._emit_frame = AsyncMock()
+    session._wait_for_control = AsyncMock(return_value=True)
+
+    res_press = await session.press_key("Control+a", repeat=2, hold_ms=50, ref="e3")
+    assert res_press["ok"] is True
+    assert res_press["key"] == "Control+a"
+    assert ("focus",) in actions
+    assert ("down", "Control") in actions
+    assert ("down", "a") in actions
+    assert ("wait", 50) in actions
+    assert ("up", "a") in actions
+    assert ("up", "Control") in actions
+
+    actions.clear()
+    assert (await session.key_down("Shift", ref="e3"))["ok"] is True
+    assert (await session.key_up("Shift"))["ok"] is True
+    assert ("down", "Shift") in actions
+    assert ("up", "Shift") in actions
+
+    actions.clear()
+    assert (await session.type_keys("Hi 世界!\n", delay_ms=0))["ok"] is True
+    assert actions == [
+        ("type", "Hi ", 0),
+        ("insert_text", "世界"),
+        ("type", "!\n", 0),
+    ]
+
+    # User control pauses keyboard actions
+    session._wait_for_control = AsyncMock(return_value=False)
+    blocked = await session.press_key("Enter")
+    assert blocked["ok"] is False
+    assert blocked["code"] == "BROWSER_USER_CONTROLLED"
+
+
+async def test_browser_key_tool_handler_validation(monkeypatch):
+    from cyrene.plugins.builtin.cyrene_browser import (
+        browser_key_down,
+        browser_key_press,
+        browser_key_type,
+        browser_key_up,
+        runtime,
+    )
+
+    ctx = PluginContext(data={"language": "en"})
+    called = []
+
+    async def fake_press(key, **kwargs):
+        called.append(("press", key, kwargs))
+        return {"ok": True, "key": "Space" if key == " " else key, "url": "https://x", "title": "X"}
+
+    async def fake_down(key, **kwargs):
+        called.append(("down", key, kwargs))
+        return {"ok": True, "key": "Space" if key == " " else key, "url": "https://x", "title": "X"}
+
+    async def fake_up(key):
+        called.append(("up", key))
+        return {"ok": True, "key": "Space" if key == " " else key, "url": "https://x", "title": "X"}
+
+    async def fake_type(text, **kwargs):
+        called.append(("type", text, kwargs))
+        return {"ok": True, "length": len(text), "url": "https://x", "title": "X"}
+
+    monkeypatch.setattr(runtime, "press_key", fake_press)
+    monkeypatch.setattr(runtime, "key_down", fake_down)
+    monkeypatch.setattr(runtime, "key_up", fake_up)
+    monkeypatch.setattr(runtime, "type_keys", fake_type)
+
+    # Literal space preserved as key
+    assert "Pressed Space." in await browser_key_press._tool_browser_key_press({"key": " "}, ctx)
+    assert "Holding Space." in await browser_key_down._tool_browser_key_down({"key": " "}, ctx)
+    assert "Released Space." in await browser_key_up._tool_browser_key_up({"key": " "}, ctx)
+    # Whitespace/newlines preserved in browser_key_type
+    assert "Sent 6 keystrokes." in await browser_key_type._tool_browser_key_type({"text": "  hi\n "}, ctx)
+    assert called[-1] == ("type", "  hi\n ", {"delay_ms": 0, "ref": ""})
+
+    # Bounds and empty validations
+    assert "failed" in (await browser_key_press._tool_browser_key_press({"key": ""}, ctx)).lower()
+    assert "failed" in (await browser_key_press._tool_browser_key_press({"key": "a", "repeat": 0}, ctx)).lower()
+    assert "failed" in (await browser_key_press._tool_browser_key_press({"key": "a", "repeat": 51}, ctx)).lower()
+    assert "failed" in (await browser_key_press._tool_browser_key_press({"key": "a", "hold_ms": 5001}, ctx)).lower()
+    assert "failed" in (await browser_key_press._tool_browser_key_press({"key": "a", "modifiers": [""]}, ctx)).lower()
+    assert "failed" in (await browser_key_type._tool_browser_key_type({"text": ""}, ctx)).lower()
+    assert "failed" in (await browser_key_type._tool_browser_key_type({"text": "a" * 4001}, ctx)).lower()
+    assert "failed" in (await browser_key_type._tool_browser_key_type({"text": "a", "delay_ms": 201}, ctx)).lower()
+    assert "failed" in (await browser_key_type._tool_browser_key_type({"text": "a" * 200, "delay_ms": 200}, ctx)).lower()
+
+
+async def test_normalize_playwright_key_edge_cases():
+    from cyrene.plugins.builtin.cyrene_browser.runtime import _normalize_playwright_key
+
+    assert _normalize_playwright_key("+") == ([], "+", "+")
+    assert _normalize_playwright_key("Control++") == (["Control"], "+", "Control++")
+    assert _normalize_playwright_key(" ") == ([], "Space", "Space")
+    assert _normalize_playwright_key("esc") == ([], "Escape", "Escape")
+    assert _normalize_playwright_key("down") == ([], "ArrowDown", "ArrowDown")
+    assert _normalize_playwright_key("shift+ctrl+z") == (["Control", "Shift"], "z", "Control+Shift+z")
+
+    with pytest.raises(ValueError):
+        _normalize_playwright_key("Control+a", allow_chord=False)
+    with pytest.raises(ValueError):
+        _normalize_playwright_key("UnknownKey")
+    with pytest.raises(ValueError):
+        _normalize_playwright_key("Control+")

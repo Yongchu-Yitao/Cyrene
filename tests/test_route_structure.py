@@ -70,6 +70,8 @@ def test_plugin_application_host_owns_the_complete_public_contract(tmp_path):
         "PATCH /api/workbench/chats/{chat_id}/trace",
         "POST /api/voice/asr",
         "POST /api/voice/tts",
+        "GET /api/workbench/chats/{chat_id}/side-chats",
+        "POST /api/workbench/chats/{chat_id}/side-chats",
     } <= set(routes)
 
 
@@ -102,13 +104,21 @@ def test_optional_route_groups_are_registered_by_their_plugin_packs():
         / "cyrene_model"
         / "application.py"
     ).read_text(encoding="utf-8")
+    side_chat_init = (
+        ROOT
+        / "src" / "cyrene" / "plugins" / "builtin"
+        / "cyrene_side_chat"
+        / "__init__.py"
+    ).read_text(encoding="utf-8")
 
     assert "register_voice_routes" not in chat_composition
+    assert "register_side_agents_routes" not in chat_composition
     assert "register_oauth_routes" not in settings_composition
     assert "register_workbench_voice_routes(context.router" in voice_application
     assert "from cyrene.workbench.http.voice" not in voice_application
     assert "from cyrene.workbench.http.workbench.chat_routes.voice_routes" not in voice_application
     assert "register_oauth_routes(context.router)" in model_application
+    assert "register_side_chat_routes(context.router, service)" in side_chat_init
 
 
 def test_fastapi_route_declarations_do_not_leak_back_into_runtime_packages():
@@ -175,8 +185,6 @@ def test_split_chat_route_contract_is_stable():
         ("get", "/api/workbench/quick-chat/targets", "api_workbench_quick_chat_targets"),
         ("post", "/api/workbench/chats", "api_workbench_create_chat"),
         ("get", "/api/workbench/slash-commands", "api_workbench_slash_commands"),
-        ("get", "/api/workbench/chats/{chat_id}/side-agents", "api_workbench_list_side_agents"),
-        ("post", "/api/workbench/chats/{chat_id}/side-agents", "api_workbench_create_side_agent"),
         ("get", "/api/workbench/chats/{chat_id}", "api_workbench_get_chat"),
         ("get", "/api/workbench/chats/{chat_id}/status", "api_workbench_chat_status"),
         ("patch", "/api/workbench/chats/{chat_id}", "api_workbench_update_chat"),
@@ -194,7 +202,6 @@ def test_split_chat_route_contract_is_stable():
         "pinned_routes.py",
         "collection_routes.py",
         "context_catalog_routes.py",
-        "side_agents_routes.py",
         "detail_routes.py",
         "agent_config_routes.py",
         "groups_routes.py",

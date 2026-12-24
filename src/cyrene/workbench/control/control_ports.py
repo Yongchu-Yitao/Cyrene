@@ -142,7 +142,7 @@ class WorkbenchChatApplicationPort:
         project_id = str(root.get("projectId") or "")
         removed = {chat_id, *[
             str(item.get("id") or "") for item in chats
-            if str(item.get("kind") or "") == "side-agent"
+            if str(item.get("kind") or "") == "side-chat"
             and str(item.get("parentChatId") or "") == chat_id
         ]}
         try:

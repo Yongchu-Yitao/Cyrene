@@ -405,7 +405,7 @@ export function WbcAssistantCard({ chatId, cardId, revision, onPageTitle, reserv
     }} />
   </section>;
   const cardCanFullscreen = canCardFullscreen(allowFullscreen, isHome, card);
-  const content = <article ref={cardElement} className={'wbc-assistant-card density-' + card.spec.density + (inProse ? ' in-prose' : '') + (isHome ? ' wbc-home-section home-' + card.spec.home_kind : '')} data-card-id={cardId} aria-label={isHome ? homeDisplayTitle(displayCard.spec) : card.spec.title} aria-busy={busy}>
+  const article = <article ref={cardElement} className={cardClassName(card, inProse, isHome)} data-card-id={cardId} aria-label={isHome ? homeDisplayTitle(displayCard.spec) : card.spec.title} aria-busy={busy}>
     {cardCanFullscreen && inProse && <CardFullscreenButton {...fullscreen} />}
     {!isHome && !inProse && renderCardHeader(card, busy, togglePin, t, cardCanFullscreen ? fullscreen : null)}
     <form ref={form} onSubmit={event => event.preventDefault()}>
@@ -415,7 +415,20 @@ export function WbcAssistantCard({ chatId, cardId, revision, onPageTitle, reserv
     </form>
     {renderCardNotices({ error, delivery, pendingEvent, busy, send, retryDelivery })}
   </article>;
+  const content = wrapStandaloneHome(isHome, homeDisclosure, article);
   return reservePreview ? preview(content) : content;
+}
+
+function cardClassName(card, inProse, isHome) {
+  return 'wbc-assistant-card density-' + card.spec.density
+    + (inProse && !isHome ? ' in-prose' : '')
+    + (isHome ? ' wbc-home-section home-' + card.spec.home_kind : '');
+}
+
+function wrapStandaloneHome(isHome, homeDisclosure, article) {
+  return isHome && !homeDisclosure
+    ? <div className="wbc-assistant-home wbc-home-inline"><div className="wbc-home-grid">{article}</div></div>
+    : article;
 }
 
 function canCardFullscreen(allowFullscreen, isHome, card) {

@@ -245,6 +245,8 @@ class WorkbenchSlashCommandContribution:
     system_prompt: str = ""
     workflow_service: str = ""
     workflow_action: str = ""
+    execution: Literal["turn", "client"] = "turn"
+    client_action: str = ""
     i18n: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -254,11 +256,24 @@ class WorkbenchSlashCommandContribution:
         object.__setattr__(self, "system_prompt", str(self.system_prompt or "").strip())
         object.__setattr__(self, "workflow_service", str(self.workflow_service or "").strip())
         object.__setattr__(self, "workflow_action", str(self.workflow_action or "").strip())
+        object.__setattr__(self, "client_action", str(self.client_action or "").strip())
         object.__setattr__(self, "i18n", _i18n(self.i18n, "Workbench slash command"))
+        if self.execution not in {"turn", "client"}:
+            raise ValueError("Workbench slash command execution must be turn or client")
         if bool(self.workflow_service) != bool(self.workflow_action):
             raise ValueError(
                 "Workbench slash command workflow_service and workflow_action must be declared together"
             )
+        if self.execution == "client":
+            object.__setattr__(
+                self, "client_action", _identifier(self.client_action, "Workbench slash command client_action")
+            )
+            if self.workflow_service or self.workflow_action or self.system_prompt:
+                raise ValueError(
+                    "Client Workbench slash command cannot declare workflow_service, workflow_action, or system_prompt"
+                )
+        elif self.client_action:
+            raise ValueError("Turn Workbench slash command cannot declare client_action")
 
 
 WORKBENCH_SURFACE = ExtensionPoint[WorkbenchSurfaceContribution](
@@ -294,6 +309,10 @@ def frontend_views(pack: PluginPack) -> tuple[Mapping[str, Any], ...]:
 
 def project_tools(pack: PluginPack) -> tuple[Mapping[str, Any], ...]:
     return tuple(pack.metadata.get("project_tools", ()))
+
+
+def topbar_islands(pack: PluginPack) -> tuple[Mapping[str, Any], ...]:
+    return tuple(pack.metadata.get("topbar_islands", ()))
 
 
 def workbench_surfaces(pack: PluginPack) -> tuple[WorkbenchSurfaceContribution, ...]:
@@ -400,6 +419,21 @@ def serialize_workbench_slash_command(
     pack: PluginPack,
     value: WorkbenchSlashCommandContribution,
 ) -> dict[str, Any]:
+    if value.execution == "client":
+        return {
+            "id": value.id,
+            "pack_id": pack.id,
+            "label": value.title,
+            "description": value.description,
+            "group": "workflow",
+            "source": "plugin_client",
+            "execution": "client",
+            "client_action": value.client_action,
+            "system_prompt": "",
+            "activation": None,
+            "workflow": None,
+            "i18n": dict(value.i18n),
+        }
     return {
         "id": value.id,
         "pack_id": pack.id,
@@ -407,6 +441,7 @@ def serialize_workbench_slash_command(
         "description": value.description,
         "group": "workflow",
         "source": "plugin_workflow",
+        "execution": "turn",
         "system_prompt": value.system_prompt,
         # A first-class workflow command owns the entry into its pack.  Activating
         # the pack here keeps the workflow state transition and its model-facing
@@ -541,6 +576,83 @@ def _validate_project_tools(tools: Any, view_ids: set[str]) -> None:
                 )
 
 
+_TOPBAR_ISLAND_WIDTHS = frozenset({"dot", "full"})
+_TOPBAR_ISLAND_FALLBACKS = frozenset({"dot", "menu"})
+_TOPBAR_ISLAND_MODES = frozenset({"ephemeral", "ambient", "transient", "persistent"})
+_TOPBAR_ISLAND_ACCENTS = frozenset({"accent", "green", "amber", "blue", "red", "neutral"})
+_TOPBAR_ISLAND_POPOVER_MODES = frozenset({"none", "native", "view"})
+
+
+def _validate_topbar_island_actions(actions: Any) -> None:
+    if not isinstance(actions, (list, tuple)):
+        raise TypeError("Plugin topbar island actions must be an array")
+    seen: set[str] = set()
+    for raw in actions:
+        if not isinstance(raw, Mapping):
+            raise TypeError("Plugin topbar island action must be an object")
+        action_id = str(raw.get("id") or "").strip()
+        if not _IDENTIFIER.fullmatch(action_id):
+            raise ValueError(f"invalid Plugin topbar island action id: {action_id!r}")
+        if action_id in seen:
+            raise ValueError(f"duplicate Plugin topbar island action id: {action_id}")
+        seen.add(action_id)
+        method = str(raw.get("method") or "").strip()
+        frontend_action = str(raw.get("frontend_action") or "").strip()
+        if method and not _IDENTIFIER.fullmatch(method):
+            raise ValueError(f"invalid Plugin topbar island action method: {method!r}")
+        if frontend_action and not _IDENTIFIER.fullmatch(frontend_action):
+            raise ValueError(f"invalid Plugin topbar island frontend_action: {frontend_action!r}")
+        if not method and not frontend_action:
+            raise ValueError(f"Plugin topbar island action {action_id} requires method or frontend_action")
+
+
+def _validate_topbar_islands(islands: Any, view_ids: set[str]) -> None:
+    if not isinstance(islands, (list, tuple)):
+        raise TypeError("Plugin pack metadata.topbar_islands must be an array")
+    seen: set[str] = set()
+    for raw in islands:
+        if not isinstance(raw, Mapping):
+            raise TypeError("Plugin topbar island must be an object")
+        island_id = str(raw.get("id") or "").strip()
+        if not _IDENTIFIER.fullmatch(island_id):
+            raise ValueError(f"invalid Plugin topbar island id: {island_id!r}")
+        if island_id in seen:
+            raise ValueError(f"duplicate Plugin topbar island id: {island_id}")
+        seen.add(island_id)
+        width = str(raw.get("width") or "dot").strip()
+        if width not in _TOPBAR_ISLAND_WIDTHS:
+            raise ValueError(f"Plugin topbar island {island_id} width must be dot or full")
+        fallback = str(raw.get("compact_fallback") or "dot").strip()
+        if fallback not in _TOPBAR_ISLAND_FALLBACKS:
+            raise ValueError(f"Plugin topbar island {island_id} compact_fallback must be dot or menu")
+        mode = str(raw.get("mode") or "ephemeral").strip()
+        if mode not in _TOPBAR_ISLAND_MODES:
+            raise ValueError(f"Plugin topbar island {island_id} mode must be ephemeral, ambient, transient, or persistent")
+        accent = str(raw.get("accent") or "accent").strip()
+        if accent not in _TOPBAR_ISLAND_ACCENTS:
+            raise ValueError(f"Plugin topbar island {island_id} accent is invalid: {accent!r}")
+        priority = raw.get("priority", 50)
+        if isinstance(priority, bool) or not isinstance(priority, int) or not (0 <= priority <= 100):
+            raise ValueError(f"Plugin topbar island {island_id} priority must be an integer 0..100")
+        popover = raw.get("popover")
+        if popover is not None:
+            if not isinstance(popover, Mapping):
+                raise TypeError(f"Plugin topbar island {island_id} popover must be an object")
+            pop_mode = str(popover.get("mode") or "native").strip()
+            if pop_mode not in _TOPBAR_ISLAND_POPOVER_MODES:
+                raise ValueError(f"Plugin topbar island {island_id} popover.mode is invalid: {pop_mode!r}")
+            pop_view = str(popover.get("view") or "").strip()
+            if pop_mode == "view" and pop_view not in view_ids:
+                raise ValueError(f"Plugin topbar island {island_id} references missing view: {pop_view}")
+            if pop_view and pop_view not in view_ids:
+                raise ValueError(f"Plugin topbar island {island_id} references missing view: {pop_view}")
+        item_i18n = raw.get("i18n", {})
+        if not isinstance(item_i18n, Mapping) or any(not isinstance(v, Mapping) for v in item_i18n.values()):
+            raise TypeError("Plugin topbar island i18n must map locales to objects")
+        if "actions" in raw:
+            _validate_topbar_island_actions(raw.get("actions"))
+
+
 def _require_unique_ids(values: Any, *, kind: str, pack_id: str) -> None:
     ids = [item.id for item in values]
     if len(ids) != len(set(ids)):
@@ -552,6 +664,7 @@ def validate_workbench_contributions(pack: PluginPack) -> None:
 
     view_ids = _validate_frontend_views(pack.metadata.get("frontend_views", ()))
     _validate_project_tools(pack.metadata.get("project_tools", ()), view_ids)
+    _validate_topbar_islands(pack.metadata.get("topbar_islands", ()), view_ids)
     surface_values = workbench_surfaces(pack)
     _require_unique_ids(surface_values, kind="Workbench surface", pack_id=pack.id)
     for surface in surface_values:
@@ -580,6 +693,7 @@ __all__ = [
     "WorkbenchSlashCommandContribution",
     "frontend_views",
     "project_tools",
+    "topbar_islands",
     "serialize_workbench_surface",
     "serialize_workbench_slash_command",
     "serialize_workspace_action",

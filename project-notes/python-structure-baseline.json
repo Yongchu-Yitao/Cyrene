@@ -197,7 +197,7 @@
     "decisions": 27
   },
   "src/cyrene/core/session.py": {
-    "module_lines": 5424
+    "module_lines": 5460
   },
   "src/cyrene/core/session.py::AgentSession": {
     "methods": 141,
@@ -520,10 +520,10 @@
     "lines": 165
   },
   "src/cyrene/plugins/builtin/cyrene_browser/runtime.py": {
-    "module_lines": 4101
+    "module_lines": 4686
   },
   "src/cyrene/plugins/builtin/cyrene_browser/runtime.py::_BrowserSession": {
-    "methods": 60
+    "methods": 65
   },
   "src/cyrene/plugins/builtin/cyrene_browser/runtime.py::_BrowserSession.navigation_guard": {
     "decisions": 21
@@ -1160,7 +1160,7 @@
     "decisions": 39
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py": {
-    "module_lines": 1499
+    "module_lines": 1524
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py::_model_source": {
     "lines": 100
@@ -1482,8 +1482,8 @@
     "decisions": 24
   },
   "src/cyrene/plugins/validation.py::validate_pack_directory": {
-    "lines": 109,
-    "decisions": 53
+    "lines": 135,
+    "decisions": 71
   },
   "src/cyrene/workbench/application/app_control.py::_consume_explicit_user_delegation": {
     "lines": 154,
@@ -1634,10 +1634,10 @@
     "decisions": 49
   },
   "src/cyrene/workbench/chat/conversation_context_service.py": {
-    "module_lines": 2241
+    "module_lines": 2285
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::AgentContextRepository._read_tree": {
-    "lines": 197,
+    "lines": 198,
     "decisions": 59
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::ConversationContextQueryService._agent_blocks": {
@@ -1903,7 +1903,7 @@
     "decisions": 36
   },
   "src/cyrene/core/session.py::AgentSession._mount_turn_context": {
-    "decisions": 24
+    "decisions": 34
   },
   "src/cyrene/plugins/builtin/cyrene_skills/learning_capture.py::LearningCaptureHooks._history_before": {
     "nesting": 8
@@ -1921,8 +1921,8 @@
     "decisions": 22
   },
   "src/cyrene/core/context/projection.py::_project_prepared_messages": {
-    "lines": 302,
-    "decisions": 126,
+    "lines": 313,
+    "decisions": 133,
     "nesting": 6
   },
   "src/cyrene/core/context/store.py::ContextTreeStore.mount": {
@@ -1985,10 +1985,10 @@
     "decisions": 30
   },
   "src/cyrene/plugins/application.py": {
-    "module_lines": 1030
+    "module_lines": 1064
   },
   "src/cyrene/plugins/application.py::PluginApplicationHost.attach": {
-    "lines": 106,
+    "lines": 107,
     "decisions": 25
   },
   "src/cyrene/plugins/builtin/cyrene_cards/home_weather.py::fetch_open_meteo": {
@@ -2015,7 +2015,7 @@
     "decisions": 21
   },
   "src/cyrene/plugins/builtin/cyrene_model/deepseek_requests.py::restore_reasoning": {
-    "decisions": 30
+    "decisions": 31
   },
   "src/cyrene/plugins/builtin/cyrene_skills/candidate.py::CandidateService._assign_candidate": {
     "decisions": 22
@@ -2075,7 +2075,7 @@
     "decisions": 26
   },
   "src/cyrene/workbench/http/plugins.py::plugin_registry_status": {
-    "lines": 114
+    "lines": 116
   },
   "src/cyrene/workbench/http/workbench/chat_routes/delete_routes.py::register_delete_routes.api_workbench_delete_chat": {
     "decisions": 22
@@ -2147,10 +2147,10 @@
     "decisions": 23
   },
   "src/cyrene/core/plugin/core_impl/permission_boundaries.py": {
-    "module_lines": 1033
+    "module_lines": 1171
   },
   "src/cyrene/core/plugin/core_impl/permission_boundaries.py::_is_benign_readonly_segment": {
-    "decisions": 21
+    "decisions": 27
   },
   "src/cyrene/core/plugin/core_impl/permission_boundaries.py::_scratch_target": {
     "decisions": 27
@@ -2242,5 +2242,34 @@
   },
   "src/cyrene/plugins/builtin/session_management/host.py::WorkbenchHost._deliver": {
     "decisions": 21
+  },
+  "src/cyrene/core/context/compaction.py::compact_messages": {
+    "decisions": 23
+  },
+  "src/cyrene/core/plugin/core_impl/bash.py::bash": {
+    "lines": 107
+  },
+  "src/cyrene/core/plugin/core_impl/permission_boundaries.py::_inspect_readonly_test_segment": {
+    "decisions": 26
+  },
+  "src/cyrene/core/plugin/permission_grants.py::permission_question": {
+    "decisions": 22
+  },
+  "src/cyrene/plugins/builtin/cyrene_browser/browser_key_press.py::_tool_browser_key_press": {
+    "lines": 116,
+    "decisions": 25
+  },
+  "src/cyrene/plugins/builtin/cyrene_browser/runtime.py::_BrowserSession.press_key": {
+    "nesting": 6
+  },
+  "src/cyrene/plugins/builtin/cyrene_browser/runtime.py::_normalize_playwright_key": {
+    "decisions": 32,
+    "nesting": 7
+  },
+  "src/cyrene/plugins/builtin/cyrene_remote_desktop/application.py::_sync_remote_desktop_island": {
+    "decisions": 28
+  },
+  "src/cyrene/plugins/contributions.py::_validate_topbar_islands": {
+    "decisions": 30
   }
 }

@@ -314,7 +314,7 @@ async def delete_project(project_id: str) -> dict[str, Any]:
     root_chat_ids = [
         str(item.get("id") or "")
         for item in project_chats
-        if str(item.get("kind") or "chat") != "side-agent"
+        if str(item.get("kind") or "chat") != "side-chat"
         or str(item.get("parentChatId") or "") not in project_chat_id_set
     ]
     for chat_id in root_chat_ids:
@@ -443,7 +443,7 @@ async def delete_chat(chat_id: str) -> dict[str, Any]:
         raise LookupError(localized("Conversation not found.", "未找到对话。"))
     removed = {chat_id, *[
         str(item.get("id") or "") for item in payload.get("chats", [])
-        if str(item.get("kind") or "") == "side-agent" and str(item.get("parentChatId") or "") == chat_id
+        if str(item.get("kind") or "") == "side-chat" and str(item.get("parentChatId") or "") == chat_id
     ]}
     await chat_application_port().delete(chat_id)
     return {"deletedChatIds": sorted(removed)}

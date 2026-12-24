@@ -164,6 +164,66 @@ def permission_options(once_label="允许这次", *, allow_session=False):
     return options
 
 
+def _markdown_code_fence(text: str) -> str:
+    longest = 0
+    current = 0
+    for char in text:
+        if char == "`":
+            current += 1
+            if current > longest:
+                longest = current
+        else:
+            current = 0
+    return "`" * max(3, longest + 1)
+
+
+def _markdown_code_block(body: str, lang: str = "") -> str:
+    fence = _markdown_code_fence(body)
+    return f"{fence}{lang}\n{body}\n{fence}"
+
+
+def _markdown_inline_code(text: str) -> str:
+    longest = 0
+    current = 0
+    for char in text:
+        if char == "`":
+            current += 1
+            if current > longest:
+                longest = current
+        else:
+            current = 0
+    ticks = "`" * (longest + 1)
+    padded = f" {text} " if text.startswith("`") or text.endswith("`") else text
+    return f"{ticks}{padded}{ticks}"
+
+
+def _format_permission_reason(reason: str, *, tool_name: str) -> str:
+    """Keep shell commands and literal '$' safe from Markdown/KaTeX rendering."""
+    main_body, sep, checks_tail = reason.partition("\nFile checks: ")
+    formatted_main = main_body
+    if "命令：" in main_body:
+        prefix, command_body = main_body.split("命令：", 1)
+        command_body = command_body.strip("\n")
+        block = _markdown_code_block(command_body, "sh")
+        prefix_clean = prefix.strip()
+        if prefix_clean:
+            formatted_main = f"{prefix_clean}\n命令：\n{block}"
+        else:
+            formatted_main = f"命令：\n{block}"
+    elif (
+        tool_name == "Bash"
+        and main_body
+        and not main_body.startswith("Explicit file postconditions")
+    ):
+        formatted_main = f"\n{_markdown_code_block(main_body, 'sh')}"
+    elif "$" in main_body:
+        formatted_main = main_body.replace("$", "\\$")
+    if not sep:
+        return formatted_main
+    checks_text = _markdown_inline_code(checks_tail) if "$" in checks_tail else checks_tail
+    return f"{formatted_main}\nFile checks: {checks_text}"
+
+
 def permission_question(
     request, *, tool_name, operation, kind, requires_human, fingerprint,
     session_fingerprint, round_id, client_request_id,
@@ -171,8 +231,10 @@ def permission_question(
     """Render the boundary's exact options and its explicitly declared scope."""
     path_hint = str(request.get("path_hint") or "").strip()
     reason = str(request.get("reason") or "").strip()
-    detail = f"\n📂 目标：{path_hint}" if path_hint else ""
-    why = f"\n💡 原因：{reason}" if reason else ""
+    rendered_path = _markdown_inline_code(path_hint) if "$" in path_hint else path_hint
+    detail = f"\n📂 目标：{rendered_path}" if path_hint else ""
+    rendered_reason = _format_permission_reason(reason, tool_name=tool_name) if reason else ""
+    why = f"\n💡 原因：{rendered_reason}" if rendered_reason else ""
     options = permission_options(allow_session=bool(session_fingerprint))
     authored_options = request.get("options")
     if isinstance(authored_options, list) and authored_options:

@@ -26,6 +26,11 @@ from cyrene.workbench.persistence.chat_repository import ChatPorts, ChatReposito
 from cyrene.workbench.persistence.document_repository import DocumentPorts, DocumentRepository
 from cyrene.workbench.persistence.schema import ensure_schema as ensure_schema
 
+from cyrene.workbench.persistence.chat_repository import (
+    list_side_chat_ids as _repo_list_side_chat_ids,
+    read_side_chat_summaries as _repo_read_side_chat_summaries,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -112,6 +117,15 @@ def read_chat(db_path: str | Path, chat_id: str, default_factory: Callable[[], d
 
 def read_chat_summaries(db_path: str | Path, default_factory: Callable[[], dict[str, Any]]) -> list[dict[str, Any]]:
     return _CHAT_REPOSITORY.read_chat_summaries(db_path, default_factory)
+
+
+
+def read_side_chat_summaries(db_path: str | Path, parent_chat_id: str) -> list[dict[str, Any]]:
+    return _repo_read_side_chat_summaries(db_path, parent_chat_id)
+
+
+def list_side_chat_ids(db_path: str | Path, parent_chat_id: str) -> list[str]:
+    return _repo_list_side_chat_ids(db_path, parent_chat_id)
 
 
 def read_chat_metadata(db_path: str | Path, chat_id: str) -> dict[str, Any] | None:

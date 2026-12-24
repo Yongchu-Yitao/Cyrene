@@ -14,6 +14,7 @@ from cyrene.workbench.persistence.store import (
     chat_has_messages,
     delete_chats,
     insert_chat,
+    list_side_chat_ids,
     mutate_chat,
     mutate_chat_metadata,
     read_chat,
@@ -21,6 +22,7 @@ from cyrene.workbench.persistence.store import (
     read_chat_resources,
     read_chat_summaries,
     read_document,
+    read_side_chat_summaries,
     write_chat,
     write_chat_metadata,
     write_document,
@@ -385,4 +387,4 @@ class ChatRepository:
         return self._lock
 
 
-__all__ = ["ChatRepository"]
+__all__ = ["ChatRepository", "list_side_chat_ids", "read_side_chat_summaries"]

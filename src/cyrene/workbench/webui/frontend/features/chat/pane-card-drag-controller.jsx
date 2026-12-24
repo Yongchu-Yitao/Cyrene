@@ -48,13 +48,13 @@ function wbcPaneCardDetachDescriptor(context, cardId, paneOverride) {
       return String(item && item.id || "") === String(pane.payload || "");
     });
     descriptor.title = terminal && (terminal.displayTitle || terminal.title) || wbcT("terminal.title", "Terminal");
-  } else if (pane.kind === "side-agent") {
-    descriptor.agent = context.sideAgents.find(function (agent) {
-      return String(agent && agent.id || "") === String(pane.payload || "");
+  } else if (pane.kind === "side-chat") {
+    descriptor.agent = context.sideChats.find(function (item) {
+      return String(item && item.id || "") === String(pane.payload || "");
     }) || null;
-    descriptor.agents = context.sideAgents;
+    descriptor.agents = context.sideChats;
     descriptor.title = descriptor.agent && (descriptor.agent.title || descriptor.agent.sourceQuote)
-      || wbcT("workbenchChat.sideAgent.tab", "Side questions");
+      || wbcT("workbenchChat.sideChat.tab", "Side chat");
   } else if (pane.kind === "plugin-view") {
     descriptor.title = String(
       pane.payload && (pane.payload.title || pane.payload.viewId || pane.payload.view_id)

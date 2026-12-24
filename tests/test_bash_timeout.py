@@ -194,3 +194,34 @@ async def test_bash_timeout_preserves_partial_output_and_closes_stdin(tmp_path):
     assert 'warn before hang' in failure.details['partial_stderr']
     assert 'step 1 ok' in failure.message
     assert 'warn before hang' in failure.message
+
+
+@pytest.mark.asyncio
+async def test_bash_normal_exit_bounds_persisted_stdout_and_spills_to_tool_result_store(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.cyrene_content import tool_result_store as storage
+
+    monkeypatch.setattr(storage, '_RESULT_ROOT', tmp_path / 'tool-results')
+    script = "print('HEAD_' + 'x' * 90000 + '_TAIL')"
+    store = storage.ToolResultStore()
+    res = await bash_module.bash(
+        {'command': f'{shlex.quote(sys.executable)} -c {shlex.quote(script)}', 'timeout_ms': 5_000},
+        PluginContext(
+            workspace=tmp_path,
+            tree_id='bash-cap-session',
+            services={'tool_results': store},
+        ),
+    )
+    assert res['exit_code'] == 0
+    assert res['stdout_truncated'] is True
+    assert res['stdout_total_chars'] >= 90_000
+    assert len(res['stdout']) < 64_000
+    assert res['stdout'].startswith('HEAD_')
+    assert res['stdout'].strip().endswith('_TAIL')
+    assert res['stdout_ref'].startswith('tool-result://')
+    page = storage.read_tool_result(
+        res['stdout_ref'],
+        session_id='bash-cap-session',
+        offset=0,
+        limit=10,
+    )
+    assert 'HEAD_xxxxx' in page

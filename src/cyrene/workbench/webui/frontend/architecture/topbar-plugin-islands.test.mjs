@@ -1,0 +1,191 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+import { transformSync } from "esbuild";
+
+import {
+  PLUGIN_ISLAND_DOT_WIDTH,
+  PLUGIN_ISLAND_GAP,
+  computeRightIslandBudget,
+  allocatePluginIslands,
+} from "../features/shell/topbar-plugin-island-budget.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendRoot = path.resolve(__dirname, "..");
+
+function loadJsxModule(relPath, extraGlobals = {}) {
+  const source = fs.readFileSync(path.join(frontendRoot, relPath), "utf8");
+  const stripped = source
+    .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, "")
+    .replace(/export\s*\{([\s\S]*?)\};?\s*$/, "module.exports = { $1 };");
+  const { code } = transformSync(stripped, { loader: "jsx", format: "cjs" });
+  const module = { exports: {} };
+  const sandbox = {
+    module,
+    exports: module.exports,
+    React: {
+      useState: (init) => [typeof init === "function" ? init() : init, () => {}],
+      useEffect: () => {},
+      createElement: () => null,
+      Fragment: Symbol("Fragment"),
+    },
+    window: {},
+    ...extraGlobals,
+  };
+  vm.runInNewContext(code, sandbox, { filename: relPath });
+  return module.exports;
+}
+
+test("computeRightIslandBudget preserves center island and drag guard space", () => {
+  const budget = computeRightIslandBudget({
+    topbarWidth: 1440,
+    centerWidth: 440,
+    rightBaseWidth: 180,
+    rightExtrasWidth: 48,
+    dragGuardPx: 96,
+  });
+  // sideTrackWidth = (1440 - 440) / 2 = 500; 500 - 180 - 48 - 96 = 176
+  assert.equal(budget, 176);
+
+  const narrow = computeRightIslandBudget({
+    topbarWidth: 760,
+    centerWidth: 440,
+    rightBaseWidth: 180,
+    rightExtrasWidth: 48,
+    dragGuardPx: 96,
+  });
+  assert.equal(narrow, 0);
+});
+
+test("allocatePluginIslands packs by priority, degrades full->dot->menu, and respects width overrides", () => {
+  const candidates = [
+    {
+      key: "pack_a/remote",
+      decl: { width: "full", compact_fallback: "dot", priority: 80 },
+      state: { updated_at: 200 },
+      measuredFullWidth: 120,
+    },
+    {
+      key: "pack_b/build",
+      decl: { width: "full", compact_fallback: "dot", priority: 60 },
+      state: { updated_at: 300 },
+      measuredFullWidth: 110,
+    },
+    {
+      key: "pack_c/timer",
+      decl: { width: "full", compact_fallback: "menu", priority: 40 },
+      state: { updated_at: 100 },
+      measuredFullWidth: 100,
+    },
+  ];
+
+  // Budget = 180px:
+  // 1) pack_a/remote full (120 + 10 = 130) -> docked full, remaining 50px
+  // 2) pack_b/build full (110 + 10 = 120) doesn't fit, fallback dot (36 + 10 = 46) fits -> docked dot, remaining 4px
+  // 3) pack_c/timer doesn't fit -> overflow to Plugin Menu
+  const result = allocatePluginIslands(candidates, 180, {});
+  assert.equal(result.docked.length, 2);
+  assert.equal(result.docked[0].key, "pack_a/remote");
+  assert.equal(result.docked[0].resolvedWidth, "full");
+  assert.equal(result.docked[0].slotWidthPx, 120);
+  assert.equal(result.docked[1].key, "pack_b/build");
+  assert.equal(result.docked[1].resolvedWidth, "dot");
+  assert.equal(result.docked[1].slotWidthPx, PLUGIN_ISLAND_DOT_WIDTH);
+  assert.equal(result.overflow.length, 1);
+  assert.equal(result.overflow[0].key, "pack_c/timer");
+
+  // User override forcing pack_a/remote to "dot" frees room for pack_b/build as "full"
+  const overridden = allocatePluginIslands(candidates, 180, { "pack_a/remote": "dot" });
+  assert.equal(overridden.docked.length, 2);
+  assert.equal(overridden.docked[0].resolvedWidth, "dot");
+  assert.equal(overridden.docked[1].resolvedWidth, "full");
+
+  // Zero budget sends every island to Plugin Menu without losing any
+  const zero = allocatePluginIslands(candidates, 0, {});
+  assert.equal(zero.docked.length, 0);
+  assert.equal(zero.overflow.length, 3);
+  assert.equal(PLUGIN_ISLAND_GAP, 10);
+});
+
+test("topbar visibility store persists hide/show toggles and width overrides", () => {
+  const backing = new Map();
+  const storage = {
+    getItem: (k) => (backing.has(k) ? backing.get(k) : null),
+    setItem: (k, v) => { backing.set(k, String(v)); },
+  };
+  const { createTopbarVisibilityStore, TOPBAR_VISIBILITY_STORAGE_KEY } = loadJsxModule(
+    "features/shell/topbar-visibility-store.jsx",
+    { localStorage: storage },
+  );
+
+  const store = createTopbarVisibilityStore(storage);
+  assert.equal(store.snapshot().showTerminal, true);
+  assert.equal(store.snapshot().showPlugins, true);
+
+  store.setShowTerminal(false);
+  store.setShowPlugins(false);
+  store.setIslandHidden("pack_a/remote", true);
+  store.setIslandWidth("pack_a/remote", "dot");
+
+  const snap = store.snapshot();
+  assert.equal(snap.showTerminal, false);
+  assert.equal(snap.showPlugins, false);
+  assert.equal(snap.hiddenIslands["pack_a/remote"], true);
+  assert.equal(snap.widthOverrides["pack_a/remote"], "dot");
+  assert.ok(backing.has(TOPBAR_VISIBILITY_STORAGE_KEY));
+
+  // New store instance restores persisted preferences
+  const restored = createTopbarVisibilityStore(storage);
+  assert.equal(restored.snapshot().showTerminal, false);
+  assert.equal(restored.snapshot().hiddenIslands["pack_a/remote"], true);
+  assert.equal(restored.snapshot().widthOverrides["pack_a/remote"], "dot");
+
+  // Reset restores defaults
+  restored.reset();
+  assert.equal(restored.snapshot().showTerminal, true);
+  assert.equal(restored.snapshot().showPlugins, true);
+  assert.equal(Object.keys(restored.snapshot().hiddenIslands).length, 0);
+});
+
+test("PluginView topbar-island message handler binds host packId and blocks cross-pack spoofing", () => {
+  const { handlePluginStateOrIslandMessage } = loadJsxModule(
+    "platform/plugin-topbar-islands.jsx",
+    { workbenchServices: { api: () => ({ json: () => Promise.resolve({}) }) } },
+  );
+  const calls = [];
+  const fakeService = {
+    updateTopbarIslandState: (packId, islandId, patch, projectId) => {
+      calls.push({ op: "update", packId, islandId, patch, projectId });
+    },
+    dismissTopbarIslandState: (packId, islandId) => {
+      calls.push({ op: "dismiss", packId, islandId });
+    },
+  };
+
+  // Even if iframe tries to send packId: "victim_pack", host binds it to "sender_pack"
+  const handledUpdate = handlePluginStateOrIslandMessage(
+    fakeService,
+    { type: "topbar-island:update", packId: "victim_pack", islandId: "badge", state: { label: "Hi" } },
+    "sender_pack",
+    "proj_1",
+  );
+  assert.equal(handledUpdate, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].op, "update");
+  assert.equal(calls[0].packId, "sender_pack");
+  assert.equal(calls[0].islandId, "badge");
+  assert.equal(calls[0].projectId, "proj_1");
+
+  const handledDismiss = handlePluginStateOrIslandMessage(
+    fakeService,
+    { type: "topbar-island:dismiss", packId: "victim_pack", islandId: "badge" },
+    "sender_pack",
+    "proj_1",
+  );
+  assert.equal(handledDismiss, true);
+  assert.equal(calls[1].op, "dismiss");
+  assert.equal(calls[1].packId, "sender_pack");
+});

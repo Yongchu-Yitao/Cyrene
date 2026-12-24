@@ -133,7 +133,9 @@ HIGH_RISK_TOOLS: frozenset[str] = frozenset({
     # Entering data or uploading a file can disclose information or submit a
     # state-changing form.  Navigation, observation, and ordinary clicks remain
     # replayable because the user explicitly invoked the learned workflow.
-    "browser_type", "browser_type_ref", "browser_upload_files",
+    "browser_type", "browser_type_ref", "browser_key_press",
+    "browser_key_down", "browser_key_up", "browser_key_type",
+    "browser_upload_files",
 })
 
 BROWSER_SKILL_EVENT_KINDS = frozenset({

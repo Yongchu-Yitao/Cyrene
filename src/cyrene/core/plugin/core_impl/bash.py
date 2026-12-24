@@ -35,11 +35,68 @@ async def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
 
 
 _TIMEOUT_PARTIAL_PREVIEW_CHARS = 2000
+_MAX_STREAM_CAPTURE_BYTES = 8 * 1024 * 1024
+_MAX_PERSISTED_STREAM_CHARS = 64_000
+_STREAM_PREVIEW_HEAD_CHARS = 30_000
+_STREAM_PREVIEW_TAIL_CHARS = 30_000
+
+
+class _BoundedStreamBuffer:
+    """Capture bounded head+tail bytes without letting runaway output OOM."""
+
+    __slots__ = ("_limit", "_head_limit", "_tail_limit", "_head", "_head_len", "_tail", "total_bytes")
+
+    def __init__(self, limit: int = _MAX_STREAM_CAPTURE_BYTES) -> None:
+        self._limit = max(1024, int(limit))
+        self._head_limit = self._limit // 2
+        self._tail_limit = self._limit - self._head_limit
+        self._head: list[bytes] = []
+        self._head_len = 0
+        self._tail = bytearray()
+        self.total_bytes = 0
+
+    def append(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        self.total_bytes += len(chunk)
+        if self._head_len < self._head_limit:
+            take = min(len(chunk), self._head_limit - self._head_len)
+            self._head.append(chunk[:take])
+            self._head_len += take
+            chunk = chunk[take:]
+            if not chunk:
+                return
+        if len(chunk) >= self._tail_limit:
+            self._tail = bytearray(chunk[-self._tail_limit:])
+        else:
+            self._tail.extend(chunk)
+            excess = len(self._tail) - self._tail_limit
+            if excess > 0:
+                del self._tail[:excess]
+
+    @property
+    def truncated(self) -> bool:
+        return self.total_bytes > self._limit
+
+    def to_bytes(self) -> bytes:
+        if not self._tail:
+            return b"".join(self._head)
+        if not self.truncated:
+            return b"".join(self._head) + bytes(self._tail)
+        omitted = self.total_bytes - self._head_len - len(self._tail)
+        marker = f"\n...[truncated {omitted} bytes during capture]...\n".encode("utf-8")
+        return b"".join(self._head) + marker + bytes(self._tail)
+
+    def tail_bytes(self, limit: int) -> bytes:
+        combined = bytes(self._tail) if self._tail else b"".join(self._head)
+        if len(combined) >= limit or not self._tail:
+            return combined[-limit:]
+        return (b"".join(self._head) + combined)[-limit:]
 
 
 async def _drain_stream(
     stream: asyncio.StreamReader | None,
-    chunks: list[bytes],
+    buffer: _BoundedStreamBuffer,
 ) -> None:
     if stream is None:
         return
@@ -47,30 +104,82 @@ async def _drain_stream(
         chunk = await stream.read(8192)
         if not chunk:
             return
-        chunks.append(chunk)
+        buffer.append(chunk)
 
 
 async def _run_and_collect(
     process: asyncio.subprocess.Process,
-    stdout_chunks: list[bytes],
-    stderr_chunks: list[bytes],
+    stdout_buffer: _BoundedStreamBuffer,
+    stderr_buffer: _BoundedStreamBuffer,
 ) -> None:
     await asyncio.gather(
-        _drain_stream(process.stdout, stdout_chunks),
-        _drain_stream(process.stderr, stderr_chunks),
+        _drain_stream(process.stdout, stdout_buffer),
+        _drain_stream(process.stderr, stderr_buffer),
         process.wait(),
     )
 
 
-def _tail_text(chunks: list[bytes], limit: int = _TIMEOUT_PARTIAL_PREVIEW_CHARS) -> str:
-    if not chunks:
+def _tail_text(buffer: _BoundedStreamBuffer, limit: int = _TIMEOUT_PARTIAL_PREVIEW_CHARS) -> str:
+    if buffer.total_bytes == 0:
         return ""
-    text = b"".join(chunks).decode("utf-8", errors="replace").strip()
+    if buffer.total_bytes <= limit * 4 and not buffer.truncated:
+        text = buffer.to_bytes().decode("utf-8", errors="replace").strip()
+        if not text:
+            return ""
+        if len(text) <= limit:
+            return text
+        return f"...[truncated {len(text) - limit} chars]\n{text[-limit:]}"
+    text = buffer.tail_bytes(limit * 4).decode("utf-8", errors="replace").strip()
     if not text:
         return ""
-    if len(text) <= limit:
-        return text
-    return f"...[truncated {len(text) - limit} chars]\n{text[-limit:]}"
+    if len(text) > limit:
+        text = text[-limit:]
+    return f"...[truncated {max(1, buffer.total_bytes - len(text))} bytes]\n{text}"
+
+
+def _bound_persisted_stream(
+    text: str,
+    *,
+    stream_name: str,
+    capture_truncated: bool,
+    total_bytes: int,
+    context: PluginContext,
+) -> tuple[str, dict[str, Any]]:
+    if not capture_truncated and len(text) <= _MAX_PERSISTED_STREAM_CHARS:
+        return text, {}
+    content_ref: str | None = None
+    tool_results = context.services.get("tool_results") if isinstance(context.services, dict) or hasattr(context.services, "get") else None
+    store = getattr(tool_results, "store", None)
+    if callable(store):
+        from ...context.tool_results import result_session_id
+
+        session_id = result_session_id(context.data, str(context.tree_id or ""))
+        if session_id:
+            try:
+                content_ref = store(text, session_id=session_id)
+            except Exception:
+                content_ref = None
+    if len(text) <= _MAX_PERSISTED_STREAM_CHARS:
+        bounded = text
+    else:
+        head = text[:_STREAM_PREVIEW_HEAD_CHARS]
+        tail = text[-_STREAM_PREVIEW_TAIL_CHARS:]
+        omitted = len(text) - len(head) - len(tail)
+        ref_note = (
+            f"; full captured output stored at {content_ref} (inspect with read_tool_result)"
+            if content_ref
+            else ""
+        )
+        bounded = f"{head}\n...[truncated {omitted} chars of {stream_name}{ref_note}]...\n{tail}"
+    extra: dict[str, Any] = {
+        f"{stream_name}_truncated": True,
+        f"{stream_name}_total_chars": len(text),
+    }
+    if capture_truncated:
+        extra[f"{stream_name}_total_bytes"] = total_bytes
+    if content_ref:
+        extra[f"{stream_name}_ref"] = content_ref
+    return bounded, extra
 
 
 async def bash(arguments: dict[str, Any], context: PluginContext) -> dict[str, Any]:
@@ -106,18 +215,18 @@ async def bash(arguments: dict[str, Any], context: PluginContext) -> dict[str, A
         stderr=asyncio.subprocess.PIPE,
         **({"start_new_session": True} if os.name != "nt" else {}),
     )
-    stdout_chunks: list[bytes] = []
-    stderr_chunks: list[bytes] = []
+    stdout_buffer = _BoundedStreamBuffer()
+    stderr_buffer = _BoundedStreamBuffer()
     try:
         await asyncio.wait_for(
-            _run_and_collect(process, stdout_chunks, stderr_chunks),
+            _run_and_collect(process, stdout_buffer, stderr_buffer),
             timeout=timeout_ms / 1000,
         )
     except asyncio.TimeoutError:
         await _kill_process_tree(process)
         details: dict[str, Any] = {"timeout_ms": timeout_ms}
-        partial_stdout = _tail_text(stdout_chunks)
-        partial_stderr = _tail_text(stderr_chunks)
+        partial_stdout = _tail_text(stdout_buffer)
+        partial_stderr = _tail_text(stderr_buffer)
         if partial_stdout:
             details["partial_stdout"] = partial_stdout
         if partial_stderr:
@@ -151,13 +260,29 @@ async def bash(arguments: dict[str, Any], context: PluginContext) -> dict[str, A
     except asyncio.CancelledError:
         await asyncio.shield(_kill_process_tree(process))
         raise
-    stdout = b"".join(stdout_chunks)
-    stderr = b"".join(stderr_chunks)
-    result = {
+    stdout_text = stdout_buffer.to_bytes().decode("utf-8", errors="replace")
+    stderr_text = stderr_buffer.to_bytes().decode("utf-8", errors="replace")
+    stdout_text, stdout_meta = _bound_persisted_stream(
+        stdout_text,
+        stream_name="stdout",
+        capture_truncated=stdout_buffer.truncated,
+        total_bytes=stdout_buffer.total_bytes,
+        context=context,
+    )
+    stderr_text, stderr_meta = _bound_persisted_stream(
+        stderr_text,
+        stream_name="stderr",
+        capture_truncated=stderr_buffer.truncated,
+        total_bytes=stderr_buffer.total_bytes,
+        context=context,
+    )
+    result: dict[str, Any] = {
         "exit_code": int(process.returncode or 0),
-        "stdout": stdout.decode("utf-8", errors="replace"),
-        "stderr": stderr.decode("utf-8", errors="replace"),
+        "stdout": stdout_text,
+        "stderr": stderr_text,
     }
+    result.update(stdout_meta)
+    result.update(stderr_meta)
     if file_checks:
         result.update(await asyncio.to_thread(inspect_file_checks, file_checks))
         result["command_status"] = "completed" if process.returncode == 0 else "failed"

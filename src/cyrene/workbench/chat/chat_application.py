@@ -747,35 +747,6 @@ def chat_first_message(chat: Mapping[str, Any]) -> str:
     return ""
 
 
-def side_agent_parent_transcript(chat: Mapping[str, Any] | None) -> str:
-    if not isinstance(chat, Mapping):
-        return ""
-    sections: list[str] = []
-    for message in chat.get("messages") or ():
-        if not isinstance(message, Mapping) or is_hidden_protocol_record(message):
-            continue
-        role = str(message.get("role") or "message").strip() or "message"
-        content = str(
-            message.get("content")
-            or message.get("body")
-            or message.get("reasoning")
-            or ""
-        ).strip()
-        attachment_names = [
-            str(item.get("name") or item.get("title") or "").strip()
-            for item in message.get("attachments") or ()
-            if isinstance(item, Mapping)
-            and str(item.get("name") or item.get("title") or "").strip()
-        ]
-        if attachment_names:
-            content = (
-                f"{content}\nAttachments: {', '.join(attachment_names)}"
-            ).strip()
-        if content:
-            sections.append(f"[{len(sections) + 1}. {role}]\n{content}")
-    return "\n\n".join(sections)
-
-
 def aggregate_usage(messages: list[Any]) -> dict[str, int]:
     totals = {key: 0 for key in _USAGE_KEYS}
     for message in messages:
@@ -837,6 +808,22 @@ def public_message(message: dict[str, Any]) -> dict[str, Any]:
     ):
         payload.setdefault("activityCard", True)
     return payload
+
+
+def _copy_lineage_fields(chat: Mapping[str, Any], payload: dict[str, Any]) -> None:
+    for key in (
+        "parentChatId",
+        "sourceQuote",
+        "sourceMessageId",
+        "forkedFromChatId",
+        "forkedAtMessageId",
+        "forkMessage",
+        "contextGraphReplay",
+    ):
+        if chat.get(key):
+            payload[key] = chat.get(key)
+    if "contextBranched" in chat:
+        payload["contextBranched"] = bool(chat.get("contextBranched"))
 
 
 def public_chat_light(
@@ -929,16 +916,7 @@ def public_chat_light(
         "pendingQuestion": chat.get("pendingQuestion") or None,
         "firstMessage": chat_first_message(chat),
     }
-    for key in (
-        "parentChatId",
-        "sourceQuote",
-        "forkedFromChatId",
-        "forkedAtMessageId",
-        "forkMessage",
-        "contextGraphReplay",
-    ):
-        if chat.get(key):
-            payload[key] = chat.get(key)
+    _copy_lineage_fields(chat, payload)
     plan = chat.get("activePlan")
     if isinstance(plan, Mapping) and str(plan.get("status") or "") in _VISIBLE_PLAN_STATUSES:
         payload["activePlan"] = _clone_json(dict(plan))
@@ -1481,6 +1459,5 @@ __all__ = [
     "resolve_composer_input_context",
     "sanitize_durable_traces",
     "short_id",
-    "side_agent_parent_transcript",
     "utc_now_iso",
 ]

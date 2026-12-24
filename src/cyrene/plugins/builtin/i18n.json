@@ -241,6 +241,16 @@
         "description": "每轮自动告诉 Agent 当前对话旁边可见的分屏。"
       }
     },
+    "cyrene_side_chat": {
+      "en": {
+        "name": "Side chat",
+        "description": "Independent side conversations branched from the active chat context, opened from selected text or /side."
+      },
+      "zh": {
+        "name": "侧边对话",
+        "description": "基于当前对话上下文分叉出的独立侧边对话，可通过划词或 /side 调出。"
+      }
+    },
     "cyrene_cli": {
       "en": {
         "name": "CLI Plugins",
@@ -2681,6 +2691,46 @@
       "zh": {
         "name": "点击文本",
         "description": "点击文本或可访问标签与给定文字匹配的首个可见元素。"
+      }
+    },
+    "browser_key_down": {
+      "en": {
+        "name": "Hold key",
+        "description": "Press and hold a keyboard key in the current browser tab until browser_key_up is called. Useful for modifier-clicks (such as holding Shift), games, or continuous controls."
+      },
+      "zh": {
+        "name": "按住按键",
+        "description": "在当前浏览器标签页中按住一个键盘按键，直到调用 browser_key_up 松开。适用于组合点击（如按住 Shift）、游戏或持续控制。"
+      }
+    },
+    "browser_key_press": {
+      "en": {
+        "name": "Press key",
+        "description": "Press a keyboard key or shortcut in the current browser tab (e.g. Enter, Escape, Tab, Space, ArrowDown, Control+a, Shift+Tab). Works on any focused element, page, or canvas. Supports optional modifiers, repeat count, hold_ms, and ref to focus an element first."
+      },
+      "zh": {
+        "name": "按下按键",
+        "description": "在当前浏览器标签页中按下键盘按键或快捷键（如 Enter、Escape、Tab、Space、ArrowDown、Control+a、Shift+Tab）。适用于任意聚焦元素、页面或画布，支持 modifiers、repeat、hold_ms 和先聚焦元素的 ref。"
+      }
+    },
+    "browser_key_type": {
+      "en": {
+        "name": "Type keys",
+        "description": "Send trusted keystrokes for a text string to the currently focused page element without clearing existing text. Use for canvas, terminals, code editors, OTP inputs, or custom key listeners where browser_type or browser_type_ref cannot be used."
+      },
+      "zh": {
+        "name": "键入按键",
+        "description": "向当前聚焦的页面元素逐字符发送可信按键输入而不清空现有内容。适用于画布、终端、代码编辑器、验证码输入框或自定义按键监听器等无法使用 browser_type/browser_type_ref 的场景。"
+      }
+    },
+    "browser_key_up": {
+      "en": {
+        "name": "Release key",
+        "description": "Release a keyboard key previously held with browser_key_down in the current browser tab."
+      },
+      "zh": {
+        "name": "松开按键",
+        "description": "在当前浏览器标签页中松开此前通过 browser_key_down 按住的键盘按键。"
       }
     },
     "browser_navigate": {

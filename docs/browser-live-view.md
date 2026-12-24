@@ -178,6 +178,10 @@ changed source file; the snapshot is removed after at most 15 minutes.
 | `browser_click_at` | Click viewport coordinates. |
 | `browser_type` | Type into an input (optionally submit). |
 | `browser_type_ref` | Type into an editable element ref returned by `browser_snapshot`. |
+| `browser_key_press` | Press a keyboard key or shortcut chord (e.g. `Enter`, `Escape`, `ArrowDown`, `Control+a`). |
+| `browser_key_down` | Press and hold a single key until `browser_key_up` is called. |
+| `browser_key_up` | Release a key previously held with `browser_key_down`. |
+| `browser_key_type` | Send trusted per-character keystrokes without clearing existing text (works on canvas, terminals, and custom key listeners). |
 | `browser_upload_files` | Attach exact local files to an intercepted or referenced file input with single-use human approval outside full-access mode. |
 | `browser_wait` | Wait for SPA URL/text/selector conditions after async rendering. |
 | `browser_network_log` | Return recent resource/fetch/XHR URLs visible to the page. |

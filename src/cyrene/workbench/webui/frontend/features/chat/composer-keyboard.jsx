@@ -42,7 +42,8 @@ function handleSlashKey(event, { slashDraftOpen, slashItems, slashActiveIndex, d
     if (event.key === "Enter" || event.key === "Tab") {
       if (event.nativeEvent && event.nativeEvent.isComposing) return true;
       event.preventDefault();
-      chooseSlashCommand(slashItems[Math.min(slashActiveIndex, slashItems.length - 1)]);
+      var triggers = { Tab: "tab", Enter: "enter" };
+      chooseSlashCommand(slashItems[Math.min(slashActiveIndex, slashItems.length - 1)], triggers[event.key]);
       return true;
     }
     if (event.key === "Escape") {

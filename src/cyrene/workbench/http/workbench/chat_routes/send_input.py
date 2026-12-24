@@ -169,6 +169,14 @@ async def _builtin_command(message, command, chat, language):
         str(chat.get("projectId") or ""),
     ) if candidate else None
     if descriptor is not None:
+        if descriptor.get("execution") == "client":
+            return message, command, dynamic_command, dynamic_command_prompt, localized_error_response(
+                "This command opens a Workbench action and cannot be sent as a message.",
+                "此命令用于调出工作台交互，不能直接作为消息发送。",
+                400,
+                "client_command_unsupported_in_turn",
+                language=language,
+            )
         command = str(descriptor.get("id") or "")
         dynamic_command = (
             descriptor if descriptor.get("source") != "builtin" else None

@@ -254,6 +254,38 @@ plugin_pack = PluginPack(
                 ),
             },
         ),
+        "topbar_islands": (
+            {
+                "id": "remote_session",
+                "title": "Remote Desktop",
+                "subtitle": "Active remote desktop session",
+                "icon_name": "monitor",
+                "width": "full",
+                "compact_fallback": "dot",
+                "mode": "ephemeral",
+                "priority": 75,
+                "accent": "green",
+                "popover": {
+                    "mode": "native",
+                    "view": "main",
+                },
+                "actions": (
+                    {
+                        "id": "disconnect",
+                        "label": "Disconnect",
+                        "method": "remoteDesktop.island.disconnectAll",
+                        "tone": "danger",
+                        "i18n": {"zh": {"label": "断开连接"}},
+                    },
+                ),
+                "i18n": {
+                    "zh": {
+                        "title": "远程桌面",
+                        "subtitle": "活跃的远程桌面会话",
+                    }
+                },
+            },
+        ),
     },
 )
 

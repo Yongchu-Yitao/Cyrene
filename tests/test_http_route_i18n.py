@@ -9,7 +9,7 @@ from fastapi import APIRouter
 
 from cyrene.workbench.http import errors as route_errors
 from cyrene.plugins.builtin.cyrene_content.routes import register_search_routes
-from cyrene.workbench.http.workbench.chat_routes import run_action_routes, run_send_routes
+from cyrene.workbench.http.workbench.chat_routes import run_action_routes
 from cyrene.plugins.builtin.cyrene_voice.workbench_routes import register_voice_routes
 
 
@@ -82,30 +82,28 @@ async def test_button_action_projection_follows_app_language(monkeypatch) -> Non
     assert result == {"message": "[Button action] Continue", "stream": False}
 
 
-def test_side_agent_prompt_is_not_forced_to_chinese() -> None:
-    from dataclasses import replace
-    from cyrene.workbench.http.workbench.chat_routes.send_request import SendOrigin, SendOptions
+def test_side_chat_branch_prompt_respects_language() -> None:
+    from cyrene.plugins.builtin.cyrene_side_chat.context import branch_context_prompt
 
-    operation = run_send_routes._SendOperation(
-        SimpleNamespace(context=SimpleNamespace(), service=SimpleNamespace()),
-        "chat-1",
-        {},
-        detached=False,
+    en = branch_context_prompt(
+        "selected text",
+        language="en",
+        fallback_conversation="User: context",
     )
-    operation.origin = SendOrigin.parse({})
-    operation.options = SendOptions.parse({})
-    from cyrene.workbench.http.workbench.chat_routes.send_input import SendInput, PreparedUserTurn
-    operation.turn = PreparedUserTurn(SendInput("What does this imply?", "What does this imply?", "", [], []), {}, "")
-    operation.is_external_agent = False
-    operation.is_side_agent = True
-    operation.chat = {"sourceQuote": "selected text"}
-    operation.parent_transcript = "User: context"
-    operation.options = replace(operation.options, lang="en")
+    assert "<selected_quote>" in en
+    assert "selected text" in en
+    assert "<main_conversation>" in en
+    assert "独立侧边对话" not in en
+    assert "用户" not in en
 
-    operation._build_agent_message()
-
-    assert "User question:" in operation.agent_message
-    assert "用户问题" not in operation.agent_message
+    zh = branch_context_prompt(
+        "选中内容",
+        language="zh",
+    )
+    assert "<selected_quote>" in zh
+    assert "选中内容" in zh
+    assert "<main_conversation>" not in zh
+    assert "独立侧边对话" in zh
 
 
 async def test_voice_route_does_not_expose_raw_service_error() -> None:

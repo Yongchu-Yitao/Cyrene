@@ -21,7 +21,12 @@ export function wbcBrowserTitlebarHandlers(pictureInPictureAvailable, maximize, 
   return pictureInPictureAvailable ? { maximize: maximize, restore: restore } : { maximize: maximize };
 }
 
-export function WbcBrowserRestoreButton({ available, onRestore, icon, title }) {
+export function WbcBrowserRestoreButton({ available, onRestore, icon, title, className, label }) {
   if (!available) return null;
-  return <button type="button" onClick={onRestore} title={title} aria-label={title}>{icon}</button>;
+  return (
+    <button type="button" className={className} onClick={onRestore} title={title} aria-label={title}>
+      {icon}
+      {label && <span className="wbc-browser-size-label" aria-hidden="true">{label}</span>}
+    </button>
+  );
 }

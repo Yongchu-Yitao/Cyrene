@@ -53,9 +53,16 @@ export function useWbcComposerContextResource(projectId, projectWorkspacePath, c
   return { contextState, contextCatalogLoading, contextCatalogLoaded, invalidate, selectWorkspace };
 }
 
+var WBC_SLASH_CATALOG_CACHE = {};
+
 export function useWbcComposerCommandCatalog({ builtinContextCapabilities, draft, toolsOpen, projectId, command, setCommand }) {
-  var [slashCommandCatalog, setSlashCommandCatalog] = useWbcState([]);
-  var [slashCommandCatalogLoaded, setSlashCommandCatalogLoaded] = useWbcState(false);
+  var cacheKey = String(projectId || "__default__");
+  var [slashCommandCatalog, setSlashCommandCatalog] = useWbcState(function () {
+    return Array.isArray(WBC_SLASH_CATALOG_CACHE[cacheKey]) ? WBC_SLASH_CATALOG_CACHE[cacheKey] : [];
+  });
+  var [slashCommandCatalogLoaded, setSlashCommandCatalogLoaded] = useWbcState(function () {
+    return Array.isArray(WBC_SLASH_CATALOG_CACHE[cacheKey]);
+  });
   var [slashCommandCatalogLoading, setSlashCommandCatalogLoading] = useWbcState(false);
   useWbcEffect(function () {
     if (!builtinContextCapabilities || (draft.indexOf("/") !== 0 && !toolsOpen) || slashCommandCatalogLoaded) {
@@ -71,6 +78,7 @@ export function useWbcComposerCommandCatalog({ builtinContextCapabilities, draft
     ).then(function (payload) {
       if (cancelled) return;
       var commands = Array.isArray(payload && payload.commands) ? payload.commands : [];
+      WBC_SLASH_CATALOG_CACHE[cacheKey] = commands;
       setSlashCommandCatalog(commands);
       if (command && !commands.some(function (item) { return item && item.id === command; })) {
         setCommand("");
@@ -85,17 +93,13 @@ export function useWbcComposerCommandCatalog({ builtinContextCapabilities, draft
   }, [builtinContextCapabilities, draft.indexOf("/") === 0, toolsOpen, slashCommandCatalogLoaded, projectId]);
 
   useWbcEffect(function () {
-    setSlashCommandCatalog([]);
-    setSlashCommandCatalogLoaded(false);
+    var cached = WBC_SLASH_CATALOG_CACHE[cacheKey];
+    setSlashCommandCatalog(Array.isArray(cached) ? cached : []);
+    setSlashCommandCatalogLoaded(Array.isArray(cached));
   }, [projectId]);
 
-  useWbcEffect(function () {
-    if (draft.indexOf("/") !== 0 && !toolsOpen && !command && slashCommandCatalogLoaded) {
-      setSlashCommandCatalogLoaded(false);
-    }
-  }, [draft.indexOf("/") === 0, toolsOpen, command]);
-
   function invalidate() {
+    delete WBC_SLASH_CATALOG_CACHE[cacheKey];
     setSlashCommandCatalog([]);
     setSlashCommandCatalogLoaded(false);
   }

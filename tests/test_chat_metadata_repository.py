@@ -167,12 +167,12 @@ def test_application_and_automatic_rename_use_metadata_boundary(repository, forb
     namer = ChatSessionNamingApplicationService(ChatSessionNamingDependencies(
         mutate_metadata=repository.mutate_metadata, utc_now_iso=lambda: "now",
     ))
-    assert namer._persist("chat", "Generated title") is True
+    assert namer._persist("chat", "Generated title") == (True, "chat", "")
     renamed = app_services.rename_chat("chat", "Manual title")
     assert renamed["title"] == "Manual title"
     assert "messages" not in renamed
     repository.mutate_metadata("chat", lambda chat: chat.update(titleNamingStatus="pending"))
-    assert namer._persist("chat", "Late generated title") is False
+    assert namer._persist("chat", "Late generated title") == (False, "chat", "")
     assert repository.get_metadata("chat")["title"] == "Manual title"
 
 

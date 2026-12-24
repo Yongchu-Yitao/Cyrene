@@ -1,7 +1,8 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { PluginFrontendService, PluginView, pluginLocalizedField } from "../../platform/plugins.jsx"
 import { WBC_CHAT_MODEL_CHANGED_EVENT, WBC_ICONS, WORKBENCH_BUDGET_CODES, WorkbenchChatModel, useWbcEffect, useWbcRef, useWbcState, wbcAgentConnectionLabel, wbcAgentDisplayName, wbcChatAgent, wbcCompactNumber, wbcCurrentModel, wbcErrorText, wbcFormatTime, wbcIsBuiltinAgent, wbcModelAccessLabel, wbcModelContextLimit, wbcOpenAgentDetail, wbcStructuredEventSummary, wbcT, wbcUsageReported } from "../../workbench-chat.jsx"
-import { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcBrowserSplit, WbcChangeSplit, WbcChatSplit, WbcMapPaneContent, WbcSideAgentSplit, WbcSubagentsTab, wbcChatArtifactFiles, wbcMapItemLabel, wbcProjectFileDraftKey } from "./split-pane.jsx"
+import { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcBrowserSplit, WbcChangeSplit, WbcChatSplit, WbcMapPaneContent, WbcSubagentsTab, wbcChatArtifactFiles, wbcMapItemLabel, wbcProjectFileDraftKey } from "./split-pane.jsx"
+import { WbcSideChatPane } from "../side-chat/side-chat-pane.jsx"
 import { wbcStartFileDrag } from "./file-resources.jsx"
 import { WbcResourceListRow } from "./resource-list.jsx"
 import { contextBlockColorIndex } from "./behavior.mjs"
@@ -1515,26 +1516,14 @@ function WbcDetachedPaneApp() {
         </div>
       </section>;
     }
-    if (kind === "side-agent") {
-      var agents = Array.isArray(context.agents) ? context.agents : [];
-      var agent = context.agent || agents.find(function (candidate) {
-        return String(candidate && candidate.id || "") === String(context.payload || "");
-      }) || null;
-      return agent ? <WbcSideAgentSplit
-        agent={agent}
-        agents={agents}
-        project={context.project || null}
+    if (kind === "side-chat") {
+      var sideChats = Array.isArray(context.agents) ? context.agents : [];
+      var sideChat = context.agent || sideChats.find(function (c) { return String(c && c.id || "") === String(context.payload || ""); }) || null;
+      return sideChat ? <WbcSideChatPane sideChat={sideChat} sideChats={sideChats} project={context.project || null}
         onOpenFile={function (file) { openContent("file", file); }}
-        onUpdate={function (next) {
-          var nextAgents = agents.map(function (candidate) { return candidate.id === next.id ? next : candidate; });
-          updateDescriptor({ agent: next, agents: nextAgents });
-        }}
-        onSelect={function (agentId) {
-          var next = agents.find(function (candidate) { return String(candidate.id || "") === String(agentId || ""); }) || null;
-          updateDescriptor({ payload: agentId, agent: next });
-        }}
-        onClose={closeWindow}
-      /> : null;
+        onUpdate={function (next) { updateDescriptor({ agent: next, agents: sideChats.map(function (c) { return c.id === next.id ? next : c; }) }); }}
+        onSelect={function (targetId) { updateDescriptor({ payload: targetId, agent: sideChats.find(function (c) { return String(c.id || "") === String(targetId || ""); }) || null }); }}
+        onEnsurePersisted={function (draft) { return Promise.resolve(draft); }} /> : null;
     }
     return null;
   }

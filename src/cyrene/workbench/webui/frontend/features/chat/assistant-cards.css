@@ -62,17 +62,23 @@
 .wbc-weather-scene.weather-fog{--weather-color:#a5b4be;--weather-glow:rgba(154,175,187,.18)}
 .wbc-weather-scene.weather-night{--weather-color:#f4dda6;--weather-glow:rgba(84,101,187,.26)}
 
+/* Home sections share one container, theme scheme and .wbc-home-grid visual shell. */
+.wbc-assistant-home {
+  --card-line:var(--wb-line,var(--line)); --card-muted:var(--wb-muted,var(--text-3));
+  color-scheme:dark; container:assistant-home / inline-size;
+  position:relative; isolation:isolate; box-sizing:border-box;
+  color:var(--wb-text,var(--text));
+}
+html[data-theme="light"] .wbc-assistant-home {color-scheme:light}
 /* Home is part of the conversation canvas, never a framed or pinnable card. */
 .wbc-home-cards.wbc-assistant-home {
-  --card-line:var(--wb-line,var(--line)); --card-muted:var(--wb-muted,var(--text-3));
   --home-gutter:clamp(20px,4cqi,40px);
-  color-scheme:dark; container:assistant-home / inline-size;
-  position:relative; isolation:isolate; box-sizing:border-box; overflow:clip;
+  overflow:clip;
   width:calc(100% + 2 * var(--wbc-thread-inset-inline,28px)); max-width:none;
   margin:0 calc(-1 * var(--wbc-thread-inset-inline,28px)); padding:28px var(--home-gutter) 32px;
-  border:0; border-radius:0; box-shadow:none; background:transparent; color:var(--wb-text,var(--text));
+  border:0; border-radius:0; box-shadow:none; background:transparent;
 }
-html[data-theme="light"] .wbc-home-cards.wbc-assistant-home {color-scheme:light}
+.wbc-assistant-home.wbc-home-inline {width:100%;max-width:100%;min-width:0;margin:12px 0}
 /* Cancel only the transcript inset; ordinary messages retain their own spacing. */
 .assistant-chat .wbc-thread>.wbc-assistant-home:first-child {margin-top:calc(-1 * var(--wbc-thread-inset-top,76px));padding-top:calc(var(--wbc-thread-inset-top,76px) + 12px)}
 .wbc-home-grid {
@@ -80,7 +86,7 @@ html[data-theme="light"] .wbc-home-cards.wbc-assistant-home {color-scheme:light}
   padding:clamp(16px,3cqi,32px); border:var(--wb-card-rim-border,1px solid var(--card-line)); border-radius:18px;
   background:var(--wb-card-bg,var(--surface-1)); box-shadow:var(--wb-card-rim-shadow,none); overflow:clip; isolation:isolate;
 }
-.wbc-assistant-home .wbc-home-section {width:100%;max-width:none;margin:0;padding:0;border:0;border-radius:0;background:transparent;overflow:visible;min-width:0}
+.wbc-assistant-home .wbc-home-section {width:100%;max-width:none;margin:0;padding:0;border:0;border-radius:0;box-shadow:none;background:transparent;overflow:visible;min-width:0}
 .wbc-home-grid>.home-overview {order:0}
 .wbc-home-grid>.home-resume {order:1}
 .wbc-home-grid>.home-results {order:2}

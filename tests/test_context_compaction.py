@@ -213,3 +213,117 @@ def test_distillation_failure_preserves_mechanical_record(tmp_path):
         assert error
     finally:
         session.close()
+
+
+def test_distillation_uses_generous_budget_and_preserves_plugin_failure_message(tmp_path):
+    from cyrene.core.plugin import PluginExecutionError, PluginFailure
+
+    seen_kwargs = []
+
+    async def model(arguments, context):
+        seen_kwargs.append(dict(arguments))
+        raise PluginExecutionError(PluginFailure(
+            error_code="model_output_truncated",
+            message="The model reached its output limit before completing the response.",
+            retryable=True,
+        ))
+
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    session = AgentSession(tmp_path / "data", tmp_path, plugins, registry=_model_registry(model))
+    messages = [{"role": "system", "compacted_block": True,
+                 "content": COMPACT_BLOCK_PREFIX + "\nEarlier evidence " * 200}]
+    try:
+        result, distilled, error = run(session._distill_compacted_messages(
+            messages, context_limit=1_000_000, reserved_tokens=0,
+            run_id="compaction-run", node_id=session.tree.root_id,
+        ))
+        assert result == messages
+        assert not distilled
+        assert seen_kwargs[0]["max_tokens"] == 8_192
+        assert "output limit" in error
+    finally:
+        session.close()
+
+
+def test_compact_messages_bounds_oversized_recent_tool_result():
+    giant = "x" * 200_000
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "old request"},
+        {"role": "assistant", "content": "old reply"},
+        {"role": "user", "content": "new request"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "c-big", "type": "function", "function": {"name": "Bash", "arguments": "{}"}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c-big", "name": "Bash", "content": giant},
+    ]
+    result = compact_messages(messages, context_limit=20_000, force=False)
+    assert result.compacted is True
+    assert result.after_tokens <= int(20_000 * 0.6)
+    tail_tool = result.messages[-1]
+    assert tail_tool["role"] == "tool"
+    assert len(tail_tool["content"]) < len(giant)
+    assert "compacted" in tail_tool["content"]
+
+
+def test_shrunk_giant_tool_result_does_not_falsely_trigger_compaction(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.cyrene_content import tool_result_store as storage
+
+    monkeypatch.setattr(storage, "_RESULT_ROOT", tmp_path / "results")
+    received = []
+
+    async def model(arguments, context):
+        received.append(arguments["messages"])
+        if len(received) == 1:
+            return {
+                "content": "",
+                "tool_calls": [{"id": "big-1", "name": "Dump", "arguments": {}}],
+            }
+        return {"content": "done", "tool_calls": []}
+
+    async def dump(arguments, context):
+        return {"stdout": "item_value_" * 80_000}
+
+    registry = PluginRegistry()
+    registry.register_pack(
+        PluginPack(
+            "test",
+            "test",
+            (
+                Plugin("MiniMax", "model", {"type": "object"}, model, kind="model"),
+                Plugin("Dump", "dump", {"type": "object"}, dump),
+            ),
+        ),
+        source="test",
+    )
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    session = AgentSession(
+        tmp_path / "data",
+        tmp_path,
+        plugins,
+        registry=registry,
+        load_plugins=False,
+        inherit_application_scope=False,
+        plugin_services={"tool_results": storage.ToolResultStore()},
+    )
+    session._configured_compaction_limit = lambda: 100_000
+    try:
+        session.submit("dump everything", run_id="r1")
+        run(session.drain())
+        leaf = session.snapshot()["leaf_id"]
+        path = session.store.get_path(session.tree.id, leaf)
+        assert not any(
+            isinstance(n.value, dict) and n.value.get("role") == "context_compaction"
+            for n in path
+        )
+        # Also verify user node does not duplicate context_mounts blob.
+        user_node = next(n for n in path if isinstance(n.value, dict) and n.value.get("role") == "user")
+        assert "context_mounts" not in user_node.value
+    finally:
+        session.close()

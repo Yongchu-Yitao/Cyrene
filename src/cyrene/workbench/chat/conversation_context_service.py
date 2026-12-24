@@ -204,11 +204,31 @@ def _agent_active_context_nodes(nodes: list[Any]) -> list[Any]:
     return [node for node in nodes if node.id in selected]
 
 
-def _agent_path_messages(nodes: list[Any]) -> list[dict[str, Any]]:
+def _agent_path_messages(
+    nodes: list[Any],
+    *,
+    session_id: str = "",
+    context_limit_tokens: int | None = None,
+    tool_result_service: Any = None,
+) -> list[dict[str, Any]]:
     """Project one ContextTree path into the messages sent to the model."""
 
     from cyrene.core.context.projection import project_model_messages
-    return project_model_messages(nodes)
+
+    messages = project_model_messages(nodes)
+    if tool_result_service is not None and any(
+        isinstance(message, Mapping) and message.get("role") == "tool"
+        for message in messages
+    ):
+        from cyrene.core.context.tool_results import project_tool_messages
+
+        messages = project_tool_messages(
+            messages,
+            service=tool_result_service,
+            session_id=str(session_id or "context-preview"),
+            context_limit_tokens=context_limit_tokens,
+        )
+    return messages
 
 
 def _agent_path_usage(nodes: list[Any]) -> dict[str, int]:
@@ -1201,11 +1221,12 @@ class AgentContextRepository:
             and isinstance(latest_compaction.value, Mapping)
             else {}
         )
+        projected_messages = _agent_path_messages(path)
         state = {
             "treeId": tree.id,
             "rootId": tree.root_id,
             "leafId": leaf.id,
-            "messages": _agent_path_messages(path),
+            "messages": projected_messages,
             "systemPrompt": (
                 mounted_system_prompt
                 or str(root_value.get("content") or "")
@@ -1229,7 +1250,7 @@ class AgentContextRepository:
                 ),
                 "blocks": sum(
                     1
-                    for message in _agent_path_messages(path)
+                    for message in projected_messages
                     if message.get("compacted_block")
                 ),
                 "beforeTokens": int(
@@ -1788,15 +1809,41 @@ class ConversationContextQueryService:
     async def _agent_state(self, chat_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.agent_states.read, chat_id)
 
-    def _agent_segments(
+    def _projected_agent_messages(
         self,
         state: Mapping[str, Any],
-    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        *,
+        ctx_limit: int = 0,
+    ) -> list[dict[str, Any]]:
         raw_messages = state.get("messages")
         messages = [
             dict(message)
             for message in raw_messages if isinstance(message, Mapping)
         ] if isinstance(raw_messages, list) else []
+        if not messages or not any(message.get("role") == "tool" for message in messages):
+            return messages
+        try:
+            from cyrene.core.context.tool_results import project_tool_messages
+            from cyrene.plugins.builtin.cyrene_content.tool_result_store import (
+                get_tool_result_store,
+            )
+
+            return project_tool_messages(
+                messages,
+                service=get_tool_result_store(),
+                session_id=str(state.get("treeId") or "context-preview"),
+                context_limit_tokens=max(0, int(ctx_limit or 0)) or None,
+            )
+        except Exception:
+            return messages
+
+    def _agent_segments(
+        self,
+        state: Mapping[str, Any],
+        *,
+        ctx_limit: int = 0,
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        messages = self._projected_agent_messages(state, ctx_limit=ctx_limit)
         segments = _agent_context_segments(messages, self.approx_token_count)
         ephemeral = str(state.get("ephemeralContext") or "").strip()
         if ephemeral and not _agent_ephemeral_is_mounted(state, ephemeral):
@@ -1816,9 +1863,9 @@ class ConversationContextQueryService:
         model_name: str,
         ctx_limit: int,
     ) -> dict[str, Any]:
-        messages, segments = self._agent_segments(state)
-        used = sum(max(0, int(value or 0)) for value in segments.values())
         limit = max(0, int(ctx_limit or 0))
+        messages, segments = self._agent_segments(state, ctx_limit=limit)
+        used = sum(max(0, int(value or 0)) for value in segments.values())
         actual_model = str(state.get("model") or "").strip()
         selected_model = str(model_name or "").strip()
         raw_identity = state.get("modelIdentity")
@@ -1863,11 +1910,12 @@ class ConversationContextQueryService:
         chat: Mapping[str, Any],
         state: Mapping[str, Any],
     ) -> dict[str, Any]:
-        raw_messages = state.get("messages")
-        messages = [
-            dict(message)
-            for message in raw_messages if isinstance(message, Mapping)
-        ] if isinstance(raw_messages, list) else []
+        configured = str(chat.get("model") or self.default_model() or "")
+        selection = str(chat.get("modelSelectionId") or configured).strip()
+        ctx_limit = self.context_limit(
+            _agent_context_limit_key(state, selection)
+        )
+        messages = self._projected_agent_messages(state, ctx_limit=ctx_limit)
         system_layer, conversation_messages = _agent_system_prefix_layer(
             state,
             messages,
@@ -1915,16 +1963,12 @@ class ConversationContextQueryService:
         message_layer = _message_layer(segments, message_total)
         if message_layer is not None:
             layers.append(message_layer)
-        configured = str(chat.get("model") or self.default_model() or "")
-        selection = str(chat.get("modelSelectionId") or configured).strip()
         total = sum(int(layer.get("totalTokens") or 0) for layer in layers)
         payload = self._blocks_payload(
             layers,
             message_total,
             context_used=total,
-            context_limit=self.context_limit(
-                _agent_context_limit_key(state, selection)
-            ),
+            context_limit=ctx_limit,
             used_plugin_packs=list(state.get("usedPluginPacks") or []),
             used_standalone_plugins=list(state.get("usedStandalonePlugins") or []),
             message_count=len(messages),

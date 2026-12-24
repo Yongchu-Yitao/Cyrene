@@ -3,9 +3,11 @@ import { WbcFileVisual } from "./file-resources.jsx"
 
 export function WbcComposerTopOverlay({ children }) { return children ? <div className="wbc-composer-overlay">{children}</div> : null; }
 
-export function WbcComposerAttachmentView({ attachments, failedImagePreviews, setFailedImagePreviews, setAttachments, awaitingAnswer }) {
-  return attachments.length > 0 && (
+export function WbcComposerAttachmentView({ attachments, failedImagePreviews, setFailedImagePreviews, setAttachments, awaitingAnswer, leadingAttachment }) {
+  if (!attachments.length && !leadingAttachment) return null;
+  return (
           <div className="wbc-attach-row">
+            {leadingAttachment}
             {attachments.map(function (file, i) {
               var isImg = file.kind === "image" || String(file.content_type || "").indexOf("image") === 0;
               var attachmentKey = String(file.id || file.url || i);

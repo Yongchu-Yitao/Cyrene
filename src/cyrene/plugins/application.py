@@ -11,7 +11,7 @@ import inspect
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +36,7 @@ from .native_tools import BuiltinPluginSeedResult, seed_builtin_plugin_directory
 from .contributions import (
     frontend_views,
     project_tools as _plugin_project_tools,
+    topbar_islands as _plugin_topbar_islands,
     serialize_workbench_surface,
     serialize_workbench_slash_command,
     serialize_workspace_action,
@@ -54,6 +55,10 @@ from .context import (
     PluginFrontendHandler,
     PluginLifecycleHandler,
     PluginSearchHandler,
+)
+from .topbar_islands import (
+    PluginTopbarIslandHandle,
+    get_topbar_island_registry,
 )
 from cyrene.core.plugin.registry import (
     PluginLoadFailure,
@@ -471,6 +476,7 @@ class PluginApplicationHost:
 
         views: list[dict[str, Any]] = []
         project_tools: list[dict[str, Any]] = []
+        topbar_islands: list[dict[str, Any]] = []
         surfaces: list[dict[str, Any]] = []
         file_types: list[dict[str, Any]] = []
         actions: list[dict[str, Any]] = []
@@ -491,6 +497,16 @@ class PluginApplicationHost:
                     continue
                 item["pack_id"] = pack.id
                 project_tools.append(item)
+            for raw in _plugin_topbar_islands(pack):
+                item = dict(raw)
+                popover = item.get("popover")
+                if isinstance(popover, Mapping):
+                    pop_view = str(popover.get("view") or "")
+                    if pop_view and pop_view not in view_ids:
+                        continue
+                item["pack_id"] = pack.id
+                item["key"] = f"{pack.id}/{item.get('id', '')}"
+                topbar_islands.append(item)
             surfaces.extend(
                 serialize_workbench_surface(pack, value)
                 for value in workbench_surfaces(pack)
@@ -514,6 +530,7 @@ class PluginApplicationHost:
         return {
             "views": views,
             "project_tools": project_tools,
+            "topbar_islands": topbar_islands,
             "surfaces": surfaces,
             "file_types": file_types,
             "actions": actions,
@@ -726,6 +743,7 @@ class PluginApplicationHost:
                     shutdown_handlers=shutdown_handlers,
                     frontend_methods=frontend_methods,
                     registry=self.registry,
+                    topbar_island=PluginTopbarIslandHandle(pack.id),
                 )
                 for setup in pack.application_setups:
                     invoke_setup(setup, context)
@@ -858,10 +876,16 @@ class PluginApplicationHost:
         # Make the pack non-operational before touching its services so clocks
         # cannot start or continue work while shutdown handlers are running.
         self._running_packs.discard(pack_id)
+        get_topbar_island_registry().clear_pack(pack_id)
         self._bump_state_revision()
         from cyrene.plugins.background import reconcile_background_plugin_hosts
 
         await reconcile_background_plugin_hosts(self)
+        get_topbar_island_registry().prune_unavailable(
+            pack.id
+            for pack in self.registry.list_packs()
+            if self.pack_operational(pack.id)
+        )
         handler_timeout = (
             self._SHUTDOWN_HANDLER_TIMEOUT_SECONDS
             if timeout_seconds is None
@@ -923,6 +947,11 @@ class PluginApplicationHost:
         from cyrene.plugins.background import reconcile_background_plugin_hosts
 
         await reconcile_background_plugin_hosts(self)
+        get_topbar_island_registry().prune_unavailable(
+            pack.id
+            for pack in self.registry.list_packs()
+            if self.pack_operational(pack.id)
+        )
 
     async def startup(self) -> None:
         if self._started:
@@ -968,6 +997,11 @@ class PluginApplicationHost:
         from cyrene.plugins.background import reconcile_background_plugin_hosts
 
         await reconcile_background_plugin_hosts(self)
+        get_topbar_island_registry().prune_unavailable(
+            pack.id
+            for pack in self.registry.list_packs()
+            if self.pack_operational(pack.id)
+        )
 
     def service(self, name: str) -> Any | None:
         normalized = str(name or "").strip()

@@ -50,15 +50,25 @@ def _signature(message):
     return (content, ()) if content else None
 
 
+def _last_user_index(messages) -> int:
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index].get("role") == "user":
+            return index
+    return -1
+
+
 def restore_reasoning(messages, context, model):
     """Recover only exact, unambiguous responses on this conversation's path.
 
     Nonempty tool reasoning travels through the core projection. Empty reasoning
-    and plain assistant reasoning must also be replayed from the exact record.
+    and plain assistant reasoning must also be replayed from the exact record
+    within the active user turn. Prior completed user turns do not replay
+    historical reasoning.
     Never fetch another branch or guess reasoning for summaries/foreign models.
     """
+    last_user = _last_user_index(messages)
     missing = [i for i, message in enumerate(messages)
-               if message.get("role") == "assistant" and _reasoning(message) is None]
+               if i > last_user and message.get("role") == "assistant" and _reasoning(message) is None]
     if not missing or context.tree is None or not context.tree_id or not context.node_id:
         return messages
     path = context.tree.get_path(context.tree_id, context.node_id)
@@ -110,12 +120,13 @@ def normalize_reasoning_content(payload):
     missing = False
     raw_messages = payload.get("messages")
     if raw_messages:
+        last_user = _last_user_index(raw_messages)
         new_messages = None
         for index, message in enumerate(raw_messages):
             if message.get("role") != "assistant":
                 continue
             reasoning = _reasoning(message)
-            if reasoning is None:
+            if index > last_user and reasoning is None:
                 missing = True
             needs_update = (
                 (reasoning is not None and message.get("reasoning_content") != reasoning)

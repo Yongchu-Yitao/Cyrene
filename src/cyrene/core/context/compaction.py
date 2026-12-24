@@ -17,6 +17,8 @@ _TOKEN_JSON_ENCODE = json.JSONEncoder(
 
 
 def message_token_estimate(message: dict[str, Any]) -> int:
+    from .token_estimate import approx_token_count
+
     visual_tokens = 0
     content = message.get("content")
     if isinstance(content, list):
@@ -27,8 +29,8 @@ def message_token_estimate(message: dict[str, Any]) -> int:
         if images:
             visual_tokens = sum(estimate_image_tokens(block) for block in images)
             message = {**message, "content": [block for block in content if block not in images]}
-    encoded = _TOKEN_JSON_ENCODE(message).encode("utf-8")
-    return visual_tokens + max(1, (len(encoded) + 3) // 4)
+    encoded = _TOKEN_JSON_ENCODE(message)
+    return visual_tokens + max(1, approx_token_count(encoded))
 
 
 def messages_token_estimate(messages: list[dict[str, Any]]) -> int:
@@ -122,6 +124,35 @@ class ContextCompaction:
     needs_distillation: bool
 
 
+def _bound_oversized_recent_tool_results(
+    recent: list[dict[str, Any]],
+    *,
+    max_tool_tokens: int,
+) -> list[dict[str, Any]]:
+    """Defensively cap any unprojected giant tool result left in the exact tail."""
+
+    bounded: list[dict[str, Any]] = []
+    char_budget = max(1_000, int(max_tool_tokens) * 2)
+    head_chars = char_budget // 2
+    tail_chars = char_budget - head_chars
+    for message in recent:
+        if message.get("role") != "tool" or message_token_estimate(message) <= max_tool_tokens:
+            bounded.append(message)
+            continue
+        content = str(message.get("content") or "")
+        if len(content) <= char_budget:
+            bounded.append(message)
+            continue
+        omitted = len(content) - head_chars - tail_chars
+        preview = (
+            f"{content[:head_chars]}\n"
+            f"... [compacted {omitted} chars of bulky tool output] ...\n"
+            f"{content[-tail_chars:]}"
+        )
+        bounded.append({**message, "content": preview})
+    return bounded
+
+
 def compact_messages(
     messages: list[dict[str, Any]],
     *,
@@ -190,6 +221,15 @@ def compact_messages(
     }
     compacted_messages = [*leading_system, block, *recent]
     after = messages_token_estimate(compacted_messages) + reserved
+    if limit and after > int(limit * COMPACT_TRIGGER_RATIO):
+        recent_tool_cap = max(512, int(limit * COMPACT_RECENT_RATIO) // 2)
+        bounded_recent = _bound_oversized_recent_tool_results(
+            recent,
+            max_tool_tokens=recent_tool_cap,
+        )
+        if bounded_recent != recent:
+            compacted_messages = [*leading_system, block, *bounded_recent]
+            after = messages_token_estimate(compacted_messages) + reserved
     if after >= before:
         # The mechanical record intentionally keeps user/assistant text exact.
         # It can therefore be a little larger than the source when the prefix

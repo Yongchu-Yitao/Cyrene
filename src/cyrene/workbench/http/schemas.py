@@ -139,11 +139,6 @@ class AgentRequestResponseBody(APIBody):
     response: dict[str, Any]
 
 
-class SideAgentCreateBody(APIBody):
-    quote: str = Field(min_length=1, max_length=12_000)
-    title: str | None = Field(default=None, max_length=160)
-
-
 class ChatUpdateBody(APIBody):
     title: str | None = Field(default=None, max_length=160)
     agent: AgentBindingBody | None = None

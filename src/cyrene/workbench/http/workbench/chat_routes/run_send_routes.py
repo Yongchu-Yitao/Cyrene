@@ -378,17 +378,8 @@ class _SendOperation:
                 "agent_binding_locked",
                 language=self.options.lang,
             )
-        self.is_side_agent = str(self.chat.get("kind") or "") == "side-agent"
+        self.is_side_agent = str(self.chat.get("kind") or "") == "side-chat"
         self.completed_turn_count_before = self.service.completed_turn_count(self.chat)
-        parent = (
-            await asyncio.to_thread(
-                self.service.repository.get,
-                str(self.chat.get("parentChatId") or ""),
-            )
-            if self.is_side_agent
-            else None
-        )
-        self.parent_transcript = self.service.side_agent_parent_transcript(parent)
         stored_mode = str(self.chat.get("permissionMode") or "").strip().lower()
         selected_mode = self.options.requested_mode or stored_mode
         self.mode = selected_mode if selected_mode in permission_modes else "default"
@@ -779,30 +770,6 @@ class _SendOperation:
         self.agent_message = self.turn.input.message
         if self.is_external_agent and self.turn.input.command:
             self.agent_message = "/" + self.turn.input.command + ((" " + self.turn.input.message) if self.turn.input.message else "")
-        if self.is_side_agent:
-            source_quote = str(self.chat.get("sourceQuote") or "").strip()
-            self.agent_message = localized(
-                "You are an independent Side Agent attached to the main conversation. "
-                "main_conversation contains the complete public conversation at the "
-                "time of the question. Use the whole conversation to understand the "
-                "request, with selected_quote as the user's current focus. Do not "
-                "invent facts absent from the supplied context.\n\n"
-                "<main_conversation>\n{conversation}\n</main_conversation>\n\n"
-                "<selected_quote>\n{quote}\n</selected_quote>\n\n"
-                "User question:\n{question}",
-                "你是主对话旁的独立 Side Agent。以下 main_conversation 是提问发生时"
-                "主对话的完整公开内容；请结合全部对话理解问题，并把 selected_quote "
-                "作为用户当前关注的重点。不要假装上下文中未提供的事实。\n\n"
-                "<main_conversation>\n{conversation}\n</main_conversation>\n\n"
-                "<selected_quote>\n{quote}\n</selected_quote>\n\n"
-                "用户问题：\n{question}",
-                language=self.options.lang,
-                conversation=self.parent_transcript
-                or localized("(empty)", "（空）", language=self.options.lang),
-                quote=source_quote
-                or localized("(none)", "（无）", language=self.options.lang),
-                question=self.turn.input.message,
-            )
         if self.turn.input.normalized:
             self.agent_message = (
                 self.agent_message

@@ -27,7 +27,7 @@ def _select_answer_permission_mode(
     requested_mode: str,
     allowed_modes,
 ) -> tuple[str, bool]:
-    is_side_agent = str(chat.get("kind") or "") == "side-agent"
+    is_side_agent = str(chat.get("kind") or "") == "side-chat"
     stored_mode = str(chat.get("permissionMode") or "").strip().lower()
     selected = requested_mode or stored_mode
     mode = selected if selected in allowed_modes else "default"

@@ -103,7 +103,7 @@ def _workflow_owned_pack_ids(commands: list[dict[str, Any]]) -> frozenset[str]:
     return frozenset(
         str(item.get("pack_id") or "").strip()
         for item in commands
-        if isinstance(item.get("workflow"), dict)
+        if (isinstance(item.get("workflow"), dict) or item.get("execution") == "client")
         and str(item.get("pack_id") or "").strip()
     )
 

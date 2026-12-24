@@ -48,7 +48,7 @@
     "notification", "notification_changed", "office_session_update",
     "phase_transition",
     "plan",
-    "plan_progress",
+    "plan_progress", "plugin_topbar_island_update",
     "round_guidance_update",
     "remote_devices_changed",
     "remote_job_update",

@@ -115,6 +115,11 @@ _WORKBENCH_CHAT_SOURCE_FILES = (
     "features/chat/viewer.jsx",
     "features/chat/context-panel.jsx",
     "features/chat/terminal-controller.jsx",
+    "features/side-chat/side-chat-api.jsx",
+    "features/side-chat/side-chat-selection.jsx",
+    "features/side-chat/side-chat-pane.jsx",
+    "features/side-chat/side-chat-panel.jsx",
+    "features/side-chat/side-chat-controller.jsx",
     "features/chat/index.jsx",
 )
 
@@ -169,6 +174,7 @@ _WORKBENCH_STYLE_FILES = (
     "features/chat/settings-surfaces.css",
     "features/chat/shell.css",
     "features/chat/workspace.css",
+    "features/side-chat/side-chat.css",
     "features/settings/layout.css",
 )
 
@@ -268,7 +274,10 @@ def workbench_chat_route_source() -> str:
         / "cyrene" / "plugins" / "builtin"
         / "cyrene_voice"
         / "workbench_routes.py",
-        src / "chat_routes" / "side_agents_routes.py",
+        source_root
+        / "cyrene" / "plugins" / "builtin"
+        / "cyrene_side_chat"
+        / "routes.py",
         src / "chat_routes" / "detail_routes.py",
         src / "chat_routes" / "agent_config_routes.py",
         src / "chat_routes" / "groups_routes.py",

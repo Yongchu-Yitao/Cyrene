@@ -41,7 +41,7 @@ def test_context_trace_infers_blocks_for_plain_messages() -> None:
 def test_token_runs_match_legacy_estimate_and_bound_cache():
     import random
     import re
-    from cyrene.observability.context_trace import approx_token_count, _cached_token_count
+    from cyrene.core.context.token_estimate import approx_token_count, _cached_token_count
     def legacy(source):
         source = str(source or '')
         return sum(max(1, (len(unit) + 3) // 4) if re.fullmatch(r'[A-Za-z0-9_]+', unit) else 1
@@ -73,3 +73,15 @@ def test_same_length_message_edit_recomputes_content_statistics():
     assert first['total_tokens_est'] == 1
     assert second['total_tokens_est'] == 4
     assert first['included'][0]['content_sha256_16'] != second['included'][0]['content_sha256_16']
+
+
+def test_ascii_json_punctuation_is_not_counted_one_token_per_char():
+    from cyrene.observability.context_trace import approx_token_count
+    from cyrene.core.context.compaction import message_token_estimate
+
+    payload = '{"a":"b","c":{"d":[1,2,3,4],"e":"\\/path\\/to\\/file.py"}}' * 20
+    tokens = approx_token_count(payload)
+    # 1,120 chars of pure printable ASCII should estimate near len/4 (~280), not >600.
+    assert 200 <= tokens <= 350
+    msg_tokens = message_token_estimate({"role": "tool", "content": payload})
+    assert msg_tokens >= tokens

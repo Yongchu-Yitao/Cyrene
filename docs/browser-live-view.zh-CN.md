@@ -145,6 +145,10 @@ File Upload 更严格：
 | `browser_click_at` | Viewport Coordinate Click |
 | `browser_type` | 输入，可选 Submit |
 | `browser_type_ref` | 向 Ref Element 输入 |
+| `browser_key_press` | 按下键盘按键或快捷键（如 `Enter`、`Escape`、`ArrowDown`、`Control+a`） |
+| `browser_key_down` | 按住单个键盘按键，直到调用 `browser_key_up` |
+| `browser_key_up` | 松开此前通过 `browser_key_down` 按住的按键 |
+| `browser_key_type` | 逐字符发送可信按键输入而不清空现有内容（支持画布、终端与自定义按键监听器） |
 | `browser_upload_files` | 上传指定本地文件；完全访问模式以外需一次性用户批准 |
 | `browser_wait` | 等待 URL/Text/Selector |
 | `browser_network_log` | 查看 Resource/Fetch/XHR URL |

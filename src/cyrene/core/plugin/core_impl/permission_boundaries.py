@@ -82,14 +82,14 @@ def _first_command(raw: str) -> str:
 
 
 _RE_AND_SPLIT = re.compile(r"\s*&&\s*")
-_RE_RM_CMD = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:\\|/[\w./-]+/)?(?:rm|rmdir|unlink)\b")
+_RE_RM_CMD = re.compile(r"(?:^|[;&|\n]\s*)(?:sudo\s+)?(?:\\|/[\w./-]+/)?(?:rm|rmdir|unlink)\b")
 _RE_RM_IFS = re.compile(r"(?:^|\s)(?:rm|rmdir|unlink)(?:\$IFS|\$\{IFS\})")
 _RE_GIT_RESET_HARD = re.compile(r"\bgit\s+reset\b[^\n;&|]*\s--hard\b")
 _RE_GIT_CLEAN_FORCE = re.compile(r"\bgit\s+clean\b[^\n;&|]*\s-[^\s;&|]*f")
-_RE_MKFS_SHRED = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:mkfs(?:\.[\w-]+)?|shred)\b")
-_RE_DD_CMD = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?dd\b")
-_RE_TRUNCATE_CMD = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?truncate\b")
-_RE_FORCE_OVERWRITE = re.compile(r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:mv|cp|install)\b[^\n;&|]*(?:\s-f\b|\s--force\b)")
+_RE_MKFS_SHRED = re.compile(r"(?:^|[;&|\n]\s*)(?:sudo\s+)?(?:mkfs(?:\.[\w-]+)?|shred)\b")
+_RE_DD_CMD = re.compile(r"(?:^|[;&|\n]\s*)(?:sudo\s+)?dd\b")
+_RE_TRUNCATE_CMD = re.compile(r"(?:^|[;&|\n]\s*)(?:sudo\s+)?truncate\b")
+_RE_FORCE_OVERWRITE = re.compile(r"(?:^|[;&|\n]\s*)(?:sudo\s+)?(?:mv|cp|install)\b[^\n;&|]*(?:\s-f\b|\s--force\b)")
 _RE_WRITE_IFS = re.compile(r"\b(?:rm|mv|cp|dd|tee)(?:\$IFS|\$\{IFS\})")
 _RE_FILE_EXT = re.compile(r"\.[A-Za-z0-9]{1,8}$")
 _RE_REDIRECT_TARGET = re.compile(r"(?:^|\s)(\d*)>>?\s*([^\s;&|]+)")
@@ -180,8 +180,22 @@ _PURE_OUTPUT_COMMANDS = frozenset({
     "echo", "printf", "true", "false", ":", "pwd", "sort", "uniq",
     "cut", "tr", "basename", "dirname",
 })
+_TEST_OPERATORS = frozenset({
+    "-e", "-f", "-d", "-r", "-w", "-x", "-s", "-L", "-h",
+    "-b", "-c", "-p", "-S", "-u", "-g", "-k", "-O", "-G", "-N", "-t",
+    "-z", "-n",
+    "=", "==", "!=",
+    "-eq", "-ne", "-lt", "-le", "-gt", "-ge",
+    "-nt", "-ot", "-ef",
+    "!", "-a", "-o", "(", ")", "--",
+})
+_TEST_FILE_UNARY_OPERATORS = frozenset({
+    "-e", "-f", "-d", "-r", "-w", "-x", "-s", "-L", "-h",
+    "-b", "-c", "-p", "-S", "-u", "-g", "-k", "-O", "-G", "-N",
+})
+_TEST_FILE_BINARY_OPERATORS = frozenset({"-nt", "-ot", "-ef"})
 _PATH_READONLY_COMMANDS = frozenset({
-    "ls", "stat", "wc", "head", "tail", "cat", "grep", "rg", "test", "[",
+    "ls", "stat", "wc", "head", "tail", "cat", "grep", "rg",
 })
 _UNSAFE_FIND_FLAGS = frozenset({
     "-delete", "-exec", "-execdir", "-ok", "-okdir",
@@ -210,14 +224,28 @@ def _strip_benign_redirections(tokens: list[str]) -> list[str] | None:
     return cleaned
 
 
+def _normalize_segment_operator(token: str) -> str | None:
+    if token in _SEGMENT_OPERATORS:
+        return token
+    if "\n" not in token:
+        return None
+    stripped = token.rstrip("\n")
+    if not stripped:
+        return ";"
+    if stripped in _SEGMENT_OPERATORS:
+        return stripped
+    return None
+
+
 def _split_shell_segments(command: str) -> list[tuple[str, list[str]]] | None:
     raw = str(command or "").strip()
     if not raw:
         return None
-    if any(marker in raw for marker in ("`", "$(", "<(", ">(", "\n", "\r")):
+    if any(marker in raw for marker in ("`", "$(", "<(", ">(", "\r", "\\\n")):
         return None
     try:
-        lexer = shlex.shlex(raw, posix=True, punctuation_chars=";&|<>")
+        lexer = shlex.shlex(raw, posix=True, punctuation_chars=";&|<>\n")
+        lexer.whitespace = " \t"
         lexer.whitespace_split = True
         lexer.commenters = ""
         tokens = list(lexer)
@@ -227,17 +255,21 @@ def _split_shell_segments(command: str) -> list[tuple[str, list[str]]] | None:
     op_before = ""
     current: list[str] = []
     for token in tokens:
-        if token in _SEGMENT_OPERATORS:
+        normalized_op = _normalize_segment_operator(token)
+        if normalized_op is not None:
             if not current:
+                # Ignore blank lines separated by spaces/tabs between commands.
+                if token.strip("\n") == "":
+                    continue
                 return None
             cleaned = _strip_benign_redirections(current)
             if not cleaned:
                 return None
             segments.append((op_before, cleaned))
-            op_before = token
+            op_before = normalized_op
             current = []
             continue
-        if token in {"&", ";;", ";&", ";;&", "|&"}:
+        if token in {"&", ";;", ";&", ";;&", "|&"} or "\n" in token:
             return None
         current.append(token)
     if current:
@@ -270,16 +302,94 @@ def _is_within_roots(token: str, roots: tuple[Path, ...], workspace: Path) -> bo
     return True
 
 
+def _expand_safe_home_token(token: str) -> str | None:
+    home = str(Path.home().resolve())
+    expanded = token
+    if expanded == "~" or expanded.startswith("~/"):
+        expanded = home + expanded[1:]
+    elif expanded == "$HOME" or expanded.startswith("$HOME/"):
+        expanded = home + expanded[5:]
+    elif expanded == "${HOME}" or expanded.startswith("${HOME}/"):
+        expanded = home + expanded[7:]
+    if not expanded or expanded.startswith("~") or "$" in expanded:
+        return None
+    return expanded
+
+
+def _inspect_readonly_test_segment(
+    tokens: list[str],
+    roots: tuple[Path, ...],
+    workspace: Path,
+) -> tuple[bool, list[str]]:
+    exe = tokens[0]
+    if exe not in {"test", "["}:
+        return False, []
+    args = tokens[1:]
+    if exe == "[":
+        if not args or args[-1] != "]":
+            return False, []
+        args = args[:-1]
+    outside: list[str] = []
+    prev_op = ""
+    for index, token in enumerate(args):
+        if any(char in token for char in ("`", "\n", "\r")) or "$(" in token:
+            return False, []
+        if token in _TEST_OPERATORS:
+            prev_op = token
+            continue
+        if token.startswith("-") and prev_op not in {"=", "==", "!=", "-z", "-n"}:
+            return False, []
+        next_op = args[index + 1] if index + 1 < len(args) else ""
+        is_path_operand = (
+            prev_op in _TEST_FILE_UNARY_OPERATORS
+            or prev_op in _TEST_FILE_BINARY_OPERATORS
+            or next_op in _TEST_FILE_BINARY_OPERATORS
+            or token in {".", ".."}
+            or token.startswith(("/", "~", "./", "../", "$HOME", "${HOME}"))
+            or "/" in token
+        )
+        prev_op = ""
+        if not is_path_operand:
+            if "$" in token:
+                return False, []
+            continue
+        expanded = _expand_safe_home_token(token)
+        if expanded is None:
+            return False, []
+        candidate = Path(expanded)
+        for root in roots:
+            raw_path = Path(os.path.abspath(candidate if candidate.is_absolute() else root / candidate))
+            entry_path = raw_path.parent.resolve() / raw_path.name
+            resolved = raw_path.resolve()
+            if not _within(entry_path, workspace) or not _within(resolved, workspace):
+                reported = str(entry_path if not _within(entry_path, workspace) else resolved)
+                if reported not in outside:
+                    outside.append(reported)
+    return True, outside
+
+
 def _is_benign_readonly_segment(
     tokens: list[str],
     roots: tuple[Path, ...],
     workspace: Path,
+    outside_checks: list[str] | None = None,
 ) -> bool:
     if not tokens:
         return False
     exe = tokens[0]
     if exe in _PURE_OUTPUT_COMMANDS:
         return not any("`" in token or "$(" in token for token in tokens[1:])
+    if exe in {"test", "["}:
+        ok, outside = _inspect_readonly_test_segment(tokens, roots, workspace)
+        if not ok:
+            return False
+        if outside:
+            if outside_checks is None:
+                return False
+            for path in outside:
+                if path not in outside_checks:
+                    outside_checks.append(path)
+        return True
     if exe == "find":
         if any(token in _UNSAFE_FIND_FLAGS for token in tokens[1:]):
             return False
@@ -444,7 +554,11 @@ def _resolve_cd_segment(
     return resolved
 
 
-def _scratch_cleanup(command: str, context: PluginContext) -> list[str] | None:
+def _scratch_cleanup(
+    command: str,
+    context: PluginContext,
+    outside_checks: list[str] | None = None,
+) -> list[str] | None:
     """Recognize bounded .cyrene/scratch deletions with optional read-only inspection."""
     if context.workspace is None:
         return None
@@ -497,7 +611,7 @@ def _scratch_cleanup(command: str, context: PluginContext) -> list[str] | None:
                         return None
                 continue
             roots = (cwd,) if cd_guaranteed else (cwd, workspace)
-            if _is_benign_readonly_segment(tokens, roots, workspace):
+            if _is_benign_readonly_segment(tokens, roots, workspace, outside_checks=outside_checks):
                 continue
             return None
         return targets or None
@@ -632,6 +746,7 @@ def _workspace_destructive_targets(
     command: str,
     context: PluginContext,
     destructive_kind: str,
+    outside_checks: list[str] | None = None,
 ) -> list[str] | None:
     """Recognize explicit, non-sensitive delete/overwrite/truncate targets inside workspace."""
     if context.workspace is None or destructive_kind not in {
@@ -692,7 +807,7 @@ def _workspace_destructive_targets(
                         return None
                 continue
             roots = (cwd,) if cd_guaranteed else (cwd, workspace)
-            if _is_benign_readonly_segment(tokens, roots, workspace):
+            if _is_benign_readonly_segment(tokens, roots, workspace, outside_checks=outside_checks):
                 continue
             return None
         return targets or None
@@ -889,10 +1004,31 @@ def _is_broad_read_root(path: Path) -> bool:
     )
 
 
+def _merge_outside_verification_paths(
+    request: dict[str, Any],
+    outside: list[str],
+) -> dict[str, Any]:
+    if not outside:
+        return request
+    existing = list(request.get("verification_paths") or [])
+    new_paths = [path for path in outside if path not in existing]
+    if not new_paths:
+        return request
+    merged = {
+        **request,
+        "verification_paths": existing + new_paths,
+        "reason": str(request.get("reason") or "") + "\nFile checks: " + ", ".join(new_paths),
+    }
+    if isinstance(merged.get("session_scope"), dict):
+        merged["session_scope"] = {**merged["session_scope"], "outside_file_checks": True}
+    return merged
+
+
 def _destructive_boundary(command, context, destructive):
-    scratch_targets = _scratch_cleanup(command, context)
+    scratch_outside: list[str] = []
+    scratch_targets = _scratch_cleanup(command, context, outside_checks=scratch_outside)
     if scratch_targets:
-        return {
+        return _merge_outside_verification_paths({
             "kind": "scratch_cleanup",
             "operation": "任务中间产物清理",
             "reason": "删除目标均位于当前 workspace 或其子项目的 .cyrene/scratch 内。请结合任务证据判断是否为可清理的中间产物。\n命令：" + command,
@@ -900,10 +1036,16 @@ def _destructive_boundary(command, context, destructive):
             "requires_human": False,
             "always_review": True,
             "single_use": True,
-        }
-    workspace_targets = _workspace_destructive_targets(command, context, destructive["kind"])
+        }, scratch_outside)
+    workspace_outside: list[str] = []
+    workspace_targets = _workspace_destructive_targets(
+        command,
+        context,
+        destructive["kind"],
+        outside_checks=workspace_outside,
+    )
     if workspace_targets:
-        return {
+        return _merge_outside_verification_paths({
             "kind": "destructive_confirmation",
             "operation": destructive["operation"],
             "reason": destructive["detail"],
@@ -911,7 +1053,7 @@ def _destructive_boundary(command, context, destructive):
             "requires_human": False,
             "single_use": False,
             "session_scope": _workspace_session_scope(destructive["kind"], context),
-        }
+        }, workspace_outside)
     return {
         "kind": "destructive_confirmation",
         "operation": destructive["operation"],
@@ -941,11 +1083,7 @@ def bash_boundary(
                 "path_hint": ", ".join(outside), "reason": "Explicit file postconditions inspect these exact paths.",
                 "requires_human": False,
                 "session_scope": _workspace_session_scope("read_elevation", context)}
-    merged = {**request, "verification_paths": outside,
-              "reason": str(request.get("reason") or "") + "\nFile checks: " + ", ".join(outside)}
-    if isinstance(merged.get("session_scope"), dict):
-        merged["session_scope"] = {**merged["session_scope"], "outside_file_checks": True}
-    return merged
+    return _merge_outside_verification_paths(request, outside)
 
 
 def _shell_boundary(

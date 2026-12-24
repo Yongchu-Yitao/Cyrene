@@ -74,6 +74,7 @@ def test_electron_package_includes_main_process_modules():
         "automation/app-use.js",
         "backend/backend-port-waiters.js",
         "browser/browser-input.js",
+        "browser/browser-keyboard.js",
         "browser/browser-target.js",
         "desktop/host-control.js",
         "main.js",

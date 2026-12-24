@@ -2513,6 +2513,34 @@ class AgentSession:
         }
         if value.get("turn_start_complete") is True:
             mounts = self._stored_context_mounts(value.get("context_mounts"))
+            if not mounts:
+                if self.store.has_child(self.tree.id, source.id):
+                    cursor = source
+                    while True:
+                        children = self.store.get_children(self.tree.id, cursor.id)
+                        ctx_child = next(
+                            (
+                                child
+                                for child in children
+                                if isinstance(child.value, Mapping)
+                                and child.value.get("role") == "context"
+                                and child.value.get("source_node_id") == source.id
+                            ),
+                            None,
+                        )
+                        if ctx_child is None:
+                            break
+                        cursor = ctx_child
+                    if cursor.id != source.id:
+                        self._leaf_id = cursor.id
+                        return
+                elif value.get("trigger_model") is True:
+                    self._leaf_id = source.id
+                    return
+                else:
+                    stable_mounts = await self.build_session_mounts(details)
+                    turn_mounts = await self.build_turn_mounts(details)
+                    mounts = self._unique_context_mounts([*stable_mounts, *turn_mounts])
         elif value.get("session_start_complete") is True:
             # Compatibility with turns frozen by builds where SessionStart was
             # incorrectly used as TurnStart. Finish that exact turn without
@@ -2538,7 +2566,6 @@ class AgentSession:
             source_value = dict(value)
             if value.get("turn_start_complete") is not True:
                 source_value["turn_start_complete"] = True
-                source_value["context_mounts"] = clone_json_value(mounts)
                 # Freeze the request owner with its turn context so preparing the
                 # model input does not have to rewrite the task catalog.
                 owner = self.task_contexts.field("active")
@@ -2852,8 +2879,8 @@ class AgentSession:
                     {"role": "user", "content": mechanical},
                 ],
                 max_tokens=min(
-                    2_048,
-                    max(256, int(max(1, context_limit) * 0.1)),
+                    8_192,
+                    max(1_024, int(max(1, context_limit) * 0.1)),
                 ),
                 temperature=0.1,
                 # Inherit the session route/identity, just like a normal turn.
@@ -2883,12 +2910,14 @@ class AgentSession:
                 return messages, False, "model summary was not smaller"
             return distilled, True, ""
         except Exception as exc:
+            failure = getattr(exc, "failure", None)
+            detail = str(getattr(failure, "message", "") or exc)
             logger.warning(
                 "Context distillation failed for %s; keeping mechanical summary: %s",
                 self.tree.id,
-                exc,
+                detail,
             )
-            return messages, False, str(exc)[:500]
+            return messages, False, detail[:500]
 
     async def _compact_at_node(self, trigger, **kwargs):
         async with self.task_contexts.serial():
@@ -3064,6 +3093,16 @@ class AgentSession:
         state = path[0].value[TASK_STATE_KEY]
         active = state["active"]
         selected = task_messages(path, state, active, live=True) if active else []
+        tool_result_service = self._plugin_services().get("tool_results")
+        if tool_result_service is not None and selected:
+            from .context.tool_results import project_tool_messages, result_session_id
+
+            selected = project_tool_messages(
+                selected,
+                service=tool_result_service,
+                session_id=result_session_id(self._plugin_context_data, self.tree.id),
+                context_limit_tokens=self._configured_compaction_limit(),
+            )
         selected_tokens = messages_token_estimate(selected)
         reserved = model_input.tool_tokens + max(0, model_input.message_tokens - selected_tokens)
         return selected, reserved, selected_tokens + reserved
@@ -3224,8 +3263,7 @@ class AgentSession:
                 op.finish(compacted=False, reason="context_limit_unavailable", limit=0)
                 return trigger, prepared, run_id
             if (
-                not prepared.tool_results_shrunk
-                and prepared.compaction_tokens + 16 <= int(limit * COMPACT_TRIGGER_RATIO)
+                prepared.compaction_tokens + 16 <= int(limit * COMPACT_TRIGGER_RATIO)
                 and not self.store.has_child(self.tree.id, trigger.id)
             ):
                 op.finish(compacted=False, reason="below_trigger", limit=limit)

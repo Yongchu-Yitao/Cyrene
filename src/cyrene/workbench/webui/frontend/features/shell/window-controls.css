@@ -2,6 +2,29 @@
 html[data-platform="win32"] .workbench-shell :is(.workbench-topbar, .wb-ob-topbar) {
   padding-right: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100% - 144px)) + 8px);
 }
+/* Full-viewport maximized browser headers share the top 58px titlebar band with
+   the native Windows titleBarOverlay caption controls. Reserve the exact overlay
+   width plus breathing room and draw a quiet hairline divider before them. */
+html[data-platform="win32"] .workbench-shell:not(.wbc-detached-pane-window) :is(
+  .wbc-browser-split.maximized .wbc-side-agent-split-head,
+  .wbc-browser-window.maximized .wbc-browser-window-bar
+) {
+  padding-right: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100% - 144px)) + 16px);
+}
+html[data-platform="win32"] .workbench-shell:not(.wbc-detached-pane-window) :is(
+  .wbc-browser-split.maximized .wbc-side-agent-split-head,
+  .wbc-browser-window.maximized .wbc-browser-window-bar
+)::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100% - 144px)) + 6px);
+  width: 1px;
+  height: 20px;
+  transform: translateY(-50%);
+  background: var(--wb-line);
+  pointer-events: none;
+}
 html[data-platform="linux"] .workbench-shell :is(.workbench-topbar, .wb-ob-topbar) {
   padding-right: 120px;
 }

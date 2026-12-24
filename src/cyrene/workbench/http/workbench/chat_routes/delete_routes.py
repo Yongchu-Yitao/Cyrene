@@ -64,6 +64,14 @@ async def _cleanup_deleted_chat(
             )
 
 
+def _removed_chat_identity(removed_root: dict[str, Any]) -> tuple[str, str, str]:
+    return (
+        str(removed_root.get("projectId") or ""),
+        str(removed_root.get("kind") or "chat"),
+        str(removed_root.get("parentChatId") or ""),
+    )
+
+
 def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict[str, Any] | None:
     service = context.service
     _clear_fork_metadata = service.clear_fork_metadata
@@ -87,10 +95,10 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
             return localized_error_response(
                 "Chat not found.", "未找到对话。", 404, "chat_not_found"
             )
-        removed_project_id = str(removed_root.get("projectId") or "")
+        removed_project_id, removed_kind, removed_parent_id = _removed_chat_identity(removed_root)
         removed_chat_ids = {
             chat_id,
-            *[str(chat.get("id") or "") for chat in chats if str(chat.get("kind") or "") == "side-agent" and str(chat.get("parentChatId") or "") == chat_id],
+            *[str(chat.get("id") or "") for chat in chats if str(chat.get("kind") or "") == "side-chat" and str(chat.get("parentChatId") or "") == chat_id],
         }
         try:
             await terminate_chat_agents(removed_chat_ids)
@@ -127,7 +135,13 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
                     _clear_fork_metadata(chat)
             payload["chats"] = next_chats
             await asyncio.to_thread(_write_chats_store, payload)
-        await publish_chat_changed(chat_id, removed_project_id, "deleted")
+        await publish_chat_changed(
+            chat_id,
+            removed_project_id,
+            "deleted",
+            chat_kind=removed_kind,
+            parent_chat_id=removed_parent_id,
+        )
         for removed_chat_id in removed_chat_ids:
             await _cleanup_deleted_chat(service, removed_chat_id, context.memory)
         return {"ok": True}

@@ -1283,3 +1283,49 @@ async def test_manual_context_compaction_delegates_to_agent_runtime(tmp_path):
         "triggerRatio": 0.6,
         "distilled": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_ui_context_summary_and_blocks_bound_large_tool_results(tmp_path, monkeypatch):
+    import json
+    from cyrene.observability.context_trace import approx_token_count
+    from cyrene.plugins.builtin.cyrene_content import tool_result_store as storage
+
+    monkeypatch.setattr(storage, "_RESULT_ROOT", tmp_path / "tool-results")
+    huge_stdout = json.dumps({"exit_code": 0, "stdout": "line_data_" * 30_000}, ensure_ascii=False)
+
+    class _State:
+        def read(self, _chat_id):
+            return {
+                "treeId": "chat_huge_tool",
+                "messages": [
+                    {"role": "system", "content": "sys"},
+                    {"role": "user", "content": "run"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "c1", "type": "function", "function": {"name": "Bash", "arguments": "{}"}}
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "c1", "name": "Bash", "content": huge_stdout},
+                ],
+                "usage": {},
+                "contextMounts": [],
+                "timeline": [],
+            }
+
+    service = ConversationContextQueryService(
+        chats=_Chats({"id": "chat_huge_tool", "model": "model"}),
+        agent_states=_State(),
+        default_model=lambda: "model",
+        context_limit=lambda _model: 100_000,
+        approx_token_count=approx_token_count,
+    )
+
+    summary = await service.summary("chat_huge_tool")
+    blocks = await service.blocks("chat_huge_tool")
+
+    # 100k context limit => tool batch budget is 100_000 // 50 == 2_000 tokens.
+    assert summary["ctxUsed"] < 5_000
+    assert blocks["contextUsed"] == summary["ctxUsed"]

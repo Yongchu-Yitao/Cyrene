@@ -3,6 +3,7 @@
 import asyncio
 import threading
 from contextlib import nullcontext
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -376,6 +377,150 @@ def test_mixed_scratch_and_deliverable_does_not_classify_as_scratch_cleanup(tmp_
     )
     assert request["kind"] == "destructive_confirmation"
     assert request["requires_human"] is False
+
+
+@pytest.mark.parametrize("command_template", [
+    (
+        'rm -f "{scratch}/guide_preview.png"\n'
+        'test -d "$HOME/Desktop/Echo2Gaussian_ICME_Review" '
+        '&& test -f "$HOME/Desktop/Echo2Gaussian_ICME_Review/ICME_Review_Guide.md"'
+    ),
+    (
+        'rm -f "{scratch}/guide_preview.png"\n'
+        '   \n'
+        'test -d "${{HOME}}/Desktop/Echo2Gaussian_ICME_Review" &&\n'
+        '[ -f "~/Desktop/Echo2Gaussian_ICME_Review/ICME_Review_Guide.md" ]'
+    ),
+    (
+        'rm -f .cyrene/scratch/guide_preview.png && '
+        '[ -d ~/Desktop/Echo2Gaussian_ICME_Review ]'
+    ),
+])
+def test_multiline_scratch_cleanup_with_home_test_checks_stays_auto_reviewable(
+    tmp_path,
+    command_template,
+):
+    from datetime import datetime, timezone
+    from cyrene.core.hook import HookEvent, PRE_TOOL_USE
+    from test_task_contexts import make_session
+
+    workspace = tmp_path / "Application Support" / "Cyrene" / "workspace"
+    scratch = workspace / ".cyrene" / "scratch"
+    scratch.mkdir(parents=True)
+    command = command_template.format(scratch=scratch)
+    request = bash_boundary({"command": command}, PluginContext(workspace=workspace))
+    assert request["kind"] == "scratch_cleanup"
+    assert request["requires_human"] is False
+    assert request["always_review"] is True
+    assert request["paths"] == [str((scratch / "guide_preview.png").resolve())]
+    home = Path.home().resolve()
+    expected_dir = str((home / "Desktop" / "Echo2Gaussian_ICME_Review").resolve())
+    assert expected_dir in request["verification_paths"]
+    assert "File checks:" in request["reason"]
+
+    session = make_session(workspace)
+    try:
+        for mode in ("default", "auto"):
+            session._plugin_context_data["run_context"] = {"permission_mode": mode}
+            requirement = session._permission_requirement(HookEvent(
+                PRE_TOOL_USE, session.tree.id, datetime.now(timezone.utc),
+                payload={"tool": {"name": "Bash", "arguments": {"command": command}}, "permission": request},
+            ))
+            assert requirement.action == "review"
+    finally:
+        session.close()
+
+
+def test_multiline_workspace_delete_with_home_test_keeps_outside_check_scope(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    command = (
+        'rm -f build/temp.js\n'
+        'test -d "$HOME/Desktop/Deliverable"'
+    )
+    request = bash_boundary({"command": command}, PluginContext(workspace=workspace))
+    assert request["kind"] == "destructive_confirmation"
+    assert request["requires_human"] is False
+    assert request["session_scope"]["outside_file_checks"] is True
+    expected = str((Path.home().resolve() / "Desktop" / "Deliverable").resolve())
+    assert request["verification_paths"] == [expected]
+
+
+@pytest.mark.parametrize("command", [
+    'rm -f "$HOME/Desktop/important.txt"',
+    'cd .cyrene/scratch\nrm -f a.png',
+    'rm -f .cyrene/scratch/a.png\nrm -f /tmp/outside.txt',
+    'rm -f .cyrene/scratch/a.png\nfind / -name foo',
+    'rm -f .cyrene/scratch/a.png\ncat "$HOME/.ssh/id_rsa"',
+    'rm -f .cyrene/scratch/a.png\ntest -f "$UNKNOWN_VAR/foo"',
+    'rm -f .cyrene/scratch/a.png\ntest -f ~root/foo',
+    'rm -f .cyrene/scratch/a.png\ncat <<EOF\nhi\nEOF',
+    'rm -f \\\n.cyrene/scratch/a.png',
+    'rm -f .cyrene/scratch/a.png\r\ntest -d "$HOME/Desktop"',
+])
+def test_multiline_and_variable_bypass_attempts_still_require_human_confirmation(
+    tmp_path,
+    command,
+):
+    scratch = tmp_path / ".cyrene" / "scratch"
+    scratch.mkdir(parents=True)
+    request = bash_boundary({"command": command}, PluginContext(workspace=tmp_path))
+    assert request["kind"] == "destructive_confirmation"
+    assert request["requires_human"] is True
+
+
+def test_multiline_mixed_scratch_and_workspace_delete_is_not_scratch_cleanup(tmp_path):
+    scratch = tmp_path / ".cyrene" / "scratch"
+    scratch.mkdir(parents=True)
+    request = bash_boundary(
+        {"command": "rm -f .cyrene/scratch/a.png\nrm -f index.html"},
+        PluginContext(workspace=tmp_path),
+    )
+    assert request["kind"] == "destructive_confirmation"
+    assert request["requires_human"] is False
+
+
+def test_permission_question_wraps_bash_commands_in_code_block_for_markdown():
+    from cyrene.core.plugin.permission_grants import permission_question
+
+    raw_cmd = (
+        'rm -f "/tmp/outside.png"\n'
+        'test -d "$HOME/Desktop/A" && test -f "$HOME/Desktop/A/B.md"'
+    )
+    request = {
+        "kind": "destructive_confirmation",
+        "operation": "文件删除操作",
+        "reason": f"命令：{raw_cmd}",
+        "requires_human": True,
+    }
+    question = permission_question(
+        request,
+        tool_name="Bash",
+        operation="文件删除操作",
+        kind="destructive_confirmation",
+        requires_human=True,
+        fingerprint="fp-1",
+        session_fingerprint="scope-1",
+        round_id="r1",
+        client_request_id="c1",
+    )
+    assert f"💡 原因：命令：\n```sh\n{raw_cmd}\n```" in question["text"]
+    # Raw plain-text reason is preserved for the non-Markdown live confirmation card.
+    assert question["permission"]["reason"] == f"命令：{raw_cmd}"
+
+    tricky_cmd = "echo ``` && rm -f /tmp/a"
+    tricky_q = permission_question(
+        {"kind": "destructive_confirmation", "reason": f"命令：{tricky_cmd}"},
+        tool_name="Bash",
+        operation="文件删除操作",
+        kind="destructive_confirmation",
+        requires_human=True,
+        fingerprint="fp-2",
+        session_fingerprint="",
+        round_id="r1",
+        client_request_id="c1",
+    )
+    assert f"````sh\n{tricky_cmd}\n````" in tricky_q["text"]
 
 
 def test_elevation_boundaries_declare_session_scope_and_unscoped_hides_session_option(tmp_path):

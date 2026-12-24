@@ -47,7 +47,6 @@ from cyrene.workbench.chat.chat_application import (
     resolve_composer_input_context,
     sanitize_durable_traces,
     short_id,
-    side_agent_parent_transcript,
     utc_now_iso,
 )
 from cyrene.workbench.chat.chat_dto import (
@@ -382,9 +381,6 @@ class ChatService:
 
     def short_id(self, prefix: str) -> str:
         return short_id(prefix)
-
-    def side_agent_parent_transcript(self, chat: Mapping[str, Any] | None) -> str:
-        return side_agent_parent_transcript(chat)
 
     def utc_now_iso(self) -> str:
         return utc_now_iso()

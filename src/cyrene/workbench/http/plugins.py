@@ -24,6 +24,7 @@ from cyrene.core.plugin import (
     RegisteredPlugin,
 )
 from cyrene.plugins import PluginApplicationHost
+from cyrene.plugins.topbar_islands import get_topbar_island_registry
 from cyrene.core.plugin.registry import PluginNotFoundError
 from cyrene.workbench.core_adapter.hook_listing import (
     runtime_hook_listing_state,
@@ -379,6 +380,25 @@ def _mcp_status_token(host: PluginApplicationHost) -> tuple[tuple[str, str, str]
     )
 
 
+def _operational_pack_ids(host: PluginApplicationHost) -> list[str]:
+    return [
+        pack.id
+        for pack in host.registry.list_packs()
+        if host.pack_operational(pack.id)
+    ]
+
+
+def _with_live_topbar_island_states(
+    host: PluginApplicationHost,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    states = get_topbar_island_registry().snapshot(_operational_pack_ids(host))
+    return {
+        **payload,
+        "topbar_island_states": states,
+    }
+
+
 def plugin_registry_status(
     host: PluginApplicationHost,
     *,
@@ -409,7 +429,7 @@ def plugin_registry_status(
     with _PLUGIN_STATUS_CACHE_LOCK:
         cached = _PLUGIN_STATUS_CACHE.get(cache_key)
         if cached is not None:
-            return dict(cached)
+            return _with_live_topbar_island_states(host, cached)
 
     all_packs = registry.list_packs()
     workbench_entries = [
@@ -433,6 +453,7 @@ def plugin_registry_status(
             "application_restart_required": bool(host.restart_required_packs),
             "frontend_views": frontend["views"],
             "project_tools": frontend["project_tools"],
+            "topbar_islands": frontend["topbar_islands"],
             "workbench_surfaces": frontend["surfaces"],
             "workspace_file_types": frontend["file_types"],
             "workspace_actions": frontend["actions"],
@@ -482,6 +503,7 @@ def plugin_registry_status(
             "application_restart_required": bool(host.restart_required_packs),
             "frontend_views": frontend["views"],
             "project_tools": frontend["project_tools"],
+            "topbar_islands": frontend["topbar_islands"],
             "workbench_surfaces": frontend["surfaces"],
             "workspace_file_types": frontend["file_types"],
             "workspace_actions": frontend["actions"],
@@ -492,7 +514,7 @@ def plugin_registry_status(
         if len(_PLUGIN_STATUS_CACHE) >= 32:
             _PLUGIN_STATUS_CACHE.clear()
         _PLUGIN_STATUS_CACHE[cache_key] = payload
-    return dict(payload)
+    return _with_live_topbar_island_states(host, payload)
 
 
 def _hook_tool_options(host: PluginApplicationHost) -> list[dict[str, Any]]:
@@ -532,6 +554,13 @@ def _register_workbench_entry_routes(
     @router.get("/api/plugins")
     async def api_list_plugins(view: str = "full"):
         return await asyncio.to_thread(plugin_registry_status, host, view=view)
+
+    @router.get("/api/plugins/topbar-islands")
+    async def api_list_plugin_topbar_islands():
+        return {
+            "ok": True,
+            "states": get_topbar_island_registry().snapshot(_operational_pack_ids(host)),
+        }
 
     @router.get("/api/plugins/failures")
     async def api_plugin_failures():

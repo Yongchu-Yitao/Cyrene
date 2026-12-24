@@ -607,7 +607,8 @@ def test_plugin_authoring_example_uses_unified_pack_protocol() -> None:
     assert "function PluginView" in plugin_service
     assert 'sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups"' in plugin_service
     assert 'card.kind === "plugin-view"' in page
-    assert 'openPaneContent("plugin-view"' in page
+    assert "wbcOpenPluginViewCard(" in page
+    assert 'openPaneContent(\n    "plugin-view"' in (frontend / "features" / "chat" / "page-state.jsx").read_text(encoding="utf-8")
     assert 'className="wbc-side-agent-split wbc-plugin-view-pane"' in page
     assert 'className="wbc-plugin-view-host-strip"' in page
     assert 'className="wbc-plugin-view-content"' in page

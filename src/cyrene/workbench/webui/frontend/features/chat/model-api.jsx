@@ -70,28 +70,6 @@ function unpackChatWindow(chat) {
       .then(function (payload) { return payload.agent || null; });
   }
 
-  function listSideAgents(chatId) {
-    if (!chatId) {
-      return Promise.resolve([]);
-    }
-    return apiJson(
-      "/api/workbench/chats/" + encodeURIComponent(chatId) + "/side-agents?window=" + CHAT_HISTORY_PAGE_SIZE
-    ).then(function (payload) {
-      return Array.isArray(payload.agents) ? payload.agents.map(unpackChatWindow) : [];
-    });
-  }
-
-  function createSideAgent(chatId, quote) {
-    return apiJson(
-      "/api/workbench/chats/" + encodeURIComponent(chatId) + "/side-agents",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ quote: String(quote || "") }),
-      }
-    ).then(function (payload) { return payload.agent; });
-  }
-
   function getChat(chatId, options) {
     return getChatPage(chatId, null, options);
   }
@@ -555,8 +533,6 @@ function unpackChatWindow(chat) {
     createChatWithBinding: createChatWithBinding,
     listAgents: listAgents,
     getAgent: getAgent,
-    listSideAgents: listSideAgents,
-    createSideAgent: createSideAgent,
     getChat: getChat,
     getChatPage: getChatPage,
     getChatStatus: getChatStatus,

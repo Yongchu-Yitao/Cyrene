@@ -60,7 +60,7 @@ class ChatSessionNamingApplicationService:
                 type(exc).__name__,
             )
             title = ""
-        changed = await asyncio.to_thread(self._persist, chat_id, title)
+        changed, chat_kind, parent_chat_id = await asyncio.to_thread(self._persist, chat_id, title)
         logger.info(
             "Workbench session naming finished [chat=%s project=%s candidate=%s model=%s status=%s output_chars=%d]",
             chat_id,
@@ -71,13 +71,23 @@ class ChatSessionNamingApplicationService:
             len(title),
         )
         if changed:
-            await publish_chat_changed(chat_id, project_id, "renamed")
+            await publish_chat_changed(
+                chat_id,
+                project_id,
+                "renamed",
+                chat_kind=chat_kind,
+                parent_chat_id=parent_chat_id,
+            )
 
-    def _persist(self, chat_id: str, title: str) -> bool:
+    def _persist(self, chat_id: str, title: str) -> tuple[bool, str, str]:
         changed = False
+        chat_kind = "chat"
+        parent_chat_id = ""
 
         def update(chat: dict[str, Any]) -> bool:
-            nonlocal changed
+            nonlocal changed, chat_kind, parent_chat_id
+            chat_kind = str(chat.get("kind") or "chat")
+            parent_chat_id = str(chat.get("parentChatId") or "")
             if chat.get("titleNamingStatus") != "pending":
                 return False
             if title and not bool(chat.get("titleLocked")):
@@ -90,7 +100,7 @@ class ChatSessionNamingApplicationService:
             return True
 
         self.dependencies.mutate_metadata(chat_id, update)
-        return changed
+        return changed, chat_kind, parent_chat_id
 
 
 __all__ = ["ChatSessionNamingApplicationService", "ChatSessionNamingDependencies"]

@@ -16,6 +16,7 @@ from .images import (
     user_content,
 )
 from .interrupted_tools import settle_interrupted_tool_calls
+from .paths import current_request_start
 from .serialization import clone_json_value
 
 _JSON_ENCODE = json.JSONEncoder(ensure_ascii=False, default=str).encode
@@ -222,6 +223,12 @@ def _project_prepared_messages(
     encode_json = _JSON_ENCODE
     has_obs = bool(observation_services)
     last_response = last_model_response_index(path) if has_obs else -1
+    has_user_turn = any(
+        (type(n.value) is dict or isinstance(n.value, Mapping))
+        and n.value.get("role") == "user"
+        for n in path
+    )
+    keep_reasoning_from = current_request_start(path) if has_user_turn else 0
     for index, node in enumerate(path):
         if getattr(node, "_store_readonly", False):
             proj_cache = node._proj_cache
@@ -244,7 +251,7 @@ def _project_prepared_messages(
                             for cid, cname, cargs in encoded_calls
                         ]
                         reasoning = entry[3]
-                        if reasoning is not None:
+                        if reasoning is not None and index >= keep_reasoning_from:
                             msg["reasoning_details"] = clone_json_value(reasoning)
                     messages.append(msg)
                     continue
@@ -302,7 +309,11 @@ def _project_prepared_messages(
                         if type(call) is dict or isinstance(call, Mapping)
                     ]
                     reasoning_details = value.get("reasoning_details")
-                    if isinstance(reasoning_details, list) and reasoning_details:
+                    if (
+                        index >= keep_reasoning_from
+                        and isinstance(reasoning_details, list)
+                        and reasoning_details
+                    ):
                         message["reasoning_details"] = clone_json_value(reasoning_details)
                 messages.append(message)
                 continue
@@ -330,7 +341,8 @@ def _project_prepared_messages(
                 raw_reasoning = value.get("reasoning_details")
                 if isinstance(raw_reasoning, list) and raw_reasoning:
                     reasoning_details = raw_reasoning
-                    message["reasoning_details"] = clone_json_value(raw_reasoning)
+                    if index >= keep_reasoning_from:
+                        message["reasoning_details"] = clone_json_value(raw_reasoning)
             if getattr(node, "_store_readonly", False) and not node._proj_cache:
                 node._proj_cache.append(
                     ("assistant", content_str, tuple(encoded_calls_list), reasoning_details)

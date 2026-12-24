@@ -1130,7 +1130,7 @@ def test_workbench_chat_sidebar_tabs_use_panel_specific_svg_icons():
     icon_source = source.split("var WBC_SIDE_TAB_ICONS = {", 1)[1].split("\n};", 1)[0]
     for tab_id in [
         "overview", "plan", "subagents", "context", "artifacts", "changes",
-        "branches", "viewer", "map", "browser", '"side-agents"',
+        "branches", "viewer", "map", "browser", '"side-chats"',
     ]:
         assert f"{tab_id}: <svg" in icon_source
     assert 'strokeWidth="1.7"' in icon_source
@@ -1370,32 +1370,32 @@ def test_workbench_chat_sidebar_keeps_only_overview_and_context_unconditional():
     assert 'if (chatViewerFile) tabs.push({ id: "viewer"' in tabs
     assert 'if (hasMap) tabs.push({ id: "map"' in tabs
     assert 'if (hasBrowser) tabs.push({ id: "browser"' in tabs
-    assert "if (sideAgents && sideAgents.length)" in tabs
-    assert "sideAgentsLoading" not in tabs
+    assert "wbcSideChatTabEntry(sideChatAvailable, sideChats)" in tabs
+    assert "sideChatsLoading" not in tabs
 
 
 def test_workbench_clears_stale_side_questions_before_loading_another_chat():
-    source = workbench_chat_source()
+    source = frontend_module_source("features/side-chat/side-chat-controller.jsx")
 
-    loading_effect = source.split("var cancelled = false;", 1)[1].split(
+    loading_effect = source.split("function useSideChatLoader(", 1)[1].split(
         "return function () { cancelled = true; };", 1
     )[0]
-    assert "setSideAgents([]);\n    setSideAgentsLoading(true);" in loading_effect
+    assert "setSideChats([]); setLoading(true);" in loading_effect
 
 
 def test_workbench_side_question_panel_renders_only_the_question_list():
     source = workbench_chat_source()
     styles = workbench_style_source()
 
-    panel = source.split("function WbcSideAgentsPanel", 1)[1].split(
-        "function WbcSideAccordionBody", 1
+    panel = source.split("function WbcSideChatsPanel", 1)[1].split(
+        "export { WbcSideChatsPanel }", 1
     )[0]
-    assert 'className="wbc-side-agent-list"' in panel
-    assert "items.map(function (agent, index)" in panel
-    assert "<WbcSideAgentTab" not in panel
+    assert 'className="wbc-side-chat-list"' in panel
+    assert "items.map(function (item, index)" in panel
+    assert "<WbcSideChatPane" not in panel
     assert "var flush = false;" in source
     assert 'activeTab === "changes" || activeTab === "side-agents"' not in source
-    list_css = styles.split(".wbc-side-agent-list {", 1)[1].split("}", 1)[0]
+    list_css = styles.split(".wbc-side-chat-list {", 1)[1].split("}", 1)[0]
     assert "flex-direction: column;" in list_css
     assert "gap: 6px;" in list_css
 
@@ -1554,13 +1554,13 @@ def test_workbench_side_question_opens_the_existing_conversation_ui_in_a_split()
     pane = source.split("function renderPaneCard", 1)[1].split(
         "function renderPaneColumn", 1
     )[0]
-    side_question = pane.split('card.kind === "side-agent"', 1)[1].split(
+    side_question = pane.split('card.kind === "side-chat"', 1)[1].split(
         "} else {", 1
     )[0]
-    assert "<WbcSideAgentSplit" in side_question
+    assert "<WbcSideChatPane" in side_question
     assert "<WbcSplitGripBar" in side_question
     assert "onOpenConversationPanel" in side_question
-    assert 'setSideTab("side-agents")' in side_question
+    assert 'setSideTab("side-chats")' in side_question
     assert "<WbcChatSplit" not in side_question
 
 
@@ -1648,7 +1648,7 @@ def test_workbench_split_grip_opens_a_centered_floating_conversation_panel():
     styles = workbench_style_source()
 
     grip_bar = source.split("function WbcSplitGripBar", 1)[1].split(
-        "function WbcSideAgentSplit", 1
+        "function wbcSideChatTabEntry", 1
     )[0]
     assert "workbenchServices.browserOverlays()" in grip_bar
     assert "overlays.adjust(1);" in grip_bar
@@ -1816,7 +1816,7 @@ def test_workbench_artifacts_use_the_shared_resizable_split_preview():
         "window.CyreneUI.chat", 1
     )[0]
     artifact_split = source.split("function WbcArtifactSplit({", 1)[1].split(
-        "function WbcSideAgentSplitHost", 1
+        "function WbcChangeSplitHost", 1
     )[0]
     select_handler = split_controller.split("function wbcSelectArtifact", 1)[1].split(
         "function wbcSelectChange", 1
@@ -1960,7 +1960,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.10">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.11">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/app.jsx"
     ).read_text(encoding="utf-8")
@@ -1995,7 +1995,7 @@ def test_workbench_changes_panel_is_list_only_and_opens_shared_diff_split():
         "function WbcSubagentsTab", 1
     )[0]
     change_split = source.split("function WbcChangeSplit({", 1)[1].split(
-        "function WbcSideAgentSplitHost", 1
+        "function WbcViewerList", 1
     )[0]
 
     assert 'className="wbc-resource-list wbc-changes-files"' in changes_tab
@@ -4119,7 +4119,7 @@ def _run_conversation_stick_sequence(steps):
     source = workbench_chat_source()
     function_source = "function wbcShouldStickToConversationBottom" + source.split(
         "function wbcShouldStickToConversationBottom", 1
-    )[1].split("\nfunction wbcSelectionTextRect", 1)[0]
+    )[1].split("\nfunction wbcSyncAgentCursorRunning", 1)[0]
     script = f"""
 {function_source}
 let sticking = true;
@@ -5029,7 +5029,8 @@ def test_plugin_tools_share_conversation_cards_and_split_drop_pipeline():
     assert "wbcHasPluginViewDrag(event)" in page
     assert "activateProjectPaneWorkspace" in page
     assert "projectOwnedPlugin" in pane_drop
-    assert 'openPaneContent("plugin-view"' in page
+    assert "wbcOpenPluginViewCard(" in page
+    assert 'openPaneContent(\n    "plugin-view"' in frontend_module_source("features/chat/page-state.jsx")
     assert 'context.paneContentCard(\n        "plugin-view"' in pane_drop
     assert "var existingPlugin = wbcPaneCardLocation(layout, pluginCard.id);" in pane_drop
     assert 'normalizedType === "plugin-view" ? baseCard.id : ""' in pane_layout
@@ -5102,7 +5103,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.10"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.11"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -6067,7 +6068,7 @@ def test_workbench_chat_loading_keeps_lightweight_overview_visible():
     assert "var selectedChatSummary = chats.find" in source
     assert "chatSummary={selectedChatSummary}" in source
     assert "chatDetailed={!!visibleChat}" in source
-    assert "loading && !chat" in source
+    assert "loading && (!chat || (isSecondary && !Array.isArray(chat.messages)))" in source
     assert "messages.length === 0 && !runtime && !loading && !error" in source
     assert '"workbenchChat.loadingConversation": "加载对话中..."' in i18n
     assert '"workbenchChat.error.transcriptPrefix": "对话详情：{error}"' in i18n
@@ -8337,7 +8338,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.3.10" in index
+    assert "workbench.css?v=0.9.3.11" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8357,7 +8358,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.10"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.11"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8729,7 +8730,7 @@ def test_workbench_chat_workspace_chip_follows_project_until_user_overrides_it()
     assert '"/api/context/remove-soul"' not in chat
     assert '"/api/context/remove-workspace"' not in chat
     assert "var composerChat = chat || chatSummary || null;" in chat
-    assert 'key={"main-composer:" + String(composerChat && composerChat.id || "new")}' in chat
+    assert 'composerKey: cfg.composerKey || ("main-composer:" + String(composerChat && composerChat.id || "new"))' in chat
     assert "chat={composerChat}" in chat
     assert "Array.isArray(chat.remoteDeviceIds) ? chat.remoteDeviceIds.slice() : []" in chat
     assert 'setReasoningEffort(String(chat && chat.reasoningEffort || "").trim().toLowerCase());' in chat
@@ -8804,7 +8805,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.10"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.11"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8861,7 +8862,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.10"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.11"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -8953,10 +8954,34 @@ def test_workbench_chat_exposes_browser_live_view_and_takeover():
     assert "resizeEdgeHintEnabled: true" in browser_split
     assert "zoomEnabled: false" not in browser_split
     assert "WBC_ICONS.windowMaximize" in browser_split
-    assert "WBC_ICONS.windowRestore" in browser_split
+    assert "WBC_ICONS.windowCollapse" in browser_split
+    assert 'className="wbc-browser-header-actions"' in browser_split
+    assert 'className="wbc-browser-action-group"' in browser_split
     assert 'className={"wbc-side-agent-split wbc-browser-split" + (maximized ? " maximized" : "")}' in browser_split
     assert 'window.ReactDOM.createPortal(browserSplit, workbenchPortalRoot)' in browser_split
     assert "answerPendingQuestion(questionId, optionText, resumeMode)" in source
+
+
+def test_maximized_browser_headers_avoid_windows_titlebar_overlay_controls():
+    styles = workbench_style_source()
+    window_controls = (
+        Path(__file__).resolve().parent.parent
+        / "src"
+        / "cyrene"
+        / "workbench"
+        / "webui"
+        / "frontend"
+        / "features"
+        / "shell"
+        / "window-controls.css"
+    ).read_text(encoding="utf-8")
+
+    assert 'html[data-platform="win32"] .workbench-shell:not(.wbc-detached-pane-window)' in window_controls
+    assert ".wbc-browser-split.maximized .wbc-side-agent-split-head" in window_controls
+    assert ".wbc-browser-window.maximized .wbc-browser-window-bar" in window_controls
+    assert "env(titlebar-area-width, calc(100% - 144px))" in window_controls
+    assert ".wbc-browser-size-toggle.is-maximized" in styles
+    assert ".wbc-browser-split.maximized .wbc-side-agent-split-picker" in styles
 
 
 def _run_workbench_shortcuts_js(expression: str):
@@ -9143,7 +9168,8 @@ def test_pending_question_routes_text_to_answer_and_keeps_attachment_controls_di
 
     assert "var awaitingAnswer = !!(chat && chat.pendingQuestion && chat.pendingQuestion.id)" in chat_composer
     assert 'chat.pendingQuestion.kind === "permission.requested"' in chat_composer
-    assert "onAnswer(chat.pendingQuestion.id, text)" in chat_composer
+    assert "wbcSubmitAwaitingAnswer(" in chat_composer
+    assert "onAnswer(chat.pendingQuestion.id, text)" in frontend_module_source("features/chat/composer-submission.jsx")
     assert "var sendDisabled = awaitingAnswer ?" in chat_composer
     assert "disabled={(awaitingAnswer && !canAnswerInComposer)" in chat_composer
     assert "disabled={uploading || !canSteerWhileRunning || awaitingAnswer}" in chat_composer
@@ -10229,7 +10255,7 @@ def test_compact_chat_surfaces_share_capability_driven_agent_runtime_ui():
     assert "function wbcReduceDetachedRuntime" in chat
     assert "<WbcTranscript messages={messages} runtime={streamRuntime} onOpenFile={openFile}" in chat
     assert 'onOpenBoost={function (payload) { openContent("boost", payload); }} chatId={chatId}' in chat
-    assert "<WbcTranscript messages={messages} runtime={streamRuntime} onOpenFile={onOpenFile} chatId={agent && agent.id}" in chat
+    assert "<WbcMain" in frontend_module_source("features/side-chat/side-chat-pane.jsx")
     assert "onToolStarted:" in chat
     assert "onArtifactEvent:" in chat
     assert "WorkbenchChatModel.answerAgentRequest(current, questionId, response)" in chat
@@ -10711,7 +10737,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.3.10">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.3.11">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

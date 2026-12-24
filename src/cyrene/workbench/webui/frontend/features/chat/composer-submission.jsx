@@ -1,4 +1,5 @@
 import { wbcNormalizeContextActivations } from "./composer-settings.jsx"
+import { getSideChatClientCommand } from "../side-chat/side-chat-api.jsx"
 
 export function wbcAvailableContextIds(items) {
   return new Set((items || []).filter(function (item) {
@@ -14,6 +15,87 @@ export function wbcParseSlashCommandText(text, commands) {
   var id = match[1];
   var command = (commands || []).find(function (item) { return item.id === id; });
   return command ? { command: command, message: String(match[2] || "").trim() } : null;
+}
+
+export function wbcMatchClientSlashCommand(text, commandId, clientCommands) {
+  var pool = Array.isArray(clientCommands) ? clientCommands : [];
+  if (!pool.length) return null;
+  if (commandId) {
+    var selected = pool.find(function (item) { return item && item.id === commandId; });
+    if (selected) return { command: selected, message: String(text || "").trim() };
+  }
+  return wbcParseSlashCommandText(text, pool);
+}
+
+export function wbcFilterComposerSlashCommands({ draft, running, slashPool, clientCommands, slashDismissedDraft }) {
+  var query = draft.indexOf("/") === 0 ? draft.slice(1).toLowerCase() : "";
+  var activePool = running ? (clientCommands || []) : (slashPool || []);
+  var items = activePool.filter(function (c) {
+    return !query || c.id.indexOf(query) !== -1 || String(c.label || "").toLowerCase().indexOf(query) !== -1;
+  });
+  var slashDraftOpen = draft.indexOf("/") === 0 && !/\s/.test(draft) && items.length > 0 && slashDismissedDraft !== draft;
+  return { slashQuery: query, slashItems: items, slashDraftOpen: slashDraftOpen };
+}
+
+export function wbcBuildClientCommands(translatedCommands, sideChatAvailable, excludeClientCommands) {
+  var excluded = new Set(Array.isArray(excludeClientCommands) ? excludeClientCommands : []);
+  var result = (translatedCommands || []).filter(function (item) {
+    return item && item.execution === "client" && !excluded.has(item.id);
+  });
+  if (sideChatAvailable && !excluded.has("side") && !result.some(function (item) { return item.id === "side"; })) {
+    result = result.concat([getSideChatClientCommand()]);
+  }
+  return result;
+}
+
+export function wbcNonClientSlashCommands(translatedCommands) {
+  return (translatedCommands || []).filter(function (item) { return !item || item.execution !== "client"; });
+}
+
+export function wbcSubmitAwaitingAnswer({ text, canAnswerInComposer, chat, onAnswer, onSend, draftRef, setDraft, persistCurrentDraft }) {
+  if (!text || !canAnswerInComposer) return;
+  draftRef.current = "";
+  setDraft("");
+  persistCurrentDraft();
+  Promise.resolve(onAnswer ? onAnswer(chat.pendingQuestion.id, text) : onSend({ message: text })).catch(function () {
+    draftRef.current = text;
+    setDraft(text);
+  });
+}
+
+export function wbcMergeSlashPool(slashCommandsCapabilityDriven, agentSlashCommands, translatedCommands, clientCommands) {
+  var base = slashCommandsCapabilityDriven
+    ? agentSlashCommands.map(function (declared) {
+        var builtin = translatedCommands.find(function (item) { return item.id === declared.id; });
+        return builtin || { id: declared.id, label: declared.label || declared.id, desc: declared.description || declared.inputHint || "", external: true };
+      })
+    : translatedCommands.filter(function (item) { return !item || item.execution !== "client"; });
+  return base.concat(clientCommands || []);
+}
+
+export function wbcTryClientCommand(text, command, clientCommands, attachments, onClientCommand, clearComposer) {
+  if (!onClientCommand) return false;
+  var matched = wbcMatchClientSlashCommand(text, command, clientCommands);
+  if (!matched) return false;
+  clearComposer();
+  onClientCommand(matched.command, { message: matched.message, attachments: attachments });
+  return true;
+}
+
+export function wbcApplyClientSlashChoice(item, trigger, attachments, handlers) {
+  if (!item || item.execution !== "client" || !handlers.onClientCommand) return false;
+  handlers.setToolsOpen(false);
+  handlers.setSlashDismissedDraft("");
+  if (trigger === "tab") {
+    var nextDraft = "/" + item.id + " ";
+    handlers.draftRef.current = nextDraft;
+    handlers.setDraft(nextDraft);
+  } else {
+    handlers.clearAll();
+    handlers.onClientCommand(item, { message: "", attachments: attachments });
+  }
+  if (handlers.taRef.current) handlers.taRef.current.focus();
+  return true;
 }
 
 export function prepareComposerSubmission(text, options, activateContext) {

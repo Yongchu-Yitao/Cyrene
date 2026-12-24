@@ -155,3 +155,45 @@ def test_browser_route_rejects_invalid_json_without_leaking_parser_details(monke
         "error": "请求正文必须是有效的 JSON。",
         "code": "invalid_json",
     }
+
+
+@pytest.mark.asyncio
+async def test_browser_key_tools_localize_and_redact_backend_errors(monkeypatch):
+    from cyrene.plugins.builtin.cyrene_browser import (
+        browser_key_press,
+        browser_key_type,
+        runtime,
+    )
+
+    _force_language(monkeypatch, "en")
+
+    async def invalid_press(*_args, **_kwargs):
+        return {
+            "ok": False,
+            "code": "INVALID_KEY",
+            "error": "secret electron key parser detail",
+        }
+
+    async def failed_type(*_args, **_kwargs):
+        return {
+            "ok": False,
+            "code": "BROWSER_KEY_FAILED",
+            "error": "secret native keyboard failure",
+        }
+
+    monkeypatch.setattr(runtime, "press_key", invalid_press)
+    monkeypatch.setattr(runtime, "type_keys", failed_type)
+
+    press_result = await browser_key_press._tool_browser_key_press(
+        {"key": "BadKey"},
+        PluginContext(data={"language": "zh"}),
+    )
+    type_result = await browser_key_type._tool_browser_key_type(
+        {"text": "hi"},
+        PluginContext(data={"language": "zh"}),
+    )
+
+    assert press_result == "按键失败：请求的键盘按键无效或不受支持。"
+    assert type_result == "键入失败：浏览器无法发送键盘输入。"
+    assert "secret" not in press_result
+    assert "secret" not in type_result

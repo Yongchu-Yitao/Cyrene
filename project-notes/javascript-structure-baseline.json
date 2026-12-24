@@ -91,7 +91,7 @@
     "decisions": 26
   },
   "electron/main.js": {
-    "module_lines": 6490
+    "module_lines": 6902
   },
   "electron/main.js::<anonymous>.<anonymous>#35": {
     "decisions": 23
@@ -100,15 +100,15 @@
     "lines": 359
   },
   "electron/main.js::BrowserTabManager": {
-    "methods": 113,
+    "methods": 122,
     "fields": 31
   },
   "electron/main.js::BrowserTabManager._describeUploadTarget": {
     "decisions": 24
   },
   "electron/main.js::BrowserTabManager._dispatchClick": {
-    "lines": 131,
-    "decisions": 61
+    "lines": 134,
+    "decisions": 71
   },
   "electron/main.js::BrowserTabManager._findTarget": {
     "decisions": 28
@@ -1901,5 +1901,27 @@
   },
   "src/cyrene/workbench/webui/frontend/features/shell/topbar.jsx::WorkbenchTopbar.<anonymous>#36": {
     "decisions": 30
+  },
+  "electron/browser/browser-keyboard.js::resolveKeyToken": {
+    "lines": 109
+  },
+  "electron/browser/browser-keyboard.js::browserFocusTargetInPage": {
+    "decisions": 22
+  },
+  "electron/main.js::BrowserTabManager._focusRefForKeyboard": {
+    "decisions": 29
+  },
+  "electron/main.js::BrowserTabManager.keyPress": {
+    "lines": 109,
+    "decisions": 60,
+    "nesting": 6
+  },
+  "electron/main.js::BrowserTabManager.keyDown": {
+    "decisions": 27
+  },
+  "electron/main.js::BrowserTabManager.keyType": {
+    "lines": 113,
+    "decisions": 68,
+    "nesting": 8
   }
 }

@@ -235,6 +235,32 @@ def validate_pack_directory(root: Path) -> dict[str, Any]:
             errors.append(f"project tool {tool_id} references missing view: {view_id}")
         if not isinstance(raw.get("i18n", {}), dict):
             errors.append(f"project tool {tool_id} i18n must be an object")
+    islands = metadata.get("topbar_islands", ()) if isinstance(metadata, dict) else ()
+    if not isinstance(islands, (list, tuple)):
+        errors.append("metadata.topbar_islands must be an array")
+        islands = ()
+    island_ids: set[str] = set()
+    for raw in islands:
+        if not isinstance(raw, dict):
+            errors.append("each topbar island must be an object")
+            continue
+        island_id = str(raw.get("id") or "")
+        if not island_id or island_id in island_ids:
+            errors.append(f"invalid or duplicate topbar island id: {island_id}")
+        island_ids.add(island_id)
+        if str(raw.get("width") or "dot") not in {"dot", "full"}:
+            errors.append(f"topbar island {island_id} width must be dot or full")
+        if str(raw.get("compact_fallback") or "dot") not in {"dot", "menu"}:
+            errors.append(f"topbar island {island_id} compact_fallback must be dot or menu")
+        if str(raw.get("mode") or "ephemeral") not in {"ephemeral", "ambient", "transient", "persistent"}:
+            errors.append(f"topbar island {island_id} mode must be ephemeral, ambient, transient, or persistent")
+        popover = raw.get("popover")
+        if isinstance(popover, dict):
+            pop_view = str(popover.get("view") or "")
+            if pop_view and pop_view not in view_ids:
+                errors.append(f"topbar island {island_id} references missing view: {pop_view}")
+        if not isinstance(raw.get("i18n", {}), dict):
+            errors.append(f"topbar island {island_id} i18n must be an object")
     plugin_calls = _plugin_calls(trees)
     for item in plugin_calls:
         component_name = str(_literal_keyword(item, "name", "") or "")

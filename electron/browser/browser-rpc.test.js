@@ -4,8 +4,8 @@ const { dispatchBrowserCommand } = require('./browser-rpc');
 
 test('argument-object browser commands preserve identity, defaults and manager receiver', () => {
   for (const name of ['setBounds', 'setChatOverlay', 'setTabPicker', 'inspect', 'visibleLinkMatches', 'navigationGuard',
-    'click', 'clickRef', 'clickText', 'clickAt', 'type', 'typeRef', 'waitFor', 'networkLog', 'screenshot',
-    'prepareUpload', 'setInputFiles', 'reload', 'setMuted', 'scroll']) {
+    'click', 'clickRef', 'clickText', 'clickAt', 'type', 'typeRef', 'keyPress', 'keyDown', 'keyUp', 'keyType',
+    'waitFor', 'networkLog', 'screenshot', 'prepareUpload', 'setInputFiles', 'reload', 'setMuted', 'scroll']) {
     let received;
     const manager = { [name](args) { assert.equal(this, manager); received = args; return 'result'; } };
     const args = { tabId: 'tab' };

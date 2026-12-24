@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS workbench_chats (
 );
 CREATE INDEX IF NOT EXISTS idx_workbench_chats_ordinal
     ON workbench_chats(ordinal);
+CREATE INDEX IF NOT EXISTS idx_workbench_chats_parent_side
+    ON workbench_chats(json_extract(payload_json, '$.parentChatId'))
+    WHERE json_extract(payload_json, '$.kind') = 'side-chat';
 CREATE TABLE IF NOT EXISTS workbench_chat_messages (
     chat_id TEXT NOT NULL,
     ordinal INTEGER NOT NULL,
@@ -500,6 +503,11 @@ def _ensure_schema_key(db_path: str | Path) -> tuple[str, tuple[int, int] | None
                             "ALTER TABLE workbench_chats "
                             "ADD COLUMN summary_json TEXT NOT NULL DEFAULT '{}'"
                         )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_workbench_chats_parent_side "
+                        "ON workbench_chats(json_extract(payload_json, '$.parentChatId')) "
+                        "WHERE json_extract(payload_json, '$.kind') = 'side-chat'"
+                    )
                     _ensure_inbox_schema(conn)
                     conn.execute(
                         "UPDATE workbench_conversation_commit_outbox "

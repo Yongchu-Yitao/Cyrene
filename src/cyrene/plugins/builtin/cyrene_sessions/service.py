@@ -48,7 +48,7 @@ class SessionMessagingService:
 
     @staticmethod
     def supported(chat: dict) -> bool:
-        return (str(chat.get("kind") or "chat") in {"chat", "side-agent"}
+        return (str(chat.get("kind") or "chat") in {"chat", "side-chat"}
                 and normalize_agent_binding(chat.get("agent")).is_builtin)
 
     @staticmethod

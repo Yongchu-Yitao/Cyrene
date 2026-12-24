@@ -110,11 +110,33 @@ function wbcApplyBrowserEvent(context, event, browserEventChatId) {
   });
 }
 
+function wbcForwardSideChatChange(event) {
+  var summary = event.chatSummary;
+  var kind = String((summary && summary.kind) || event.chat_kind || "");
+  if (kind !== "side-chat") return false;
+  try {
+    window.dispatchEvent(new CustomEvent("cyrene:side-chat-changed", {
+      detail: {
+        change: event.change || "updated",
+        parent_chat_id: String((summary && summary.parentChatId) || event.parent_chat_id || ""),
+        side_chat_id: String((summary && summary.id) || event.chat_id || ""),
+        sideChat: summary || null,
+      },
+    }));
+  } catch (error) {}
+  return true;
+}
+
 function wbcHandleLiveEvent(context, event) {
   if (!event) return;
   if (event.type === "remote_job_update") { wbcForwardRemoteJobUpdate(event); return; }
   wbcApplyFallbackModel(event);
+  if (event.type === "workbench_side_chat_changed") {
+    try { window.dispatchEvent(new CustomEvent("cyrene:side-chat-changed", { detail: event })); } catch (error) {}
+    return;
+  }
   if (event.type === "workbench_chat_changed") {
+    if (wbcForwardSideChatChange(event)) return;
     if (event.project_id && String(event.project_id) !== String(context.projectIdRef.current || "")) return;
     if (context.applyChatSummaryEvent(event)) return;
     wbcScheduleRemoteChatRefresh(context, event);

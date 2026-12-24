@@ -43,6 +43,13 @@ const {
   buildBrowserTypeTargetScript,
 } = require('./browser/browser-input');
 const {
+  CANONICAL_MODIFIER_ORDER,
+  buildBrowserDeepFocusTargetScript,
+  buildBrowserFocusTargetScript,
+  parseKeySpec,
+  shouldSendCharEvent,
+} = require('./browser/browser-keyboard');
+const {
   BROWSER_CLEAR_DEEP_REFS_SCRIPT,
   BROWSER_DEEP_RESOLVE_ELEMENT_SCRIPT,
   BROWSER_FIND_NESTED_TARGET_SCRIPT,
@@ -2468,6 +2475,7 @@ class BrowserTabManager {
       this.finishVideoFullscreen(tab.view);
     }
     this.detachView(tab);
+    this._clearTabKeyState(tab);
     this.tabs.delete(id);
     try { tab.view.webContents.close(); } catch (_) {}
     if (this.activeTabId === id) {
@@ -3850,9 +3858,12 @@ class BrowserTabManager {
       const zoom = await this.pageZoomOf(wc, dipWidth);
       const x = Math.round((Number(candidate.x) || 0) * zoom);
       const y = Math.round((Number(candidate.y) || 0) * zoom);
+      const clickModifiers = tab.heldModifiers && tab.heldModifiers.size > 0
+        ? Array.from(tab.heldModifiers)
+        : undefined;
       wc.sendInputEvent({ type: 'mouseMove', x, y });
-      wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-      wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+      wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1, ...(clickModifiers ? { modifiers: clickModifiers } : {}) });
+      wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1, ...(clickModifiers ? { modifiers: clickModifiers } : {}) });
       const outcome = await Promise.race([
         this._waitForClickOutcome(wc, before).then(() => ({ kind: 'page' })),
         chooserPromise.then((target) => ({ kind: 'file-chooser', target })),
@@ -4165,6 +4176,406 @@ class BrowserTabManager {
     return this._typeIntoTarget({ mode: 'ref', value: String(ref || ''), text, submit, tabId });
   }
 
+  _ensureTabKeyState(tab) {
+    if (!tab.heldKeys) tab.heldKeys = new Set();
+    if (!tab.heldModifiers) tab.heldModifiers = new Set();
+    return { heldKeys: tab.heldKeys, heldModifiers: tab.heldModifiers };
+  }
+
+  _clearTabKeyState(tab) {
+    if (!tab) return;
+    if (tab.heldKeys) tab.heldKeys.clear();
+    if (tab.heldModifiers) tab.heldModifiers.clear();
+  }
+
+  _mergeModifiers(modifierSet, extra = []) {
+    const merged = new Set(modifierSet);
+    for (const mod of extra) {
+      if (mod) merged.add(mod);
+    }
+    return CANONICAL_MODIFIER_ORDER.filter((mod) => merged.has(mod));
+  }
+
+  _modifierElectronKeyCode(mod) {
+    if (mod === 'control') return 'Control';
+    if (mod === 'alt') return 'Alt';
+    if (mod === 'shift') return 'Shift';
+    if (mod === 'meta') return 'Meta';
+    return '';
+  }
+
+  async _focusRefForKeyboard(tab, ref) {
+    const trimmed = String(ref || '').trim();
+    if (!trimmed) return { ok: true, box: null };
+    const wc = tab.view.webContents;
+    const info = await this._findTarget(wc, { mode: 'ref', value: trimmed });
+    if (!info || !info.ok) {
+      return {
+        ok: false,
+        code: 'TARGET_NOT_FOUND',
+        error: 'Element ' + ((info && info.error) || 'not found'),
+        url: wc.getURL(),
+        title: wc.getTitle(),
+        tabId: tab.id,
+      };
+    }
+    await this.showAgentCursor(tab, info.x, info.y);
+    const targetFrame = info._frame || wc.mainFrame;
+    const script = info._nested === true
+      ? buildBrowserDeepFocusTargetScript(
+        BROWSER_FIND_NESTED_TARGET_SCRIPT,
+        BROWSER_DEEP_RESOLVE_ELEMENT_SCRIPT,
+        { ref: trimmed, includeLightDom: targetFrame !== wc.mainFrame },
+      )
+      : buildBrowserFocusTargetScript(BROWSER_FIND_TARGET_SCRIPT, { ref: trimmed });
+    const focused = targetFrame === wc.mainFrame
+      ? await wc.executeJavaScript(script, true)
+      : await targetFrame.executeJavaScript(script, true);
+    if (!focused || !focused.ok) {
+      return {
+        ok: false,
+        code: (focused && focused.code) || 'TARGET_NOT_FOUND',
+        error: (focused && focused.error) || 'Element could not be focused.',
+        url: wc.getURL(),
+        title: wc.getTitle(),
+        tabId: tab.id,
+      };
+    }
+    let box = focused.box || info.box || null;
+    if (targetFrame !== wc.mainFrame && box) {
+      const transform = await this._frameTransform(targetFrame, wc.mainFrame);
+      if (transform) box = this._transformFrameInfo({ box }, transform).box;
+    }
+    return { ok: true, box };
+  }
+
+  async keyPress({ key = '', modifiers = [], repeat = 1, holdMs = 0, ref = '', tabId = '' } = {}) {
+    const tab = tabId ? this.tabs.get(String(tabId)) : this.tabs.get(this.activeTabId);
+    if (!tab) return { ok: false, code: 'NO_BROWSER_PAGE', error: 'No page open. Call browser_navigate first.' };
+    const wc = tab.view.webContents;
+    const spec = parseKeySpec(key, modifiers, { allowChord: true });
+    if (!spec.ok) {
+      return { ok: false, code: spec.code || 'INVALID_KEY', error: spec.error, url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    const repeatNum = Number(repeat);
+    const holdNum = Number(holdMs);
+    if (!Number.isInteger(repeatNum) || repeatNum < 1 || repeatNum > 50) {
+      return { ok: false, code: 'INVALID_KEY', error: 'repeat must be an integer between 1 and 50.', url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    if (!Number.isFinite(holdNum) || holdNum < 0 || holdNum > 5000) {
+      return { ok: false, code: 'INVALID_KEY', error: 'holdMs must be between 0 and 5000.', url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    const clampedHoldMs = Math.round(holdNum);
+    const focusResult = await this._focusRefForKeyboard(tab, ref);
+    if (!focusResult.ok) return focusResult;
+
+    const { heldModifiers } = this._ensureTabKeyState(tab);
+    this.invalidateSnapshot();
+    this._markAgentInput(tab, Math.max(1500, repeatNum * (clampedHoldMs + 50) + 1000));
+    wc.focus();
+
+    const transientModifiers = spec.modifiers.filter((mod) => !heldModifiers.has(mod) && mod !== spec.modifierName);
+    const baseMods = this._mergeModifiers(heldModifiers, spec.modifiers);
+    const hasCommandMod = baseMods.some((mod) => mod === 'control' || mod === 'alt' || mod === 'meta');
+    const eventMods = (!hasCommandMod && spec.impliedShift)
+      ? this._mergeModifiers(new Set(baseMods), ['shift'])
+      : baseMods;
+
+    try {
+      for (let i = 0; i < repeatNum; i += 1) {
+        if (spec.isUnicodeChar && !hasCommandMod) {
+          await wc.insertText(spec.charKeyCode);
+        } else {
+          const pressedTransient = [];
+          try {
+            for (const mod of transientModifiers) {
+              const modKey = this._modifierElectronKeyCode(mod);
+              if (!modKey) continue;
+              pressedTransient.push(mod);
+              const modsSoFar = this._mergeModifiers(heldModifiers, pressedTransient);
+              wc.sendInputEvent({ type: 'keyDown', keyCode: modKey, modifiers: modsSoFar });
+            }
+            const downMods = spec.modifierName
+              ? this._mergeModifiers(new Set(eventMods), [spec.modifierName])
+              : eventMods;
+            wc.sendInputEvent(downMods.length > 0
+              ? { type: 'keyDown', keyCode: spec.electronKeyCode, modifiers: downMods }
+              : { type: 'keyDown', keyCode: spec.electronKeyCode });
+            if (shouldSendCharEvent(spec, eventMods)) {
+              wc.sendInputEvent(eventMods.length > 0
+                ? { type: 'char', keyCode: spec.charKeyCode, modifiers: eventMods }
+                : { type: 'char', keyCode: spec.charKeyCode });
+            }
+            if (clampedHoldMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, clampedHoldMs));
+            }
+            const upMods = spec.modifierName
+              ? eventMods.filter((mod) => mod !== spec.modifierName)
+              : eventMods;
+            wc.sendInputEvent(upMods.length > 0
+              ? { type: 'keyUp', keyCode: spec.electronKeyCode, modifiers: upMods }
+              : { type: 'keyUp', keyCode: spec.electronKeyCode });
+          } finally {
+            while (pressedTransient.length > 0) {
+              const mod = pressedTransient.pop();
+              const modKey = this._modifierElectronKeyCode(mod);
+              if (!modKey) continue;
+              const remaining = this._mergeModifiers(heldModifiers, pressedTransient);
+              wc.sendInputEvent(remaining.length > 0
+                ? { type: 'keyUp', keyCode: modKey, modifiers: remaining }
+                : { type: 'keyUp', keyCode: modKey });
+            }
+          }
+        }
+        if (repeatNum > 1 && i < repeatNum - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'BROWSER_KEY_FAILED',
+        error: 'Keyboard input failed: ' + String((err && err.message) || err),
+        url: wc.getURL(),
+        title: wc.getTitle(),
+        tabId: tab.id,
+      };
+    }
+
+    if (spec.domKey === 'Enter' || wc.isLoading()) {
+      await this._waitNav(wc);
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    return {
+      ok: true,
+      key: spec.display,
+      repeat: repeatNum,
+      holdMs: clampedHoldMs,
+      url: wc.getURL(),
+      title: wc.getTitle(),
+      tabId: tab.id,
+      box: focusResult.box,
+    };
+  }
+
+  async keyDown({ key = '', ref = '', tabId = '' } = {}) {
+    const tab = tabId ? this.tabs.get(String(tabId)) : this.tabs.get(this.activeTabId);
+    if (!tab) return { ok: false, code: 'NO_BROWSER_PAGE', error: 'No page open. Call browser_navigate first.' };
+    const wc = tab.view.webContents;
+    const spec = parseKeySpec(key, [], { allowChord: false });
+    if (!spec.ok) {
+      return { ok: false, code: spec.code || 'INVALID_KEY', error: spec.error, url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    if (spec.isUnicodeChar || !spec.electronKeyCode) {
+      return { ok: false, code: 'INVALID_KEY', error: 'Only physical/ASCII keys can be held down.', url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    const focusResult = await this._focusRefForKeyboard(tab, ref);
+    if (!focusResult.ok) return focusResult;
+
+    const { heldKeys, heldModifiers } = this._ensureTabKeyState(tab);
+    this.invalidateSnapshot();
+    this._markAgentInput(tab);
+    wc.focus();
+
+    const wasHeld = heldKeys.has(spec.display);
+    heldKeys.add(spec.display);
+    if (spec.modifierName) heldModifiers.add(spec.modifierName);
+
+    const hasCommandMod = Array.from(heldModifiers).some((mod) => mod === 'control' || mod === 'alt' || mod === 'meta');
+    const eventMods = (!hasCommandMod && spec.impliedShift)
+      ? this._mergeModifiers(heldModifiers, ['shift'])
+      : this._mergeModifiers(heldModifiers);
+    if (wasHeld) eventMods.push('isautorepeat');
+
+    try {
+      wc.sendInputEvent(eventMods.length > 0
+        ? { type: 'keyDown', keyCode: spec.electronKeyCode, modifiers: eventMods }
+        : { type: 'keyDown', keyCode: spec.electronKeyCode });
+    } catch (err) {
+      heldKeys.delete(spec.display);
+      if (spec.modifierName) heldModifiers.delete(spec.modifierName);
+      return {
+        ok: false,
+        code: 'BROWSER_KEY_FAILED',
+        error: 'Keyboard input failed: ' + String((err && err.message) || err),
+        url: wc.getURL(),
+        title: wc.getTitle(),
+        tabId: tab.id,
+      };
+    }
+
+    return {
+      ok: true,
+      key: spec.display,
+      heldKeys: Array.from(heldKeys),
+      url: wc.getURL(),
+      title: wc.getTitle(),
+      tabId: tab.id,
+      box: focusResult.box,
+    };
+  }
+
+  async keyUp({ key = '', tabId = '' } = {}) {
+    const tab = tabId ? this.tabs.get(String(tabId)) : this.tabs.get(this.activeTabId);
+    if (!tab) return { ok: false, code: 'NO_BROWSER_PAGE', error: 'No page open. Call browser_navigate first.' };
+    const wc = tab.view.webContents;
+    const spec = parseKeySpec(key, [], { allowChord: false });
+    if (!spec.ok) {
+      return { ok: false, code: spec.code || 'INVALID_KEY', error: spec.error, url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    if (spec.isUnicodeChar || !spec.electronKeyCode) {
+      return { ok: false, code: 'INVALID_KEY', error: 'Only physical/ASCII keys can be released.', url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+
+    const { heldKeys, heldModifiers } = this._ensureTabKeyState(tab);
+    this.invalidateSnapshot();
+    this._markAgentInput(tab);
+    wc.focus();
+
+    heldKeys.delete(spec.display);
+    if (spec.modifierName) heldModifiers.delete(spec.modifierName);
+    const eventMods = this._mergeModifiers(heldModifiers);
+
+    try {
+      wc.sendInputEvent(eventMods.length > 0
+        ? { type: 'keyUp', keyCode: spec.electronKeyCode, modifiers: eventMods }
+        : { type: 'keyUp', keyCode: spec.electronKeyCode });
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'BROWSER_KEY_FAILED',
+        error: 'Keyboard input failed: ' + String((err && err.message) || err),
+        url: wc.getURL(),
+        title: wc.getTitle(),
+        tabId: tab.id,
+      };
+    }
+
+    return {
+      ok: true,
+      key: spec.display,
+      heldKeys: Array.from(heldKeys),
+      url: wc.getURL(),
+      title: wc.getTitle(),
+      tabId: tab.id,
+    };
+  }
+
+  async keyType({ text = '', delayMs = 0, ref = '', tabId = '' } = {}) {
+    const tab = tabId ? this.tabs.get(String(tabId)) : this.tabs.get(this.activeTabId);
+    if (!tab) return { ok: false, code: 'NO_BROWSER_PAGE', error: 'No page open. Call browser_navigate first.' };
+    const wc = tab.view.webContents;
+    if (typeof text !== 'string' || text.length === 0) {
+      return { ok: false, code: 'INVALID_KEY', error: 'text must be a non-empty string.', url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    const chars = Array.from(text);
+    if (chars.length > 4000) {
+      return { ok: false, code: 'INVALID_KEY', error: 'text length must not exceed 4000 characters.', url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    const delayNum = Number(delayMs);
+    if (!Number.isFinite(delayNum) || delayNum < 0 || delayNum > 200) {
+      return { ok: false, code: 'INVALID_KEY', error: 'delayMs must be between 0 and 200.', url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    const clampedDelayMs = Math.round(delayNum);
+    if (chars.length * clampedDelayMs > 30000) {
+      return { ok: false, code: 'INVALID_KEY', error: 'Total key typing delay must not exceed 30000ms.', url: wc.getURL(), title: wc.getTitle(), tabId: tab.id };
+    }
+    const focusResult = await this._focusRefForKeyboard(tab, ref);
+    if (!focusResult.ok) return focusResult;
+
+    const { heldModifiers } = this._ensureTabKeyState(tab);
+    this.invalidateSnapshot();
+    this._markAgentInput(tab, Math.max(1500, chars.length * Math.max(clampedDelayMs, 5) + 1500));
+    wc.focus();
+
+    const baseMods = this._mergeModifiers(heldModifiers);
+    const hasCommandMod = baseMods.some((mod) => mod === 'control' || mod === 'alt' || mod === 'meta');
+    try {
+      for (let i = 0; i < chars.length; i += 1) {
+        const ch = chars[i];
+        if (ch === '\r') {
+          if (chars[i + 1] === '\n') continue;
+          const enterSpec = parseKeySpec('Enter');
+          wc.sendInputEvent(baseMods.length > 0
+            ? { type: 'keyDown', keyCode: enterSpec.electronKeyCode, modifiers: baseMods }
+            : { type: 'keyDown', keyCode: enterSpec.electronKeyCode });
+          if (shouldSendCharEvent(enterSpec, baseMods)) {
+            wc.sendInputEvent(baseMods.length > 0
+              ? { type: 'char', keyCode: enterSpec.charKeyCode, modifiers: baseMods }
+              : { type: 'char', keyCode: enterSpec.charKeyCode });
+          }
+          wc.sendInputEvent(baseMods.length > 0
+            ? { type: 'keyUp', keyCode: enterSpec.electronKeyCode, modifiers: baseMods }
+            : { type: 'keyUp', keyCode: enterSpec.electronKeyCode });
+        } else if (ch === '\n') {
+          const enterSpec = parseKeySpec('Enter');
+          wc.sendInputEvent(baseMods.length > 0
+            ? { type: 'keyDown', keyCode: enterSpec.electronKeyCode, modifiers: baseMods }
+            : { type: 'keyDown', keyCode: enterSpec.electronKeyCode });
+          if (shouldSendCharEvent(enterSpec, baseMods)) {
+            wc.sendInputEvent(baseMods.length > 0
+              ? { type: 'char', keyCode: enterSpec.charKeyCode, modifiers: baseMods }
+              : { type: 'char', keyCode: enterSpec.charKeyCode });
+          }
+          wc.sendInputEvent(baseMods.length > 0
+            ? { type: 'keyUp', keyCode: enterSpec.electronKeyCode, modifiers: baseMods }
+            : { type: 'keyUp', keyCode: enterSpec.electronKeyCode });
+        } else if (ch === '\t') {
+          wc.sendInputEvent(baseMods.length > 0
+            ? { type: 'keyDown', keyCode: 'Tab', modifiers: baseMods }
+            : { type: 'keyDown', keyCode: 'Tab' });
+          wc.sendInputEvent(baseMods.length > 0
+            ? { type: 'keyUp', keyCode: 'Tab', modifiers: baseMods }
+            : { type: 'keyUp', keyCode: 'Tab' });
+        } else {
+          const codePoint = ch.codePointAt(0);
+          if (codePoint >= 0x20 && codePoint <= 0x7e) {
+            const spec = parseKeySpec(ch, [], { allowChord: false });
+            const eventMods = (!hasCommandMod && spec.impliedShift)
+              ? this._mergeModifiers(heldModifiers, ['shift'])
+              : baseMods;
+            wc.sendInputEvent(eventMods.length > 0
+              ? { type: 'keyDown', keyCode: spec.electronKeyCode, modifiers: eventMods }
+              : { type: 'keyDown', keyCode: spec.electronKeyCode });
+            if (shouldSendCharEvent(spec, eventMods)) {
+              wc.sendInputEvent(eventMods.length > 0
+                ? { type: 'char', keyCode: spec.charKeyCode, modifiers: eventMods }
+                : { type: 'char', keyCode: spec.charKeyCode });
+            }
+            wc.sendInputEvent(eventMods.length > 0
+              ? { type: 'keyUp', keyCode: spec.electronKeyCode, modifiers: eventMods }
+              : { type: 'keyUp', keyCode: spec.electronKeyCode });
+          } else {
+            await wc.insertText(ch);
+          }
+        }
+        if (clampedDelayMs > 0 && i < chars.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, clampedDelayMs));
+        }
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'BROWSER_KEY_FAILED',
+        error: 'Keyboard typing failed: ' + String((err && err.message) || err),
+        url: wc.getURL(),
+        title: wc.getTitle(),
+        tabId: tab.id,
+      };
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return {
+      ok: true,
+      length: chars.length,
+      url: wc.getURL(),
+      title: wc.getTitle(),
+      tabId: tab.id,
+      box: focusResult.box,
+    };
+  }
+
   async waitFor({ selector = '', text = '', urlContains = '', timeoutMs = 5000, tabId = '' } = {}) {
     const tab = tabId ? this.tabs.get(String(tabId)) : this.tabs.get(this.activeTabId);
     if (!tab) return { ok: false, error: 'No page open. Call browser_navigate first.' };
@@ -4422,6 +4833,7 @@ class BrowserTabManager {
     this._boundsTransitioning = false;
     for (const tab of Array.from(this.tabs.values())) {
       this.detachView(tab);
+      this._clearTabKeyState(tab);
       try { tab.view.webContents.close(); } catch (_) {}
     }
     this.tabs.clear();

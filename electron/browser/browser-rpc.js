@@ -1,8 +1,8 @@
 // This is a closed protocol table, not unrestricted method reflection.
 const commands = new Map();
 for (const name of ['setBounds', 'setChatOverlay', 'setTabPicker', 'inspect', 'visibleLinkMatches', 'navigationGuard',
-  'click', 'clickRef', 'clickText', 'clickAt', 'type', 'typeRef', 'waitFor', 'networkLog', 'screenshot',
-  'prepareUpload', 'setInputFiles', 'reload', 'setMuted', 'scroll']) {
+  'click', 'clickRef', 'clickText', 'clickAt', 'type', 'typeRef', 'keyPress', 'keyDown', 'keyUp', 'keyType',
+  'waitFor', 'networkLog', 'screenshot', 'prepareUpload', 'setInputFiles', 'reload', 'setMuted', 'scroll']) {
   commands.set(name, (manager, args) => manager[name](args || {}));
 }
 for (const name of ['state', 'goBack', 'goForward']) {

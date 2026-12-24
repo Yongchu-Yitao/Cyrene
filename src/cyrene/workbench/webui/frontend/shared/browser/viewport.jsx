@@ -63,12 +63,12 @@ function BrowserIcon({ name, size }) {
   };
   if (name === "back") return <svg {...common}><path d="m15 18-6-6 6-6" /></svg>;
   if (name === "forward") return <svg {...common}><path d="m9 18 6-6-6-6" /></svg>;
-  if (name === "reload") return <svg {...common}><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v7h-7" /></svg>;
+  if (name === "reload") return <svg {...common}><path d="M19.5 12a7.5 7.5 0 1 1-7.5-7.5c2.1 0 4.1.83 5.62 2.28L19.5 8.6" /><path d="M19.5 4.4v4.2h-4.2" /></svg>;
   if (name === "go") return <svg {...common}><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></svg>;
   if (name === "plus") return <svg {...common}><path d="M12 5v14" /><path d="M5 12h14" /></svg>;
   if (name === "close") return <svg {...common}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>;
-  if (name === "volume") return <svg {...common}><path d="M11 5 6 9H3v6h3l5 4V5Z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /></svg>;
-  if (name === "muted") return <svg {...common}><path d="M11 5 6 9H3v6h3l5 4V5Z" /><path d="m16 9 5 5" /><path d="m21 9-5 5" /></svg>;
+  if (name === "volume") return <svg {...common}><path d="M11 5.5 6.5 9H3.5v6h3l4.5 3.5V5.5Z" /><path d="M15.2 9.1a4.2 4.2 0 0 1 0 5.8" /><path d="M17.8 6.8a7.4 7.4 0 0 1 0 10.4" /></svg>;
+  if (name === "muted") return <svg {...common}><path d="M11 5.5 6.5 9H3.5v6h3l4.5 3.5V5.5Z" /><path d="m16 9.5 4.5 5" /><path d="m20.5 9.5-4.5 5" /></svg>;
   if (name === "microphone") return <svg {...common}><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 10.5a6.5 6.5 0 0 0 13 0M12 17v4M9 21h6" /></svg>;
   if (name === "fullscreen") return <svg {...common}><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M21 16v5h-5" /></svg>;
   return null;

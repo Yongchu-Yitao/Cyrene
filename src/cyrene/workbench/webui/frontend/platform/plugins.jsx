@@ -1,4 +1,9 @@
 import { workbenchServices } from "../shared/runtime/services.jsx"
+import {
+  extractTopbarIslandFields,
+  createTopbarIslandStateController,
+  handlePluginStateOrIslandMessage,
+} from "./plugin-topbar-islands.jsx"
 
 var { useEffect, useMemo, useRef, useState } = React
 
@@ -15,6 +20,8 @@ function emptyPluginSnapshot() {
     standalonePlugins: [],
     frontendViews: [],
     projectTools: [],
+    topbarIslands: [],
+    topbarIslandStates: {},
     workbenchEntries: [],
     workbenchSurfaces: [],
     workspaceFileTypes: [],
@@ -27,9 +34,10 @@ function emptyPluginSnapshot() {
   }
 }
 
-function normalizePluginSnapshot(payload, pending) {
+function normalizePluginSnapshot(payload, pending, prevState) {
   payload = payload && typeof payload === "object" ? payload : {}
-  return {
+  var islandFields = extractTopbarIslandFields(payload, prevState)
+  return Object.assign({
     loaded: true,
     loading: false,
     reloading: false,
@@ -51,7 +59,7 @@ function normalizePluginSnapshot(payload, pending) {
     reload: payload.reload && typeof payload.reload === "object" ? payload.reload : null,
     error: "",
     request: pending || "",
-  }
+  }, islandFields)
 }
 
 function dispatchPluginChange() {
@@ -140,14 +148,15 @@ var PluginFrontendService = (function () {
 
   function snapshot() { return state }
 
-  function notify() {
+  function notify(emitGlobal) {
     listeners.slice().forEach(function (listener) {
       try { listener(state) } catch (error) {}
     })
-    dispatchPluginChange()
+    if (emitGlobal !== false) dispatchPluginChange()
   }
 
-  function commit(next) { state = next; notify(); return state }
+  function commit(next, emitGlobal) { state = next; notify(emitGlobal); return state }
+  var islands = createTopbarIslandStateController(snapshot, commit)
 
   function refresh(options) {
     var wantsFull = Boolean((options && options.full) || fullRequested || state.view === "full")
@@ -161,7 +170,7 @@ var PluginFrontendService = (function () {
     var endpoint = wantsFull ? "/api/plugins" : "/api/plugins?view=shell"
     var currentPromise = api.json(endpoint, { toast: false }).then(function (payload) {
       if (seq !== requestSeq) return state
-      return commit(normalizePluginSnapshot(payload, "status"))
+      return commit(normalizePluginSnapshot(payload, "status", state))
     }).catch(function (error) {
       if (seq !== requestSeq) return state
       return commit(Object.assign({}, state, {
@@ -199,7 +208,7 @@ var PluginFrontendService = (function () {
       toast: false,
     }).then(function (payload) {
       if (seq !== requestSeq) return state
-      return commit(normalizePluginSnapshot(payload, "reload"))
+      return commit(normalizePluginSnapshot(payload, "reload", state))
     }).catch(function (error) {
       if (seq === requestSeq) {
         commit(Object.assign({}, state, {
@@ -224,13 +233,13 @@ var PluginFrontendService = (function () {
       body: remove ? undefined : JSON.stringify(payload || {}),
       toast: false,
     }).then(function (response) {
-      return commit(normalizePluginSnapshot(response, remove ? "delete-tool" : "update-tool"))
+      return commit(normalizePluginSnapshot(response, remove ? "delete-tool" : "update-tool", state))
     })
   }
 
   function setWorkbenchEntryVisible(packId, entryId, visible) {
     return requestWorkbenchEntryVisibility(packId, entryId, visible).then(function (response) {
-      return commit(normalizePluginSnapshot(response, "workbench-entry-visibility"))
+      return commit(normalizePluginSnapshot(response, "workbench-entry-visibility", state))
     })
   }
 
@@ -240,27 +249,20 @@ var PluginFrontendService = (function () {
 
   function subscribe(listener) {
     if (typeof listener !== "function") return function () {}
-    listeners.push(listener)
-    listener(state)
+    islands.ensureEventBridge(); listeners.push(listener); listener(state)
     if (!state.loaded && !state.loading) refresh()
-    return function () {
-      listeners = listeners.filter(function (item) { return item !== listener })
-    }
+    return function () { listeners = listeners.filter(function (item) { return item !== listener }) }
   }
 
   return {
-    refresh: refresh,
-    ensureFull: ensureFull,
-    reload: reload,
+    refresh: refresh, ensureFull: ensureFull, reload: reload, call: call, snapshot: snapshot, subscribe: subscribe,
     updateTool: function (canonicalId, payload) { return mutateTool(canonicalId, payload, false) },
     deleteTool: function (canonicalId) { return mutateTool(canonicalId, null, true) },
     setWorkbenchEntryVisible: setWorkbenchEntryVisible,
-    snapshot: snapshot,
-    subscribe: subscribe,
+    updateTopbarIslandState: islands.update, dismissTopbarIslandState: islands.dismiss, syncTopbarIslandStates: islands.sync,
     surface: function (surfaceId) { return pluginSnapshotSurface(state, surfaceId) },
     fileTypeFor: function (path, mime) { return pluginSnapshotFileTypeFor(state, path, mime) },
     actionsFor: function (resource) { return pluginSnapshotActionsFor(state, resource) },
-    call: call,
   }
 })()
 
@@ -321,10 +323,7 @@ function PluginView(props) {
         }))
         return
       }
-      if (message.type === "state") {
-        if (typeof props.onStateChange === "function") props.onStateChange(message.state)
-        return
-      }
+      if (handlePluginStateOrIslandMessage(PluginFrontendService, message, packId, projectId, props.onStateChange)) return
       if (message.type === "host-call") {
         var hostRequestId = String(message.requestId || "")
         var hostCapabilities = Array.isArray(view && view.host_capabilities)

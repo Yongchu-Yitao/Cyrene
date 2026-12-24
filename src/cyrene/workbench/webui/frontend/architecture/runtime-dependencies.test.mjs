@@ -120,6 +120,8 @@ test('group drop commits persistent chat order and announces the moved group', (
 test('chat surfaces bind dependencies in their owning scope', () => {
   assert.match(read('features/chat/page.jsx'), /import \{ wbcSaveDraftAgentBinding \} from "\.\/capabilities\.jsx"/)
   assert.match(read('features/chat/rail.jsx'), /var commitGroupOrder = ordering\.commitGroupOrder/)
-  const sideAgent = read('features/chat/split-pane.jsx').split('function WbcSideAgentTab(')[1].split('function WbcSideAgentsPanel(')[0]
-  assert.match(sideAgent, /<WbcTranscript[^>]*chatId=\{agent && agent\.id\}/)
+  const sideChatPane = read('features/side-chat/side-chat-pane.jsx')
+  assert.match(sideChatPane, /import \{ WbcMain\b[^}]*\} from "\.\.\/chat\/conversation\.jsx"/)
+  assert.match(sideChatPane, /<WbcMain\b/)
+  assert.match(sideChatPane, /\bWorkbenchChatRuntimes\b/)
 })

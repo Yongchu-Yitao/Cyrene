@@ -30,6 +30,11 @@ from .contributions import (
     project_tools,
     validate_workbench_contributions,
 )
+from .topbar_islands import (
+    PluginTopbarIslandHandle,
+    TopbarIslandRegistry,
+    get_topbar_island_registry,
+)
 from .model_gateway import PluginModelGateway, ensure_model_router
 from .model_router import MODEL_ROUTER_PLUGIN
 
@@ -60,5 +65,8 @@ __all__ = [
     "ensure_model_router",
     "frontend_views",
     "project_tools",
+    "PluginTopbarIslandHandle",
+    "TopbarIslandRegistry",
+    "get_topbar_island_registry",
     "validate_workbench_contributions",
 ]

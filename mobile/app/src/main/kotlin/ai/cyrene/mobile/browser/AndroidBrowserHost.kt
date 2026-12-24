@@ -364,7 +364,7 @@ class AndroidBrowserHost(private val activity: Activity, private val workbench: 
             }
             "setMuted" -> { tab.muted = args.optBoolean("muted"); evaluate(tab, method, args, reply); publish(session) }
             "snapshot", "inspect", "visibleLinkMatches" -> evaluate(tab, method, args, reply)
-            "click", "clickRef", "clickText", "clickAt", "type", "typeRef", "scroll" -> { credentials.remove(tab.id); evaluate(tab, method, args, reply) }
+            "click", "clickRef", "clickText", "clickAt", "type", "typeRef", "keyPress", "keyDown", "keyUp", "keyType", "scroll" -> { credentials.remove(tab.id); evaluate(tab, method, args, reply) }
             "waitFor" -> waitFor(tab, args, System.currentTimeMillis() + args.optLong("timeoutMs", 5000).coerceIn(1, 30000), reply)
             else -> reply(failure("Not yet supported by Android browser: $method").put("code", "ANDROID_BROWSER_UNSUPPORTED"))
         }
@@ -402,7 +402,7 @@ class AndroidBrowserHost(private val activity: Activity, private val workbench: 
             "navigate", "activateTab", "closeTab", "goBack", "goForward", "reload",
             "screenshot", "setMuted", "snapshot", "inspect", "visibleLinkMatches",
             "navigationGuard", "click", "clickRef", "clickText", "clickAt",
-            "type", "typeRef", "scroll", "waitFor",
+            "type", "typeRef", "keyPress", "keyDown", "keyUp", "keyType", "scroll", "waitFor",
         )
         private val screenshotExecutor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "CyreneBrowserScreenshot").apply { isDaemon = true }

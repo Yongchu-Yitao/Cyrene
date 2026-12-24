@@ -19,6 +19,7 @@ import { WorkbenchTopbarIsland } from "./topbar-island.jsx"
 import { WorkbenchAvatarMenu } from "./topbar-account-menu.jsx"
 import { WorkbenchTopbarLeftCluster } from "./topbar-left-cluster.jsx"
 import { WorkbenchTopbarRuntimeDock } from "./topbar-runtime-dock.jsx"
+import { WorkbenchTopbarContextHost } from "./topbar-context-menu.jsx"
 var {
   useEffect: useWorkbenchEffect,
   useRef: useWorkbenchRef,
@@ -1404,6 +1405,13 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
       {resourceMenuPortal}
       {browserManagerMenuPortal}
       {hoverPreviewPortal}
+      <WorkbenchTopbarContextHost
+        topbarRef={topbarRef}
+        activePage={activePage}
+        onOpenPage={onOpenPage}
+        onSettings={onSettings}
+        t={t}
+      />
     </div>
   );
 }

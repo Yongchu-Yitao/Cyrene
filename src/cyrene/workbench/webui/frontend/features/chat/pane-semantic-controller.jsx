@@ -25,7 +25,7 @@ function wbcPaneSemanticName(card, catalogs) {
   }
   if (kind === "plugin-view") return String(payload && (payload.title || payload.viewId || payload.view_id) || "Plugin");
   if (kind === "subagents") return wbcT("workbenchChat.subagents", "Subagents");
-  if (kind === "side-agent") return wbcT("workbenchChat.sideAgent.tab", "Side questions");
+  if (kind === "side-chat") return wbcT("workbenchChat.sideChat.tab", "Side chat");
   if (kind === "browser") return wbcT("chat.side.browser", "Browser");
   if (kind === "change") return String(payload && payload.path || wbcT("workbenchChat.changes", "Changes"));
   if (kind === "map") return wbcT("chat.side.map", "Map");

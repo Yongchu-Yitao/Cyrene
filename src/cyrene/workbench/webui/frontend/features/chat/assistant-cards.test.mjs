@@ -434,3 +434,45 @@ test('sandbox Escape forwards only real keyboard input to the fullscreen host', 
   assert.equal(messages.length, 1);
   assert.equal(messages[0].channel, 'cyrene-card-fullscreen-exit');
 });
+
+test('inline home cards reuse the .wbc-home-grid visual shell without .in-prose stripping', async () => {
+  const { readFileSync } = await import('node:fs');
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { harness } = await import('./hook-harness.test.mjs');
+  const { context } = harness('./assistant-cards.jsx', {
+    ...React,
+    useWorkbenchI18n: () => ({ lang: 'zh', t: key => key }),
+    useCardFullscreen: () => ({}),
+    CardFullscreenButton: () => null,
+    InlineCardPreview: ({ children }) => React.createElement('div', { className: 'wbc-inline-preview' }, children),
+    AssistantHomeLayout: ({ card }) => React.createElement('div', { className: 'wbc-home-heading' }, card.spec.title),
+    homeDisplayTitle: spec => spec.title,
+    conversationCardsUrl: () => '/api/cards',
+    observeCardVisibility: () => () => {},
+    initialCardValues: () => ({}),
+    cardDeliveryNotice: () => '',
+  });
+  const { WbcAssistantCard } = context.module.exports;
+  const homeCard = {
+    card_id: cardId, revision: 1, input_revision: 0, status: 'active', placement: 'conversation', placement_revision: 0,
+    spec: { home_kind: 'overview', title: '中午好，深圳', density: 'comfortable', layout: 'stack', blocks: [], actions: [], input_schema: { properties: {} } },
+    input_state: { draft: {} },
+  };
+  const inlineHtml = renderToStaticMarkup(React.createElement(WbcAssistantCard, {
+    chatId: 'assistant_global', cardId, initialCard: homeCard, managedRefresh: true, inProse: true,
+  }));
+  assert.match(inlineHtml, /<div class="wbc-assistant-home wbc-home-inline"><div class="wbc-home-grid"><article class="wbc-assistant-card density-comfortable wbc-home-section home-overview"/);
+  assert.doesNotMatch(inlineHtml, /\bin-prose\b/);
+
+  const homeSlotHtml = renderToStaticMarkup(React.createElement(WbcAssistantCard, {
+    chatId: 'assistant_global', cardId, initialCard: homeCard, managedRefresh: true, homeDisclosure: [null, () => {}],
+  }));
+  assert.doesNotMatch(homeSlotHtml, /wbc-home-grid/);
+  assert.match(homeSlotHtml, /^<article class="wbc-assistant-card density-comfortable wbc-home-section home-overview"/);
+
+  const css = readFileSync(new URL('./assistant-cards.css', import.meta.url), 'utf8');
+  assert.match(css, /\.wbc-assistant-home\s*\{[^}]*container:\s*assistant-home\s*\/\s*inline-size/);
+  assert.match(css, /html\[data-theme="light"\]\s+\.wbc-assistant-home\s*\{\s*color-scheme:\s*light\s*\}/);
+  assert.match(css, /\.wbc-assistant-home\.wbc-home-inline\s*\{[^}]*width:\s*100%/);
+});

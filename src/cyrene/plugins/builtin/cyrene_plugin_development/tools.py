@@ -98,6 +98,20 @@ Persist shared business data via a registered frontend RPC. Keep assets inside t
 `project_tools` adds a sidebar entry and `WORKBENCH_SURFACE` adds a dynamic split pane;
 both are optional for inline views. Application contribution changes may require restart.
 
+## Plugin Topbar Islands (`metadata.topbar_islands`)
+
+A pack can declare one or more declarative topbar islands in `metadata["topbar_islands"]` that
+peel out leftward from the right-side Plugin Menu island using the Workbench Gooey animation.
+Each item declares `id`, `title`, `width` (`"dot"` for a 36px circular droplet or `"full"` for an
+adaptive 64-148px pill), `compact_fallback` (`"dot"` or `"menu"`), `mode` (`"ephemeral"` or
+`"persistent"`), `priority` (0-100), `accent` (`"accent"|"green"|"amber"|"blue"|"red"|"neutral"`),
+optional `popover` (`{"mode": "native"|"view", "view": "<frontend_view_id>"}`), and optional
+`actions`. Never render an iframe inside the 36px topbar pill; update live state from Python via
+`context.topbar_island.update(island_id, label=..., badge=..., indicator=..., popover_data=...)`
+and `context.topbar_island.dismiss(island_id)`, or from a sandboxed `PluginView` via
+`parent.postMessage({source: "cyrene-plugin", type: "topbar-island:update", islandId, state}, "*")`.
+Viewport width determines how many islands fit on the topbar; overflow stays in the Plugin Menu.
+
 For standalone automatic triggers outside a pack, call `HookManager(action="generate")` with
 `hook={name, event, action_instruction, matcher?}`. For `PreToolUse`/`PostToolUse`, set
 `matcher` to an exact runtime tool name; omit it or use `*` to match every tool. System source changes require exact diff review;
@@ -240,6 +254,17 @@ setup 只注册服务和准备状态。确需异步应用初始化时，通过 `
 发送 JSON 对象补丁。重开对话会恢复该实例，同一浏览器保留编辑进度。跨设备的业务数据通过已注册的 RPC 持久化。
 UI 资源放在插件包内。`project_tools` 用于侧栏入口，`WORKBENCH_SURFACE` 用于动态分屏，两者对聊天内联展示均为可选。
 修改应用贡献后可能需要重启。
+
+## 顶栏插件岛（`metadata.topbar_islands`）
+
+插件包可在 `metadata["topbar_islands"]` 中声明顶栏插件岛，活跃时会以水滴分裂动画从右侧插件菜单岛向左展开。
+每项支持 `id`、`title`、`width`（`"dot"` 36px 圆形小点或 `"full"` 64-148px 自适应胶囊）、
+`compact_fallback`（`"dot"` 或 `"menu"`）、`mode`（`"ephemeral"` 或 `"persistent"`）、
+`priority`（0-100）、`accent`、可选 `popover`（`{"mode": "native"|"view", "view": "<视图id>"}`）
+以及 `actions`。顶栏胶囊由宿主声明式渲染（禁止直接塞入 iframe），后端可通过
+`context.topbar_island.update(island_id, ...)` / `dismiss(island_id)` 更新实时状态，前端视图也可通过
+`parent.postMessage({source: "cyrene-plugin", type: "topbar-island:update", islandId, state}, "*")` 推送。
+窗口宽度决定可上岛数量，超出部分自动收纳在插件菜单中。
 
 若要创建包外的自动触发，调用 `HookManager(action="generate")`，并传入
 `hook={name, event, action_instruction, matcher?}`。对于 `PreToolUse`/`PostToolUse`，

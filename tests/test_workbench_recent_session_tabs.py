@@ -500,16 +500,11 @@ def test_tab_center_supports_grid_cards_context_actions_and_dragging():
 
 
 def test_workspace_tab_open_waits_for_its_owner_and_records_the_selected_card():
-    page = _frontend_source("features/chat/page.jsx")
-    open_request = page.split('if (request.action === "open") {', 1)[1].split(
-        'if (request.action === "close") {', 1
-    )[0]
-
-    assert 'var ownerChatId = String(location.ownerChatId || "");' in open_request
-    assert 'ownerChatId !== String(activeChatId || "")' in open_request
-    assert 'selectChat(ownerChatId);\n        return;' in open_request
-    assert 'setSelectedWorkspaceTabKey(String(item.kind || "") + ":" + String(item.id || ""));' in open_request
-    assert open_request.index("setSelectedWorkspaceTabKey") < open_request.index("complete();")
+    state = _frontend_source("features/chat/page-state.jsx")
+    helper = state.split("function wbcOpenWorkspaceLocationTab", 1)[1].split("function wbcCloseWorkspaceTab", 1)[0]
+    assert 'ownerChatId !== String(ctx.activeChatId || "")' in helper
+    assert 'ctx.selectChat(ownerChatId);' in helper
+    assert helper.index("ctx.setSelectedWorkspaceTabKey") < helper.index("complete();")
 
 
 def test_topbar_tab_keeps_click_activation_while_the_whole_card_is_draggable():
@@ -541,13 +536,11 @@ def test_all_topbar_tabs_use_the_acknowledged_workspace_navigation_request():
     )[0]
     assert 'context.sessions.requestWorkspaceTab(item, "open")' in open_tab
     assert "context.navigation.navigate" not in open_tab
-    request_effect = page.split("var request = workspaceTabRequest;", 1)[1].split(
-        "function renderPaneCard", 1
-    )[0]
-    assert 'request.action === "open" && item.kind === "chat"' in request_effect
-    assert "targetChatId === String(activeChatId" in request_effect
-    assert "selectChat(targetChatId)" in request_effect
-    assert "refreshChats(targetChatId)" in request_effect
+    state = _frontend_source("features/chat/page-state.jsx")
+    assert 'request.action === "open" && item.kind === "chat"' in state
+    assert "ctx.selectChat(targetChatId)" in state
+    assert "ctx.refreshChats(targetChatId)" in state
+    assert "wbcHandleWorkspaceTabRequest" in page
 
 
 def test_topbar_tab_drag_exposes_the_existing_bottom_split_target():

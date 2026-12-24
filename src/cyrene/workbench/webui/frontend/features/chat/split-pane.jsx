@@ -18,6 +18,7 @@ import { WbcActivityGroup, WbcAgentNotification, WbcAssistantMessage, WbcModelSt
 import { WbcArtifactsTab, WbcContextTab, WbcOverviewTab, useWbcLiveChatMetrics, useWbcLiveContextBlocks, useWbcLiveInbox } from "./context-panel.jsx"
 import { ConversationPlanTimeline } from "../plan/conversation-plan-timeline.jsx"
 import { WbcGoalTab } from "../goal/goal-ui.jsx"
+import { WbcSideChatsPanel } from "../side-chat/side-chat-panel.jsx"
 import { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserList, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcMapList, WbcMapPaneContent, WbcMapSplitHost, WbcResourceSplitHost, WbcViewerList, useWbcMapData, wbcArtifactFileKey, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcChatDeliveredArtifacts, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcViewerFileFromItems } from "./resource-splits.jsx"
 // Workbench chat feature module with explicit ESM dependencies.
 function wbcWithBoostOption(base, payload) {
@@ -83,24 +84,6 @@ function WbcSubagentsSplitHost({ open, data, loading, width, onSelectRound, onRe
   return (
        <WbcResourceSplitHost openKey={open ? "subagents" : ""} width={width} onResize={onResize} splitSide={splitSide} onToggleSide={onToggleSide} onClose={onClose} onSplitDragStart={onSplitDragStart} onSplitDragEnd={onSplitDragEnd}>
       {open ? <aside className="wbc-side-agent-split wbc-subagents-split" aria-label={wbcT("workbenchChat.subagents", "Subagents")}><div className="wbc-resource-split-body wbc-subagents-split-body"><WbcSubagentsTab data={data} loading={loading} onSelectRound={onSelectRound} onClose={onClose} /></div></aside> : null}
-    </WbcResourceSplitHost>
-  );
-}
-
-function WbcSideAgentSplitHost({ agent, agents, width, project, onOpenFile, onUpdate, onSelect, onResize, onClose, splitSide, onToggleSide, onSplitDragStart, onSplitDragEnd }) {
-  return (
-       <WbcResourceSplitHost openKey={agent && agent.id || ""} width={width} onResize={onResize} splitSide={splitSide} onToggleSide={onToggleSide} onClose={onClose} onSplitDragStart={onSplitDragStart} onSplitDragEnd={onSplitDragEnd}>
-      {agent ? (
-        <WbcSideAgentSplit
-          agent={agent}
-          agents={agents}
-          project={project}
-          onOpenFile={onOpenFile}
-          onUpdate={onUpdate}
-          onSelect={onSelect}
-          onClose={onClose}
-        />
-      ) : null}
     </WbcResourceSplitHost>
   );
 }
@@ -1385,466 +1368,13 @@ function WbcSplitGripBar({ logoOnlyDrag = false, dragSource, side, onToggleSide,
   );
 }
 
-function WbcSideAgentSplit({ agent, agents, project, onOpenFile, onUpdate, onSelect, onClose }) {
-  var [pickerOpen, setPickerOpen] = useWbcState(false);
-  var headerRef = useWbcRef(null);
-  var items = Array.isArray(agents) ? agents : [];
-  var title = String((agent && (agent.sourceQuote || agent.title)) || "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  useWbcEffect(function () {
-    if (!pickerOpen) return undefined;
-    function closePicker(event) {
-      if (headerRef.current && !headerRef.current.contains(event.target)) setPickerOpen(false);
-    }
-    document.addEventListener("pointerdown", closePicker);
-    return function () { document.removeEventListener("pointerdown", closePicker); };
-  }, [pickerOpen]);
-
-  return (
-    <aside className="wbc-side-agent-split" aria-label={wbcT("workbenchChat.sideAgent.conversation", "Side conversation")}>
-      <header className="wbc-side-agent-split-head" ref={headerRef}>
-        <button
-          type="button"
-          className="wbc-side-agent-split-picker"
-          onClick={function () { setPickerOpen(function (open) { return !open; }); }}
-          aria-expanded={pickerOpen}
-          aria-haspopup="listbox"
-        >
-          <span className="wbc-side-agent-split-title">
-          <span>{wbcT("workbenchChat.sideAgent.tab", "Side questions")}</span>
-          <b title={title}>{title || wbcT("workbenchChat.sideAgent.untitled", "Side question")}</b>
-          </span>
-          <span className="wbc-side-agent-split-picker-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
-        </button>
-        <button
-          type="button"
-          className="wbc-side-agent-split-close"
-          onClick={onClose}
-          title={wbcT("workbenchChat.sideAgent.closeConversation", "Close side conversation")}
-          aria-label={wbcT("workbenchChat.sideAgent.closeConversation", "Close side conversation")}
-        >{WBC_ICONS.x}</button>
-        <WbcSplitPickerMenu open={pickerOpen} role="listbox" aria-label={wbcT("workbenchChat.sideAgent.list", "Side questions")}>
-            {items.map(function (item, index) {
-              var itemTitle = String(item.sourceQuote || item.title || "").replace(/\s+/g, " ").trim();
-              var selected = item.id === (agent && agent.id);
-              return (
-                <button
-                  type="button"
-                  key={item.id}
-                  className={selected ? "active" : ""}
-                  role="option"
-                  aria-selected={selected}
-                  onClick={function () {
-                    setPickerOpen(false);
-                    if (onSelect) onSelect(item.id);
-                  }}
-                >
-                  <span>{String(index + 1).padStart(2, "0")}</span>
-                  <b>{itemTitle || wbcT("workbenchChat.sideAgent.untitled", "Side question")}</b>
-                </button>
-              );
-            })}
-        </WbcSplitPickerMenu>
-      </header>
-      <WbcSideAgentTab agent={agent} project={project} onOpenFile={onOpenFile} onUpdate={onUpdate} />
-    </aside>
-  );
+function wbcSideChatTabEntry(available, items) {
+  if (!available || !items || !items.length) return [];
+  return [{ id: "side-chats", label: wbcT("workbenchChat.sideChat.tab", "Side chat") }];
 }
 
-function wbcCreateSideAgentStreamHandlers(config) {
-  var mountedRef = config.mountedRef;
-  var streamAttachedRef = config.streamAttachedRef;
-  var agentRef = config.agentRef;
-
-  function finishRun() {
-    config.refreshAgent().finally(function () {
-      streamAttachedRef.current = false;
-      if (mountedRef.current) {
-        config.resetStreamRuntime();
-        config.setRunning(false);
-      }
-    });
-  }
-
-  function clearPendingQuestion() {
-    if (!mountedRef.current) return;
-    var current = agentRef.current;
-    if (!current || !current.id) return;
-    var next = { ...current, pendingQuestion: null };
-    agentRef.current = next;
-    config.onUpdate(next);
-  }
-
-  return {
-    onTimeline: function (patch) { if (mountedRef.current) config.queueStreamAction("timeline", patch); },
-    onReplyStart: function () {
-      if (mountedRef.current) config.queueStreamAction("reply_start");
-    },
-    onReplyDelta: function (delta) {
-      if (mountedRef.current) config.queueStreamAction("reply_delta", delta);
-    },
-    onReplyDone: function (text) {
-      if (mountedRef.current) config.queueStreamAction("reply_done", text);
-    },
-    onNotification: function (notice) {
-      if (!mountedRef.current || !notice || !notice.message) return;
-      config.queueStreamAction("notification", notice);
-    },
-    onReasoningStart: function () { if (mountedRef.current) config.queueStreamAction("reasoning_start"); },
-    onReasoningDelta: function (delta) { if (mountedRef.current) config.queueStreamAction("reasoning_delta", delta); },
-    onReasoningDone: function (text) { if (mountedRef.current) config.queueStreamAction("reasoning_done", text); },
-    onFinalizing: function () { if (mountedRef.current) config.queueStreamAction("finalizing"); },
-    onToolStarted: function (event) { if (mountedRef.current) config.queueStreamAction("tool", event); },
-    onToolUpdated: function (event) { if (mountedRef.current) config.queueStreamAction("tool", event); },
-    onToolCompleted: function (event) { if (mountedRef.current) config.queueStreamAction("tool", event); },
-    onArtifactEvent: function (event) { if (mountedRef.current) config.queueStreamAction("artifact", null, event); },
-    onSaved: finishRun,
-    onAwaitingUser: function (pending) {
-      if (!mountedRef.current) return;
-      if (!wbcIsLiveAgentRequest(pending)) {
-        finishRun();
-        return;
-      }
-      var current = agentRef.current;
-      if (!current || !current.id) return;
-      var next = { ...current, pendingQuestion: pending, status: "running" };
-      agentRef.current = next;
-      config.onUpdate(next);
-    },
-    onPermissionResolved: clearPendingQuestion,
-    onElicitationResolved: clearPendingQuestion,
-    onGuidanceReceived: function (event) {
-      if (!mountedRef.current || !event || !event.userMessage) return;
-      var current = agentRef.current;
-      if (!current || !current.id) return;
-      var next = {
-        ...current,
-        messages: wbcMergeChronologicalMessages(current.messages || [], [event.userMessage]),
-      };
-      agentRef.current = next;
-      config.onUpdate(next);
-    },
-    onError: function (err) {
-      if (mountedRef.current) config.setError(wbcErrorText(err));
-    },
-  };
-}
-
-function wbcAbortSideStream(ref) {
-  if (ref.current && typeof ref.current.abort === "function") { try { ref.current.abort(); } catch (_) {} }
-  ref.current = false;
-}
-
-function WbcSideAgentTab({ agent, project, onOpenFile, onUpdate }) {
-  var agentRef = useWbcRef(agent); var scrollRef = useWbcRef(null);
-  var mountedRef = useWbcRef(true); var streamAttachedRef = useWbcRef(false);
-  var streamFrameRef = useWbcRef(0); var streamActionsRef = useWbcRef([]);
-  var runStartedAtRef = useWbcRef(Date.now());
-  var [running, setRunning] = useWbcState(!!(agent && agent.status === "running"));
-  var [streamRuntime, setStreamRuntime] = useWbcState(null);
-  var [error, setError] = useWbcState("");
-
-  function flushStreamActions() {
-    streamFrameRef.current = 0;
-    var actions = streamActionsRef.current.splice(0);
-    if (!mountedRef.current || !actions.length) return;
-    setStreamRuntime(function (current) {
-      return actions.reduce(function (runtime, item) {
-        return wbcReduceDetachedRuntime(runtime, item.action, item.value, item.sourceEvent);
-      }, current || wbcCreateDetachedRuntime(runStartedAtRef.current));
-    });
-  }
-
-  function queueStreamAction(action, value, sourceEvent) {
-    streamActionsRef.current.push({ action: action, value: value, sourceEvent: sourceEvent });
-    if (!streamFrameRef.current) {
-      streamFrameRef.current = requestAnimationFrame(flushStreamActions);
-    }
-  }
-
-  function resetStreamRuntime() {
-    if (streamFrameRef.current) cancelAnimationFrame(streamFrameRef.current);
-    streamFrameRef.current = 0;
-    streamActionsRef.current = [];
-    if (mountedRef.current) setStreamRuntime(null);
-  }
-
-  useWbcEffect(function () {
-    agentRef.current = agent;
-    setRunning(!!(agent && agent.status === "running"));
-  }, [agent]);
-
-  useWbcEffect(function () {
-    mountedRef.current = true;
-    return function () {
-      mountedRef.current = false;
-      wbcAbortSideStream(streamAttachedRef);
-      if (streamFrameRef.current) cancelAnimationFrame(streamFrameRef.current);
-      streamFrameRef.current = 0; streamActionsRef.current = [];
-    };
-  }, []);
-
-  const agentSticking = useWbcRef(true);
-  const agentHistory = useHistoryWindow(agent, scrollRef, agentSticking);
-  useWbcLayoutEffect(() => { agentSticking.current = true; }, [agent?.id]);
-  useWbcLayoutEffect(function () {
-    var el = scrollRef.current;
-    if (el && agentSticking.current) el.scrollTop = el.scrollHeight;
-  }, [agentHistory.messages, streamRuntime?.lastEventAt, running]);
-
-  function refreshAgent() {
-    return WorkbenchChatModel.getChat(agentRef.current.id).then(function (fresh) {
-      agentRef.current = fresh;
-      onUpdate(fresh);
-      if (mountedRef.current) setRunning(fresh.status === "running");
-      return fresh;
-    });
-  }
-
-  function streamHandlers() {
-    return wbcCreateSideAgentStreamHandlers({
-      mountedRef: mountedRef,
-      streamAttachedRef: streamAttachedRef,
-      agentRef: agentRef,
-      queueStreamAction: queueStreamAction,
-      refreshAgent: refreshAgent,
-      resetStreamRuntime: resetStreamRuntime,
-      setRunning: setRunning,
-      onUpdate: onUpdate,
-      setError: setError,
-    });
-  }
-
-  function ownStream(startStream) {
-    var ac = typeof AbortController === "function" ? new AbortController() : null;
-    streamAttachedRef.current = ac || true;
-    startStream(ac ? ac.signal : undefined).catch(function (err) {
-      if (mountedRef.current && !(err && err.name === "AbortError")) setError(wbcErrorText(err));
-    }).finally(function () {
-      if (streamAttachedRef.current !== (ac || true)) return;
-      streamAttachedRef.current = false;
-      if (!mountedRef.current) return;
-      refreshAgent().catch(function () {}).finally(function () {
-        if (mountedRef.current) { resetStreamRuntime(); setRunning(false); }
-      });
-    });
-  }
-
-  useWbcEffect(function () {
-    if (!agent || agent.status !== "running" || streamAttachedRef.current) return undefined;
-    runStartedAtRef.current = Date.now();
-    setRunning(true);
-    ownStream(function (signal) { return WorkbenchChatModel.reconnectRun(agent.id, streamHandlers(), signal); });
-    return undefined;
-  }, [agent && agent.id, agent && agent.status]);
-
-  function submit(payload) {
-    var question = String(payload && payload.message || "").trim();
-    var attachments = payload && Array.isArray(payload.attachments) ? payload.attachments : [];
-    var current = agentRef.current;
-    if ((!question && !attachments.length) || running || !current || !current.id) return;
-    agentHistory.followLatest();
-    var optimistic = {
-      id: "side_user_pending_" + Date.now(),
-      role: "user",
-      content: question,
-      attachments: attachments,
-      createdAt: new Date().toISOString(),
-      optimistic: true,
-    };
-    var next = {
-      ...current,
-      status: "running",
-      messages: (current.messages || []).concat([optimistic]),
-    };
-    agentRef.current = next;
-    onUpdate(next);
-    setError("");
-    resetStreamRuntime();
-    runStartedAtRef.current = Date.now();
-    setStreamRuntime(wbcCreateDetachedRuntime(runStartedAtRef.current));
-    setRunning(true);
-    ownStream(function (signal) {
-      return WorkbenchChatModel.sendMessage(current.id, wbcWithBoostOption({
-        message: question, attachments: attachments, mode: current.permissionMode || payload.mode || "default",
-        model: current.modelSelectionId || payload.model || "", reasoningEffort: current.reasoningEffort || payload.reasoningEffort || "",
-      }, payload), streamHandlers(), signal);
-    });
-  }
-
-  function stop() {
-    if (!running) return;
-    WorkbenchChatModel.interrupt(agentRef.current.id).catch(function (err) {
-      if (mountedRef.current) setError(wbcErrorText(err));
-    });
-  }
-
-  function guide(message, attachments = []) {
-    var current = agentRef.current;
-    var text = String(message || "").trim();
-    if (!running || !current || !current.id || (!text && !attachments.length)) return Promise.resolve(null);
-    agentHistory.followLatest();
-    setError("");
-    return WorkbenchChatModel.sendGuidance(
-      current.id,
-      text,
-      "guide_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8),
-      attachments
-    ).then(function (response) {
-      if (response && response.userMessage && mountedRef.current) {
-        var latest = agentRef.current;
-        var next = {
-          ...latest,
-          messages: wbcMergeChronologicalMessages(latest.messages || [], [response.userMessage]),
-        };
-        agentRef.current = next;
-        onUpdate(next);
-      }
-      return response;
-    }).catch(function (err) {
-      if (mountedRef.current) setError(wbcErrorText(err));
-      throw err;
-    });
-  }
-
-  function answerPendingQuestion(questionId, optionText) {
-    var current = agentRef.current;
-    var pending = current && current.pendingQuestion || null;
-    var formAnswer = optionText && typeof optionText === "object" && optionText.__agentForm === true;
-    var answer = formAnswer ? optionText : String(optionText || "").trim();
-    if (!current || !current.id || !questionId || !wbcIsLiveAgentRequest(pending) || (!formAnswer && !answer)) return;
-    agentHistory.followLatest();
-    var response = String(pending.kind || "") === "permission.requested"
-      ? { type: "option", optionId: String(answer || "") }
-      : (formAnswer
-        ? { type: "form", form: answer.values && typeof answer.values === "object" ? answer.values : {} }
-        : { type: "text", text: String(answer || "") });
-    var next = { ...current, pendingQuestion: null, status: "running" };
-    agentRef.current = next;
-    onUpdate(next);
-    setError("");
-    return WorkbenchChatModel.answerAgentRequest(current.id, questionId, response).catch(function (err) {
-      if (!mountedRef.current) return;
-      setError(wbcErrorText(err));
-      var restored = { ...agentRef.current, pendingQuestion: pending };
-      agentRef.current = restored;
-      onUpdate(restored);
-    });
-  }
-
-  var messages = agentHistory.messages;
-  var hasAsked = messages.some(function (message) { return message.role === "user"; });
-  return (
-    <section className="wbc-side-agent">
-      {!hasAsked && <blockquote className="wbc-side-agent-quote">
-        <span>{wbcT("workbenchChat.sideAgent.quote", "Selected text")}</span>
-        <p>{agent && agent.sourceQuote}</p>
-      </blockquote>}
-      <div className="wbc-side-agent-thread wbc-thread" data-cyrene-revision-volatile="true" ref={scrollRef} tabIndex={0}>
-        {!messages.length && !running && (
-          <div className="wbc-side-agent-empty">
-            <b>{wbcT("workbenchChat.sideAgent.askTitle", "Ask about this text")}</b>
-            <p>{wbcT("workbenchChat.sideAgent.askHint", "This agent has its own context and will not interrupt the main conversation.")}</p>
-          </div>
-        )}
-        <WbcTranscript messages={messages} runtime={streamRuntime} onOpenFile={onOpenFile} chatId={agent && agent.id} />
-        {agent && agent.pendingQuestion && wbcIsLiveAgentRequest(agent.pendingQuestion) && (
-          <WbcThreadItem><WbcQuestionPrompt pending={agent.pendingQuestion} onAnswer={answerPendingQuestion} busy={false} /></WbcThreadItem>
-        )}
-      </div>
-      {error && <div className="wbc-side-agent-error" role="alert">{error}</div>}
-      <div className="wbc-side-agent-composer-host">
-        <WbcComposer
-          key={"side-agent-composer:" + String(agent && agent.id || "")}
-          chat={agent}
-          project={project}
-          runtime={streamRuntime && streamRuntime.text ? { text: streamRuntime.text } : null}
-          running={running}
-          onSend={submit}
-          onGuidance={guide}
-          onInterrupt={stop}
-          draftNamespace="side-agent:"
-          autoFocus={false}
-          clearOnSend={true}
-          error={error}
-          errorKind="message"
-          compact={true}
-          placeholder={wbcT("workbenchChat.sideAgent.placeholder", "Ask a question about the selected text…")}
-          runningPlaceholder={wbcT("workbenchChat.sideAgent.placeholderRunning", "Agent is working…")}
-        />
-      </div>
-    </section>
-  );
-}
-
-function WbcSideAgentsPanel({
-  agents,
-  activeAgentId,
-  loading,
-  onSelect,
-  onDelete,
-}) {
-  var items = Array.isArray(agents) ? agents : [];
-
-  if (loading && !items.length) {
-    return (
-      <div className="wbc-side-agent-panel-state" role="status">
-        <span className="wbc-spinner" aria-hidden="true" />
-        <span>{wbcT("workbenchChat.sideAgent.loading", "Loading side agents…")}</span>
-      </div>
-    );
-  }
-
-  if (!items.length) {
-    return (
-      <div className="wbc-side-agent-panel-state">
-        <b>{wbcT("workbenchChat.sideAgent.empty", "No side questions")}</b>
-        <span>{wbcT("workbenchChat.sideAgent.emptyHint", "Select text in the conversation to start one.")}</span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="wbc-side-agents-panel">
-      <div className="wbc-side-agent-list" role="list" aria-label={wbcT("workbenchChat.sideAgent.list", "Side questions")}>
-        {items.map(function (agent, index) {
-          var selected = agent.id === activeAgentId;
-          var preview = String(agent.sourceQuote || agent.title || "")
-            .replace(/\s+/g, " ")
-            .trim();
-          var running = agent.status === "running";
-          return (
-            <div key={agent.id} className={"wbc-side-agent-index-row" + (selected ? " active" : "")} role="listitem">
-              <button
-                type="button"
-                className="wbc-side-agent-index-select"
-                onClick={function () { onSelect(agent.id); }}
-                aria-current={selected ? "true" : undefined}
-                title={preview}
-              >
-                <span className="wbc-side-agent-index-number">{String(index + 1).padStart(2, "0")}</span>
-                <span className="wbc-side-agent-index-copy">
-                  <b>{preview || wbcT("workbenchChat.sideAgent.untitled", "Side question")}</b>
-                  <small>{running
-                    ? wbcT("workbenchChat.sideAgent.thinking", "Thinking…")
-                    : wbcT("workbenchChat.sideAgent.ready", "Ready")}</small>
-                </span>
-              </button>
-              <button
-                type="button"
-                className="wbc-side-agent-index-close"
-                onClick={function () { onDelete(agent.id); }}
-                title={wbcT("workbenchChat.sideAgent.close", "Close side agent")}
-                aria-label={wbcT("workbenchChat.sideAgent.close", "Close side agent")}
-              >×</button>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
+function wbcSideChatMeta(items) {
+  return items && items.length ? String(items.length) : "";
 }
 
 function WbcSideAccordionBody({ expanded, flush, bodyClass, children }) {
@@ -1931,12 +1461,13 @@ function WbcSide({
   onDelete,
   onCompact,
   compactBusy,
-  sideAgents,
-  sideAgentsLoading,
-  activeSideAgentId,
-  onSelectSideAgent,
-  onUpdateSideAgent,
-  onDeleteSideAgent,
+  sideChats,
+  sideChatsLoading,
+  activeSideChatId,
+  onSelectSideChat,
+  onCreateSideChat,
+  onDeleteSideChat,
+  sideChatAvailable,
   terminals,
   terminalsLoading,
   onSelectTerminal,
@@ -1956,6 +1487,7 @@ function WbcSide({
   var pluginModules = Array.isArray(dataStore.state.pluginModules) ? dataStore.state.pluginModules : [];
   if (mapAvailable === undefined) mapAvailable = pluginModules.indexOf("map") >= 0;
   if (browserAvailable === undefined) browserAvailable = pluginModules.indexOf("browser") >= 0;
+  if (sideChatAvailable === undefined) sideChatAvailable = pluginModules.indexOf("side_chat") >= 0;
   var conversationChanges = useWbcConversationChanges(activeChatId);
   var hasWorkspaceChanges = (
     String(conversationChanges.chatId || "") === String(activeChatId || "")
@@ -2015,12 +1547,7 @@ function WbcSide({
   if (conversationTerminals.length) {
     tabs.push({ id: "terminal", label: wbcT("terminal.title", "Terminal") });
   }
-  if (sideAgents && sideAgents.length) {
-    tabs.push({
-      id: "side-agents",
-      label: wbcT("workbenchChat.sideAgent.tab", "Side questions"),
-    });
-  }
+  tabs = tabs.concat(wbcSideChatTabEntry(sideChatAvailable, sideChats));
   var activeTab = tabs.some(function (item) { return item.id === tab; }) ? tab : "";
   useWbcLiveChatMetrics(chat, !!runtime);
   // Keep the Context tab's two async sources warm while the panel is visible
@@ -2043,7 +1570,7 @@ function WbcSide({
     viewer: viewerItems.length ? String(viewerItems.length) : "",
     browser: browserPanelState && Array.isArray(browserPanelState.tabs) ? String(browserPanelState.tabs.length) : "",
     terminal: conversationTerminals.length ? String(conversationTerminals.length) : "",
-    "side-agents": sideAgents && sideAgents.length ? String(sideAgents.length) : "",
+    "side-chats": wbcSideChatMeta(sideChats),
   };
   var activeContent = (
     <>
@@ -2067,16 +1594,14 @@ function WbcSide({
           onSelect={onSelectTerminal}
         />
       )}
-      {activeTab === "side-agents" && (
-        <WbcSideAgentsPanel
-          agents={sideAgents}
-          project={project}
-          onOpenFile={onOpenFile}
-          activeAgentId={activeSideAgentId}
-          loading={sideAgentsLoading}
-          onSelect={onSelectSideAgent}
-          onDelete={onDeleteSideAgent}
-          onUpdate={onUpdateSideAgent}
+      {activeTab === "side-chats" && sideChatAvailable && (
+        <WbcSideChatsPanel
+          sideChats={sideChats}
+          activeSideChatId={activeSideChatId}
+          loading={sideChatsLoading}
+          onSelect={onSelectSideChat}
+          onCreateNew={onCreateSideChat}
+          onDelete={onDeleteSideChat}
         />
       )}
     </>
@@ -2559,4 +2084,4 @@ function wbcZoomAnchorRestorer(container, oldScale, clientX, clientY) {
 
 // ---- PDF.js viewer (replaces <embed> for PDF files) -------------------------
 
-export { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSideAgentSplit, WbcSideAgentSplitHost, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, useWbcMapData, wbcArtifactFileKey, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcZoomAnchorRestorer }
+export { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, useWbcMapData, wbcArtifactFileKey, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcZoomAnchorRestorer }
