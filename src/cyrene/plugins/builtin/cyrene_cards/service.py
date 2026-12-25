@@ -28,8 +28,9 @@ def summary(card):
 
 
 class CardService:
-    def __init__(self, directory):
+    def __init__(self, directory, *, valid_context_ids=None):
         self.store = Store(directory, on_initialize=self._migrate_welcome_slots)
+        self.valid_context_ids = valid_context_ids
         self._snapshot_lock = threading.Lock()
         self._snapshot_cache_rev = -1
         self._snapshot_cache = {}
@@ -128,16 +129,40 @@ class CardService:
             return json.loads(row["document"])
         return await asyncio.to_thread(read)
 
-    async def command(self, owner, context_id, operation, args, *, effect=None, origin=None, read_html=None, allow_home=True):
+    def _validate_home_target_contexts(self, owner, spec, *, valid_ids=None):
+        if not spec.get("home_kind"):
+            return
+        actions = spec.get("actions") or []
+        targets = [
+            str(action.get("target_context_id") or "").strip()
+            for action in actions
+            if isinstance(action, dict) and action.get("target_context_id")
+        ]
+        if not targets:
+            return
+        allowed = valid_ids
+        if allowed is None and callable(self.valid_context_ids):
+            allowed = self.valid_context_ids(owner)
+        if allowed is None:
+            return
+        allowed_set = set(allowed)
+        for target_id in targets:
+            if target_id not in allowed_set:
+                raise CardError(
+                    "invalid_target_context",
+                    f"Unknown target_context_id {target_id!r}; omit target_context_id or use an exact context ID from the assistant catalog.",
+                )
+
+    async def command(self, owner, context_id, operation, args, *, effect=None, origin=None, read_html=None, allow_home=True, valid_context_ids=None):
         validate(DEFINITIONS[operation][1], args)
         if not allow_home and (args.get("scope") == "home" or any(
             {"home_kind", "home_visible"}.intersection(args.get(key, {})) for key in ("spec", "changes")
         )):
             raise CardError("home_unavailable", "Home cards are available only in the personal assistant")
         encoded(args)
-        return await asyncio.to_thread(self._command, owner, context_id, operation, deepcopy(args), effect, origin, read_html)
+        return await asyncio.to_thread(self._command, owner, context_id, operation, deepcopy(args), effect, origin, read_html, valid_context_ids)
 
-    def _command(self, owner, context_id, operation, args, effect, origin, read_html):
+    def _command(self, owner, context_id, operation, args, effect, origin, read_html, valid_context_ids=None):
         writing = operation not in {"card.get", "card.list"}
         if writing and not effect:
             raise CardError("missing_execution", "Card mutations require a runtime call identity")
@@ -153,6 +178,7 @@ class CardService:
                 return self._list(db, owner, context_id, args)
             if operation == "card.create":
                 spec = normalize(args["template"], args["spec"], read_html=read_html)
+                self._validate_home_target_contexts(owner, spec, valid_ids=valid_context_ids)
                 if spec.get("home_kind"):
                     existing = db.execute("SELECT id FROM cards WHERE owner=? AND status='active' AND json_extract(document,'$.spec.home_kind')=?",
                                           (owner, spec["home_kind"])).fetchone()
@@ -177,7 +203,7 @@ class CardService:
                 if operation == "card.pin":
                     self._pin(card, args["pinned"], args["expected_placement_revision"], user=False)
                 else:
-                    self._modify(db, owner, context_id, operation, card, args, read_html)
+                    self._modify(db, owner, context_id, operation, card, args, read_html, valid_context_ids=valid_context_ids)
                 card["updated_at"] = now()
                 self._save(db, card, version=operation != "card.pin")
             result = summary(card)
@@ -185,24 +211,25 @@ class CardService:
             db.execute("INSERT INTO effects VALUES (?,?,?,?)", (owner, effect, digest, encoded(result)))
             return result
 
-    def _modify(self, db, owner, context_id, operation, card, args, read_html):
+    def _modify(self, db, owner, context_id, operation, card, args, read_html, *, valid_context_ids=None):
         self._active(card)
         self._revision(card, "revision", args["expected_revision"])
         if not card["spec"].get("home_kind") and card["origin"]["context_id"] != context_id:
             raise CardError("source_context_mismatch", "Resume the card's source context before modifying it")
         if operation == "card.update":
-            self._update(db, owner, card, args, read_html)
+            self._update(db, owner, card, args, read_html, valid_context_ids=valid_context_ids)
         elif operation == "card.archive":
             if card["spec"].get("home_kind"):
                 raise CardError("invalid_card", "Keep home slot IDs stable; use home_visible=false instead of archiving")
             card.update(status="archived", archive_reason=args.get("reason", ""))
         card["revision"] += 1
 
-    def _update(self, db, owner, card, args, read_html):
+    def _update(self, db, owner, card, args, read_html, *, valid_context_ids=None):
         if "home_kind" in args["changes"] and args["changes"]["home_kind"] != card["spec"].get("home_kind"):
             raise CardError("invalid_card", "home_kind is assigned at creation and cannot be changed")
         spec = normalize(card["template"], {**card["spec"], **args["changes"]}, read_html=read_html,
                          previous_blocks=card["spec"]["blocks"])
+        self._validate_home_target_contexts(owner, spec, valid_ids=valid_context_ids)
         old_fields = card["spec"]["input_schema"].get("properties", {})
         new_fields = spec["input_schema"].get("properties", {})
         draft = card["input_state"]["draft"]

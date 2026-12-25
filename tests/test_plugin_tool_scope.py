@@ -26,7 +26,7 @@ def test_live_scope_enforces_discovery_describe_direct_invoke_and_reload():
         view = ScopedPluginRegistry(registry, PluginToolScope(tool_names=frozenset({"Allowed"})))
         runtime = PluginRuntime(view)
         names = {d["function"]["name"] for d in view.direct_tool_definitions()}
-        assert {"Bash", "Read", "Write", "toolbox", "load_context"} <= names
+        assert {"Bash", "Read", "Write", "toolbox", "switch_context"} <= names
         assert "DirectBlocked" not in names
         listing = await runtime.call("toolbox", {"operation": "list"})
         assert listing.success and listing.value["packs"] == ["mixed"]
@@ -80,7 +80,7 @@ def test_assistant_profile_does_not_expand_ordinary_agent_surface():
         assert not view.plugin_accessible("OrdinaryTool")
         assert not view.plugin_accessible("Bash")
         core_names = {d["function"]["name"] for d in view.direct_tool_definitions()}
-        assert core_names == {"Read", "Write", "load_context", "unload_context", "append_context", "replace_context", "switch_context", "edit_context_catalog", "search_context"}
+        assert core_names == {"Read", "Write", "append_context", "replace_context", "switch_context", "edit_context_catalog", "search_context"}
         assert "Bash" not in core_names
         assert not (await PluginRuntime(view).call("Bash", {"command": "pwd"})).success
         assert not (await PluginRuntime(view).call("toolbox", {"operation": "list"})).success

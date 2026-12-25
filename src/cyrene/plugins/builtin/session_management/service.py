@@ -190,7 +190,7 @@ class SessionManagementService:
                 return resolved
         return None
 
-    async def command(self, owner, operation, args, effect, workspace):
+    async def command(self, owner, operation, args, effect, workspace, *, origin_context_id=""):
         async def perform():
             key = f"{owner}:{operation}:{effect}"
             async with AsyncExitStack() as locks:
@@ -219,7 +219,7 @@ class SessionManagementService:
                         if args.get(opt_key):
                             create_kwargs[opt_key] = args[opt_key]
                     await asyncio.to_thread(self.host.create, owner, target, args["title"], task_workspace, **create_kwargs)
-                    self.store.register(target, owner)
+                    self.store.register(target, owner, origin_context_id=origin_context_id)
                     result = {"session_id": target, "status": "idle",
                               "work_device": (self.host.chat(target) or {}).get("workDevice") or {"device_id": "local"}}
                     if args.get("message") or args.get("files"):
@@ -356,6 +356,7 @@ class SessionManagementService:
                     **{key: checkpoint[key] for key in
                        ("run_id", "node_id", "cancel_reason", "interruption_kind", "recovery_action", "failure_kind", "retry_at") if key in checkpoint},
                     "session_id": record["id"],
+                    **({"context_id": record["origin_context_id"]} if record.get("origin_context_id") else {}),
                     "presentation": self.store.presentation(record["id"]),
                     "title": chat.get("title", ""),
                     "workspace_path": chat.get("workspaceOverride", ""),

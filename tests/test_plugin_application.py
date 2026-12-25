@@ -395,17 +395,21 @@ def test_application_contributions_follow_pack_activation_without_restart(tmp_pa
         assert events == []
         registry.configure_activation(plugins={}, packs={"activation_demo": True})
         await host.reconcile_activation()
-        assert events == []
-        assert host.service("activation_demo") is None
-        assert "activation_demo" not in host.active_services
-        assert host.frontend_modules == []
-        assert "activation_demo" not in host.search_providers
-        assert host.restart_required_packs == ("activation_demo",)
+        assert events == ["startup"]
+        assert host.service("activation_demo") is not None
+        assert "activation_demo" in host.active_services
+        assert host.frontend_modules == ["activation_demo"]
+        assert "activation_demo" in host.search_providers
+        assert host.restart_required_packs == ()
+        with TestClient(host.app) as client:
+            assert client.get("/activation-demo").status_code == 200
         registry.configure_activation(plugins={}, packs={"activation_demo": False})
         await host.reconcile_activation()
-        assert events == []
+        assert events == ["startup", "shutdown"]
         assert host.service("activation_demo") is None
         assert "activation_demo" not in host.active_services
+        with TestClient(host.app) as client:
+            assert client.get("/activation-demo").status_code == 404
         await host.shutdown()
 
     asyncio.run(scenario())
@@ -509,21 +513,20 @@ plugin_pack = PluginPack(
     write_pack()
     _seed, failures = asyncio.run(host.reload_user_plugins())
     assert failures == ()
-    assert events == ["startup", "shutdown"]
-    assert host.restart_required_packs == ("reload-demo",)
-    assert host.pack_operational("reload-demo") is False
+    assert events == ["startup", "shutdown", "startup"]
+    assert host.restart_required_packs == ()
+    assert host.pack_operational("reload-demo") is True
     from cyrene.workbench.http.plugins import plugin_registry_status
 
     status = plugin_registry_status(host)
-    assert status["application_restart_required"] is True
+    assert status["application_restart_required"] is False
     pack_status = next(item for item in status["packs"] if item["id"] == "reload-demo")
     assert pack_status["effective_enabled"] is True
-    assert pack_status["operational"] is False
-    assert pack_status["restart_required"] is True
+    assert pack_status["operational"] is True
+    assert pack_status["restart_required"] is False
     with TestClient(host.app) as client:
         response = client.get("/reload-demo")
-        assert response.status_code == 503
-        assert "did not start" in response.json()["detail"]
+        assert response.status_code == 200
 
 
 def test_live_definition_reload_keeps_running_application_services(
@@ -583,10 +586,10 @@ plugin_pack = PluginPack(
     _seed, failures = asyncio.run(host.reload_user_plugins())
 
     assert failures == ()
-    assert host.restart_required_packs == ("live-demo",)
+    assert host.restart_required_packs == ()
     assert host.pack_operational("live-demo") is True
     assert host.service("live_service") == "ready"
-    assert events == ["startup"]
+    assert events == ["startup", "shutdown", "startup"]
     result = asyncio.run(
         PluginRuntime(registry).call("LiveTool", {}, PluginContext())
     )
@@ -620,7 +623,7 @@ def session_setup(context):
         context.hooks.register("SessionStart", mount, hook_id="persona-start",
                                plugin_id="persona.mount", failure_policy="closed")
 
-plugin_pack = PluginPack("persona", "persona", (), setup=session_setup, application_setup=app_setup)
+plugin_pack = PluginPack("persona", "persona", (), setup=session_setup, application_setup=app_setup, metadata={{"hot_reload": False}})
 """
     def make_host():
         registry = PluginRegistry(include_core=False)

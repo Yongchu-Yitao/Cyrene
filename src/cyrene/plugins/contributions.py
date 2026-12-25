@@ -521,6 +521,7 @@ def _validate_project_tools(tools: Any, view_ids: set[str]) -> None:
             raise ValueError(
                 "Plugin project tool pane_owner_scope must be chat or project"
             )
+        _validate_icon_asset(raw.get("icon_asset"), f"Plugin project tool {tool_id}")
         item_i18n = raw.get("i18n", {})
         if not isinstance(item_i18n, Mapping) or any(
             not isinstance(value, Mapping) for value in item_i18n.values()
@@ -576,11 +577,43 @@ def _validate_project_tools(tools: Any, view_ids: set[str]) -> None:
                 )
 
 
+_ICON_ASSET_EXTENSIONS = frozenset({
+    ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico",
+})
 _TOPBAR_ISLAND_WIDTHS = frozenset({"dot", "full"})
 _TOPBAR_ISLAND_FALLBACKS = frozenset({"dot", "menu"})
 _TOPBAR_ISLAND_MODES = frozenset({"ephemeral", "ambient", "transient", "persistent"})
 _TOPBAR_ISLAND_ACCENTS = frozenset({"accent", "green", "amber", "blue", "red", "neutral"})
 _TOPBAR_ISLAND_POPOVER_MODES = frozenset({"none", "native", "view"})
+
+
+def _validate_icon_asset(value: Any, label: str) -> None:
+    if value is None or value == "":
+        return
+    if not isinstance(value, str):
+        raise TypeError(f"{label} icon_asset must be a string")
+    normalized = value.strip().replace("\\", "/")
+    if not normalized:
+        return
+    rel = Path(normalized)
+    if rel.is_absolute() or ".." in rel.parts or any(part.startswith(".") for part in rel.parts):
+        raise ValueError(f"{label} icon_asset must be a relative asset path inside the pack")
+    if rel.suffix.lower() not in _ICON_ASSET_EXTENSIONS:
+        raise ValueError(
+            f"{label} icon_asset must be an image file ({', '.join(sorted(_ICON_ASSET_EXTENSIONS))})"
+        )
+
+
+def _validate_show_icon(value: Any, label: str) -> None:
+    if value is None or isinstance(value, bool):
+        return
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{label} show_icon must be a boolean or an object with dot/full booleans")
+    for key, flag in value.items():
+        if str(key) not in _TOPBAR_ISLAND_WIDTHS:
+            raise ValueError(f"{label} show_icon only supports 'dot' and 'full' keys")
+        if not isinstance(flag, bool):
+            raise TypeError(f"{label} show_icon.{key} must be a boolean")
 
 
 def _validate_topbar_island_actions(actions: Any) -> None:
@@ -651,6 +684,10 @@ def _validate_topbar_islands(islands: Any, view_ids: set[str]) -> None:
             raise TypeError("Plugin topbar island i18n must map locales to objects")
         if "actions" in raw:
             _validate_topbar_island_actions(raw.get("actions"))
+        _validate_icon_asset(raw.get("icon_asset"), f"Plugin topbar island {island_id}")
+        _validate_show_icon(raw.get("show_icon"), f"Plugin topbar island {island_id}")
+        if raw.get("dot_label") is not None and not isinstance(raw.get("dot_label"), str):
+            raise TypeError(f"Plugin topbar island {island_id} dot_label must be a string")
 
 
 def _require_unique_ids(values: Any, *, kind: str, pack_id: str) -> None:

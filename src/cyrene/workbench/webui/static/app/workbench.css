@@ -8873,19 +8873,43 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   z-index: 1;
 }
 
+.workbench-plugin-island-body,
+.workbench-plugin-island-sizer-row {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  height: 36px;
+  box-sizing: border-box;
+}
+
+.workbench-plugin-island-body {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.workbench-plugin-island-sizer-row {
+  max-width: 148px;
+}
+
 .workbench-plugin-island-btn {
   width: 100%;
-  height: 36px;
-  padding: 0 10px 0 8px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px 0 6px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--wb-island-inner-r);
   background: transparent;
   color: var(--wb-text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  font-size: calc(12px * var(--wb-ui-font-scale, 1)) !important;
   font-weight: 560;
   white-space: nowrap;
   cursor: pointer;
@@ -8895,8 +8919,12 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   transition:
     opacity 95ms ease 0ms,
     transform 120ms ease 0ms,
-    background-color 140ms ease,
-    color 140ms ease;
+    background-color 130ms ease,
+    color 130ms ease;
+}
+
+.workbench-plugin-island-btn.is-no-icon {
+  padding: 0 9px;
 }
 
 .workbench-plugin-island-sat.is-split .workbench-plugin-island-btn,
@@ -8906,12 +8934,14 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   transition:
     opacity 180ms ease 110ms,
     transform 260ms var(--wb-island-unfold) 95ms,
-    background-color 140ms ease,
-    color 140ms ease;
+    background-color 130ms ease,
+    color 130ms ease;
 }
 
 .workbench-plugin-island-btn.is-dot {
-  width: 36px;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
   padding: 0;
   gap: 0;
 }
@@ -8923,7 +8953,7 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
 
 .workbench-plugin-island-btn:focus-visible {
   outline: 2px solid var(--wb-accent);
-  outline-offset: -2px;
+  outline-offset: 1px;
 }
 
 .workbench-plugin-island-glyph {
@@ -8936,6 +8966,20 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   border-radius: 6px;
   flex: 0 0 20px;
   color: var(--wb-accent);
+}
+
+.workbench-plugin-glyph-img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  display: block;
+  border-radius: 3px;
+  flex: 0 0 auto;
+}
+
+.workbench-pi-popover-icon .workbench-plugin-glyph-img {
+  width: 16px;
+  height: 16px;
 }
 
 .workbench-plugin-island-sat.tone-green .workbench-plugin-island-glyph,
@@ -8968,6 +9012,36 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   color: var(--wb-muted);
 }
 
+.workbench-plugin-island-sat.is-no-icon.tone-accent .workbench-plugin-island-label,
+.workbench-plugin-island-sat.is-no-icon.tone-accent .workbench-plugin-island-dot-text {
+  color: var(--wb-accent);
+}
+
+.workbench-plugin-island-sat.is-no-icon.tone-green .workbench-plugin-island-label,
+.workbench-plugin-island-sat.is-no-icon.tone-green .workbench-plugin-island-dot-text {
+  color: var(--wb-green);
+}
+
+.workbench-plugin-island-sat.is-no-icon.tone-amber .workbench-plugin-island-label,
+.workbench-plugin-island-sat.is-no-icon.tone-amber .workbench-plugin-island-dot-text {
+  color: var(--wb-amber);
+}
+
+.workbench-plugin-island-sat.is-no-icon.tone-blue .workbench-plugin-island-label,
+.workbench-plugin-island-sat.is-no-icon.tone-blue .workbench-plugin-island-dot-text {
+  color: #2563eb;
+}
+
+.workbench-plugin-island-sat.is-no-icon.tone-red .workbench-plugin-island-label,
+.workbench-plugin-island-sat.is-no-icon.tone-red .workbench-plugin-island-dot-text {
+  color: var(--wb-red);
+}
+
+.workbench-plugin-island-sat.is-no-icon.tone-neutral .workbench-plugin-island-label,
+.workbench-plugin-island-sat.is-no-icon.tone-neutral .workbench-plugin-island-dot-text {
+  color: var(--wb-muted);
+}
+
 .workbench-plugin-island-glyph-text {
   font-size: 11px;
   font-weight: 700;
@@ -8988,10 +9062,26 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
 
 .workbench-plugin-island-label {
   min-width: 0;
-  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  font-weight: 560;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-plugin-island-dot-text {
+  min-width: 0;
+  max-width: 26px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(10px * var(--wb-ui-font-scale, 1));
+  font-weight: 660;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 .workbench-plugin-island-label.is-broadcast {
@@ -9467,7 +9557,7 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  font-size: calc(12px * var(--wb-ui-font-scale, 1)) !important;
   font-weight: 560;
   white-space: nowrap;
   cursor: pointer;
@@ -9518,6 +9608,7 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
 }
 
 .workbench-runtime-term-label.is-idle-text {
@@ -9526,6 +9617,7 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
 
 .workbench-runtime-term-compact-count {
   display: none;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
   font-weight: 640;
   font-variant-numeric: tabular-nums;
 }

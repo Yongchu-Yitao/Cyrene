@@ -7,29 +7,11 @@ import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
 import { PluginFrontendService, PluginView, pluginLocalizedField } from "../../platform/plugins.jsx"
 import { wbcSetPluginViewDrag } from "../../workbench-chat.jsx"
 import { readTopbarMenuTop, readTopbarPortalTheme } from "./topbar-presentation.jsx"
+import { pluginIslandGlyph } from "./plugin-icons.jsx"
 
 var useIslandEffect = React.useEffect;
 var useIslandRef = React.useRef;
 var useIslandState = React.useState;
-
-function pluginIslandGlyph(decl) {
-  var iconName = String(decl && (decl.icon_name || decl.iconName) || "").trim().toLowerCase();
-  if (iconName === "monitor" || iconName === "desktop" || iconName === "devices") {
-    return <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4" /></svg>;
-  }
-  if (iconName === "chart" || iconName === "sigma" || iconName === "usage") {
-    return <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M18 5H7l6 7-6 7h11" /></svg>;
-  }
-  if (iconName === "globe" || iconName === "browser") {
-    return <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></svg>;
-  }
-  if (iconName === "terminal") {
-    return <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7.5 9.5 3 2.5-3 2.5M13 14.5h3.5" /></svg>;
-  }
-  var text = String(decl && (decl.icon_text || decl.iconText || decl.icon) || "").trim();
-  if (text) return <span className="workbench-plugin-island-glyph-text">{text.slice(0, 2)}</span>;
-  return <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" /></svg>;
-}
 
 function resolveIslandTone(decl, state) {
   var tone = String(state && state.tone || decl && decl.accent || "accent").trim().toLowerCase();
@@ -40,8 +22,27 @@ function resolveIslandTone(decl, state) {
 function resolveIslandText(decl, state) {
   var title = pluginLocalizedField(decl, "title") || String(decl && decl.id || "");
   var label = String(state && state.label || "").trim() || title;
+  var dotLabel = String((state && state.dot_label) || (decl && decl.dot_label) || "").trim();
   var badge = String(state && state.badge || "").trim();
-  return { title: title, label: label, badge: badge };
+  return { title: title, label: label, dotLabel: dotLabel, badge: badge };
+}
+
+function resolveIslandShowIcon(decl, state, mode) {
+  if (state && typeof state.show_icon === "boolean") return state.show_icon;
+  var declCfg = decl ? decl.show_icon : undefined;
+  if (typeof declCfg === "boolean") return declCfg;
+  if (declCfg && typeof declCfg === "object" && typeof declCfg[mode] === "boolean") {
+    return declCfg[mode];
+  }
+  return mode === "full";
+}
+
+function resolveDotNoIconContent(copy, state, indicator) {
+  if (copy.dotLabel) return { kind: "text", text: copy.dotLabel };
+  if (indicator !== "none") return { kind: "indicator", indicator: indicator, progress: state && state.progress };
+  var fallbackText = copy.badge || String(state && state.label || "").trim();
+  if (fallbackText) return { kind: "text", text: fallbackText };
+  return { kind: "icon" };
 }
 
 function WorkbenchPluginIslandIndicator({ indicator, progress }) {
@@ -84,14 +85,16 @@ function useIslandBroadcast(state) {
   return visibleText;
 }
 
-function WorkbenchPluginIslandSizer({ decl, state, onMeasure }) {
-  var sizerRef = useIslandRef(null);
-  var copy = resolveIslandText(decl, state);
-  var indicator = String(state && state.indicator || "none");
-  var key = String(decl && decl.key || "");
+function islandIconSignature(decl, state, showIcon) {
+  var asset = (state && state.icon_asset) || (decl && decl.icon_asset) || "";
+  var name = (state && state.icon_name) || (decl && decl.icon_name) || "";
+  var text = (state && state.icon_text) || (decl && decl.icon_text) || "";
+  return (showIcon ? "1:" : "0:") + String(asset) + ":" + String(name) + ":" + String(text);
+}
 
+function useMeasureNodeWidth(ref, key, onMeasure, deps) {
   useIslandEffect(function () {
-    var node = sizerRef.current;
+    var node = ref.current;
     if (!node || typeof onMeasure !== "function") return undefined;
     function report() {
       var width = Math.ceil(node.getBoundingClientRect().width);
@@ -101,43 +104,85 @@ function WorkbenchPluginIslandSizer({ decl, state, onMeasure }) {
     var ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(report) : null;
     if (ro) ro.observe(node);
     return function () { if (ro) ro.disconnect(); };
-  }, [key, copy.label, copy.badge, indicator]);
+  }, deps);
+}
+
+function buildSizerMeta(decl, state) {
+  var copy = resolveIslandText(decl, state);
+  var indicator = String(state && state.indicator || "none");
+  var key = String(decl && decl.key || "");
+  var hasBody = Boolean(copy.label || copy.badge || indicator !== "none");
+  var showIcon = resolveIslandShowIcon(decl, state, "full") || !hasBody;
+  return {
+    copy: copy,
+    indicator: indicator,
+    progress: state ? state.progress : null,
+    key: key,
+    showIcon: showIcon,
+    btnCls: "workbench-plugin-island-btn is-full" + (showIcon ? "" : " is-no-icon"),
+    iconSig: islandIconSignature(decl, state, showIcon),
+  };
+}
+
+function WorkbenchPluginIslandSizer({ decl, state, onMeasure }) {
+  var sizerRef = useIslandRef(null);
+  var m = buildSizerMeta(decl, state);
+  useMeasureNodeWidth(sizerRef, m.key, onMeasure, [m.key, m.copy.label, m.copy.badge, m.indicator, m.iconSig]);
 
   return (
     <div ref={sizerRef} className="workbench-island-sat-sizer workbench-plugin-island-sizer" aria-hidden="true">
-      <span className="workbench-plugin-island-btn is-full">
-        <span className="workbench-plugin-island-glyph">{pluginIslandGlyph(decl)}</span>
-        {indicator !== "none" ? <WorkbenchPluginIslandIndicator indicator={indicator} progress={state && state.progress} /> : null}
-        <span className="workbench-plugin-island-label">{copy.label}</span>
-        {copy.badge ? <span className="workbench-plugin-island-badge">{copy.badge}</span> : null}
-      </span>
+      <div className="workbench-plugin-island-sizer-row">
+        <span className={m.btnCls}>
+          {m.showIcon ? <span className="workbench-plugin-island-glyph">{pluginIslandGlyph(decl, state)}</span> : null}
+          {m.indicator !== "none" ? <WorkbenchPluginIslandIndicator indicator={m.indicator} progress={m.progress} /> : null}
+          <span className="workbench-plugin-island-label">{m.copy.label}</span>
+          {m.copy.badge ? <span className="workbench-plugin-island-badge">{m.copy.badge}</span> : null}
+        </span>
+      </div>
     </div>
   );
 }
 
-function buildDropletClasses(tone, isDot, isSplit, isOpen) {
+function buildDropletClasses(tone, isDot, isSplit, isOpen, showIcon) {
   var widthCls = isDot ? " is-dot" : " is-full";
   var splitCls = isSplit ? " is-split" : " is-merged";
+  var iconCls = showIcon ? "" : " is-no-icon";
   return {
-    satCls: "workbench-plugin-island-sat tone-" + tone + widthCls + splitCls + (isOpen ? " is-open" : ""),
-    btnCls: "workbench-plugin-island-btn" + widthCls + (isOpen ? " active" : ""),
+    satCls: "workbench-plugin-island-sat tone-" + tone + widthCls + splitCls + iconCls + (isOpen ? " is-open" : ""),
+    btnCls: "workbench-plugin-island-btn" + widthCls + iconCls + (isOpen ? " active" : ""),
   };
+}
+
+function resolveDropletIconPlan(slot, copy, indicator, displayLabel, showBadge, isDot) {
+  var requested = resolveIslandShowIcon(slot.decl, slot.state, isDot ? "dot" : "full");
+  if (isDot) {
+    var dotContent = requested ? null : resolveDotNoIconContent(copy, slot.state || {}, indicator);
+    return { showIcon: requested || !dotContent || dotContent.kind === "icon", dotContent: dotContent };
+  }
+  var hasContent = Boolean(displayLabel || showBadge || indicator !== "none");
+  return { showIcon: requested || !hasContent, dotContent: null };
 }
 
 function buildDropletMeta(slot, isOpen, broadcast) {
   var isDot = slot.resolvedWidth === "dot";
   var isSplit = slot.phase === "split";
   var copy = resolveIslandText(slot.decl, slot.state);
-  var cls = buildDropletClasses(resolveIslandTone(slot.decl, slot.state), isDot, isSplit, isOpen);
   var state = slot.state || {};
+  var indicator = String(state.indicator || "none");
+  var displayLabel = broadcast || copy.label;
+  var showBadge = Boolean(copy.badge && !broadcast);
+  var plan = resolveDropletIconPlan(slot, copy, indicator, displayLabel, showBadge, isDot);
+  var cls = buildDropletClasses(resolveIslandTone(slot.decl, slot.state), isDot, isSplit, isOpen, plan.showIcon);
   return {
     isDot: isDot,
     isSplit: isSplit,
-    indicator: String(state.indicator || "none"),
+    showIcon: plan.showIcon,
+    dotContent: plan.dotContent,
+    indicator: indicator,
     progress: state.progress,
     tip: copy.badge ? (copy.label + " · " + copy.badge) : copy.label,
-    displayLabel: broadcast || copy.label,
-    showBadge: !!(copy.badge && !broadcast),
+    displayLabel: displayLabel,
+    showBadge: showBadge,
     badge: copy.badge,
     satStyle: { width: (isSplit ? slot.slotWidthPx : 36) + "px", marginRight: (isSplit ? 10 : -36) + "px" },
     satCls: cls.satCls,
@@ -155,32 +200,50 @@ function WorkbenchPluginIslandDropletFullBody({ m, broadcast }) {
   );
 }
 
+function WorkbenchPluginIslandDotNoIcon({ content }) {
+  if (!content) return null;
+  if (content.kind === "indicator") {
+    return <WorkbenchPluginIslandIndicator indicator={content.indicator} progress={content.progress} />;
+  }
+  return <span className="workbench-plugin-island-dot-text">{content.text}</span>;
+}
+
+function WorkbenchPluginIslandGlyphSlot({ slot, m }) {
+  if (!m.showIcon) return null;
+  var showCorner = m.isDot && m.indicator !== "none";
+  return (
+    <span className="workbench-plugin-island-glyph" aria-hidden="true">
+      {pluginIslandGlyph(slot.decl, slot.state)}
+      {showCorner ? <span className="workbench-plugin-island-dot-corner"><WorkbenchPluginIslandIndicator indicator={m.indicator} progress={m.progress} /></span> : null}
+    </span>
+  );
+}
+
 function WorkbenchPluginIslandDroplet({ slot, isOpen, onToggle, onContextMenu, onKeyDown }) {
   var broadcast = useIslandBroadcast(slot.state);
   var m = buildDropletMeta(slot, isOpen, broadcast);
-  var showDotInd = m.isDot && m.indicator !== "none";
   return (
     <div className={m.satCls} style={m.satStyle} aria-hidden={!m.isSplit}>
-      <button
-        type="button"
-        data-workbench-topbar-item={"plugin-island:" + slot.key}
-        data-cyrene-context-menu="true"
-        className={m.btnCls}
-        tabIndex={m.isSplit ? 0 : -1}
-        aria-haspopup="dialog"
-        aria-expanded={isOpen}
-        aria-label={m.tip}
-        title={m.tip}
-        onClick={function (event) { onToggle(event, slot); }}
-        onContextMenu={function (event) { onContextMenu(event, slot); }}
-        onKeyDown={onKeyDown}
-      >
-        <span className="workbench-plugin-island-glyph" aria-hidden="true">
-          {pluginIslandGlyph(slot.decl)}
-          {showDotInd ? <span className="workbench-plugin-island-dot-corner"><WorkbenchPluginIslandIndicator indicator={m.indicator} progress={m.progress} /></span> : null}
-        </span>
-        {!m.isDot ? <WorkbenchPluginIslandDropletFullBody m={m} broadcast={broadcast} /> : null}
-      </button>
+      <div className="workbench-plugin-island-body">
+        <button
+          type="button"
+          data-workbench-topbar-item={"plugin-island:" + slot.key}
+          data-cyrene-context-menu="true"
+          className={m.btnCls}
+          tabIndex={m.isSplit ? 0 : -1}
+          aria-haspopup="dialog"
+          aria-expanded={isOpen}
+          aria-label={m.tip}
+          title={m.tip}
+          onClick={function (event) { onToggle(event, slot); }}
+          onContextMenu={function (event) { onContextMenu(event, slot); }}
+          onKeyDown={onKeyDown}
+        >
+          <WorkbenchPluginIslandGlyphSlot slot={slot} m={m} />
+          {m.isDot && !m.showIcon ? <WorkbenchPluginIslandDotNoIcon content={m.dotContent} /> : null}
+          {!m.isDot ? <WorkbenchPluginIslandDropletFullBody m={m} broadcast={broadcast} /> : null}
+        </button>
+      </div>
     </div>
   );
 }
@@ -347,7 +410,7 @@ function WorkbenchPiPopoverHeader({ meta, onOpenSplitView, onStartDrag, onEndDra
   } : {};
   return (
     <div className={"workbench-pi-popover-head" + (drag ? " is-draggable" : "")} {...dragProps}>
-      <span className={"workbench-pi-popover-icon tone-" + meta.tone} aria-hidden="true">{pluginIslandGlyph(meta.decl)}</span>
+      <span className={"workbench-pi-popover-icon tone-" + meta.tone} aria-hidden="true">{pluginIslandGlyph(meta.decl, meta.state)}</span>
       <span className="workbench-pi-popover-title">
         <b>{meta.copy.title}</b>
         {meta.subtitle ? <small>{meta.subtitle}</small> : null}
@@ -408,6 +471,8 @@ export {
   pluginIslandGlyph,
   resolveIslandTone,
   resolveIslandText,
+  resolveIslandShowIcon,
+  resolveDotNoIconContent,
   WorkbenchPluginIslandIndicator,
   WorkbenchPluginIslandSizer,
   WorkbenchPluginIslandDroplet,

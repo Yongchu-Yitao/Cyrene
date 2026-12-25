@@ -7,6 +7,7 @@ import { pluginToolKey, useRailPluginCollections } from "./rail-plugin-collectio
 import { renderTerminalCard } from "./rail-terminal-view.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { PluginFrontendService, pluginLocalizedField } from "../../platform/plugins.jsx"
+import { pluginIslandGlyph, resolvePluginIconAssetUrl } from "../shell/plugin-icons.jsx"
 import { WBC_AGENT_CHAT_FLOW_EVENT, WBC_ICONS, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcBuildRailCardDragPreview, wbcErrorText, wbcFileViewKind, wbcFormatTime, wbcHasChatDrag, wbcHasChatRailDrag, wbcHasPluginViewDrag, wbcHideNativeDragImage, wbcNotifyAgentChatFlow, wbcSetChatDrag, wbcSetChatGroupDrag, wbcSetPluginViewDrag, wbcSetResourceDrag, wbcT } from "../../workbench-chat.jsx"
 import { wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionValue } from "./conversation.jsx"
 import { WbcProjectFileHeader, WbcProjectFileRow, useWbcProjectFiles } from "./project-files.jsx"
@@ -137,9 +138,10 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
   function pluginToolView(tool) { return "plugin:" + pluginToolKey(tool); }
   function pluginToolExpanded(tool) { return projectToolView === pluginToolView(tool); }
   function pluginToolGlyph(tool) {
+    if (resolvePluginIconAssetUrl(tool)) return pluginIslandGlyph(tool);
     var iconName = String(tool && (tool.icon_name || tool.iconName) || "").trim();
     if (iconName && WBC_ICONS[iconName]) return WBC_ICONS[iconName];
-    return String(tool && (tool.icon_text || tool.iconText || tool.icon) || "").trim().slice(0, 2) || "◇";
+    return pluginIslandGlyph(tool);
   }
   var { pluginCollections, pluginCollectionLoading, pluginCollectionErrors, loadPluginCollection } = useRailPluginCollections(projectId, pluginTools, projectToolView);
   function setPluginToolExpanded(tool, open) {

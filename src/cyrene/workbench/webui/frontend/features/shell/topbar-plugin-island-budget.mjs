@@ -3,7 +3,7 @@
 // crowding the centered Command Island or erasing window drag safety zones.
 
 var PLUGIN_ISLAND_DOT_WIDTH = 36;
-var PLUGIN_ISLAND_FULL_MIN_WIDTH = 64;
+var PLUGIN_ISLAND_FULL_MIN_WIDTH = 36;
 var PLUGIN_ISLAND_FULL_MAX_WIDTH = 148;
 var PLUGIN_ISLAND_DEFAULT_FULL_WIDTH = 104;
 var PLUGIN_ISLAND_GAP = 10;
@@ -45,7 +45,8 @@ function resolveIslandPreferredWidth(item, widthOverrides) {
 
 function resolveIslandSlotWidth(item, resolvedWidth) {
   if (resolvedWidth === "dot") return PLUGIN_ISLAND_DOT_WIDTH;
-  var raw = item && item.measuredFullWidth;
+  var raw = Number(item && item.measuredFullWidth);
+  if (!Number.isFinite(raw) || raw <= 0) return PLUGIN_ISLAND_DEFAULT_FULL_WIDTH;
   return Math.ceil(clampNumber(raw, PLUGIN_ISLAND_FULL_MIN_WIDTH, PLUGIN_ISLAND_FULL_MAX_WIDTH, PLUGIN_ISLAND_DEFAULT_FULL_WIDTH));
 }
 

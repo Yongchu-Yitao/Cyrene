@@ -99,7 +99,21 @@ def _tool(name, description, properties, required=(), read_only=False):
             elif name == "session_load_context_blocks":
                 result = await load_blocks(internal, context, owner, effect)
             else:
-                result = await service.command(owner, name, internal, effect, context.workspace)
+                origin_context_id = ""
+                if name == "session_create":
+                    from cyrene.core.context.tasks import task_state_field
+
+                    tasks = context.services.get("task_contexts")
+                    if tasks is not None:
+                        origin_context_id = str(task_state_field(tasks, "active") or "")
+                result = await service.command(
+                    owner,
+                    name,
+                    internal,
+                    effect,
+                    context.workspace,
+                    origin_context_id=origin_context_id,
+                )
         except ValueError as exc:
             from cyrene.core.plugin import PluginInputValidationError
 
@@ -198,7 +212,7 @@ plugin_pack = PluginPack(
         ),
         _tool(
             "session_send_message",
-            "Continue or retry an existing task, reusing its browser and working state. First resume the matching goal context with load_context if inactive. Resumes completed or stopped work too. If work_device_mismatch is returned, nothing was queued: use task_start on the currently selected device with its workspace path, rather than reusing the old task or asking the user to reselect a device. Check old running or unknown execution to avoid duplicate work. Queued means awaiting delivery, not confirmed execution; acceptance is not completion. The result arrives automatically.",
+            "Continue or retry an existing task, reusing its browser and working state. First resume the matching goal context with switch_context if inactive. Resumes completed or stopped work too. If work_device_mismatch is returned, nothing was queued: use task_start on the currently selected device with its workspace path, rather than reusing the old task or asking the user to reselect a device. Check old running or unknown execution to avoid duplicate work. Queued means awaiting delivery, not confirmed execution; acceptance is not completion. The result arrives automatically.",
             {"session_id": ID, "message": MESSAGE, "files": FILES},
             ["session_id"],
         ),

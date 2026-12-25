@@ -91,7 +91,7 @@
     "decisions": 26
   },
   "electron/main.js": {
-    "module_lines": 6902
+    "module_lines": 6985
   },
   "electron/main.js::<anonymous>.<anonymous>#35": {
     "decisions": 23
@@ -164,7 +164,7 @@
     "decisions": 48
   },
   "electron/main.js::BrowserTabManager.syncAttachedView": {
-    "decisions": 46
+    "decisions": 48
   },
   "electron/main.js::BrowserTabManager.syncChatOverlay": {
     "decisions": 30
@@ -1923,5 +1923,14 @@
     "lines": 113,
     "decisions": 68,
     "nesting": 8
+  },
+  "electron/browser/browser-tab-picker-owner.js::BrowserTabPicker.tabPickerBounds": {
+    "decisions": 22
+  },
+  "electron/browser/browser-tab-picker-owner.js::BrowserTabPicker.setTabPicker": {
+    "decisions": 30
+  },
+  "electron/main.js::BrowserTabManager.handleTabPickerAction": {
+    "decisions": 23
   }
 }

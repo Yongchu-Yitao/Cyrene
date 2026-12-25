@@ -233,6 +233,17 @@ def validate_pack_directory(root: Path) -> dict[str, Any]:
         tool_ids.add(tool_id)
         if view_id not in view_ids:
             errors.append(f"project tool {tool_id} references missing view: {view_id}")
+        icon_asset = str(raw.get("icon_asset") or "").replace("\\", "/").strip()
+        if icon_asset:
+            icon_candidate = (root / icon_asset).resolve()
+            if (
+                Path(icon_asset).is_absolute()
+                or ".." in Path(icon_asset).parts
+                or (icon_candidate != root and root not in icon_candidate.parents)
+                or not icon_candidate.is_file()
+                or icon_candidate.suffix.lower() not in {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico"}
+            ):
+                errors.append(f"project tool {tool_id} icon_asset does not exist inside the pack: {icon_asset}")
         if not isinstance(raw.get("i18n", {}), dict):
             errors.append(f"project tool {tool_id} i18n must be an object")
     islands = metadata.get("topbar_islands", ()) if isinstance(metadata, dict) else ()
@@ -259,6 +270,24 @@ def validate_pack_directory(root: Path) -> dict[str, Any]:
             pop_view = str(popover.get("view") or "")
             if pop_view and pop_view not in view_ids:
                 errors.append(f"topbar island {island_id} references missing view: {pop_view}")
+        icon_asset = str(raw.get("icon_asset") or "").replace("\\", "/").strip()
+        if icon_asset:
+            icon_candidate = (root / icon_asset).resolve()
+            if (
+                Path(icon_asset).is_absolute()
+                or ".." in Path(icon_asset).parts
+                or (icon_candidate != root and root not in icon_candidate.parents)
+                or not icon_candidate.is_file()
+                or icon_candidate.suffix.lower() not in {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico"}
+            ):
+                errors.append(f"topbar island {island_id} icon_asset does not exist inside the pack: {icon_asset}")
+        show_icon = raw.get("show_icon")
+        if show_icon is not None and not isinstance(show_icon, bool):
+            if not isinstance(show_icon, dict) or any(
+                str(k) not in {"dot", "full"} or not isinstance(v, bool)
+                for k, v in show_icon.items()
+            ):
+                errors.append(f"topbar island {island_id} show_icon must be a boolean or dot/full boolean map")
         if not isinstance(raw.get("i18n", {}), dict):
             errors.append(f"topbar island {island_id} i18n must be an object")
     plugin_calls = _plugin_calls(trees)

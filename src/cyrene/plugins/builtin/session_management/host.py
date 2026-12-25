@@ -418,6 +418,12 @@ class WorkbenchHost:
         if not chat or self.version(chat) != payload["owner_version"]:
             return True  # Never wake a deleted or cleared assistant with old work.
         event = payload["event"]
+        origin_context_id = ""
+        task_store = getattr(self, "task_store", None)
+        if task_store is not None and hasattr(task_store, "origin_context_id"):
+            origin_context_id = task_store.origin_context_id(target)
+        if origin_context_id and not event.get("origin_context_id"):
+            event = {**event, "origin_context_id": origin_context_id}
         # Apply the same bound to already-queued receipts from older versions.
         if event.get("status") == "completed" and len(str(event.get("final_reply") or "")) > NOTIFICATION_REPLY_CHARS:
             reply = str(event["final_reply"])

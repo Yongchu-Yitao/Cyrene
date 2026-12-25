@@ -57,7 +57,8 @@ class Store:
                     CREATE TABLE IF NOT EXISTS remote_task_snapshots (
                         target TEXT NOT NULL, node TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(target,node));
                     CREATE TABLE IF NOT EXISTS sessions (
-                        id TEXT PRIMARY KEY, owner TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0);
+                        id TEXT PRIMARY KEY, owner TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
+                        origin_context_id TEXT NOT NULL DEFAULT '');
                     CREATE TABLE IF NOT EXISTS task_presentation (
                         task_id TEXT PRIMARY KEY, document TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS effects (
@@ -79,6 +80,13 @@ class Store:
                     CREATE INDEX IF NOT EXISTS notifications_delivered ON notifications(delivered);
                     CREATE INDEX IF NOT EXISTS messages_status_next_attempt ON messages(status,next_attempt);
                 """)
+                notify_database_commit(self.path)
+            session_columns = {
+                row[1]
+                for row in db.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "origin_context_id" not in session_columns:
+                db.execute("ALTER TABLE sessions ADD COLUMN origin_context_id TEXT NOT NULL DEFAULT ''")
                 notify_database_commit(self.path)
         identity = _sm_db_identity(self.path)
         if identity is not None:
@@ -156,9 +164,24 @@ class Store:
             db.execute("INSERT OR IGNORE INTO effects VALUES (?,?,?)", (key, fingerprint, "null"))
         self.replay(key, fingerprint)
 
-    def register(self, session_id, owner):
+    def register(self, session_id, owner, *, origin_context_id=""):
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO sessions(id,owner) VALUES (?,?)", (session_id, owner))
+            db.execute(
+                "INSERT OR IGNORE INTO sessions(id,owner,origin_context_id) VALUES (?,?,?)",
+                (session_id, owner, str(origin_context_id or "")),
+            )
+
+    def origin_context_id(self, target):
+        with self.connect() as db:
+            row = db.execute("SELECT origin_context_id FROM sessions WHERE id=?", (target,)).fetchone()
+        return str(row["origin_context_id"] or "") if row else ""
+
+    def wake_context(self, wake_id):
+        if not wake_id:
+            return ""
+        with self.connect() as db:
+            row = db.execute("SELECT context FROM assistant_wakes WHERE id=?", (wake_id,)).fetchone()
+        return str(row["context"] or "") if row else ""
 
     def sessions(self, owner):
         with self.connect() as db:

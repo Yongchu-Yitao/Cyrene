@@ -2,7 +2,7 @@ import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { createResizeCollapseGuard } from "../layout/resize-collapse.mjs"
 import { startPointerResize } from "../layout/pointer-resize.mjs"
 import { PluginFrontendService } from "../../platform/plugins.jsx"
-import { WBC_ICONS, WBC_SIDE_TAB_ICONS, WbcSplitPickerMenu, WorkbenchChatModel, useWbcEffect, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcClampSideSplitWidthForPage, wbcErrorText, wbcFileViewKind, wbcNotifyBrowserLayoutChanged, wbcRenderMapMarkdown, wbcT } from "../../workbench-chat.jsx"
+import { WBC_ICONS, WBC_SIDE_TAB_ICONS, WbcSplitPickerMenu, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcClampSideSplitWidthForPage, wbcErrorText, wbcFileViewKind, wbcNotifyBrowserLayoutChanged, wbcRenderMapMarkdown, wbcT } from "../../workbench-chat.jsx"
 import { wbcBrowserStateForChat } from "./composer.jsx"
 import { wbcProjectFileResource } from "./rail.jsx"
 import { wbcCanOpenExternally, wbcChatUsedMap, wbcDownloadLink, wbcStartFileDrag } from "./file-resources.jsx"
@@ -612,6 +612,69 @@ function WbcBrowserSplitHost({ tabId, browserState, browserSessionId, width, onS
   );
 }
 
+function measureBrowserSplitPickerWidth(sizer, btn) {
+  if (!sizer) return 0;
+  var raw = Math.ceil(sizer.getBoundingClientRect().width);
+  if (raw <= 0) return 0;
+  var head = btn && btn.closest ? btn.closest(".wbc-side-agent-split-head") : null;
+  if (!head) return Math.min(raw, 460);
+  var cs = window.getComputedStyle(head);
+  var padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  var actions = head.querySelector(".wbc-browser-header-actions");
+  var actionsW = actions ? Math.ceil(actions.getBoundingClientRect().width) : 0;
+  var avail = Math.max(96, Math.floor(head.clientWidth - padX - actionsW - 14));
+  return Math.min(raw, 460, avail);
+}
+
+function WbcBrowserSplitPickerButton({ label, title, maximized, expanded, onClick }) {
+  var btnRef = useWbcRef(null);
+  var sizerRef = useWbcRef(null);
+  var [pillWidth, setPillWidth] = useWbcState(0);
+
+  useWbcLayoutEffect(function () {
+    if (!maximized) {
+      setPillWidth(0);
+      return undefined;
+    }
+    function measure() {
+      var next = measureBrowserSplitPickerWidth(sizerRef.current, btnRef.current);
+      if (next > 0) setPillWidth(function (cur) { return cur === next ? cur : next; });
+    }
+    measure();
+    var ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro && sizerRef.current) ro.observe(sizerRef.current);
+    var head = btnRef.current && btnRef.current.closest ? btnRef.current.closest(".wbc-side-agent-split-head") : null;
+    if (ro && head) ro.observe(head);
+    window.addEventListener("resize", measure);
+    return function () {
+      if (ro) ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [maximized, label, title]);
+
+  return (
+    <React.Fragment>
+      <button
+        ref={btnRef}
+        type="button"
+        className={"wbc-side-agent-split-picker" + (maximized && pillWidth > 0 ? " is-sized" : "")}
+        style={maximized && pillWidth > 0 ? { width: pillWidth + "px" } : undefined}
+        onClick={onClick}
+        aria-expanded={expanded}
+      >
+        <span className="wbc-side-agent-split-title"><span>{label}</span><b>{title}</b></span>
+        <span className="wbc-side-agent-split-picker-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
+      </button>
+      {maximized ? (
+        <span ref={sizerRef} className="wbc-browser-split-picker-sizer" aria-hidden="true">
+          <span className="wbc-side-agent-split-title"><span>{label}</span><b>{title}</b></span>
+          <span className="wbc-side-agent-split-picker-chevron" />
+        </span>
+      ) : null}
+    </React.Fragment>
+  );
+}
+
 function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState, browserSessionId, onSelect, onClose, onTakeoverComplete }) {
   var [pickerOpen, setPickerOpen] = useWbcState(false);
   var [maximized, setMaximized] = useWbcState(false);
@@ -652,8 +715,9 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
     var visible = open === true;
     setPickerOpen(visible);
     if (!hasNativeTabPicker) return;
+    var anchorEl = browserPickerRef.current ? browserPickerRef.current.querySelector(".wbc-side-agent-split-picker") : null;
     bridge.setTabPicker(
-      wbcBrowserTabPickerPayload(browserSessionId, visible, "split")
+      wbcBrowserTabPickerPayload(browserSessionId, visible, "split", anchorEl)
     ).catch(function () { setPickerOpen(false); });
   }
 
@@ -760,9 +824,7 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
     <aside className={"wbc-side-agent-split wbc-browser-split" + (maximized ? " maximized" : "")} aria-label={wbcT("chat.side.browser", "Browser")}>
       <div ref={browserPickerRef} className="wbc-resource-split-picker-wrap">
         <header className="wbc-side-agent-split-head">
-          <button type="button" className="wbc-side-agent-split-picker" onClick={function () { if (!wbcBrowserTabPickerToggleIsDebounced(browserPickerToggleAtRef)) setBrowserPickerOpen(!pickerOpen); }} aria-expanded={pickerOpen}>
-            <span className="wbc-side-agent-split-title"><span>{wbcT("chat.side.browser", "Browser")}</span><b>{active.title || active.url || wbcT("chat.side.browser", "Browser")}</b></span><span className="wbc-side-agent-split-picker-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
-          </button>
+          <WbcBrowserSplitPickerButton label={wbcT("chat.side.browser", "Browser")} title={active.title || active.url || wbcT("chat.side.browser", "Browser")} maximized={maximized} expanded={pickerOpen} onClick={function () { if (!wbcBrowserTabPickerToggleIsDebounced(browserPickerToggleAtRef)) setBrowserPickerOpen(!pickerOpen); }} />
           <div className="wbc-browser-header-actions"><span className="wbc-browser-action-group">
             <button type="button" className="wbc-browser-split-action" onClick={function (event) { refreshTab(active, event); }} aria-label={reloadLabel} title={reloadLabel}>{BrowserIcon ? <BrowserIcon name="reload" size={15} /> : WBC_ICONS.retry}</button>
             <button type="button" className={"wbc-browser-split-action" + (active.muted ? " active" : "")} onClick={function (event) { toggleMute(active, event); }} aria-label={muteLabel} title={muteLabel}>{BrowserIcon ? <BrowserIcon name={active.muted ? "muted" : "volume"} size={15} /> : null}</button>

@@ -540,7 +540,7 @@ function WorkbenchRuntimeIslandRow({ item, onSelectIsland, t }) {
         }}
       >
         <span className={"workbench-runtime-row-badge workbench-pi-row-badge tone-" + tone} aria-hidden="true">
-          {pluginIslandGlyph(item.decl)}
+          {pluginIslandGlyph(item.decl, item.state)}
         </span>
         <span className="workbench-runtime-row-copy">
           <b>{copy.title}</b>

@@ -249,6 +249,107 @@ async def test_application_host_wires_topbar_island_handle_and_http_routes(
     assert global_reg.snapshot() == {}
 
 
+@pytest.mark.asyncio
+async def test_custom_icon_asset_show_icon_dot_label_and_hot_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[dict[str, Any]] = []
+    monkeypatch.setattr("cyrene.plugins.topbar_islands._publish_island_event", lambda *a, **k: None)
+    monkeypatch.setattr("cyrene.plugins.application._publish_plugin_registry_changed", lambda rev: events.append({"rev": rev}))
+    monkeypatch.setattr("cyrene.plugins.application.seed_builtin_plugin_directory", lambda _d: object())
+    global_reg = get_topbar_island_registry()
+    global_reg.clear()
+
+    pack_dir = tmp_path / "plugin_impl" / "quota_demo"
+    (pack_dir / "assets").mkdir(parents=True)
+    (pack_dir / "assets" / "logo.svg").write_text("<svg viewBox='0 0 24 24'></svg>", encoding="utf-8")
+
+    def write_version(pct: int, show_icon: bool) -> None:
+        (pack_dir / "__init__.py").write_text(
+            f'''\
+from cyrene.core.plugin import PluginPack
+
+def setup(ctx):
+    def start():
+        ctx.topbar_island.update(
+            "quota",
+            label="{pct}%",
+            dot_label="{pct}%",
+            tone="green",
+            show_icon={show_icon!r},
+        )
+    ctx.on_startup(start)
+
+plugin_pack = PluginPack(
+    id="quota_demo",
+    description="Quota demo",
+    plugins=(),
+    application_setup=setup,
+    metadata={{
+        "topbar_islands": (
+            {{
+                "id": "quota",
+                "title": "Quota",
+                "width": "full",
+                "compact_fallback": "dot",
+                "mode": "persistent",
+                "priority": 70,
+                "accent": "green",
+                "icon_asset": "assets/logo.svg",
+                "show_icon": {{"dot": False, "full": True}},
+                "dot_label": "{pct}%",
+            }},
+        ),
+    }},
+)
+''',
+            encoding="utf-8",
+        )
+
+    write_version(99, True)
+    registry = PluginRegistry(include_core=False)
+    assert registry.load_directory(pack_dir.parent) == ()
+    app = FastAPI()
+    router = APIRouter()
+    host = PluginApplicationHost(
+        app=app,
+        registry=registry,
+        bot=None,
+        db_path=str(tmp_path / "db.sqlite"),
+        data_directory=tmp_path,
+        plugin_directory=pack_dir.parent,
+        _router_ensured=True,
+    )
+    host.attach(router)
+    register_plugin_routes(router, host)
+    app.include_router(router)
+    await host.startup()
+
+    client = TestClient(app)
+    icon_resp = client.get("/api/plugins/packs/quota_demo/assets/assets/logo.svg")
+    assert icon_resp.status_code == 200
+    assert "<svg" in icon_resp.text
+    assert client.get("/api/plugins/packs/quota_demo/assets/__init__.py").status_code == 404
+    assert global_reg.snapshot()["quota_demo/quota"]["label"] == "99%"
+    assert global_reg.snapshot()["quota_demo/quota"]["dot_label"] == "99%"
+    assert global_reg.snapshot()["quota_demo/quota"]["show_icon"] is True
+
+    # Hot-reload without restart
+    write_version(88, False)
+    _, failures = await host.reload_user_plugins()
+    assert failures == ()
+    assert host.restart_required_packs == ()
+    assert host.pack_operational("quota_demo") is True
+    state = global_reg.snapshot()["quota_demo/quota"]
+    assert state["label"] == "88%"
+    assert state["dot_label"] == "88%"
+    assert state["show_icon"] is False
+    assert len(events) >= 1
+    await host.shutdown()
+
+
+
 def test_remote_desktop_pilot_declares_valid_topbar_island() -> None:
     validate_workbench_contributions(remote_desktop_pack)
     items = topbar_islands(remote_desktop_pack)

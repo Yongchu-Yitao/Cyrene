@@ -8,7 +8,7 @@ import pytest
 
 from cyrene.core.session import AgentSession
 from cyrene.core.plugin import Plugin, PluginPack, PluginRegistry
-from cyrene.core.context.tasks import TOOLS, clip_summary
+from cyrene.core.context.tasks import clip_summary
 from cyrene.core.context.projection import project_model_messages
 
 
@@ -50,11 +50,15 @@ def command(s, name, args, receipt):
 
 
 def test_catalog_core_tools_and_lazy_creation(tmp_path):
+    from cyrene.core.context.tasks import VISIBLE_TOOLS
     s = make_session(tmp_path)
     try:
         assert s.task_contexts.read()["active"] is None
-        assert TOOLS <= {t["function"]["name"] for t in s._direct_model_tool_definitions()}
-        assert all(s.registry.registered(name).pack_id == "core" for name in TOOLS)
+        direct_names = {t["function"]["name"] for t in s._direct_model_tool_definitions()}
+        assert VISIBLE_TOOLS <= direct_names
+        assert "load_context" not in direct_names
+        assert "unload_context" not in direct_names
+        assert all(s.registry.registered(name).pack_id == "core" for name in VISIBLE_TOOLS)
         with pytest.raises(ValueError):
             command(s, "load_context", {"context_id": "missing"}, "load")
         assert not s.task_contexts.read()["documents"]
@@ -109,7 +113,7 @@ def test_real_switch_isolates_prose_and_restores_truncated_calls(tmp_path):
         index = len(inputs)
         calls = {
             1: ("Read", {"path": str(source)}),
-            2: ("unload_context", {"summary": "Read evidence; pending analysis"}),
+            2: ("switch_context", {"context_id": None, "title": "Next task", "summary": "Read evidence; pending analysis"}),
         }
         if index in calls:
             name, args = calls[index]
@@ -594,9 +598,9 @@ def test_switch_retains_current_request_control_receipts(tmp_path):
         inputs.append(deepcopy(arguments['messages']))
         step = len(inputs)
         plan = {
-            1: ('load_context', {'context_id': 'missing'}),
-            2: ('unload_context', {'summary': 'B paused'}),
-            3: ('load_context', {'context_id': a}),
+            1: ('switch_context', {'context_id': 'missing', 'summary': 'B paused'}),
+            2: ('switch_context', {'context_id': None, 'unload': True, 'summary': 'B paused'}),
+            3: ('switch_context', {'context_id': a}),
         }
         if step in plan:
             name, args = plan[step]

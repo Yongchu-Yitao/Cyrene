@@ -20,6 +20,7 @@ class BrowserTabPicker {
       visible: false,
       closing: false,
       variant: 'maximized',
+      anchor: null,
       colors: {},
       labels: {},
     };
@@ -69,6 +70,7 @@ class BrowserTabPicker {
       },
     });
     this.tabPickerReady = false;
+    try { view.setVisible(false); } catch (_) {}
     try { view.setBackgroundColor('#00000000'); } catch (_) {}
     view.webContents.on('did-finish-load', async () => {
       if (this.tabPickerView !== view) return;
@@ -103,19 +105,27 @@ class BrowserTabPicker {
   tabPickerBounds() {
     const surface = this.surfaceBounds();
     const variant = this.tabPickerState.variant === 'split' ? 'split' : 'maximized';
+    const anchor = this.tabPickerState.anchor && typeof this.tabPickerState.anchor === 'object'
+      ? this.tabPickerState.anchor : null;
     const horizontalInset = variant === 'maximized' ? 116 : 12;
-    // The native page starts below the browser navigation row. Lift the
-    // floating picker by that chrome height so it sits beneath the title bar
-    // and overlays the navigation row, matching the renderer-hosted menu.
     const verticalLift = 60;
-    const availableWidth = Math.max(0, surface.width - horizontalInset);
-    const width = Math.min(560, availableWidth);
+    const availableWidth = Math.max(0, surface.width - (anchor ? 12 : horizontalInset));
+    const maxWidth = 340;
+    const width = Math.min(maxWidth, availableWidth);
     const rows = Math.max(1, this.tabCount());
-    const desiredHeight = 22 + (rows * 48);
-    const height = Math.min(350, desiredHeight, Math.max(0, surface.height - 12));
+    const desiredHeight = 66 + (rows * 50);
+    const height = Math.min(360, desiredHeight, Math.max(0, surface.height - 12));
+    const minX = surface.x;
+    const maxX = Math.max(minX, surface.x + surface.width - width);
+    const preferredX = anchor
+      ? Math.round(anchor.x - 6)
+      : (surface.x + (variant === 'maximized' ? 12 : Math.max(0, Math.round((surface.width - width) / 2))));
+    const preferredY = anchor
+      ? Math.round(anchor.y + anchor.height)
+      : Math.max(0, surface.y - verticalLift);
     return {
-      x: surface.x + Math.max(0, Math.round((surface.width - width) / 2)),
-      y: Math.max(0, surface.y - verticalLift),
+      x: Math.max(minX, Math.min(maxX, preferredX)),
+      y: Math.max(0, preferredY),
       width: Math.max(0, Math.round(width)),
       height: Math.max(0, Math.round(height)),
     };
@@ -175,6 +185,21 @@ class BrowserTabPicker {
       this._tabPickerHideTimer = setTimeout(() => this.finishTabPickerHide(), 220);
     }
     return { ok: true, visible: false };
+  }
+
+  warmTabPicker(container) {
+    if (this.tabPickerView && !this.tabPickerView.webContents.isDestroyed()) return;
+    const parent = container && container.contentView ? container.contentView : container;
+    if (!parent || !this.hostReady() || !this.activeTabId()) return;
+    const view = this.ensureTabPickerView();
+    try { view.setVisible(false); } catch (_) {}
+    try { view.setBounds({ x: 0, y: 0, width: 340, height: 120 }); } catch (_) {}
+    if (this.tabPickerParent !== parent) {
+      try {
+        parent.addChildView(view);
+        this.tabPickerParent = parent;
+      } catch (_) {}
+    }
   }
 
   syncTabPicker(container, raise = false) {
@@ -241,10 +266,20 @@ class BrowserTabPicker {
     this._tabPickerHideTimer = null;
     const labels = info.labels && typeof info.labels === 'object' ? info.labels : {};
     const colors = info.colors && typeof info.colors === 'object' ? info.colors : {};
+    const rawAnchor = info.anchor && typeof info.anchor === 'object' ? info.anchor : null;
+    const anchor = rawAnchor && Number.isFinite(Number(rawAnchor.x)) && Number.isFinite(Number(rawAnchor.y))
+      ? {
+          x: Number(rawAnchor.x),
+          y: Number(rawAnchor.y),
+          width: Math.max(0, Number(rawAnchor.width) || 0),
+          height: Math.max(0, Number(rawAnchor.height) || 0),
+        }
+      : null;
     this.tabPickerState = {
       visible: true,
       closing: false,
       variant: requestedVariant,
+      anchor,
       labels: Object.fromEntries(Object.entries(labels).map(([key, value]) => [String(key), String(value || '').slice(0, 120)])),
       colors: Object.fromEntries(Object.entries(colors).map(([key, value]) => [String(key), String(value || '').slice(0, 120)])),
     };
@@ -285,6 +320,7 @@ class BrowserTabPicker {
       visible: false,
       closing: false,
       variant: 'maximized',
+      anchor: null,
       colors: {},
       labels: {},
     };

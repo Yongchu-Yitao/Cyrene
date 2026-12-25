@@ -62,7 +62,7 @@ class HomeDraft:
     def __init__(self, service, owner, directory):
         self.live, self.owner = service, owner
         self.baseline = home_documents(service, owner)
-        self.staged = CardService(directory)
+        self.staged = CardService(directory, valid_context_ids=getattr(service, "valid_context_ids", None))
         with self.staged.store.connect(write=True) as db:
             for card in self.baseline.values():
                 self.staged._save(db, card)

@@ -338,32 +338,47 @@ function wbcBrowserTabPickerToggleIsDebounced(lastToggleAtRef) {
   return false;
 }
 
-function wbcBrowserTabPickerPayload(browserSessionId, visible, variant) {
+function readTabPickerAnchor(anchorEl) {
+  if (!anchorEl || typeof anchorEl.getBoundingClientRect !== "function") return null;
+  var rect = anchorEl.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+  return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+}
+
+function wbcBrowserTabPickerPayload(browserSessionId, visible, variant, anchorEl) {
   var paletteNode = document.querySelector(".workbench-shell") || document.documentElement;
   var rootStyles = getComputedStyle(paletteNode);
   function color(name, fallback) {
     return String(rootStyles.getPropertyValue(name) || "").trim() || fallback;
   }
+  var accent = color("--wb-accent", "#e06c52");
   return {
     sessionId: String(browserSessionId || ""),
     visible: visible === true,
     variant: variant === "split" ? "split" : "maximized",
+    anchor: readTabPickerAnchor(anchorEl),
     labels: {
       tabs: wbcT("workbenchChat.browserTabs", "Browser tabs"),
       browser: wbcT("workbenchChat.browserWindowTitle", "Browser"),
+      newTab: wbcT("browser.newTab", "New tab"),
       reload: wbcT("browser.context.reload", "Reload"),
       mute: wbcT("browser.context.mute", "Mute"),
       unmute: wbcT("browser.context.unmute", "Unmute"),
       close: wbcT("browser.context.closeTab", "Close tab"),
     },
     colors: {
-      line: color("--wb-line-2", "#d8dce4"),
-      panel: color("--wb-card-bg-strong", "#ffffff"),
+      line: color("--wb-flyout-border", color("--wb-line-2", "#d8dce4")),
+      radius: color("--wb-flyout-radius", "16px"),
+      panel: color("--wb-flyout-bg", color("--wb-card-bg-strong", "#ffffff")),
+      rowBg: color("--wb-control-bg", "rgba(127, 127, 127, 0.06)"),
+      rowActiveBg: color("--wb-control-hover-bg", "rgba(127, 127, 127, 0.1)"),
       text: color("--wb-text", "#17191d"),
       muted: color("--wb-muted", "#6f737b"),
       faint: color("--wb-faint", "#9297a1"),
       hover: color("--wb-control-hover-bg", "#f3f4f6"),
-      selected: color("--wb-active-bg", "#edf1f7"),
+      accent: accent,
+      danger: color("--wb-red", "#dc4c4c"),
+      dangerSoft: "color-mix(in srgb, " + color("--wb-red", "#dc4c4c") + " 12%, transparent)",
     },
   };
 }

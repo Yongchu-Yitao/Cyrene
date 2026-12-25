@@ -15,7 +15,31 @@ def setup_application(context):
     from cyrene.workbench.application.app_services import chat_application_port
     from cyrene.workbench.projects.assistant import ASSISTANT_ID
 
-    service = CardService(context.data_directory / "plugin_data" / "cyrene_cards")
+    def valid_context_ids(owner_id: str):
+        from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
+        from cyrene.core.context.tasks import STATE_KEY
+
+        try:
+            directory = chat_application_port().context.conversation_context.agent_states.context_directory
+        except Exception:
+            return None
+        if not (directory / "index.sqlite3").exists():
+            return None
+        try:
+            with ContextStoreRouter(directory) as router:
+                tree = router.get_tree(owner_id)
+                root = router.get_node(tree.id, tree.root_id)
+                state = root.value.get(STATE_KEY) if isinstance(root.value, dict) else None
+                if not isinstance(state, dict):
+                    return None
+                return set((state.get("documents") or {}).keys())
+        except TreeNotFoundError:
+            return None
+
+    service = CardService(
+        context.data_directory / "plugin_data" / "cyrene_cards",
+        valid_context_ids=valid_context_ids,
+    )
     context.provide("cards", service)
     async def _startup_cards_store() -> None:
         await asyncio.to_thread(service.store.ensure_initialized)

@@ -103,14 +103,22 @@ both are optional for inline views. Application contribution changes may require
 A pack can declare one or more declarative topbar islands in `metadata["topbar_islands"]` that
 peel out leftward from the right-side Plugin Menu island using the Workbench Gooey animation.
 Each item declares `id`, `title`, `width` (`"dot"` for a 36px circular droplet or `"full"` for an
-adaptive 64-148px pill), `compact_fallback` (`"dot"` or `"menu"`), `mode` (`"ephemeral"` or
+adaptive 36-148px content-sized pill), `compact_fallback` (`"dot"` or `"menu"`), `mode` (`"ephemeral"` or
 `"persistent"`), `priority` (0-100), `accent` (`"accent"|"green"|"amber"|"blue"|"red"|"neutral"`),
-optional `popover` (`{"mode": "native"|"view", "view": "<frontend_view_id>"}`), and optional
-`actions`. Never render an iframe inside the 36px topbar pill; update live state from Python via
-`context.topbar_island.update(island_id, label=..., badge=..., indicator=..., popover_data=...)`
+optional icon fields (`icon_asset` relative `.svg`/`.png`/`.webp` inside the pack, `icon_name` from built-in icons:
+`monitor`, `terminal`, `code`, `cpu`, `database`, `server`, `git`, `bug`, `wrench`, `plug`, `chart`, `gauge`,
+`activity`, `zap`, `flame`, `clock`, `timer`, `battery`, `coins`, `wallet`, `globe`, `cloud`, `wifi`,
+`download`, `upload`, `link`, `sun`, `cloud-sun`, `bell`, `mail`, `calendar`, `file`, `folder`, `music`,
+`shield`, `key`, `sparkles`, or 1-2 char `icon_text`), optional `show_icon` (`bool` or `{"dot": bool, "full": bool}`;
+defaults to hidden in `dot` mode and shown in `full` mode), optional `dot_label` for custom content in `dot` mode
+when the icon is hidden, optional `popover` (`{"mode": "native"|"view", "view": "<frontend_view_id>"}`), and optional
+`actions`. When an island hides its icon, its text is directly tinted by `tone`. Never render an iframe inside the
+36px topbar pill; update live state from Python via
+`context.topbar_island.update(island_id, label=..., dot_label=..., badge=..., indicator=..., tone=..., show_icon=..., popover_data=...)`
 and `context.topbar_island.dismiss(island_id)`, or from a sandboxed `PluginView` via
 `parent.postMessage({source: "cyrene-plugin", type: "topbar-island:update", islandId, state}, "*")`.
 Viewport width determines how many islands fit on the topbar; overflow stays in the Plugin Menu.
+`project_tools` entries also support `icon_asset` and all built-in `icon_name` values.
 
 For standalone automatic triggers outside a pack, call `HookManager(action="generate")` with
 `hook={name, event, action_instruction, matcher?}`. For `PreToolUse`/`PostToolUse`, set
@@ -258,13 +266,20 @@ UI 资源放在插件包内。`project_tools` 用于侧栏入口，`WORKBENCH_SU
 ## 顶栏插件岛（`metadata.topbar_islands`）
 
 插件包可在 `metadata["topbar_islands"]` 中声明顶栏插件岛，活跃时会以水滴分裂动画从右侧插件菜单岛向左展开。
-每项支持 `id`、`title`、`width`（`"dot"` 36px 圆形小点或 `"full"` 64-148px 自适应胶囊）、
+每项支持 `id`、`title`、`width`（`"dot"` 36px 圆形小点或 `"full"` 36-148px 按内容自适应胶囊）、
 `compact_fallback`（`"dot"` 或 `"menu"`）、`mode`（`"ephemeral"` 或 `"persistent"`）、
-`priority`（0-100）、`accent`、可选 `popover`（`{"mode": "native"|"view", "view": "<视图id>"}`）
-以及 `actions`。顶栏胶囊由宿主声明式渲染（禁止直接塞入 iframe），后端可通过
-`context.topbar_island.update(island_id, ...)` / `dismiss(island_id)` 更新实时状态，前端视图也可通过
+`priority`（0-100）、`accent`、图标字段（`icon_asset` 包内 `.svg`/`.png`/`.webp` 相对路径、内置 `icon_name`：
+`monitor`/`terminal`/`code`/`cpu`/`database`/`server`/`git`/`bug`/`wrench`/`plug`/`chart`/`gauge`/
+`activity`/`zap`/`flame`/`clock`/`timer`/`battery`/`coins`/`wallet`/`globe`/`cloud`/`wifi`/
+`download`/`upload`/`link`/`sun`/`cloud-sun`/`bell`/`mail`/`calendar`/`file`/`folder`/`music`/
+`shield`/`key`/`sparkles`，或 1-2 字 `icon_text`）、`show_icon`（布尔值或 `{"dot": bool, "full": bool}`，
+默认 `dot` 隐藏图标、`full` 显示图标）、`dot_label`（`dot` 无图标时的自定义显示内容）、
+可选 `popover`（`{"mode": "native"|"view", "view": "<视图id>"}`）以及 `actions`。
+隐藏图标时，胶囊内文字直接按 `tone` 着色。顶栏胶囊由宿主声明式渲染（禁止直接塞入 iframe），后端可通过
+`context.topbar_island.update(island_id, label=..., dot_label=..., badge=..., indicator=..., tone=..., show_icon=..., popover_data=...)`
+/ `dismiss(island_id)` 更新实时状态，前端视图也可通过
 `parent.postMessage({source: "cyrene-plugin", type: "topbar-island:update", islandId, state}, "*")` 推送。
-窗口宽度决定可上岛数量，超出部分自动收纳在插件菜单中。
+窗口宽度决定可上岛数量，超出部分自动收纳在插件菜单中。`project_tools` 同样支持 `icon_asset` 和上述内置 `icon_name`。
 
 若要创建包外的自动触发，调用 `HookManager(action="generate")`，并传入
 `hook={name, event, action_instruction, matcher?}`。对于 `PreToolUse`/`PostToolUse`，

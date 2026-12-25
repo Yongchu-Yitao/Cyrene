@@ -7,15 +7,41 @@ import json
 from .tasks import context_catalog, context_title
 
 
+def _resolve_batch_targets(state, args, *, action):
+    if set(args) - {"action", "context_id", "context_ids"}:
+        raise ValueError("archive and restore accept only context_id or context_ids")
+    has_single = "context_id" in args and args["context_id"] is not None
+    has_batch = "context_ids" in args and args["context_ids"] is not None
+    if has_single and has_batch:
+        raise ValueError("Supply either context_id or context_ids, not both")
+    if not has_single and not has_batch:
+        raise ValueError("Supply context_id or context_ids")
+    if has_single:
+        targets = [args["context_id"]]
+    else:
+        raw = args["context_ids"]
+        if not isinstance(raw, list) or not raw or len(raw) > 50:
+            raise ValueError("context_ids must be a nonempty list of at most 50 task context IDs")
+        targets = list(dict.fromkeys(raw))
+        if len(targets) != len(raw):
+            raise ValueError("context_ids must not contain duplicates")
+    for target in targets:
+        if not isinstance(target, str) or target not in state["documents"]:
+            raise ValueError("Use an existing task context ID; shared cannot be edited here")
+        if action == "archive" and target == state["active"]:
+            raise ValueError("Checkpoint and switch or unload the active context before archiving it")
+    return targets
+
+
 def edit_catalog(state, args):
     action = args.get("action")
-    target = args.get("context_id")
-    if target not in state["documents"]:
-        raise ValueError("Use an existing task context ID; shared cannot be edited here")
-    fields = {}
     if action == "update":
+        target = args.get("context_id")
+        if target not in state["documents"]:
+            raise ValueError("Use an existing task context ID; shared cannot be edited here")
         if set(args) - {"action", "context_id", "title", "summary"}:
             raise ValueError("update accepts only context_id, title and summary")
+        fields = {}
         if "title" in args:
             fields["title"] = context_title(args["title"])
         if "summary" in args:
@@ -25,16 +51,17 @@ def edit_catalog(state, args):
             fields["summary"] = summary.strip()
         if not fields:
             raise ValueError("Supply at least one of title or summary")
-    elif action in {"archive", "restore"}:
-        if set(args) - {"action", "context_id"}:
-            raise ValueError("archive and restore accept only context_id")
-        if action == "archive" and target == state["active"]:
-            raise ValueError("Checkpoint and switch or unload the active context before archiving it")
-        fields["archived"] = action == "archive"
-    else:
-        raise ValueError("Unknown catalog action")
-    state["documents"][target].update(fields)
-    return fields
+        state["documents"][target].update(fields)
+        return {target: fields}
+    if action in {"archive", "restore"}:
+        targets = _resolve_batch_targets(state, args, action=action)
+        archived = action == "archive"
+        metadata = {}
+        for target in targets:
+            state["documents"][target]["archived"] = archived
+            metadata[target] = {"archived": archived}
+        return metadata
+    raise ValueError("Unknown catalog action")
 
 
 def search_catalog(state, args):

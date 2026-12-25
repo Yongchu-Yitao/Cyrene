@@ -2,6 +2,27 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.3.12] - 2026-12-26
+
+### Features and interface updates
+
+#### 1. Personal-assistant task continuation
+
+- Improve context routing across tasks. Task notifications, home cards and private wakeups point back to their source task, reducing results handled in unrelated conversations or progress overwritten by unrelated topics.
+- Return to an idle context when the user explicitly closes or leaves a topic, and preserve progress when resuming old work. Support batch archival and restoration of inactive tasks, with reminders when the catalog grows.
+- Validate target contexts when creating or updating home cards. Improve recent-task and idle-time information to help the assistant resume the right work.
+
+#### 2. Plugin entries and status
+
+- Support plugin-provided icons in top-bar entries and project tools, with improved icon, status and popup layouts.
+- Refine entry width allocation, compact presentation and interactions, reducing crowding and layout changes as status updates. Refresh related chat, sidebar and plugin-entry styling.
+- Improve plugin update and resource loading so icon, entry and status changes appear more consistently in the workbench.
+
+#### 3. Browser tab selection and layout
+
+- Adapt browser tab-picker placement and width to maximized views, split panes and resizing, keeping long titles from crowding action buttons.
+- Improve native desktop tab-picker placement and window ownership. Refresh tab lists and title-pill styling for more reliable tab switching.
+
 ## [0.9.3.11] - 2026-12-24
 
 ### Features and interface updates

@@ -53,9 +53,17 @@ def create_tool(name):
                 execution = require_plugin_execution()
                 effect = f"{context.node_id}:{execution.call.id}"
             origin = {"project_id": str(run_context_value(context, "project_id") or ""), "node_id": context.node_id}
+            valid_context_ids = None
+            tasks = context.services.get("task_contexts")
+            current_session = str(run_context_value(context, "session_id") or context.tree_id or "").strip()
+            if tasks is not None and owner == current_session:
+                stored = tasks._stored_readonly() if hasattr(tasks, "_stored_readonly") else tasks.read()
+                if isinstance(stored, dict) and isinstance(stored.get("documents"), dict):
+                    valid_context_ids = set(stored["documents"].keys())
             value = await service.command(owner, context_id, name, arguments, effect=effect, origin=origin,
                                           allow_home=run_context_value(context, "personal_assistant", False) is True,
-                                          read_html=lambda path: read_html_file(context, owner, path))
+                                          read_html=lambda path: read_html_file(context, owner, path),
+                                          valid_context_ids=valid_context_ids)
             return {"ok": True, **value}
         except CardError as exc:
             return {"ok": False, "error": {"code": exc.code, "message": str(exc)}}

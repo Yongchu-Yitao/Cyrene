@@ -283,8 +283,9 @@ function useWbcFloatingBrowserTabs({ browserBridge, browserSessionId, effectiveM
     var isVisible = nextOpen === true;
     setPickerOpen(isVisible);
     if (!hasNativeTabPicker) return;
+    var anchorEl = pickerRef.current ? pickerRef.current.querySelector(".wbc-browser-maximized-picker") : null;
     browserBridge.setTabPicker(
-      wbcBrowserTabPickerPayload(browserSessionId, isVisible, "maximized")
+      wbcBrowserTabPickerPayload(browserSessionId, isVisible, "maximized", anchorEl)
     ).catch(function () { setPickerOpen(false); });
   }
 
@@ -454,6 +455,69 @@ function useWbcBrowserModeTransition(shellRef, effectiveMode, browserBridge, bro
 }
 
 // Workbench chat conversation and interactive prompts.
+function measureMaximizedPickerWidth(sizer, btn) {
+  if (!sizer) return 0;
+  var raw = Math.ceil(sizer.getBoundingClientRect().width);
+  if (raw <= 0) return 0;
+  var bar = btn && btn.closest ? btn.closest(".wbc-browser-window-bar") : null;
+  if (!bar) return Math.min(raw, 460);
+  var cs = window.getComputedStyle(bar);
+  var padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  var actions = bar.querySelector(".wbc-browser-window-actions");
+  var actionsW = actions ? Math.ceil(actions.getBoundingClientRect().width) : 0;
+  var avail = Math.max(96, Math.floor(bar.clientWidth - padX - actionsW - 14));
+  return Math.min(raw, 460, avail);
+}
+
+function WbcBrowserMaximizedPickerButton({ label, title, fullTitle, expanded, onClick }) {
+  var btnRef = useWbcRef(null);
+  var sizerRef = useWbcRef(null);
+  var [pillWidth, setPillWidth] = useWbcState(0);
+
+  useWbcLayoutEffect(function () {
+    function measure() {
+      var next = measureMaximizedPickerWidth(sizerRef.current, btnRef.current);
+      if (next > 0) setPillWidth(function (cur) { return cur === next ? cur : next; });
+    }
+    measure();
+    var ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro && sizerRef.current) ro.observe(sizerRef.current);
+    var bar = btnRef.current && btnRef.current.closest ? btnRef.current.closest(".wbc-browser-window-bar") : null;
+    if (ro && bar) ro.observe(bar);
+    window.addEventListener("resize", measure);
+    return function () {
+      if (ro) ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [label, title]);
+
+  return (
+    <span className="wbc-browser-maximized-picker-host">
+      <button
+        ref={btnRef}
+        type="button"
+        className={"wbc-browser-maximized-picker" + (pillWidth > 0 ? " is-sized" : "")}
+        style={pillWidth > 0 ? { width: pillWidth + "px" } : undefined}
+        onClick={onClick}
+        aria-expanded={expanded}
+      >
+        <span className="wbc-browser-window-title">
+          <span className="wbc-browser-title-pill">{label}</span>
+          <strong title={fullTitle}>{title}</strong>
+        </span>
+        <span className="wbc-browser-maximized-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
+      </button>
+      <span ref={sizerRef} className="wbc-browser-maximized-picker-sizer" aria-hidden="true">
+        <span className="wbc-browser-window-title">
+          <span className="wbc-browser-title-pill">{label}</span>
+          <strong>{title}</strong>
+        </span>
+        <span className="wbc-browser-maximized-chevron" />
+      </span>
+    </span>
+  );
+}
+
 function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mode, composerDocked, runtime, running, latestAssistantReplyId, latestAssistantReplyText, onSend, onGuidance, onInterrupt, onMaximize, onRestore, onTakeoverComplete }) {
   var shellRef = useWbcRef(null);
   var minimizedRef = useWbcRef(null);
@@ -1165,16 +1229,16 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
           onDoubleClick={effectiveMode === "pip" ? maximizeBrowserWindow : undefined}
         >
           {effectiveMode === "maximized" ? (
-            <button type="button" className="wbc-browser-maximized-picker" onClick={function () {
-              if (wbcBrowserTabPickerToggleIsDebounced(maximizedPickerToggleAtRef)) return;
-              browserTabs.setPicker(!maximizedPickerOpen);
-            }} aria-expanded={maximizedPickerOpen}>
-              <span className="wbc-browser-window-title">
-                <span className="wbc-browser-title-pill">{wbcT("workbenchChat.browserWindowTitle", "Browser")}</span>
-                <strong title={wbcBrowserWindowTitle(displayBrowserState)}>{wbcBrowserPageTitle(displayBrowserState) || wbcT("workbenchChat.browserWindowTitle", "Browser")}</strong>
-              </span>
-              <span className="wbc-browser-maximized-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
-            </button>
+            <WbcBrowserMaximizedPickerButton
+              label={wbcT("workbenchChat.browserWindowTitle", "Browser")}
+              title={wbcBrowserPageTitle(displayBrowserState) || wbcT("workbenchChat.browserWindowTitle", "Browser")}
+              fullTitle={wbcBrowserWindowTitle(displayBrowserState)}
+              expanded={maximizedPickerOpen}
+              onClick={function () {
+                if (wbcBrowserTabPickerToggleIsDebounced(maximizedPickerToggleAtRef)) return;
+                browserTabs.setPicker(!maximizedPickerOpen);
+              }}
+            />
           ) : (
             <span className="wbc-browser-window-title">
               <span className="wbc-browser-title-pill">{wbcT("workbenchChat.browserWindowTitle", "Browser")}</span>

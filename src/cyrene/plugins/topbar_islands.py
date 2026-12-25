@@ -10,7 +10,9 @@ from typing import Any
 _ALLOWED_TONES = frozenset({"accent", "green", "amber", "blue", "red", "neutral"})
 _ALLOWED_INDICATORS = frozenset({"none", "dot", "pulse", "spinner", "progress", "equalizer"})
 _ALLOWED_WIDTHS = frozenset({"dot", "full"})
+_ALLOWED_ICON_ASSET_EXTS = frozenset({".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico"})
 _MAX_LABEL_LEN = 48
+_MAX_DOT_LABEL_LEN = 24
 _MAX_BADGE_LEN = 20
 _MAX_BROADCAST_LEN = 80
 _MAX_SUBTITLE_LEN = 120
@@ -18,6 +20,18 @@ _MAX_METRICS = 6
 _MAX_ITEMS = 12
 _MIN_TTL_MS = 1000
 _MAX_TTL_MS = 24 * 60 * 60 * 1000
+
+
+def _sanitize_icon_asset(value: Any) -> str:
+    text = str(value or "").strip().replace("\\", "/")
+    if not text or text.startswith("/") or ".." in text.split("/"):
+        return ""
+    if any(part.startswith(".") for part in text.split("/") if part):
+        return ""
+    dot = text.rfind(".")
+    if dot < 0 or text[dot:].lower() not in _ALLOWED_ICON_ASSET_EXTS:
+        return ""
+    return text[:200]
 
 
 def _clamp_str(value: Any, limit: int) -> str:
@@ -79,6 +93,8 @@ def _sanitize_island_state(
     if isinstance(broadcast_ms_raw, (int, float)) and not isinstance(broadcast_ms_raw, bool):
         broadcast_ms = max(800, min(10000, int(broadcast_ms_raw)))
     state_payload = raw.get("state")
+    show_icon_raw = raw.get("show_icon")
+    show_icon: bool | None = show_icon_raw if isinstance(show_icon_raw, bool) else None
     return {
         "key": f"{pack_id}/{island_id}",
         "pack_id": pack_id,
@@ -86,10 +102,15 @@ def _sanitize_island_state(
         "active": bool(raw.get("active", True)),
         "project_id": _clamp_str(raw.get("project_id"), 128),
         "label": _clamp_str(raw.get("label"), _MAX_LABEL_LEN),
+        "dot_label": _clamp_str(raw.get("dot_label"), _MAX_DOT_LABEL_LEN),
         "badge": _clamp_str(raw.get("badge"), _MAX_BADGE_LEN),
         "tone": tone if tone in _ALLOWED_TONES else "",
         "indicator": indicator if indicator in _ALLOWED_INDICATORS else "none",
         "width": width if width in _ALLOWED_WIDTHS else "",
+        "show_icon": show_icon,
+        "icon_name": _clamp_str(raw.get("icon_name"), 32),
+        "icon_text": _clamp_str(raw.get("icon_text"), 4),
+        "icon_asset": _sanitize_icon_asset(raw.get("icon_asset")),
         "progress": progress,
         "broadcast": _clamp_str(raw.get("broadcast"), _MAX_BROADCAST_LEN),
         "broadcast_ms": broadcast_ms,

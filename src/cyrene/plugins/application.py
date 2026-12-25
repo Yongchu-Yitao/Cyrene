@@ -32,7 +32,11 @@ from cyrene.core.plugin.customization import (
 )
 from cyrene.plugins.model_gateway import PluginModelGateway, ensure_model_router
 from cyrene.plugins.model_catalog import configured_context_limit
-from .native_tools import BuiltinPluginSeedResult, seed_builtin_plugin_directory
+from .native_tools import (
+    BuiltinPluginSeedResult,
+    is_bundled_plugin_entry,
+    seed_builtin_plugin_directory,
+)
 from .contributions import (
     frontend_views,
     project_tools as _plugin_project_tools,
@@ -80,19 +84,58 @@ _ROUTER_SUPPORTS_STRICT_CONTENT_TYPE = (
 _DEFAULT_ROUTER_LIFESPAN_TYPE = type(APIRouter().lifespan_context)
 
 
-def _wrap_guarded_asgi(app: Any, check_scope: Callable[[dict[str, Any]], None]) -> Any:
+_ICON_ASSET_EXTENSIONS = frozenset({
+    ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico",
+})
+
+
+def _publish_plugin_registry_changed(revision: int) -> None:
+    try:
+        from cyrene.observability.debug import publish_event_sync
+
+        publish_event_sync({
+            "type": "plugin_registry_changed",
+            "revision": revision,
+        })
+    except Exception:
+        pass
+
+
+def _route_belongs_to_pack(route: Any, pack_id: str) -> bool:
+    if getattr(route, "_cyrene_pack_id", None) == pack_id:
+        return True
+    if getattr(getattr(route, "app", None), "_cyrene_pack_id", None) == pack_id:
+        return True
+    for dep in getattr(route, "dependencies", ()) or ():
+        if getattr(getattr(dep, "dependency", None), "_cyrene_pack_id", None) == pack_id:
+            return True
+    return False
+
+
+def _wrap_guarded_asgi(
+    app: Any,
+    check_scope: Callable[[dict[str, Any]], None],
+    *,
+    pack_id: str = "",
+) -> Any:
     async def guarded_asgi(scope: dict[str, Any], receive: Any, send: Any) -> None:
         check_scope(scope)
         await app(scope, receive, send)
 
+    if pack_id:
+        guarded_asgi._cyrene_pack_id = pack_id
     return guarded_asgi
 
 
 def _make_pack_router_class(
+    pack_id: str,
     check_http: Callable[[], None],
     ws_guard: Callable[..., Any],
 ) -> tuple[type[APIRouter], type[APIRoute]]:
+    ws_guard._cyrene_pack_id = pack_id
+
     class _PackGuardedRoute(APIRoute):
+        _cyrene_pack_id = pack_id
         _cyrene_pack_guard = staticmethod(check_http)
 
         def get_route_handler(self):
@@ -245,6 +288,9 @@ class PluginApplicationHost:
         self._running_packs: set[str] = set()
         self._attached_packs: dict[str, tuple[PluginPack, str, tuple[Any, ...]]] = {}
         self._restart_required_packs: set[str] = set()
+        self._pack_app_mutations: set[str] = set()
+        self._pack_dirty_shutdown: set[str] = set()
+        self._parent_router: APIRouter | None = None
         self._setup_failures: dict[str, str] = {}
         self._startup_failures: dict[str, str] = {}
         self._update_boot = ExitStack()
@@ -332,12 +378,14 @@ class PluginApplicationHost:
         try:
             failures = self.registry.refresh_directory(self.plugin_directory)
             self.load_failures = tuple(failures)
-            self._reconcile_attachment_generations()
+            await self._reconcile_hot_reloads()
             bump = getattr(self, "_bump_state_revision", None)
             if callable(bump):
                 bump()
         finally:
             await self.reconcile_activation()
+            if self._started:
+                _publish_plugin_registry_changed(self._state_revision)
         if seed_error is not None:
             raise seed_error
         assert seeded is not None
@@ -388,8 +436,102 @@ class PluginApplicationHost:
         except OSError as exc:
             return ("unreadable", source, type(exc).__name__)
 
+    def _can_hot_reload_pack(self, pack_id: str, pack: PluginPack | None) -> bool:
+        """Return whether a pack can safely detach/re-attach without a full restart."""
+
+        if not self._attached:
+            return False
+        if is_bundled_plugin_entry(pack_id):
+            return False
+        if pack_id in self._pack_app_mutations or pack_id in self._pack_dirty_shutdown:
+            return False
+        if pack is not None:
+            if bool(pack.metadata.get("required")):
+                return False
+            if pack.metadata.get("hot_reload") is False:
+                return False
+        attached = self._attached_packs.get(pack_id)
+        if attached is not None:
+            old_pack = attached[0]
+            if bool(old_pack.metadata.get("required")) or old_pack.metadata.get("hot_reload") is False:
+                return False
+        return True
+
+    def _detach_pack(self, pack_id: str) -> None:
+        """Remove all host-tracked routes, services, handlers, and state for one pack."""
+
+        if self._parent_router is not None:
+            self._parent_router.routes[:] = [
+                route for route in self._parent_router.routes
+                if not _route_belongs_to_pack(route, pack_id)
+            ]
+        app_router = getattr(self.app, "router", None)
+        if app_router is not None and hasattr(app_router, "routes"):
+            app_router.routes[:] = [
+                route for route in app_router.routes
+                if not _route_belongs_to_pack(route, pack_id)
+            ]
+            if hasattr(self.app, "openapi_schema"):
+                self.app.openapi_schema = None
+        for name in [k for k, owner in self._service_owners.items() if owner == pack_id]:
+            self.services.pop(name, None)
+            self._service_owners.pop(name, None)
+        for name in [k for k, owner in self._search_provider_owners.items() if owner == pack_id]:
+            self._search_providers.pop(name, None)
+            self._search_provider_owners.pop(name, None)
+        owned_modules = {m for m, owner in self._frontend_module_owners.items() if owner == pack_id}
+        if owned_modules:
+            self._frontend_modules[:] = [m for m in self._frontend_modules if m not in owned_modules]
+            for mod in owned_modules:
+                self._frontend_module_owners.pop(mod, None)
+        self._frontend_methods.pop(pack_id, None)
+        self._startup_handlers.pop(pack_id, None)
+        self._shutdown_handlers.pop(pack_id, None)
+        self._attached_packs.pop(pack_id, None)
+        self._setup_failures.pop(pack_id, None)
+        self._startup_failures.pop(pack_id, None)
+        self._restart_required_packs.discard(pack_id)
+        get_topbar_island_registry().clear_pack(pack_id)
+
+    async def _reconcile_hot_reloads(self) -> None:
+        """Hot-detach changed/removed reloadable packs; quarantine non-reloadable ones."""
+
+        packs = {pack.id: pack for pack in self.registry.list_packs()}
+        for pack_id, (_, attached_source, generation) in list(self._attached_packs.items()):
+            pack = packs.get(pack_id)
+            changed = pack is None
+            if not changed:
+                try:
+                    source = self.registry.pack_source(pack_id)
+                except PluginRegistryError:
+                    changed = True
+                else:
+                    changed = (
+                        source != attached_source
+                        or self._source_generation(source) != generation
+                        or not pack.has_application_contributions
+                    )
+            if not changed:
+                continue
+            if not self._can_hot_reload_pack(pack_id, pack):
+                self._restart_required_packs.add(pack_id)
+                continue
+            await self._stop_pack(pack_id)
+            if pack_id in self._pack_dirty_shutdown:
+                self._restart_required_packs.add(pack_id)
+                continue
+            self._detach_pack(pack_id)
+        for pack in packs.values():
+            if (
+                pack.has_application_contributions
+                and pack.id not in self._attached_packs
+                and self._pack_enabled(pack.id)
+                and not self._can_hot_reload_pack(pack.id, pack)
+            ):
+                self._restart_required_packs.add(pack.id)
+
     def _reconcile_attachment_generations(self) -> None:
-        """Quarantine application closures that no longer match registry code."""
+        """Quarantine non-reloadable application closures that no longer match registry code."""
 
         packs = {pack.id: pack for pack in self.registry.list_packs()}
         for pack_id, (_, attached_source, generation) in self._attached_packs.items():
@@ -564,12 +706,26 @@ class PluginApplicationHost:
         if relative.is_absolute() or ".." in relative.parts:
             raise PluginRegistryError("Plugin frontend asset path is invalid")
         target = (source / relative).resolve()
+        if target != source and source not in target.parents:
+            raise PluginRegistryError("Plugin frontend asset path is invalid")
         allowed = False
         for view in frontend_views(pack):
             view_root = (source / Path(str(view.get("entry") or "")).parent).resolve()
             if target == view_root or view_root in target.parents:
                 allowed = True
                 break
+        if not allowed and target.suffix.lower() in _ICON_ASSET_EXTENSIONS and not any(
+            part.startswith(".") for part in relative.parts
+        ):
+            declared_icons = {
+                str(item.get("icon_asset") or "").strip().replace("\\", "/")
+                for item in (*_plugin_topbar_islands(pack), *_plugin_project_tools(pack))
+                if item.get("icon_asset")
+            }
+            if str(relative).replace("\\", "/") in declared_icons:
+                allowed = True
+            elif relative.parts and relative.parts[0] in {"assets", "icons", "ui"}:
+                allowed = True
         if not allowed or not target.is_file():
             raise PluginRegistryError("Plugin frontend asset was not found")
         return target
@@ -690,112 +846,137 @@ class PluginApplicationHost:
 
         return require_enabled
 
+    def _app_mutation_snapshot(self) -> tuple[int, int, int]:
+        return (
+            len(getattr(self.app, "user_middleware", ())),
+            len(getattr(self.app, "routes", ())),
+            len(getattr(self.app, "exception_handlers", {})),
+        )
+
+    def _mount_pack_routes(self, child_router: APIRouter, *, live: bool) -> None:
+        if self._parent_router is not None:
+            _merge_child_router(self._parent_router, child_router)
+        if not live:
+            return
+        app_router = getattr(self.app, "router", None)
+        if app_router is None or not hasattr(app_router, "routes"):
+            return
+        parent_prefix = str(getattr(self._parent_router, "prefix", "") or "")
+        if parent_prefix:
+            self.app.include_router(child_router, prefix=parent_prefix)
+        else:
+            existing = set(id(r) for r in app_router.routes)
+            for route in child_router.routes:
+                if id(route) not in existing:
+                    app_router.routes.append(route)
+        if hasattr(self.app, "openapi_schema"):
+            self.app.openapi_schema = None
+
+    def _attach_single_pack(self, pack: PluginPack, *, live: bool = False) -> bool:
+        try:
+            validate_workbench_contributions(pack)
+            if not pack.has_application_contributions:
+                return False
+            if not self._pack_enabled(pack.id):
+                return False
+            check_http = self._pack_http_check(pack.id)
+            ws_guard = self._pack_guard(pack.id)
+            router_cls, route_cls = _make_pack_router_class(pack.id, check_http, ws_guard)
+            child_router_kwargs: dict[str, Any] = {"route_class": route_cls}
+            if (
+                _ROUTER_SUPPORTS_STRICT_CONTENT_TYPE
+                and self._parent_router is not None
+                and hasattr(self._parent_router, "strict_content_type")
+            ):
+                child_router_kwargs["strict_content_type"] = self._parent_router.strict_content_type
+            child_router = router_cls(**child_router_kwargs)
+            inherited_services = dict(self.services)
+            services: dict[str, Any] = dict(inherited_services)
+            frontend_modules: list[str] = []
+            search_providers: dict[str, PluginSearchHandler] = {}
+            startup_handlers: list[PluginLifecycleHandler] = []
+            shutdown_handlers: list[PluginLifecycleHandler] = []
+            frontend_methods: dict[str, PluginFrontendHandler] = {}
+            context = PluginApplicationContext(
+                app=self.app,
+                router=child_router,
+                bot=self.bot,
+                db_path=self.db_path,
+                data_directory=self.data_directory,
+                plugin_directory=self.plugin_directory,
+                services=services,
+                frontend_modules=frontend_modules,
+                search_providers=search_providers,
+                startup_handlers=startup_handlers,
+                shutdown_handlers=shutdown_handlers,
+                frontend_methods=frontend_methods,
+                registry=self.registry,
+                topbar_island=PluginTopbarIslandHandle(pack.id),
+            )
+            app_before = self._app_mutation_snapshot()
+            for setup in pack.application_setups:
+                invoke_setup(setup, context)
+            if self._app_mutation_snapshot() != app_before:
+                self._pack_app_mutations.add(pack.id)
+            service_collisions = {
+                name for name, value in services.items()
+                if name in inherited_services and value is not inherited_services[name]
+            }
+            search_collisions = set(search_providers) & set(self._search_providers)
+            if service_collisions:
+                raise ValueError("application service collision: " + ", ".join(sorted(service_collisions)))
+            if search_collisions:
+                raise ValueError("search provider collision: " + ", ".join(sorted(search_collisions)))
+        except PLUGIN_BOUNDARY_ERRORS as exc:
+            self._setup_failures[pack.id] = str(exc)
+            logger.exception("Failed to attach Plugin application pack %s", pack.id)
+            if not live and bool(pack.metadata.get("required")):
+                raise RuntimeError(
+                    f"Required Plugin application pack failed to attach: {pack.id}"
+                ) from exc
+            return False
+        scope_check = self._pack_scope_check(pack.id)
+        for route in child_router.routes:
+            if getattr(route, "_cyrene_pack_guard", None) is check_http:
+                continue
+            if any(
+                getattr(dep, "dependency", None) is ws_guard
+                for dep in getattr(route, "dependencies", ())
+            ):
+                continue
+            route_app = getattr(route, "app", None)
+            if route_app is not None:
+                route.app = _wrap_guarded_asgi(route_app, scope_check, pack_id=pack.id)
+        self._mount_pack_routes(child_router, live=live)
+        provided_services = {
+            name: value for name, value in services.items() if name not in inherited_services
+        }
+        self.services.update(provided_services)
+        self._service_owners.update({name: pack.id for name in provided_services})
+        self._search_providers.update(search_providers)
+        self._search_provider_owners.update({name: pack.id for name in search_providers})
+        for module in frontend_modules:
+            if module not in self._frontend_modules:
+                self._frontend_modules.append(module)
+                self._frontend_module_owners[module] = pack.id
+        self._startup_handlers[pack.id] = list(startup_handlers)
+        self._shutdown_handlers[pack.id] = list(shutdown_handlers)
+        self._frontend_methods[pack.id] = dict(frontend_methods)
+        self._setup_failures.pop(pack.id, None)
+        self._restart_required_packs.discard(pack.id)
+        source = self.registry.pack_source(pack.id)
+        self._attached_packs[pack.id] = (pack, source, self._source_generation(source))
+        return True
+
     def attach(self, parent_router: APIRouter) -> None:
         """Run each pack setup against an isolated router and commit atomically."""
 
         if self._attached:
             raise RuntimeError("Plugin application host is already attached")
         self._attached = True
+        self._parent_router = parent_router
         for pack in self.registry.list_packs():
-            try:
-                validate_workbench_contributions(pack)
-                if not pack.has_application_contributions:
-                    continue
-                # Optional packs that are disabled at process composition time must
-                # remain completely inert. Running application_setup here would
-                # still construct stores, managers, route closures, and other
-                # process state even though guards later hide the contribution.
-                # Enabling one of these packs is therefore an explicit restart
-                # boundary; the next composition attaches its application surface.
-                if not self._pack_enabled(pack.id):
-                    continue
-                check_http = self._pack_http_check(pack.id)
-                ws_guard = self._pack_guard(pack.id)
-                router_cls, route_cls = _make_pack_router_class(check_http, ws_guard)
-                child_router_kwargs: dict[str, Any] = {
-                    "route_class": route_cls,
-                }
-                if _ROUTER_SUPPORTS_STRICT_CONTENT_TYPE and hasattr(
-                    parent_router, "strict_content_type"
-                ):
-                    child_router_kwargs["strict_content_type"] = (
-                        parent_router.strict_content_type
-                    )
-                child_router = router_cls(**child_router_kwargs)
-                inherited_services = dict(self.services)
-                services: dict[str, Any] = dict(inherited_services)
-                frontend_modules: list[str] = []
-                search_providers: dict[str, PluginSearchHandler] = {}
-                startup_handlers: list[PluginLifecycleHandler] = []
-                shutdown_handlers: list[PluginLifecycleHandler] = []
-                frontend_methods: dict[str, PluginFrontendHandler] = {}
-                context = PluginApplicationContext(
-                    app=self.app,
-                    router=child_router,
-                    bot=self.bot,
-                    db_path=self.db_path,
-                    data_directory=self.data_directory,
-                    plugin_directory=self.plugin_directory,
-                    services=services,
-                    frontend_modules=frontend_modules,
-                    search_providers=search_providers,
-                    startup_handlers=startup_handlers,
-                    shutdown_handlers=shutdown_handlers,
-                    frontend_methods=frontend_methods,
-                    registry=self.registry,
-                    topbar_island=PluginTopbarIslandHandle(pack.id),
-                )
-                for setup in pack.application_setups:
-                    invoke_setup(setup, context)
-                service_collisions = {name for name, value in services.items() if name in inherited_services and value is not inherited_services[name]}
-                search_collisions = set(search_providers) & set(self._search_providers)
-                if service_collisions:
-                    raise ValueError("application service collision: " + ", ".join(sorted(service_collisions)))
-                if search_collisions:
-                    raise ValueError("search provider collision: " + ", ".join(sorted(search_collisions)))
-            except PLUGIN_BOUNDARY_ERRORS as exc:
-                self._setup_failures[pack.id] = str(exc)
-                logger.exception("Failed to attach Plugin application pack %s", pack.id)
-                if bool(pack.metadata.get("required")):
-                    raise RuntimeError(
-                        f"Required Plugin application pack failed to attach: {pack.id}"
-                    ) from exc
-                continue
-            scope_check = self._pack_scope_check(pack.id)
-            for route in child_router.routes:
-                if getattr(route, "_cyrene_pack_guard", None) is check_http:
-                    continue
-                if any(
-                    getattr(dep, "dependency", None) is ws_guard
-                    for dep in getattr(route, "dependencies", ())
-                ):
-                    continue
-                route_app = getattr(route, "app", None)
-                if route_app is not None:
-                    route.app = _wrap_guarded_asgi(route_app, scope_check)
-            _merge_child_router(parent_router, child_router)
-            provided_services = {
-                name: value
-                for name, value in services.items()
-                if name not in inherited_services
-            }
-            self.services.update(provided_services)
-            self._service_owners.update(
-                {name: pack.id for name in provided_services}
-            )
-            self._search_providers.update(search_providers)
-            self._search_provider_owners.update(
-                {name: pack.id for name in search_providers}
-            )
-            for module in frontend_modules:
-                if module not in self._frontend_modules:
-                    self._frontend_modules.append(module)
-                    self._frontend_module_owners[module] = pack.id
-            self._startup_handlers[pack.id] = list(startup_handlers)
-            self._shutdown_handlers[pack.id] = list(shutdown_handlers)
-            self._frontend_methods[pack.id] = dict(frontend_methods)
-            source = self.registry.pack_source(pack.id)
-            self._attached_packs[pack.id] = (pack, source, self._source_generation(source))
+            self._attach_single_pack(pack, live=False)
         self._bump_state_revision()
 
     @staticmethod
@@ -900,12 +1081,14 @@ class PluginApplicationHost:
                     else:
                         await self._call_lifecycle(handler)
                 except TimeoutError:
+                    self._pack_dirty_shutdown.add(pack_id)
                     logger.error(
                         "Plugin application shutdown timed out for pack %s after %.1fs; continuing",
                         pack_id,
                         handler_timeout,
                     )
                 except PLUGIN_BOUNDARY_ERRORS:
+                    self._pack_dirty_shutdown.add(pack_id)
                     logger.exception(
                         "Plugin application shutdown failed for pack %s",
                         pack_id,
@@ -916,19 +1099,25 @@ class PluginApplicationHost:
     async def reconcile_activation(self) -> None:
         """Apply pack switches to process lifecycle contributions immediately."""
 
+        before_revision = self._state_revision
         before_restart = len(self._restart_required_packs)
+        hot_attached = False
         for pack in self.registry.list_packs():
             if (
                 pack.has_application_contributions
                 and pack.id not in self._attached_packs
                 and self._pack_enabled(pack.id)
             ):
-                self._restart_required_packs.add(pack.id)
-        if len(self._restart_required_packs) != before_restart:
+                if self._can_hot_reload_pack(pack.id, pack):
+                    if self._attach_single_pack(pack, live=True):
+                        hot_attached = True
+                else:
+                    self._restart_required_packs.add(pack.id)
+        if hot_attached or len(self._restart_required_packs) != before_restart:
             self._bump_state_revision()
 
         if self._started:
-            for pack_id in reversed(self._attached_packs):
+            for pack_id in list(reversed(self._attached_packs)):
                 if not self._pack_enabled(pack_id):
                     await self._stop_pack(pack_id)
             to_start = [
@@ -952,6 +1141,8 @@ class PluginApplicationHost:
             for pack in self.registry.list_packs()
             if self.pack_operational(pack.id)
         )
+        if self._started and self._state_revision != before_revision:
+            _publish_plugin_registry_changed(self._state_revision)
 
     async def startup(self) -> None:
         if self._started:

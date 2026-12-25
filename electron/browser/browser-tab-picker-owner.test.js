@@ -37,3 +37,30 @@ test('stale host hide cannot dismiss the other picker variant; unavailable host 
  p.setTabPicker({visible:false,variant:'maximized'});assert.equal(p.tabPickerState.visible,true);
  h.block();p.syncTabPicker(h.win.contentView);assert.equal(p.tabPickerState.visible,false);assert.equal(h.views[0].visible,false);p.dispose();
 });
+
+test('picker anchors directly below the trigger pill when anchor bounds are supplied',()=>{
+ const h=setup(),p=h.picker;
+ p.setTabPicker({visible:true,variant:'maximized',anchor:{x:24,y:12,width:140,height:36}});
+ const bounds=h.views[0].bounds;
+ assert.equal(bounds.x,18);
+ assert.equal(bounds.y,48);
+ assert.equal(bounds.width,340);
+ assert.ok(bounds.height>=114);
+ p.dispose();
+});
+
+test('warmTabPicker preloads hidden picker view without making it visible until opened',async()=>{
+ const h=setup(),p=h.picker;
+ p.warmTabPicker(h.win.contentView);
+ assert.equal(h.views.length,1);
+ assert.equal(h.views[0].visible,false);
+ assert.equal(h.win.contentView.children.has(h.views[0]),true);
+ h.views[0].webContents.emit('did-finish-load');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(p.tabPickerReady,true);
+ assert.equal(h.views[0].visible,false);
+ p.setTabPicker({visible:true,variant:'split'});
+ assert.equal(h.views.length,1);
+ assert.equal(h.views[0].visible,true);
+ p.dispose();
+});

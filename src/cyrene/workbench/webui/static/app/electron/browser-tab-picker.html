@@ -1,41 +1,58 @@
 <!doctype html>
-<html><head><link rel="stylesheet" href="../fonts.css?v=0.9.3.11-053c9a17bc"><meta charset="utf-8"><style>
+<html><head><link rel="stylesheet" href="../fonts.css?v=0.9.3.12-6aaf5e4a12"><meta charset="utf-8"><style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
   html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
-  body { padding: 6px; font-family: Manrope, "Noto Sans SC", system-ui, "Segoe UI", sans-serif; font-synthesis-weight: none; }
-  #menu { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 4px; padding: 7px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; border: 1px solid var(--line, #d8dce4); border-radius: 16px; background: var(--panel, #fff); color: var(--text, #17191d); box-shadow: none; opacity: 0; transform: translate3d(0,-10px,0) scale(.985); transform-origin: top center; }
-  #menu::-webkit-scrollbar { display: none; width: 0; height: 0; }
+  body { padding: 6px; font-family: Manrope, "Noto Sans SC", system-ui, "Segoe UI", sans-serif; font-weight: 560; font-synthesis-weight: none; -webkit-font-smoothing: antialiased; }
+  #menu { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 8px; padding: 10px; overflow: hidden; border: 1px solid var(--line, #d8dce4); border-radius: var(--radius, 16px); background: var(--panel, #fff); color: var(--text, #17191d); box-shadow: none; opacity: 0; transform: translate3d(0,-8px,0) scale(.985); transform-origin: top left; }
   body.open #menu { animation: picker-in 220ms cubic-bezier(.22,1,.36,1) both; }
   body.closing #menu { pointer-events: none; animation: picker-out 150ms cubic-bezier(.4,0,.2,1) both; }
-  .row { min-height: 44px; display: flex; flex: 0 0 auto; align-items: center; gap: 4px; padding: 3px; border-radius: 10px; color: var(--muted, #6f737b); }
-  .row:hover { background: var(--hover, rgba(23,25,29,.06)); color: var(--text, #17191d); }
-  .row.active { background: var(--selected, rgba(23,25,29,.075)); color: var(--text, #17191d); box-shadow: none; }
+  .head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px; font-size: 12.5px; color: var(--text, #17191d); }
+  .head strong { font-size: 12.5px; font-weight: 700; color: var(--text, #17191d); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .head-right { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .count { font-size: 11.5px; font-weight: 600; color: var(--faint, #9297a1); font-variant-numeric: tabular-nums; }
+  .new-tab { width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted, #6f737b); transition: background-color 110ms ease, color 110ms ease; }
+  .new-tab:hover { background: var(--hover, rgba(23,25,29,.08)); color: var(--text, #17191d); }
+  .list { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 4px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
+  .list::-webkit-scrollbar, #menu::-webkit-scrollbar { display: none; width: 0; height: 0; }
+  .row { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 8px; background: var(--rowBg, transparent); color: var(--text, #17191d); transition: background-color 120ms ease; }
+  .row:hover { background: var(--hover, rgba(23,25,29,.06)); }
+  .row.active { background: var(--rowActiveBg, var(--hover, rgba(23,25,29,.075))); }
   button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
   button:focus-visible { outline: none; }
-  .row:focus-within { background: var(--hover, rgba(23,25,29,.06)); color: var(--text, #17191d); box-shadow: inset 0 0 0 1px var(--line, #d8dce4); }
-  .select { min-width: 0; min-height: 38px; display: flex; flex: 1 1 auto; align-items: center; gap: 10px; padding: 5px 8px; text-align: left; }
-  .select b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 650; }
-  .favicon { position: relative; width: 22px; height: 22px; flex: 0 0 22px; display: grid; place-items: center; border-radius: 6px; background: var(--hover, rgba(23,25,29,.06)); color: var(--faint, #9297a1); overflow: hidden; }
+  .select:focus-visible { box-shadow: inset 0 0 0 1.5px var(--line, #d8dce4); border-radius: 6px; }
+  .select { min-width: 0; flex: 1 1 auto; display: flex; align-items: center; gap: 8px; padding: 3px 2px; text-align: left; }
+  .meta { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; }
+  .meta b, .meta small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta b { font-size: 12.5px; font-weight: 600; line-height: 1.35; color: var(--text, #17191d); }
+  .meta small { font-size: 11px; font-weight: 500; line-height: 1.3; color: var(--faint, #9297a1); }
+  .favicon { position: relative; width: 18px; height: 18px; flex: 0 0 18px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted, #6f737b); }
   .favicon:has(> img[data-loaded="true"]) > svg { visibility: hidden; }
   .favicon img:not([data-loaded="true"]) { display: none; }
-  .favicon img { position: absolute; inset: 3px; width: 16px; height: 16px; object-fit: contain; }
-  .actions { display: flex; flex: 0 0 auto; align-items: center; gap: 2px; }
-  .actions button { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border-radius: 8px; color: var(--faint, #9297a1); }
-  .actions button:hover, .actions button.active { background: var(--hover, rgba(23,25,29,.07)); color: var(--text, #17191d); }
-  svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .favicon img { position: absolute; inset: 1px; width: 16px; height: 16px; object-fit: contain; border-radius: 3px; }
+  .active-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--accent, #e06c52); flex: 0 0 5px; }
+  .actions { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 2px; }
+  .row:focus-within .actions { opacity: 1; }
+  .actions button { width: 26px; height: 26px; flex: 0 0 26px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 6px; color: var(--muted, #6f737b); transition: background-color 110ms ease, color 110ms ease; }
+  .actions button:hover { background: var(--hover, rgba(23,25,29,.08)); color: var(--text, #17191d); }
+  .actions button.active { color: var(--accent, #e06c52); }
+  .actions button.close { color: var(--danger, #dc4c4c); opacity: .82; }
+  .actions button.close:hover { opacity: 1; background: var(--dangerSoft, rgba(220,76,76,.12)); color: var(--danger, #dc4c4c); }
+  svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+  .favicon svg { width: 15px; height: 15px; }
   @media (max-resolution: 1.5dppx) {
     html[data-platform="win32"] body { font-family: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI", sans-serif; font-weight: 400; }
-    html[data-platform="win32"] .select b, html[data-platform="win32"] .row.active { font-weight: 600; }
+    html[data-platform="win32"] .meta b, html[data-platform="win32"] .head strong { font-weight: 600; }
   }
-  @keyframes picker-in { from { opacity: 0; transform: translate3d(0,-10px,0) scale(.985); } to { opacity: 1; transform: translate3d(0,0,0) scale(1); } }
-  @keyframes picker-out { from { opacity: 1; transform: translate3d(0,0,0) scale(1); } to { opacity: 0; transform: translate3d(0,-8px,0) scale(.985); } }
+  @keyframes picker-in { from { opacity: 0; transform: translate3d(0,-8px,0) scale(.985); } to { opacity: 1; transform: translate3d(0,0,0) scale(1); } }
+  @keyframes picker-out { from { opacity: 1; transform: translate3d(0,0,0) scale(1); } to { opacity: 0; transform: translate3d(0,-6px,0) scale(.985); } }
   @media (prefers-reduced-motion: reduce) { body.open #menu { animation-duration: 1ms; } body.closing #menu { animation-duration: 1ms; } }
 </style></head><body><div id="menu" role="menu"></div><script>
   document.documentElement.dataset.platform = new URLSearchParams(location.search).get('platform') || '';
   const menu = document.getElementById('menu');
   const icons = {
-    tab: '<svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M4 9h16"/></svg>',
+    tab: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+    plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
     reload: '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>',
     volume: '<svg viewBox="0 0 24 24"><path d="M11 5 6.5 9H3v6h3.5L11 19Z"/><path d="M15 9a4 4 0 0 1 0 6"/></svg>',
     muted: '<svg viewBox="0 0 24 24"><path d="M11 5 6.5 9H3v6h3.5L11 19Z"/><path d="m16 10 5 5m0-5-5 5"/></svg>',
@@ -44,10 +61,21 @@
   let state = { visible: false, tabs: [], activeTabId: '', labels: {}, colors: {} };
   let wasVisible = false;
   function action(type, tabId) { window.browserTabPicker.action(type, tabId || ''); }
-  function iconButton(type, tab, label, active) {
+  function formatHost(url) {
+    const raw = String(url || '').trim();
+    if (!raw || raw === 'about:blank') return 'about:blank';
+    try {
+      const parsed = new URL(raw);
+      const host = parsed.hostname || raw;
+      return host.startsWith('www.') ? host.slice(4) : host;
+    } catch (_) {
+      return raw;
+    }
+  }
+  function iconButton(type, tab, label, active, extraCls) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = active ? 'active' : '';
+    button.className = [active ? 'active' : '', extraCls || ''].filter(Boolean).join(' ');
     button.dataset.key = type + ':' + String(tab.id || '');
     button.setAttribute('role', 'menuitem');
     button.title = label;
@@ -62,9 +90,36 @@
       : '';
     const colors = state.colors || {};
     Object.keys(colors).forEach((key) => document.documentElement.style.setProperty('--' + key, String(colors[key] || '')));
-    menu.setAttribute('aria-label', String(state.labels && state.labels.tabs || 'Browser tabs'));
+    const tabs = Array.isArray(state.tabs) ? state.tabs : [];
+    const labels = state.labels || {};
+    menu.setAttribute('aria-label', String(labels.tabs || 'Browser tabs'));
     menu.replaceChildren();
-    (Array.isArray(state.tabs) ? state.tabs : []).forEach((tab) => {
+
+    const head = document.createElement('div');
+    head.className = 'head';
+    const headTitle = document.createElement('strong');
+    headTitle.textContent = String(labels.tabs || 'Browser tabs');
+    const headRight = document.createElement('span');
+    headRight.className = 'head-right';
+    const count = document.createElement('span');
+    count.className = 'count';
+    count.textContent = String(tabs.length);
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.className = 'new-tab';
+    newBtn.dataset.key = 'new:tab';
+    newBtn.setAttribute('role', 'menuitem');
+    newBtn.title = String(labels.newTab || 'New tab');
+    newBtn.setAttribute('aria-label', String(labels.newTab || 'New tab'));
+    newBtn.innerHTML = icons.plus;
+    newBtn.addEventListener('click', () => action('new', ''));
+    headRight.append(count, newBtn);
+    head.append(headTitle, headRight);
+    menu.appendChild(head);
+
+    const list = document.createElement('div');
+    list.className = 'list';
+    tabs.forEach((tab) => {
       const selected = String(tab.id || '') === String(state.activeTabId || '');
       const row = document.createElement('div');
       row.className = 'row' + (selected ? ' active' : '');
@@ -86,28 +141,39 @@
         image.addEventListener('error', () => image.remove());
         favicon.appendChild(image);
       }
+      const meta = document.createElement('span');
+      meta.className = 'meta';
       const title = document.createElement('b');
-      title.textContent = String(tab.title || tab.url || state.labels.browser || 'Browser');
-      select.append(favicon, title);
+      title.textContent = String(tab.title || formatHost(tab.url) || labels.browser || 'Browser');
+      const host = document.createElement('small');
+      host.textContent = formatHost(tab.url);
+      meta.append(title, host);
+      select.append(favicon, meta);
+      if (selected && tabs.length > 1) {
+        const dot = document.createElement('span');
+        dot.className = 'active-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        select.append(dot);
+      }
       select.addEventListener('click', () => action('select', tab.id));
       const actions = document.createElement('span');
       actions.className = 'actions';
       actions.append(
-        iconButton('reload', tab, state.labels.reload || 'Reload', false),
-        iconButton(tab.muted ? 'muted' : 'volume', tab, tab.muted ? (state.labels.unmute || 'Unmute') : (state.labels.mute || 'Mute'), !!tab.muted),
-        iconButton('close', tab, state.labels.close || 'Close tab', false)
+        iconButton('reload', tab, labels.reload || 'Reload', false, ''),
+        iconButton(tab.muted ? 'muted' : 'volume', tab, tab.muted ? (labels.unmute || 'Unmute') : (labels.mute || 'Mute'), !!tab.muted, ''),
+        iconButton('close', tab, labels.close || 'Close tab', false, 'close')
       );
       row.append(select, actions);
-      menu.appendChild(row);
+      list.appendChild(row);
     });
+    menu.appendChild(list);
+
     document.body.classList.toggle('closing', !state.visible);
     if (state.visible && !wasVisible) {
       document.body.classList.remove('open', 'closing');
       void menu.offsetWidth;
       requestAnimationFrame(() => {
         document.body.classList.add('open');
-        const target = menu.querySelector('.row.active .select') || menu.querySelector('button');
-        if (target) target.focus({ preventScroll: true });
       });
     } else if (state.visible) {
       document.body.classList.add('open');
@@ -125,7 +191,7 @@
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') { event.preventDefault(); action('dismiss', ''); return; }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    const buttons = Array.from(menu.querySelectorAll('button'));
+    const buttons = Array.from(menu.querySelectorAll('.select, .new-tab'));
     if (!buttons.length) return;
     event.preventDefault();
     const current = Math.max(0, buttons.indexOf(document.activeElement));

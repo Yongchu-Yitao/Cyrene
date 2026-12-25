@@ -156,7 +156,7 @@ var PluginFrontendService = (function () {
   }
 
   function commit(next, emitGlobal) { state = next; notify(emitGlobal); return state }
-  var islands = createTopbarIslandStateController(snapshot, commit)
+  var islands = createTopbarIslandStateController(snapshot, commit, function () { refresh() })
 
   function refresh(options) {
     var wantsFull = Boolean((options && options.full) || fullRequested || state.view === "full")

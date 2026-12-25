@@ -53,17 +53,9 @@ async def test_walkthrough(tmp_path,monkeypatch,kind,inline_view):
     installed=await author('PluginInstall',{'path':source})
     assert installed['ok'] and installed['loaded'] and installed['enabled'],installed
     app=kind in ('application_plugin','ui_plugin','full_pack')
-    assert installed['restart_required']==app
+    assert installed['restart_required'] is False
     if app:
-        assert not installed['application_running']
-        await host.shutdown()
-        restored=PluginRegistry(activation=registry.activation)
-        assert not restored.load_directory(root)
-        restored.register_pack(development,source='development-test')
-        host=new_host(restored)
-        registry=restored
-        runtime=PluginRuntime(registry)
-        await host.startup()
+        assert installed['application_running'] is True
         assert host.pack_running('example') and not host.pack_restart_required('example')
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=host.app),base_url='http://test') as client:
             response=await client.get('/example/status')

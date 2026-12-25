@@ -35,7 +35,8 @@ def test_round_trip_restores_order_without_other_task_prose_or_results(tmp_path)
             return {'content': 'A conclusion'}
         if index in {3, 6, 9}:
             return {'content': '', 'tool_calls': [
-                {'id': f'pause-{index}', 'name': 'unload_context', 'arguments': {'summary': 'unfinished; continue later'}}]}
+                {'id': f'pause-{index}', 'name': 'switch_context',
+                 'arguments': {'context_id': None, 'unload': True, 'summary': 'unfinished; continue later'}}]}
         if index == 4:
             assert 'A intro' not in str(arguments['messages'])
             assert 'A original request' not in str(arguments['messages'])
@@ -50,7 +51,7 @@ def test_round_trip_restores_order_without_other_task_prose_or_results(tmp_path)
             return {'content': 'B conclusion'}
         if index in {7, 10}:
             return {'content': '', 'tool_calls': [
-                {'id': f'load-{index}', 'name': 'load_context',
+                {'id': f'load-{index}', 'name': 'switch_context',
                  'arguments': {'context_id': ids['a' if index == 7 else 'b']}}]}
         if index in {8, 11}:
             own, other = ('A', 'B') if index == 8 else ('B', 'A')

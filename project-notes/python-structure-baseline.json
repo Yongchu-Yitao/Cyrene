@@ -197,7 +197,7 @@
     "decisions": 27
   },
   "src/cyrene/core/session.py": {
-    "module_lines": 5460
+    "module_lines": 5466
   },
   "src/cyrene/core/session.py::AgentSession": {
     "methods": 141,
@@ -475,8 +475,8 @@
     "decisions": 22
   },
   "src/cyrene/plugins/application.py::PluginApplicationHost": {
-    "methods": 37,
-    "fields": 28
+    "methods": 43,
+    "fields": 31
   },
   "src/cyrene/plugins/background.py::BackgroundPluginHost._invoke": {
     "decisions": 23
@@ -540,7 +540,7 @@
     "decisions": 30
   },
   "src/cyrene/plugins/builtin/cyrene_cards/application.py::setup_application": {
-    "lines": 118
+    "lines": 142
   },
   "src/cyrene/plugins/builtin/cyrene_channels/wechat/bot.py::_handle_message": {
     "lines": 112
@@ -1160,7 +1160,7 @@
     "decisions": 39
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py": {
-    "module_lines": 1524
+    "module_lines": 1539
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py::_model_source": {
     "lines": 100
@@ -1446,7 +1446,7 @@
     "decisions": 25
   },
   "src/cyrene/plugins/builtin/session_management/store.py::Store": {
-    "methods": 31
+    "methods": 33
   },
   "src/cyrene/plugins/contributions.py::_validate_project_tools": {
     "decisions": 36
@@ -1482,8 +1482,8 @@
     "decisions": 24
   },
   "src/cyrene/plugins/validation.py::validate_pack_directory": {
-    "lines": 135,
-    "decisions": 71
+    "lines": 164,
+    "decisions": 93
   },
   "src/cyrene/workbench/application/app_control.py::_consume_explicit_user_delegation": {
     "lines": 154,
@@ -1941,7 +1941,7 @@
     "decisions": 26
   },
   "src/cyrene/core/context/tasks.py": {
-    "module_lines": 1051
+    "module_lines": 1103
   },
   "src/cyrene/core/hook/registry.py::HookSet._drain_persisted": {
     "lines": 219,
@@ -1985,7 +1985,7 @@
     "decisions": 30
   },
   "src/cyrene/plugins/application.py": {
-    "module_lines": 1064
+    "module_lines": 1255
   },
   "src/cyrene/plugins/application.py::PluginApplicationHost.attach": {
     "lines": 107,
@@ -2270,6 +2270,34 @@
     "decisions": 28
   },
   "src/cyrene/plugins/contributions.py::_validate_topbar_islands": {
-    "decisions": 30
+    "decisions": 32
+  },
+  "src/cyrene/core/context/tasks.py::TaskContexts.execute": {
+    "decisions": 22
+  },
+  "src/cyrene/core/context/tasks.py::TaskContexts._switch": {
+    "decisions": 33
+  },
+  "src/cyrene/core/plugin/core_impl/capacity.py::setup_capacity": {
+    "lines": 118
+  },
+  "src/cyrene/plugins/application.py::PluginApplicationHost.frontend_asset_path": {
+    "decisions": 27
+  },
+  "src/cyrene/plugins/application.py::PluginApplicationHost._attach_single_pack": {
+    "decisions": 26
+  },
+  "src/cyrene/plugins/application.py::PluginApplicationHost.reconcile_activation": {
+    "decisions": 22
+  },
+  "src/cyrene/plugins/builtin/session_management/__init__.py::_tool.handler": {
+    "nesting": 6
+  },
+  "src/cyrene/plugins/builtin/session_management/context.py::setup_assistant_context_anchor": {
+    "lines": 121
+  },
+  "src/cyrene/plugins/builtin/session_management/context.py::setup_assistant_context_anchor.mount": {
+    "lines": 108,
+    "decisions": 39
   }
 }

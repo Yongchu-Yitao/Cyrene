@@ -164,8 +164,9 @@ def test_model_receives_warning_and_continues_in_new_segment(tmp_path):
         if len(seen) == 1:
             assert 'Context capacity:' in str(arguments['messages'])
             assert '50% threshold reached' in str(arguments['messages'])
-            return {'content': '', 'tool_calls': [{'id': 'pause', 'name': 'unload_context',
-                    'arguments': {'summary': 'Implementation unfinished; continue from saved task evidence.'}}]}
+            return {'content': '', 'tool_calls': [{'id': 'pause', 'name': 'switch_context',
+                    'arguments': {'context_id': None, 'title': 'Implementation (continued)',
+                                  'summary': 'Implementation unfinished; continue from saved task evidence.'}}]}
         return {'content': 'continuing the implementation', 'tool_calls': []}
 
     s = make_session(tmp_path, model)

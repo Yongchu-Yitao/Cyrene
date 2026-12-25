@@ -3835,7 +3835,13 @@ class AgentSession:
             or self._reflection_call(calls) is not None
         )
         with model_read_scope(self.store, self.tree.id):
-            owner = (self.task_contexts.field("active") if control_batch
+            active_owner = self.task_contexts.field("active")
+            idle_reply = (
+                not calls
+                and active_owner is None
+                and self.task_contexts.field("idle_after_unload_run_id") == run_id
+            )
+            owner = (active_owner if (control_batch or idle_reply)
                      else self.task_contexts.ensure(transition_key))
             with self._linearized_context_commit():
                 if self._transitions.closed or self._is_cancelled(run_id):

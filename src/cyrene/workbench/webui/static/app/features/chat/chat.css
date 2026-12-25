@@ -4245,6 +4245,37 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
   -webkit-app-region: drag;
 }
 
+.wbc-browser-split-picker-sizer {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  visibility: hidden;
+  pointer-events: none;
+  height: 36px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px 3px 12px;
+  border: 1px solid transparent;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.wbc-browser-split-picker-sizer .wbc-side-agent-split-title {
+  flex: 0 0 auto;
+  gap: 0;
+  line-height: 1.18;
+  overflow: visible;
+}
+
+.wbc-browser-split-picker-sizer .wbc-side-agent-split-title span,
+.wbc-browser-split-picker-sizer .wbc-side-agent-split-title b {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
 .wbc-browser-split.maximized .wbc-side-agent-split-picker {
   flex: 0 1 auto;
   max-width: min(460px, 100%);
@@ -4253,12 +4284,23 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
   min-height: 36px;
   box-sizing: border-box;
   padding: 3px 10px 3px 12px;
+  overflow: hidden;
   border: 1px solid var(--wb-line);
   border-radius: 11px;
   background: var(--wb-card-bg);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
+  font: inherit;
   -webkit-app-region: no-drag;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition:
+    width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wbc-browser-split.maximized .wbc-side-agent-split-picker {
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
 }
 
 .wbc-browser-split.maximized .wbc-side-agent-split-picker:hover,
@@ -4345,6 +4387,8 @@ html[data-platform="darwin"] .wbc-browser-split.maximized .wbc-side-agent-split-
 
 .wbc-browser-picker-menu {
   gap: 4px;
+  padding: 10px;
+  border-radius: var(--wb-flyout-radius, 16px);
 }
 
 .wbc-browser-picker-row {
@@ -4354,24 +4398,21 @@ html[data-platform="darwin"] .wbc-browser-split.maximized .wbc-side-agent-split-
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 4px;
-  padding: 3px 4px 3px 2px;
-  border-radius: 9px;
-  color: var(--wb-muted);
-}
-
-.wbc-browser-picker-row:hover {
-  background: color-mix(in srgb, var(--wb-control-hover-bg) 18%, transparent);
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: var(--wb-control-bg);
   color: var(--wb-text);
+  transition: background-color 120ms ease;
 }
 
+.wbc-browser-picker-row:hover,
 .wbc-browser-picker-row.active {
-  background: color-mix(in srgb, var(--wb-control-hover-bg) 24%, transparent);
-  color: var(--wb-text);
+  background: var(--wb-control-hover-bg);
 }
 
 .wbc-side-agent-split-menu .wbc-browser-picker-select {
-  min-height: 38px;
-  padding: 5px 7px;
+  min-height: 36px;
+  padding: 3px 2px;
   background: transparent;
   color: inherit;
 }
@@ -4382,39 +4423,38 @@ html[data-platform="darwin"] .wbc-browser-split.maximized .wbc-side-agent-split-
 
 .wbc-browser-picker-favicon {
   position: relative;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-  display: grid;
-  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
-  border-radius: 6px;
 }
 
 .wbc-browser-picker-favicon-fallback,
 .wbc-browser-picker-favicon img {
   position: absolute;
-  inset: 2px;
-  width: 18px;
-  height: 18px;
+  inset: 1px;
+  width: 16px;
+  height: 16px;
 }
 
 .wbc-browser-picker-favicon-fallback {
   display: grid;
   place-items: center;
-  color: var(--wb-faint);
+  color: var(--wb-muted);
 }
 
 .wbc-browser-picker-favicon-fallback svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .wbc-browser-picker-favicon img {
   z-index: 1;
   object-fit: contain;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--wb-card-bg-strong) 76%, transparent);
+  border-radius: 3px;
 }
 
 .wbc-browser-picker-actions {
@@ -4424,15 +4464,15 @@ html[data-platform="darwin"] .wbc-browser-split.maximized .wbc-side-agent-split-
 }
 
 .wbc-side-agent-split-menu .wbc-browser-picker-actions > button {
-  width: 30px;
-  min-width: 30px;
-  height: 30px;
-  min-height: 30px;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  min-height: 26px;
   display: inline-grid;
   place-items: center;
   padding: 0;
-  border-radius: 8px;
-  color: var(--wb-faint);
+  border-radius: 6px;
+  color: var(--wb-muted);
 }
 
 .wbc-side-agent-split-menu .wbc-browser-picker-actions > button:hover,

@@ -8,8 +8,11 @@ import { transformSync } from "esbuild";
 
 import {
   PLUGIN_ISLAND_DOT_WIDTH,
+  PLUGIN_ISLAND_FULL_MIN_WIDTH,
+  PLUGIN_ISLAND_FULL_MAX_WIDTH,
   PLUGIN_ISLAND_GAP,
   computeRightIslandBudget,
+  resolveIslandSlotWidth,
   allocatePluginIslands,
 } from "../features/shell/topbar-plugin-island-budget.mjs";
 
@@ -188,4 +191,83 @@ test("PluginView topbar-island message handler binds host packId and blocks cros
   assert.equal(handledDismiss, true);
   assert.equal(calls[1].op, "dismiss");
   assert.equal(calls[1].packId, "sender_pack");
+});
+
+test("full mode width adapts down to 36px and up to 148px with fallback default", () => {
+  assert.equal(PLUGIN_ISLAND_FULL_MIN_WIDTH, 36);
+  assert.equal(PLUGIN_ISLAND_FULL_MAX_WIDTH, 148);
+  assert.equal(resolveIslandSlotWidth({ measuredFullWidth: 48 }, "full"), 48);
+  assert.equal(resolveIslandSlotWidth({ measuredFullWidth: 20 }, "full"), 36);
+  assert.equal(resolveIslandSlotWidth({ measuredFullWidth: 220 }, "full"), 148);
+  assert.equal(resolveIslandSlotWidth({ measuredFullWidth: 0 }, "full"), 104);
+  assert.equal(resolveIslandSlotWidth({ measuredFullWidth: 120 }, "dot"), 36);
+});
+
+test("icon visibility defaults to hidden in dot and shown in full, with custom overrides and dot content", () => {
+  const { resolveIslandShowIcon, resolveDotNoIconContent } = loadJsxModule(
+    "features/shell/topbar-plugin-island.jsx",
+    {
+      workbenchServices: {},
+      wbSetBrowserOverlayObscured: () => {},
+      PluginFrontendService: {},
+      PluginView: () => null,
+      pluginLocalizedField: () => "",
+      wbcSetPluginViewDrag: () => {},
+      readTopbarMenuTop: () => 52,
+      readTopbarPortalTheme: () => ({}),
+      pluginIslandGlyph: () => null,
+    },
+  );
+
+  // Default: dot hides logo, full shows logo
+  assert.equal(resolveIslandShowIcon({}, null, "dot"), false);
+  assert.equal(resolveIslandShowIcon({}, null, "full"), true);
+
+  // Per-mode declaration overrides
+  assert.equal(resolveIslandShowIcon({ show_icon: { dot: true, full: false } }, null, "dot"), true);
+  assert.equal(resolveIslandShowIcon({ show_icon: { dot: true, full: false } }, null, "full"), false);
+
+  // Runtime state override wins
+  assert.equal(resolveIslandShowIcon({ show_icon: true }, { show_icon: false }, "full"), false);
+  assert.equal(resolveIslandShowIcon({ show_icon: false }, { show_icon: true }, "dot"), true);
+
+  // Dot mode content precedence: dotLabel -> indicator -> badge/label -> icon fallback
+  assert.deepEqual({ ...resolveDotNoIconContent({ dotLabel: "99%", badge: "100%" }, {}, "pulse") }, { kind: "text", text: "99%" });
+  assert.deepEqual({ ...resolveDotNoIconContent({ dotLabel: "", badge: "100%" }, { progress: 0.5 }, "progress") }, { kind: "indicator", indicator: "progress", progress: 0.5 });
+  assert.deepEqual({ ...resolveDotNoIconContent({ dotLabel: "", badge: "99%" }, {}, "none") }, { kind: "text", text: "99%" });
+  assert.deepEqual({ ...resolveDotNoIconContent({ dotLabel: "", badge: "" }, {}, "none") }, { kind: "icon" });
+});
+
+test("plugin icon catalog includes expanded built-ins and safe custom asset URL builder", () => {
+  const { PLUGIN_ICON_NAMES, resolvePluginIconAssetUrl } = loadJsxModule(
+    "features/shell/plugin-icons.jsx",
+  );
+  assert.ok(PLUGIN_ICON_NAMES.length >= 25);
+  assert.ok(PLUGIN_ICON_NAMES.includes("gauge"));
+  assert.ok(PLUGIN_ICON_NAMES.includes("coins"));
+  assert.ok(PLUGIN_ICON_NAMES.includes("cloud-sun"));
+
+  assert.equal(
+    resolvePluginIconAssetUrl({ pack_id: "my-pack", icon_asset: "assets/logo.svg" }),
+    "/api/plugins/packs/my-pack/assets/assets/logo.svg",
+  );
+  assert.equal(resolvePluginIconAssetUrl({ pack_id: "my-pack", icon_asset: "../secret.py" }), "");
+  assert.equal(resolvePluginIconAssetUrl({ pack_id: "my-pack", icon_asset: "/etc/passwd" }), "");
+});
+
+test("plugin_registry_changed SSE event triggers automatic frontend refresh", () => {
+  let listener = null;
+  let refreshed = 0;
+  const { createTopbarIslandStateController } = loadJsxModule(
+    "platform/plugin-topbar-islands.jsx",
+    {
+      window: { CyreneUI: { events: { subscribe: (fn) => { listener = fn; } } } },
+      workbenchServices: { api: () => ({ json: () => Promise.resolve({}) }) },
+    },
+  );
+  const ctrl = createTopbarIslandStateController(() => ({ topbarIslandStates: {} }), () => {}, () => { refreshed += 1; });
+  ctrl.ensureEventBridge();
+  assert.equal(typeof listener, "function");
+  listener({ type: "plugin_registry_changed", revision: 42 });
+  assert.equal(refreshed, 1);
 });

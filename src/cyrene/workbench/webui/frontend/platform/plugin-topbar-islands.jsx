@@ -45,6 +45,10 @@ function resolveOptionalProgress(body) {
   return Number.isFinite(num) ? clampRange(num, 0, 1, 0) : null
 }
 
+function resolveOptionalBool(value) {
+  return typeof value === "boolean" ? value : null
+}
+
 function sanitizeClientTopbarIslandState(packId, islandId, raw, projectId) {
   var body = raw && typeof raw === "object" ? raw : {}
   var now = Date.now()
@@ -56,10 +60,15 @@ function sanitizeClientTopbarIslandState(packId, islandId, raw, projectId) {
     active: body.active !== false,
     project_id: clampStr(body.projectId || body.project_id || projectId, 128),
     label: clampStr(body.label, 48),
+    dot_label: clampStr(body.dotLabel || body.dot_label, 24),
     badge: clampStr(body.badge, 20),
     tone: pickAllowed(body.tone, ALLOWED_TONES, ""),
     indicator: pickAllowed(body.indicator, ALLOWED_INDICATORS, "none"),
     width: pickAllowed(body.width, { dot: 1, full: 1 }, ""),
+    show_icon: resolveOptionalBool(body.showIcon != null ? body.showIcon : body.show_icon),
+    icon_name: clampStr(body.iconName || body.icon_name, 32),
+    icon_text: clampStr(body.iconText || body.icon_text, 4),
+    icon_asset: clampStr(body.iconAsset || body.icon_asset, 200),
     progress: resolveOptionalProgress(body),
     broadcast: clampStr(body.broadcast, 80),
     broadcast_ms: resolveBroadcastMs(body),
@@ -102,11 +111,16 @@ function normalizeTopbarIslandStatesMap(payload, prevState, topbarIslands) {
   return next
 }
 
-function createTopbarIslandStateController(getState, commit) {
+function createTopbarIslandStateController(getState, commit, onRegistryChanged) {
   var attached = false
 
   function applyEvent(event) {
-    if (!event || event.type !== "plugin_topbar_island_update") return
+    if (!event) return
+    if (event.type === "plugin_registry_changed") {
+      if (typeof onRegistryChanged === "function") onRegistryChanged()
+      return
+    }
+    if (event.type !== "plugin_topbar_island_update") return
     var packId = clampStr(event.pack_id, 128)
     var islandId = clampStr(event.island_id, 128)
     var key = clampStr(event.key || (packId && islandId ? packId + "/" + islandId : ""), 260)

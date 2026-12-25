@@ -258,7 +258,8 @@ async def test_reload_after_repair_does_not_seed_other_plugins(tmp_path, monkeyp
     monkeypatch.setattr("cyrene.plugins.application.seed_builtin_plugin_directory", forbidden)
     host = SimpleNamespace(plugin_directory=tmp_path,
         registry=SimpleNamespace(refresh_directory=lambda _: ()),
-        _reconcile_attachment_generations=lambda: None, reconcile_activation=AsyncMock())
+        _reconcile_attachment_generations=lambda: None, _reconcile_hot_reloads=AsyncMock(),
+        _started=False, reconcile_activation=AsyncMock())
     result, failures = await PluginApplicationHost.reload_user_plugins(host, seed=False)
     assert result.created == result.updated == ()
     assert failures == ()

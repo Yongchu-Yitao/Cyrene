@@ -3476,7 +3476,7 @@
     "task_update": {
       "en": {
         "name": "Update task",
-        "description": "Continue or retry an existing task, reusing its browser and working state. First resume the matching goal context with load_context if inactive. Resumes completed or stopped work too. If work_device_mismatch is returned, nothing was queued: use task_start on the currently selected device with its workspace path, rather than reusing the old task or asking the user to reselect a device. Check old running or unknown execution to avoid duplicate work. Queued means awaiting delivery, not confirmed execution; acceptance is not completion. The result arrives automatically."
+        "description": "Continue or retry an existing task, reusing its browser and working state. First resume the matching goal context with switch_context if inactive. Resumes completed or stopped work too. If work_device_mismatch is returned, nothing was queued: use task_start on the currently selected device with its workspace path, rather than reusing the old task or asking the user to reselect a device. Check old running or unknown execution to avoid duplicate work. Queued means awaiting delivery, not confirmed execution; acceptance is not completion. The result arrives automatically."
       },
       "zh": {
         "name": "更新任务",
@@ -3576,7 +3576,7 @@
     "edit_context_catalog": {
       "en": {
         "name": "Edit task context catalog",
-        "description": "Manage the current session's task context catalog. update edits a title or summary. archive hides an inactive task from the mounted catalog; checkpoint and switch or unload first if active. restore shows it without loading history. search finds IDs, titles and summaries, including archived tasks, with 10 entries per page. Search before creating duplicates. switch_context or load_context also cancels archival on successful activation."
+        "description": "Manage the current session's task context catalog. update edits a title or summary. archive hides inactive task(s) from the mounted catalog (pass context_id or batch context_ids); checkpoint and switch first if active. restore shows inactive task(s) without loading history (pass context_id or batch context_ids). search finds IDs, titles and summaries, including archived tasks, with 10 entries per page. Search before creating duplicates. switch_context also cancels archival on successful activation."
       },
       "zh": {
         "name": "编辑任务上下文目录",
@@ -3586,7 +3586,7 @@
     "switch_context": {
       "en": {
         "name": "Switch task context",
-        "description": "Preferred atomic transition before progress messages or tools for an independent goal or a resumed workstream. Use an exact catalog ID to resume, or null plus title to create a context. Supply a checkpoint when leaving an active context. Failure preserves the original state. Related follow-ups stay in the current context. Call alone and wait for success."
+        "description": "Atomic context transition before progress messages or tools. Use an exact catalog ID to resume (cancelling archival on success), null plus title to create a new context (or capacity continuation segment), or null plus unload=true (without title) to checkpoint and return to an idle state with no active context. Supply a checkpoint summary when leaving an active context. Failure preserves the original state. Oversized loads fail without changing state: read the returned snapshot in small sections instead. Related follow-ups stay in the current context. Call alone and wait for success."
       },
       "zh": {
         "name": "切换任务上下文",
