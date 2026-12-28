@@ -69,6 +69,10 @@ class RemoteAwareHost(WorkbenchHost):
         reasoning_effort=None,
         boost_group_id="",
         boost_task_key="",
+        executor_id="",
+        agent_binding=None,
+        acp_config_values=None,
+        permission_policy="",
     ):
         existing = self.chat(session_id)
         if existing:
@@ -87,7 +91,16 @@ class RemoteAwareHost(WorkbenchHost):
                 reasoning_effort=reasoning_effort,
                 boost_group_id=boost_group_id,
                 boost_task_key=boost_task_key,
+                executor_id=executor_id,
+                agent_binding=agent_binding,
+                acp_config_values=acp_config_values,
+                permission_policy=permission_policy,
             )
+        from cyrene.agents.builtin import normalize_agent_binding
+
+        binding_obj = normalize_agent_binding(agent_binding) if isinstance(agent_binding, dict) else None
+        if binding_obj is not None and not binding_obj.is_builtin:
+            raise ValueError("远程工作设备暂不支持外部 Agent 执行器，请切换为本地执行或使用 Cyrene 内置执行器。")
         chosen = select_workspace(device, workspace_path)
         port = self.port()
         resolved_effort = str(reasoning_effort or source.get("reasoningEffort", "") or "")
@@ -101,6 +114,10 @@ class RemoteAwareHost(WorkbenchHost):
             chat["boostGroupId"] = str(boost_group_id)
         if boost_task_key:
             chat["boostTaskKey"] = str(boost_task_key)
+        if executor_id:
+            chat["executorId"] = str(executor_id)
+        if permission_policy:
+            chat["permissionPolicy"] = str(permission_policy)
         return port.service.repository.insert(chat)
 
     def remote(self, target):

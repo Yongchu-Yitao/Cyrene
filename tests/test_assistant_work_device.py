@@ -407,3 +407,106 @@ async def test_model_start_reads_selected_device_from_chat_metadata():
     assert '"device_id": "local"' in (await mount(event))["context"]
     assert '"device_id": "peer"' in (await mount(event))["context"]
     assert [call.args for call in host.chat_metadata.call_args_list] == [("assistant",), ("assistant",)]
+
+
+def test_remote_aware_host_create_matches_workbench_host_signature_and_forwards_boost_kwargs(tmp_path):
+    import inspect
+    from cyrene.plugins.builtin.session_management.host import WorkbenchHost
+
+    base_params = set(inspect.signature(WorkbenchHost.create).parameters)
+    sub_params = set(inspect.signature(RemoteAwareHost.create).parameters)
+    assert base_params.issubset(sub_params)
+
+    host, repo = host_at(tmp_path)
+    workspace = tmp_path / "local-ws"
+    workspace.mkdir()
+    repo.chats["local_owner"] = {
+        "id": "local_owner",
+        "kind": "chat",
+        "projectId": "proj_1",
+        "model": "deepseek-v4.1-flash",
+        "permissionMode": "auto",
+        "reasoningEffort": "high",
+        "modelSelectionId": "sel_1",
+        "createdAt": "now",
+    }
+
+    # Local Boost worker with builtin executor (exact path triggered by boost_dispatch)
+    builtin_binding = {
+        "installationId": "agent_cyrene_builtin",
+        "agentId": "cyrene",
+        "displayName": "Cyrene",
+        "version": "1.0.0",
+        "driver": "cyrene_builtin",
+        "protocolVersion": 1,
+    }
+    local_worker = host.create(
+        "local_owner",
+        "managed_local_builtin",
+        "[Group] UI",
+        str(workspace),
+        permission_mode="auto",
+        reasoning_effort="high",
+        boost_group_id="boost_1",
+        boost_task_key="ui",
+        executor_id="cyrene",
+        agent_binding=builtin_binding,
+        permission_policy="auto_in_worktree",
+    )
+    assert local_worker["boostGroupId"] == "boost_1"
+    assert local_worker["boostTaskKey"] == "ui"
+    assert local_worker["executorId"] == "cyrene"
+    assert local_worker["permissionPolicy"] == "auto_in_worktree"
+    assert local_worker["modelSelectionId"] == "sel_1"
+
+    # Local Boost worker with external ACP agent binding + config values
+    external_binding = {
+        "installationId": "agent_codex",
+        "agentId": "codex-acp",
+        "displayName": "Codex",
+        "version": "1.0.0",
+        "driver": "acp_stdio",
+        "protocolVersion": 1,
+    }
+    ext_worker = host.create(
+        "local_owner",
+        "managed_local_ext",
+        "[Group] Impl",
+        str(workspace),
+        boost_group_id="boost_1",
+        boost_task_key="impl",
+        executor_id="codex-acp",
+        agent_binding=external_binding,
+        acp_config_values={"model": "gpt-5"},
+        permission_policy="auto_read_only",
+    )
+    assert ext_worker["executorId"] == "codex-acp"
+    assert ext_worker["permissionPolicy"] == "auto_read_only"
+    assert ext_worker["agent"]["agentId"] == "codex-acp"
+    assert ext_worker["agentConfigValues"] == {"model": "gpt-5"}
+
+    # Remote work device accepts builtin executor metadata and rejects external ACP binding
+    remote_worker = host.create(
+        "assistant",
+        "managed_remote_builtin",
+        "[Group] Remote",
+        "/remote/work",
+        boost_group_id="boost_2",
+        boost_task_key="api",
+        executor_id="cyrene",
+        agent_binding=builtin_binding,
+        permission_policy="auto_in_worktree",
+    )
+    assert remote_worker["workDevice"]["device_id"] == "peer"
+    assert remote_worker["executorId"] == "cyrene"
+    assert remote_worker["permissionPolicy"] == "auto_in_worktree"
+
+    with pytest.raises(ValueError, match="外部 Agent"):
+        host.create(
+            "assistant",
+            "managed_remote_ext",
+            "[Group] Remote Ext",
+            "/remote/work",
+            executor_id="codex-acp",
+            agent_binding=external_binding,
+        )

@@ -2,6 +2,20 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.4.1] - 2026-12-28
+
+### Features and interface updates
+
+#### 1. Assistant replies and progress feedback
+
+- Refine initial replies in personal-assistant and regular conversations. For requests requiring deeper thought, information gathering or task execution, the assistant explains its next step earlier, reducing silence before work begins. Simple questions still receive direct answers.
+- Refine progress messages before and during work, reducing duplicated explanations and repeated status messages when nothing has changed.
+
+#### 2. Boost tasks and work devices
+
+- Fix local Boost collaboration tasks failing to start when assistant execution settings were not passed through correctly. Preserve the selected assistant, model configuration and permissions for both built-in Cyrene and external assistants.
+- Improve task creation on remote work devices by preserving built-in executor and permission settings. Unsupported external assistants receive a clear message explaining how to switch to local execution or built-in Cyrene.
+
 ## [0.9.4.0] - 2026-12-28
 
 ### Features and interface updates
