@@ -30,11 +30,11 @@ _TOOL_DEFS: tuple[dict[str, Any], ...] = ({'type': 'function',
                               'required': ['path']}}},
  {'type': 'function',
   'function': {'name': 'send_message',
-               'description': 'Main agent only. Send a brief user-visible mid-run reply in the '
-                              'current chat. After any required context switching, use this before '
-                              'execution, immediately followed by the first useful '
-                              'tool call in the same batch whenever safe. Never use this for '
-                              'subagent coordination or subagent final delivery.',
+               'description': 'Main agent only. Send a brief user-visible reply before deeper '
+                              'thinking or tool execution (after any standalone context switch). '
+                              'Batch with the first non-context tool when ready, or call first '
+                              'before extended planning; do not duplicate in prose. Never use for '
+                              'subagent coordination or final delivery.',
                'parameters': {'type': 'object',
                               'properties': {'text': {'type': 'string'}},
                               'required': ['text']}}},

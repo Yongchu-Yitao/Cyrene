@@ -3246,11 +3246,11 @@
     "send_message": {
       "en": {
         "name": "Send message",
-        "description": "Main agent only. Send a brief user-visible mid-run reply in the current chat. After any required context switching, use this before execution, immediately followed by the first useful tool call in the same batch whenever safe. Never use this for subagent coordination or subagent final delivery."
+        "description": "Main agent only. Send a brief user-visible reply before deeper thinking or tool execution (after any standalone context switch). Batch with the first non-context tool when ready, or call first before extended planning; do not duplicate in prose. Never use for subagent coordination or final delivery."
       },
       "zh": {
         "name": "发送消息",
-        "description": "仅主 Agent 使用。在当前对话中发送简短的执行进度回复。如需切换上下文，应先完成切换，再于执行前调用；在安全可行时，同一批次紧接第一个有用的工具调用。不得用于子 Agent 协调或子 Agent 最终交付。"
+        "description": "仅主 Agent 使用。在深入思考或执行工具前向用户发送简短回复（如需独立切换上下文则先切换）。已有首个非上下文工具时同批调用，需深度规划时先发消息再想；不要在正文中重复。不得用于子 Agent 协调或最终交付。"
       }
     },
     "send_message_to_user": {
