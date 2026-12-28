@@ -670,7 +670,7 @@ class BoostGroupService:
                 "work_device": owner_chat.get("workDevice") or {"device_id": "local"},
                 "permission_mode": permission_mode,
                 "reasoning_effort": resolved_effort,
-                "title": title[:120],
+                "title": title[:200],
                 "contract": str(args.get("contract") or "").strip(),
                 "self_work": self_work if isinstance(self_work, dict) else {},
                 "status": "running",

@@ -1,6 +1,7 @@
 /** Main-thread redesigned Boost Task Group card (turn-anchored, collapsible when historical). */
 
 import { wbcT } from "../../workbench-chat.jsx"
+import { WbcHoverMarquee } from "../chat/rail-model.jsx"
 import { boostSlotUsage, useBoostGroups, useOpenBoostGroupIds } from "./boost-api.jsx"
 import { insertBoostCardsIntoTimeline } from "./boost-timeline.mjs"
 
@@ -125,13 +126,13 @@ function BoostCardTaskRow({ task, onClick }) {
         {DECK_ICONS[role] || DECK_ICONS.general}
       </span>
       <span className="wbc-boost-card-row-main">
-        <span className="wbc-boost-card-row-name">{task.name}</span>
+        <WbcHoverMarquee text={task.name} className="wbc-boost-card-row-name" auto />
         {task.is_self_work ? (
           <span className="wbc-boost-card-self-tag">{wbcT("boost.selfShort", "亲自")}</span>
         ) : agentLabel ? (
           <span className="wbc-boost-card-self-tag">{agentLabel}</span>
         ) : null}
-        {task.goal ? <span className="wbc-boost-card-row-goal">{task.goal}</span> : null}
+        {task.goal ? <span className="wbc-boost-card-row-goal" title={task.goal}>{task.goal}</span> : null}
       </span>
       <span className={"wbc-boost-card-row-state st-" + status}>
         {status === "running"
@@ -244,7 +245,7 @@ export function WbcBoostGroupCard({ group, isOpen, isHistorical, onOpenGroup, on
             {DECK_ICONS.bolt}
           </span>
           <div className="wbc-boost-card-heading">
-            <div className="wbc-boost-card-name">{group.title}</div>
+            <div className="wbc-boost-card-name"><WbcHoverMarquee text={group.title} auto /></div>
             <div className="wbc-boost-card-meta">
               <span>{metaText}</span>
               {prog.total > 0 ? <span className="wbc-boost-card-ratio">{prog.completed + "/" + prog.total}</span> : null}

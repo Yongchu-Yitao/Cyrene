@@ -32,7 +32,7 @@ FILES = {
     "items": {"type": "string", "minLength": 1},
     "description": "Local file paths. Sends immutable managed attachments; nonempty files, 20 MiB total maximum.",
 }
-MESSAGE = {"type": "string", "maxLength": 20000}
+MESSAGE = {"type": "string", "maxLength": 60000}
 BLOCKS = {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": True, "items": ID}
 
 
@@ -217,7 +217,7 @@ plugin_pack = PluginPack(
             ["session_id"],
         ),
         _tool("session_answer_question", "Answer a task clarification using known context. On work_device_mismatch, the answer was not sent: use task_start on the currently selected device, carrying over relevant evidence and checking for duplicate execution. Ask the user only when a necessary fact or decision is missing. This tool cannot grant human permission approvals.",
-              {"session_id": ID, "question_id": ID, "answer": {"type": "string", "minLength": 1, "maxLength": 20000}},
+              {"session_id": ID, "question_id": ID, "answer": {"type": "string", "minLength": 1, "maxLength": 60000}},
               ["session_id", "question_id", "answer"]),
         _tool("session_stop", "Stop a task and pause pending updates; preserve its evidence and artifacts.", {"session_id": ID}, ["session_id"]),
     ) if tool.name not in _DISABLED_TOOL_NAMES),

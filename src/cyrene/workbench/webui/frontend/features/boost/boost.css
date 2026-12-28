@@ -222,6 +222,7 @@ html[data-theme="dark"] .workbench-shell {
 
 .wbc-boost-card-row {
   width: 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -232,6 +233,7 @@ html[data-theme="dark"] .workbench-shell {
   color: var(--wb-text);
   text-align: left;
   cursor: pointer;
+  overflow: hidden;
   transition: background-color 140ms ease;
 }
 
@@ -241,18 +243,23 @@ html[data-theme="dark"] .workbench-shell {
 
 .wbc-boost-card-row-main {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 7px;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
 }
 
+.wbc-boost-card-row-main > .wbc-boost-card-row-name,
 .wbc-boost-card-row-name {
+  width: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   font-size: 12.5px;
   font-weight: 580;
   color: var(--wb-text);
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .wbc-boost-card-self-tag {
@@ -267,6 +274,7 @@ html[data-theme="dark"] .workbench-shell {
 }
 
 .wbc-boost-card-row-goal {
+  flex: 1 1 0;
   font-size: 11.5px;
   color: var(--wb-faint);
   overflow: hidden;

@@ -15,6 +15,13 @@
 
 - Fix local Boost collaboration tasks failing to start when assistant execution settings were not passed through correctly. Preserve the selected assistant, model configuration and permissions for both built-in Cyrene and external assistants.
 - Improve task creation on remote work devices by preserving built-in executor and permission settings. Unsupported external assistants receive a clear message explaining how to switch to local execution or built-in Cyrene.
+- Increase limits for Boost group titles, task names, goals, acceptance criteria, deliverables and collaboration messages. Support more detailed assignments, additional constraints, handoffs and result summaries, and more files per task, reducing rejections caused by lengthy task descriptions.
+- Allow longer task messages and clarification answers so complete requirements and background can be provided to ongoing tasks.
+
+#### 3. Boost cards and long titles
+
+- Display long Boost group titles and task names with scrolling text. Hover over a task goal to read its full content.
+- Refine task-row width allocation, alignment and overflow handling so long names and descriptions leave room for assistant labels, status and other card content.
 
 ## [0.9.4.0] - 2026-12-28
 

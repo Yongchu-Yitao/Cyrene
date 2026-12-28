@@ -335,8 +335,8 @@ class SessionManagementService:
         if existing is None:
             _, chat = self._owned(owner, target)
             text = str(args.get("message") or "").strip()
-            if len(text) > 20000 or (not text and not args.get("files")):
-                raise ValueError("Provide a message (at most 20000 characters) or files")
+            if len(text) > 60000 or (not text and not args.get("files")):
+                raise ValueError("Provide a message (at most 60000 characters) or files")
             attachments = await asyncio.to_thread(self._files, args.get("files", []), workspace)
             checkpoint = await asyncio.to_thread(self.host.checkpoint, target)
             payload = {

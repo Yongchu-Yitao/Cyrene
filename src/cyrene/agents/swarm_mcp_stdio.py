@@ -35,8 +35,8 @@ _COMMANDER_TOOL_DEFS: list[Tool] = [
         inputSchema={
             "type": "object",
             "properties": {
-                "title": {"type": "string", "minLength": 1, "maxLength": 120},
-                "contract": {"type": "string", "maxLength": 10000},
+                "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                "contract": {"type": "string", "maxLength": 30000},
                 "concurrency": {"type": "integer", "minimum": 1, "maximum": 12},
                 "tasks": {
                     "type": "array",

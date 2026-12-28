@@ -1668,3 +1668,34 @@ async def test_queued_worker_cannot_bypass_limit_on_repeated_mentions(tmp_path):
     assert op == "session_send_message" and args["session_id"] == plan
     assert all(text in args["message"] for text in ("first", "second", "third"))
     assert svc.store.get_task(gid, "review")["status"] == "queued"
+
+
+def test_boost_dispatch_schema_allows_detailed_criteria_contract_and_brief():
+    from cyrene.core.plugin.validation import validate_plugin_arguments
+    from cyrene.plugins.builtin.cyrene_boost import plugin_pack
+
+    dispatch_tool = next(p for p in plugin_pack.plugins if p.name == "boost_dispatch")
+    payload = {
+        "title": "Detailed Three.js Scene Build",
+        "contract": "C" * 12000,
+        "self_work": {
+            "key": "core",
+            "name": "Core integration",
+            "goal": "G" * 4000,
+            "deliverable": "D" * 3000,
+            "criteria": "K" * 4000,
+            "brief": "B" * 25000,
+        },
+        "tasks": [
+            {
+                "key": "props",
+                "name": "Props and details",
+                "role": "general",
+                "goal": "G" * 4000,
+                "deliverable": "D" * 3000,
+                "criteria": "K" * 4000,
+                "brief": "B" * 25000,
+            }
+        ],
+    }
+    validate_plugin_arguments(dispatch_tool.name, payload, dispatch_tool.input_schema)
