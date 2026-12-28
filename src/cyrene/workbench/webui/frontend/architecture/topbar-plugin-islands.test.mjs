@@ -271,3 +271,109 @@ test("plugin_registry_changed SSE event triggers automatic frontend refresh", ()
   listener({ type: "plugin_registry_changed", revision: 42 });
   assert.equal(refreshed, 1);
 });
+
+test("right gooey cluster computes lockstep mother width and safe hide geometry across all hide cases", () => {
+  const goo = loadJsxModule("features/shell/topbar-right-goo.jsx", {
+    PLUGIN_ISLAND_GAP,
+    computeRightIslandBudget,
+    allocatePluginIslands,
+  });
+
+  // Mother capsule width matches chrome (8) + visible slots + separator (7)
+  assert.equal(goo.computeMotherCapsuleWidth(62, 54, true, true), 8 + 62 + 7 + 54);
+  assert.equal(goo.computeMotherCapsuleWidth(62, 54, true, false), 8 + 62);
+  assert.equal(goo.computeMotherCapsuleWidth(62, 54, false, true), 8 + 54);
+  assert.equal(goo.computeMotherCapsuleWidth(62, 54, false, false), 0);
+  assert.equal(goo.computeMotherCapsuleWidth(0, 54, true, true), 0);
+
+  // Fill blob preserves exact horizontal advance for border & fill layers
+  for (const geo of [
+    { width: 120, marginLeft: 0, marginRight: 10 },
+    { width: 36, marginLeft: 0, marginRight: -36 },
+    { width: 36, marginLeft: -36, marginRight: 0 },
+    { width: 70, marginLeft: 0, marginRight: 0 },
+  ]) {
+    const border = goo.buildGooBlobStyle(geo, false);
+    const fill = goo.buildGooBlobStyle(geo, true);
+    const borderSpan = parseInt(border.marginLeft, 10) + parseInt(border.width, 10) + parseInt(border.marginRight, 10);
+    const fillSpan = parseInt(fill.marginLeft, 10) + parseInt(fill.width, 10) + parseInt(fill.marginRight, 10);
+    assert.equal(fillSpan, borderSpan);
+    assert.equal(parseInt(fill.width, 10), parseInt(border.width, 10) - 2);
+  }
+
+  // Case 1: Solo mother hiding (no plugin islands) fades in place without negative margin overshoot
+  const soloMotherExit = goo.computeRightClusterLayout(
+    [],
+    { phase: "exiting", mode: "solo", showTerminal: true, showPlugins: false },
+    70,
+  );
+  assert.equal(soloMotherExit.soloState, "exiting");
+  assert.equal(soloMotherExit.mother.visualPhase, "solo-exiting");
+  assert.equal(soloMotherExit.mother.width, 70);
+  assert.equal(soloMotherExit.mother.marginLeft, 0);
+  assert.equal(soloMotherExit.mother.marginRight, 0);
+
+  // Case 2: Mother hiding with docked plugin island merges leftward into the island and drops island's right gap
+  const motherMergeLeft = goo.computeRightClusterLayout(
+    [{ key: "a/1", phase: "split", slotWidthPx: 96 }],
+    { phase: "exiting", mode: "merge-left", showTerminal: true, showPlugins: false },
+    70,
+  );
+  assert.equal(motherMergeLeft.soloState, "idle");
+  assert.equal(motherMergeLeft.slots[0].marginRight, 0);
+  assert.equal(motherMergeLeft.mother.visualPhase, "merged");
+  assert.equal(motherMergeLeft.mother.width, 36);
+  assert.equal(motherMergeLeft.mother.marginLeft, -36);
+
+  // Case 3: Mother re-entering from plugin island keeps island gap at 0 until visible
+  const motherEnterLeft = goo.computeRightClusterLayout(
+    [{ key: "a/1", phase: "split", slotWidthPx: 96 }],
+    { phase: "entering", mode: "merge-left", showTerminal: true, showPlugins: false },
+    70,
+  );
+  assert.equal(motherEnterLeft.slots[0].marginRight, 0);
+  assert.equal(motherEnterLeft.mother.marginLeft, -36);
+
+  // Case 4: Solo plugin island hiding (no mother) exits in place instead of sticking 36px over avatar
+  const soloIslandExit = goo.computeRightClusterLayout(
+    [{ key: "a/1", phase: "merging", slotWidthPx: 96 }],
+    { phase: "hidden", mode: "solo", showTerminal: false, showPlugins: false },
+    0,
+  );
+  assert.equal(soloIslandExit.soloState, "exiting");
+  assert.equal(soloIslandExit.slots[0].visualPhase, "solo-exiting");
+  assert.equal(soloIslandExit.slots[0].width, 96);
+  assert.equal(soloIslandExit.slots[0].marginRight, 0);
+
+  // Case 5: Rightmost plugin island hiding with no mother but a left island merges leftward into left island
+  const leftMergeIsland = goo.computeRightClusterLayout(
+    [
+      { key: "a/1", phase: "split", slotWidthPx: 96 },
+      { key: "b/2", phase: "merging", slotWidthPx: 88 },
+    ],
+    { phase: "hidden", mode: "solo", showTerminal: false, showPlugins: false },
+    0,
+  );
+  assert.equal(leftMergeIsland.soloState, "idle");
+  assert.equal(leftMergeIsland.slots[0].marginRight, 0);
+  assert.equal(leftMergeIsland.slots[1].visualPhase, "merged");
+  assert.equal(leftMergeIsland.slots[1].marginLeft, -36);
+  assert.equal(leftMergeIsland.slots[1].marginRight, 0);
+
+  // Staggered merges keep independent removeAt deadlines
+  const firstHide = goo.reconcileAnimatedSlots(
+    [
+      { key: "a/1", phase: "split", slotWidthPx: 96, removeAt: 0 },
+      { key: "b/2", phase: "split", slotWidthPx: 88, removeAt: 0 },
+    ],
+    [{ key: "b/2", slotWidthPx: 88 }],
+    false,
+    true,
+    1000,
+  );
+  const secondHide = goo.reconcileAnimatedSlots(firstHide, [], false, true, 1200);
+  const slotA = secondHide.find((s) => s.key === "a/1");
+  const slotB = secondHide.find((s) => s.key === "b/2");
+  assert.equal(slotA.removeAt, 1420);
+  assert.equal(slotB.removeAt, 1620);
+});

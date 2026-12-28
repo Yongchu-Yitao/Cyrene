@@ -36,6 +36,7 @@ class ExternalTurnProjection:
     trace: list[dict[str, Any]] = field(default_factory=list)
     reasoning_parts: list[str] = field(default_factory=list)
     notifications: list[dict[str, Any]] = field(default_factory=list)
+    speaker_agent: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -62,21 +63,112 @@ class ExternalAgentTurnApplicationService:
         attachments: list[dict[str, Any]],
         workspace_path: str,
         projection: ExternalTurnProjection,
+        agent_override: dict[str, Any] | None = None,
+        actor_id: str = "primary",
+        boost_commander: bool = False,
+        allow_external_agents: bool = False,
     ) -> str:
+        from cyrene.agents.permission_policy import make_permission_evaluator, normalize_permission_policy
+        from cyrene.agents.swarm_mcp import get_swarm_mcp_bridge
+
+        effective_chat = dict(chat)
+        if isinstance(agent_override, dict) and agent_override.get("installationId"):
+            effective_chat["agent"] = dict(agent_override)
+            effective_chat["modelAccess"] = {"mode": "agent_managed"}
+            projection.speaker_agent = {
+                "installationId": str(agent_override.get("installationId") or ""),
+                "agentId": str(agent_override.get("agentId") or ""),
+                "displayName": str(agent_override.get("displayName") or agent_override.get("agentId") or "Agent"),
+            }
+
+        # Resolve 4-tier permission policy for this turn.
+        raw_policy = str(effective_chat.get("permissionPolicy") or "").strip()
+        if not raw_policy:
+            perm_mode = str(effective_chat.get("permissionMode") or "").strip().lower()
+            if perm_mode == "full_access":
+                raw_policy = "auto_all"
+            elif perm_mode == "plan":
+                raw_policy = "auto_read_only"
+            elif effective_chat.get("boostGroupId"):
+                raw_policy = "auto_in_worktree"
+            else:
+                raw_policy = "ask_user"
+        policy = normalize_permission_policy(raw_policy, default="ask_user")
+        permission_evaluator = make_permission_evaluator(policy, worktree_path=workspace_path)
+
+        # Inject official ACP mcpServers when acting as Boost Commander or Boost Worker.
+        mcp_servers: list[dict[str, Any]] = []
+        mcp_scope = None
+        bridge = get_swarm_mcp_bridge()
+        is_boost_worker = bool(effective_chat.get("boostGroupId")) and str(effective_chat.get("kind") or "") == "assistant-task"
+        if boost_commander or is_boost_worker:
+            try:
+                mcp_scope = bridge.issue_scope(
+                    role="worker" if is_boost_worker else "commander",
+                    owner_session_id=str(
+                        effective_chat.get("assistantOwnerSessionId")
+                        if is_boost_worker
+                        else chat_id
+                    ),
+                    session_id=chat_id,
+                    workspace_path=workspace_path,
+                    group_id=str(effective_chat.get("boostGroupId") or ""),
+                    task_key=str(effective_chat.get("boostTaskKey") or ""),
+                    allow_external_agents=bool(allow_external_agents or boost_commander),
+                    trigger_run_id=run.run_id,
+                )
+                mcp_servers.append(await bridge.build_mcp_server_spec(mcp_scope))
+            except Exception:
+                mcp_servers = []
+
+        is_managed_task = str(effective_chat.get("kind") or "") == "assistant-task"
         projector = _ExternalEventProjector(
             run=run,
             chat_id=chat_id,
             projection=projection,
             utc_now_iso=self.dependencies.utc_now_iso,
+            is_managed_task=is_managed_task,
         )
-        result = await self.dependencies.run_turn(
-            chat=chat,
-            message=message,
-            publish=projector.publish,
-            attachments=attachments,
-            workspace_path=workspace_path,
-            run_id=run.run_id,
-        )
+        run_kwargs: dict[str, Any] = {
+            "chat": effective_chat,
+            "message": message,
+            "publish": projector.publish,
+            "attachments": attachments,
+            "workspace_path": workspace_path,
+            "run_id": run.run_id,
+        }
+        # Only pass extended kwargs when the target callable accepts them (preserves test doubles).
+        import inspect
+
+        sig = inspect.signature(self.dependencies.run_turn)
+        accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        for ext_key, ext_val in (
+            ("actor_id", actor_id),
+            ("permission_evaluator", permission_evaluator),
+            ("mcp_servers", mcp_servers or None),
+            ("external_session_id", "" if agent_override else str((effective_chat.get("agent") or {}).get("externalSessionId") or "")),
+        ):
+            if accepts_kwargs or ext_key in sig.parameters:
+                run_kwargs[ext_key] = ext_val
+
+        try:
+            result = await self.dependencies.run_turn(**run_kwargs)
+        except Exception as exc:
+            if is_managed_task:
+                self._notify_managed_task(
+                    chat_id,
+                    {
+                        "status": "failed",
+                        "run_id": run.run_id,
+                        "node_id": f"ext_fail_{run.run_id}",
+                        "error": str(exc)[:1000],
+                    },
+                )
+            raise
+        finally:
+            if mcp_scope is not None:
+                bridge.revoke_scope(mcp_scope.token)
+
         if projection.usage:
             from cyrene.workbench.application.usage_events import publish_usage_event
 
@@ -96,7 +188,7 @@ class ExternalAgentTurnApplicationService:
                 session_id=chat_id,
             )
         session_id = str(result.get("sessionId") or projector.session_id or "")
-        if session_id:
+        if session_id and not agent_override:
             await asyncio.to_thread(self.dependencies.set_session_id, chat_id, session_id)
         if projection.context_report:
             await asyncio.to_thread(
@@ -104,7 +196,30 @@ class ExternalAgentTurnApplicationService:
                 chat_id,
                 projection.context_report,
             )
-        return projector.completed_reply or "".join(projector.reply_parts)
+        final_reply = projector.completed_reply or "".join(projector.reply_parts)
+        if is_managed_task:
+            status = str(result.get("status") or "completed")
+            self._notify_managed_task(
+                chat_id,
+                {
+                    "status": "cancelled" if status == "cancelled" else "completed",
+                    "run_id": run.run_id,
+                    "node_id": f"ext_done_{run.run_id}",
+                    "final_reply": final_reply,
+                },
+            )
+        return final_reply
+
+    @staticmethod
+    def _notify_managed_task(chat_id: str, event: dict[str, Any]) -> None:
+        try:
+            from cyrene.core.plugin import application_plugin_service
+
+            sm = application_plugin_service("session_management")
+            if sm is not None and callable(getattr(sm, "record_external_task_event", None)):
+                sm.record_external_task_event(chat_id, event)
+        except Exception:
+            pass
 
 
 class _ExternalEventProjector:
@@ -115,11 +230,13 @@ class _ExternalEventProjector:
         chat_id: str,
         projection: ExternalTurnProjection,
         utc_now_iso: Callable[[], str],
+        is_managed_task: bool = False,
     ) -> None:
         self.run = run
         self.chat_id = chat_id
         self.projection = projection
         self.utc_now_iso = utc_now_iso
+        self.is_managed_task = is_managed_task
         self.notice_filter = LeadingOperationalNoticeFilter()
         self.notification_keys: set[str] = set()
         self.reply_parts: list[str] = []
@@ -154,6 +271,25 @@ class _ExternalEventProjector:
             self._session(payload)
         elif event_type in {"artifact.created", "artifact.updated"}:
             self._artifact(payload)
+        elif event_type == "permission.requested" and self.is_managed_task:
+            req_id = str(payload.get("requestId") or "")
+            if req_id:
+                ExternalAgentTurnApplicationService._notify_managed_task(
+                    self.chat_id,
+                    {
+                        "status": "awaiting_user",
+                        "run_id": self.run.run_id,
+                        "node_id": f"ext_perm_{req_id}",
+                        "pending_question": {
+                            "id": req_id,
+                            "externalRequestId": req_id,
+                            "kind": "permission",
+                            "title": str(payload.get("title") or "Permission required"),
+                            "text": str(payload.get("description") or payload.get("title") or "Permission required"),
+                            "options": list(payload.get("options") or []),
+                        },
+                    },
+                )
         elif event_type and event_type not in CORE_EVENT_TYPES:
             self._extension_event(event_type, event, payload)
         await self.run.publish(event)

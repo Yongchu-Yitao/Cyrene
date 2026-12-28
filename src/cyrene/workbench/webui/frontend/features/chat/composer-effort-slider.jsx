@@ -1,4 +1,5 @@
 import { WBC_ICONS, wbcT } from "../../workbench-chat.jsx"
+import { Disclosure } from "../settings/disclosure.jsx"
 
 var { useEffect, useRef, useState } = React;
 
@@ -147,10 +148,10 @@ function sliderBoostEfforts(baseEfforts, boostEnabled) {
   return baseEfforts.concat(["boost"]);
 }
 
-function sliderFillWidth(m) {
-  if (m.isOff) return "0px";
-  if (m.idx === 0) return "26px";
-  return "calc(13px + (100% - 26px) * " + m.ratio + " + 13px)";
+function sliderFillWidth(m, visualRatio, dragging) {
+  if (m.isOff && (!dragging || visualRatio <= 0.001)) return "0px";
+  if (visualRatio <= 0) return "26px";
+  return "calc(13px + (100% - 26px) * " + visualRatio.toFixed(4) + " + 13px)";
 }
 
 function sliderNotchLeft(m, boostEnabled, count) {
@@ -158,74 +159,169 @@ function sliderNotchLeft(m, boostEnabled, count) {
   return "calc(13px + (100% - 26px) * " + ((m.maxIdx - 0.5) / m.maxIdx) + ")";
 }
 
+function sliderRatioFromPointer(element, clientX) {
+  if (!element || typeof element.getBoundingClientRect !== "function") return null;
+  var rect = element.getBoundingClientRect();
+  var travel = rect.width - 26;
+  if (travel <= 0) return 0;
+  var raw = (clientX - rect.left - 13) / travel;
+  return Math.max(0, Math.min(1, raw));
+}
+
+function nearestEffortAtRatio(efforts, ratio) {
+  if (!efforts.length) return "";
+  var maxIdx = Math.max(1, efforts.length - 1);
+  var idx = Math.max(0, Math.min(efforts.length - 1, Math.round(ratio * maxIdx)));
+  return efforts[idx] || "";
+}
+
 function resolveSliderActiveValue(props, boostEnabled, dragId) {
   if (dragId) return dragId;
   return boostEnabled && props.boostActive ? "boost" : props.value;
 }
 
-function computeSliderBoostView(props, dragId) {
+function computeSliderBoostView(props, dragState) {
   var baseEfforts = Array.isArray(props.efforts) ? props.efforts : [];
   if (!baseEfforts.length) return null;
   var boostEnabled = Boolean(props.boostEnabled);
   var efforts = sliderBoostEfforts(baseEfforts, boostEnabled);
-  var activeValue = resolveSliderActiveValue(props, boostEnabled, dragId);
+  var activeValue = resolveSliderActiveValue(props, boostEnabled, dragState.id);
   var m = computeEffortMetrics(efforts, activeValue);
+  var dragging = Boolean(dragState.dragging);
+  var visualRatio = dragging && dragState.ratio != null ? dragState.ratio : m.ratio;
   var isBoost = boostEnabled && m.currentId === "boost";
   var maxNativeLabel = wbcEffortStopLabel(baseEfforts[baseEfforts.length - 1]);
   return {
     efforts: efforts,
     m: m,
+    dragging: dragging,
     isBoost: isBoost,
-    fillWidth: sliderFillWidth(m),
-    thumbLeft: "calc(13px + (100% - 26px) * " + m.ratio + ")",
+    extToggleOpen: Boolean(boostEnabled && props.boostActive),
+    fillWidth: sliderFillWidth(m, visualRatio, dragging),
+    thumbLeft: "calc(13px + (100% - 26px) * " + visualRatio.toFixed(4) + ")",
     notchLeft: sliderNotchLeft(m, boostEnabled, efforts.length),
     labelText: isBoost ? ("Boost · " + maxNativeLabel + "+") : wbcEffortStopLabel(m.currentId),
   };
 }
 
-function useEffortSliderDrag(commit) {
-  var [dragId, setDragId] = useState("");
-  var draggingRef = useRef(false);
-  var pendingRef = useRef("");
+function emptyDragState() {
+  return { dragging: false, ratio: null, id: "" };
+}
+
+function emptyPointerSession() {
+  return { active: false, pointerId: null, startX: 0, moved: false, targetId: "", element: null };
+}
+
+function releaseSliderCapture(session) {
+  if (session.element && session.pointerId != null && typeof session.element.releasePointerCapture === "function") {
+    try { session.element.releasePointerCapture(session.pointerId); } catch (_err) {}
+  }
+}
+
+function useEffortSliderDrag(efforts, commit) {
+  var [dragState, setDragState] = useState(emptyDragState);
+  var sessionRef = useRef(emptyPointerSession());
+  var effortsRef = useRef(efforts);
   var commitRef = useRef(commit);
+  effortsRef.current = efforts;
   commitRef.current = commit;
 
-  function finishDrag() {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    var finalId = pendingRef.current;
-    pendingRef.current = "";
-    setDragId("");
-    if (finalId) commitRef.current(finalId);
+  function finishPointer(shouldCommit) {
+    var session = sessionRef.current;
+    if (!session.active) return;
+    releaseSliderCapture(session);
+    var finalId = session.targetId;
+    sessionRef.current = emptyPointerSession();
+    setDragState(emptyDragState());
+    if (shouldCommit && finalId) commitRef.current(finalId);
   }
 
   useEffect(function () {
-    function onWindowUp() { finishDrag(); }
+    function onWindowUp() { finishPointer(true); }
+    function onWindowCancel() { finishPointer(false); }
     window.addEventListener("pointerup", onWindowUp);
-    window.addEventListener("pointercancel", onWindowUp);
+    window.addEventListener("pointercancel", onWindowCancel);
     return function () {
       window.removeEventListener("pointerup", onWindowUp);
-      window.removeEventListener("pointercancel", onWindowUp);
-      finishDrag();
+      window.removeEventListener("pointercancel", onWindowCancel);
+      finishPointer(false);
     };
   }, []);
 
-  function onPointerDown() {
-    draggingRef.current = true;
-    pendingRef.current = "";
+  function onPointerDown(event) {
+    if (event.button != null && event.button !== 0) return;
+    event.preventDefault();
+    var el = event.currentTarget;
+    if (el && typeof el.focus === "function") {
+      try { el.focus({ preventScroll: true }); } catch (_err) { el.focus(); }
+    }
+    if (el && event.pointerId != null && typeof el.setPointerCapture === "function") {
+      try { el.setPointerCapture(event.pointerId); } catch (_err) {}
+    }
+    var ratio = sliderRatioFromPointer(el, event.clientX);
+    var targetId = ratio == null ? "" : nearestEffortAtRatio(effortsRef.current, ratio);
+    sessionRef.current = {
+      active: true,
+      pointerId: event.pointerId != null ? event.pointerId : null,
+      startX: Number(event.clientX) || 0,
+      moved: false,
+      targetId: targetId,
+      element: el,
+    };
+    if (targetId) {
+      setDragState({ dragging: false, ratio: null, id: targetId });
+    }
+  }
+
+  function onPointerMove(event) {
+    var session = sessionRef.current;
+    if (!session.active) return;
+    var ratio = sliderRatioFromPointer(session.element || event.currentTarget, event.clientX);
+    if (ratio == null) return;
+    if (!session.moved && Math.abs((Number(event.clientX) || 0) - session.startX) < 3) return;
+    session.moved = true;
+    var nextId = nearestEffortAtRatio(effortsRef.current, ratio);
+    session.targetId = nextId;
+    setDragState({ dragging: true, ratio: ratio, id: nextId });
   }
 
   function onRangeChange(next) {
-    if (!next) return;
-    if (!draggingRef.current) {
-      commitRef.current(next);
-      return;
-    }
-    pendingRef.current = next;
-    setDragId(next);
+    if (!next || sessionRef.current.active) return;
+    commitRef.current(next);
   }
 
-  return { dragId: dragId, onPointerDown: onPointerDown, onRangeChange: onRangeChange, onDragEnd: finishDrag };
+  return {
+    dragState: dragState,
+    onPointerDown: onPointerDown,
+    onPointerMove: onPointerMove,
+    onPointerUp: function () { finishPointer(true); },
+    onPointerCancel: function () { finishPointer(false); },
+    onRangeChange: onRangeChange,
+  };
+}
+
+function WbcBoostExternalDisclosure(props) {
+  if (!props.onChange) return null;
+  var open = Boolean(props.open);
+  return (
+    <Disclosure open={open} className="wbc-boost-ext-disclosure">
+      <div className="wbc-boost-ext-toggle-row">
+        <span className="wbc-boost-ext-toggle-label">
+          {wbcT("workbenchChat.boostAllowExternal", "启用外部助手")}
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={Boolean(props.allowExternal)}
+          aria-label={wbcT("workbenchChat.boostAllowExternal", "启用外部助手")}
+          className={"wbc-boost-ext-switch" + (props.allowExternal ? " on" : "")}
+          onClick={function () { props.onChange(!props.allowExternal); }}
+        >
+          <span className="wbc-boost-ext-knob" />
+        </button>
+      </div>
+    </Disclosure>
+  );
 }
 
 function WbcReasoningEffortSlider(props) {
@@ -241,13 +337,15 @@ function WbcReasoningEffortSlider(props) {
     if (props.boostActive && props.onBoostChange) props.onBoostChange(false);
   }
 
-  var drag = useEffortSliderDrag(handleSelect);
-  var view = computeSliderBoostView(props, drag.dragId);
+  var baseEfforts = Array.isArray(props.efforts) ? props.efforts : [];
+  var allEfforts = sliderBoostEfforts(baseEfforts, Boolean(props.boostEnabled));
+  var drag = useEffortSliderDrag(allEfforts, handleSelect);
+  var view = computeSliderBoostView(props, drag.dragState);
   if (!view) return null;
-  var { efforts, m, isBoost, fillWidth, thumbLeft, notchLeft, labelText } = view;
+  var { efforts, m, dragging, isBoost, extToggleOpen, fillWidth, thumbLeft, notchLeft, labelText } = view;
 
   return (
-    <div className={effortBlockClass(m) + (isBoost ? " is-boost" : "")} style={effortBlockStyle(m)}>
+    <div className={effortBlockClass(m) + (isBoost ? " is-boost" : "") + (dragging ? " is-dragging" : "")} style={effortBlockStyle(m)}>
       <div className="wbc-model-block-head">
         <span className="wbc-model-block-title">
           <span className="wbc-effort-bolt">{WBC_MODEL_MENU_ICONS.effort}</span>
@@ -283,15 +381,50 @@ function WbcReasoningEffortSlider(props) {
           aria-label={wbcT("workbenchChat.reasoningEffort", "Reasoning effort")}
           aria-valuetext={labelText}
           onPointerDown={drag.onPointerDown}
-          onPointerUp={drag.onDragEnd}
-          onPointerCancel={drag.onDragEnd}
-          onBlur={drag.onDragEnd}
+          onPointerMove={drag.onPointerMove}
+          onPointerUp={drag.onPointerUp}
+          onPointerCancel={drag.onPointerCancel}
           onChange={function (event) {
             drag.onRangeChange(efforts[Number(event.target.value)]);
           }}
         />
       </div>
       <WbcEffortSliderLabels efforts={efforts} idx={m.idx} maxIdx={m.maxIdx} onChange={handleSelect} />
+      <WbcBoostExternalDisclosure
+        open={extToggleOpen}
+        allowExternal={props.boostAllowExternal}
+        onChange={props.onBoostExternalChange}
+      />
+    </div>
+  );
+}
+
+function WbcBoostOnlyControl(props) {
+  if (!props.boostEnabled) return null;
+  var active = Boolean(props.boostActive);
+  return (
+    <div className={"wbc-model-block wbc-effort-block" + (active ? " is-boost" : "")}>
+      <div className="wbc-boost-ext-toggle-row is-standalone">
+        <span className="wbc-model-block-title">
+          <span className="wbc-effort-bolt">{WBC_MODEL_MENU_ICONS.effort}</span>
+          <span>{wbcT("settings.reasoningEffortValue.boost", "Boost")}</span>
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={active}
+          aria-label="Boost"
+          className={"wbc-boost-ext-switch" + (active ? " on" : "")}
+          onClick={function () { if (props.onBoostChange) props.onBoostChange(!active); }}
+        >
+          <span className="wbc-boost-ext-knob" />
+        </button>
+      </div>
+      <WbcBoostExternalDisclosure
+        open={active}
+        allowExternal={props.boostAllowExternal}
+        onChange={props.onBoostExternalChange}
+      />
     </div>
   );
 }
@@ -363,4 +496,4 @@ function WbcModelOptionButton(props) {
   );
 }
 
-export { WBC_MODEL_MENU_ICONS, WbcModelOptionButton, WbcReasoningEffortSlider, WbcPermissionModeControl }
+export { WBC_MODEL_MENU_ICONS, WbcBoostOnlyControl, WbcModelOptionButton, WbcReasoningEffortSlider, WbcPermissionModeControl }

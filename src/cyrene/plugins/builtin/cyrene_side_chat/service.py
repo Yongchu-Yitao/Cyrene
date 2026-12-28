@@ -306,11 +306,9 @@ class SideChatService:
             logger.warning("Failed stopping side chats for deleted parent %s", chat_id, exc_info=True)
         await asyncio.to_thread(repository.delete_many, child_ids)
         runtime = getattr(getattr(service, "run_manager", None), "conversation_runtime", None)
-        from cyrene.agents.model_gateway import revoke_model_gateway_scope
         from cyrene.workbench.workspaces.workspace_changes import delete_chat_change_sets
 
         for child_id in child_ids:
-            revoke_model_gateway_scope(chat_id=child_id)
             try:
                 await asyncio.to_thread(delete_chat_change_sets, service.db_path, child_id)
             except Exception:

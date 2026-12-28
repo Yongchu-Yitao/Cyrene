@@ -1,5 +1,6 @@
 // Right Gooey Cluster mechanics: budget measurement, candidate selection,
-// TTL expiration clock, animated split/merge slot lifecycle, and 2-layer SVG stage.
+// TTL expiration clock, animated split/merge slot & mother capsule lifecycle,
+// and 2-layer SVG metaball stage.
 
 import {
   PLUGIN_ISLAND_GAP,
@@ -13,7 +14,10 @@ var useGooRef = React.useRef;
 var useGooState = React.useState;
 
 var MERGE_ANIMATION_MS = 420;
+var SOLO_EXIT_ANIMATION_MS = 220;
 var MERGED_BLOB_WIDTH = 36;
+var MOTHER_SHELL_CHROME_PX = 8;
+var MOTHER_SEP_WIDTH_PX = 7;
 
 function isReducedMotion() {
   return typeof window !== "undefined"
@@ -81,13 +85,60 @@ function useIslandExpirationClock(states) {
   return nowMs;
 }
 
-function readTopbarBudgetMetrics(clusterEl, motherEl) {
+function readPositiveCeil(value) {
+  var num = Math.ceil(Number(value) || 0);
+  return num > 0 ? num : 0;
+}
+
+function computeMotherCapsuleWidth(termWidth, pluginWidth, showTerminal, showPlugins) {
+  var hasTerm = Boolean(showTerminal);
+  var hasPlug = Boolean(showPlugins);
+  if (!hasTerm && !hasPlug) return 0;
+  var tw = hasTerm ? readPositiveCeil(termWidth) : 0;
+  var pw = hasPlug ? readPositiveCeil(pluginWidth) : 0;
+  if (hasTerm && tw === 0) return 0;
+  if (hasPlug && pw === 0) return 0;
+  return MOTHER_SHELL_CHROME_PX + tw + pw + (hasTerm && hasPlug ? MOTHER_SEP_WIDTH_PX : 0);
+}
+
+function readNodeCeilWidth(ref) {
+  var node = ref && ref.current;
+  return node ? Math.ceil(node.getBoundingClientRect().width) : 0;
+}
+
+function useMotherSlotMeasurements(termSizerRef, pluginSizerRef, depsKey) {
+  var [widths, setWidths] = useGooState({ termWidth: 0, pluginWidth: 0 });
+
+  useGooLayoutEffect(function () {
+    function measure() {
+      var tw = readNodeCeilWidth(termSizerRef);
+      var pw = readNodeCeilWidth(pluginSizerRef);
+      setWidths(function (cur) {
+        return cur.termWidth === tw && cur.pluginWidth === pw ? cur : { termWidth: tw, pluginWidth: pw };
+      });
+    }
+    measure();
+    var ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro) {
+      if (termSizerRef && termSizerRef.current) ro.observe(termSizerRef.current);
+      if (pluginSizerRef && pluginSizerRef.current) ro.observe(pluginSizerRef.current);
+    }
+    window.addEventListener("resize", measure);
+    return function () {
+      if (ro) ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [depsKey]);
+
+  return widths;
+}
+
+function readTopbarBudgetPx(clusterEl, motherWidth) {
   var topbarEl = clusterEl && clusterEl.closest ? clusterEl.closest(".workbench-topbar") : null;
-  if (!topbarEl) return { budgetPx: 0, motherWidth: 0 };
+  if (!topbarEl) return 0;
   var topbarW = Math.floor(topbarEl.getBoundingClientRect().width);
   var centerEl = topbarEl.querySelector(".workbench-island-cluster") || topbarEl.querySelector(".workbench-session-tabs");
   var centerW = centerEl ? Math.ceil(centerEl.getBoundingClientRect().width) : 340;
-  var motherW = motherEl ? Math.ceil(motherEl.getBoundingClientRect().width) : 0;
   var actionsEl = topbarEl.querySelector(".workbench-top-actions");
   var extrasW = 48;
   if (actionsEl) {
@@ -97,27 +148,23 @@ function readTopbarBudgetMetrics(clusterEl, motherEl) {
     });
     extrasW = totalChildren;
   }
-  var budgetPx = computeRightIslandBudget({
+  return computeRightIslandBudget({
     topbarWidth: topbarW,
     centerWidth: centerW,
-    rightBaseWidth: motherW,
+    rightBaseWidth: Math.max(0, Number(motherWidth) || 0),
     rightExtrasWidth: extrasW,
   });
-  return { budgetPx: budgetPx, motherWidth: motherW };
 }
 
-function useRightClusterMeasurements(clusterRef, motherRef, depsKey) {
-  var [metrics, setMetrics] = useGooState({ budgetPx: 0, motherWidth: 0 });
+function useRightClusterBudget(clusterRef, motherWidth, depsKey) {
+  var [budgetPx, setBudgetPx] = useGooState(0);
 
   useGooLayoutEffect(function () {
     var clusterEl = clusterRef.current;
-    var motherEl = motherRef.current;
     if (!clusterEl) return undefined;
     function measure() {
-      var next = readTopbarBudgetMetrics(clusterEl, motherRef.current);
-      setMetrics(function (cur) {
-        return cur.budgetPx === next.budgetPx && cur.motherWidth === next.motherWidth ? cur : next;
-      });
+      var next = readTopbarBudgetPx(clusterEl, motherWidth);
+      setBudgetPx(function (cur) { return cur === next ? cur : next; });
     }
     measure();
     var ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
@@ -126,21 +173,22 @@ function useRightClusterMeasurements(clusterRef, motherRef, depsKey) {
       if (topbarEl) ro.observe(topbarEl);
       var centerEl = topbarEl && topbarEl.querySelector(".workbench-island-cluster");
       if (centerEl) ro.observe(centerEl);
-      if (motherEl) ro.observe(motherEl);
     }
     window.addEventListener("resize", measure);
     return function () {
       if (ro) ro.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [depsKey]);
+  }, [motherWidth, depsKey]);
 
-  return metrics;
+  return budgetPx;
 }
 
-function reconcileAnimatedSlots(prevSlots, visualDocked, reduced) {
+function reconcileAnimatedSlots(prevSlots, visualDocked, reduced, hasMother, nowMs) {
   var nextByKey = {};
   visualDocked.forEach(function (item) { nextByKey[item.key] = item; });
+  var hasSurvivor = !!hasMother || visualDocked.length > 0;
+  var exitMs = hasSurvivor ? MERGE_ANIMATION_MS : SOLO_EXIT_ANIMATION_MS;
   var seen = {};
   var merged = [];
 
@@ -148,28 +196,28 @@ function reconcileAnimatedSlots(prevSlots, visualDocked, reduced) {
     var incoming = nextByKey[slot.key];
     if (incoming) {
       seen[slot.key] = true;
-      merged.push(Object.assign({}, incoming, {
-        phase: slot.phase === "merging" ? (reduced ? "split" : "entering") : slot.phase,
-      }));
+      var phase = slot.phase === "merging" ? (reduced ? "split" : "entering") : slot.phase;
+      merged.push(Object.assign({}, incoming, { phase: phase, removeAt: 0 }));
     } else if (!reduced) {
-      merged.push(Object.assign({}, slot, { phase: "merging" }));
+      var removeAt = slot.phase === "merging" && slot.removeAt ? slot.removeAt : (nowMs + exitMs);
+      merged.push(Object.assign({}, slot, { phase: "merging", removeAt: removeAt }));
     }
   });
 
   visualDocked.forEach(function (item) {
     if (!seen[item.key]) {
-      merged.push(Object.assign({}, item, { phase: reduced ? "split" : "entering" }));
+      merged.push(Object.assign({}, item, { phase: reduced ? "split" : "entering", removeAt: 0 }));
     }
   });
 
   return merged;
 }
 
-function useAnimatedPluginIslandSlots(docked) {
+function useAnimatedPluginIslandSlots(docked, hasMother) {
   var visualDocked = docked.slice().reverse();
   var [slots, setSlots] = useGooState(function () {
     return visualDocked.map(function (item) {
-      return Object.assign({}, item, { phase: "split" });
+      return Object.assign({}, item, { phase: "split", removeAt: 0 });
     });
   });
   var signature = visualDocked.map(function (item) {
@@ -178,8 +226,9 @@ function useAnimatedPluginIslandSlots(docked) {
 
   useGooEffect(function () {
     var reduced = isReducedMotion();
-    setSlots(function (prev) { return reconcileAnimatedSlots(prev, visualDocked, reduced); });
-  }, [signature]);
+    var now = Date.now();
+    setSlots(function (prev) { return reconcileAnimatedSlots(prev, visualDocked, reduced, hasMother, now); });
+  }, [signature, !!hasMother]);
 
   var hasEntering = slots.some(function (s) { return s.phase === "entering"; });
   useGooEffect(function () {
@@ -199,31 +248,245 @@ function useAnimatedPluginIslandSlots(docked) {
     };
   }, [hasEntering]);
 
-  var hasMerging = slots.some(function (s) { return s.phase === "merging"; });
+  var nextRemoveAt = slots.reduce(function (soonest, s) {
+    if (s.phase !== "merging" || !s.removeAt) return soonest;
+    return !soonest || s.removeAt < soonest ? s.removeAt : soonest;
+  }, 0);
   useGooEffect(function () {
-    if (!hasMerging) return undefined;
+    if (!nextRemoveAt) return undefined;
+    var delay = Math.max(16, nextRemoveAt - Date.now());
     var timer = window.setTimeout(function () {
-      setSlots(function (prev) { return prev.filter(function (s) { return s.phase !== "merging"; }); });
-    }, MERGE_ANIMATION_MS);
+      var cutoff = Date.now() + 8;
+      setSlots(function (prev) {
+        return prev.filter(function (s) { return s.phase !== "merging" || (s.removeAt && s.removeAt > cutoff); });
+      });
+    }, delay);
     return function () { window.clearTimeout(timer); };
-  }, [hasMerging]);
+  }, [nextRemoveAt]);
 
   return slots;
 }
 
-function computeGooSlotGeometry(slot, isFill) {
-  var isSplit = slot.phase === "split";
-  var w = isSplit ? slot.slotWidthPx : MERGED_BLOB_WIDTH;
-  var gap = isSplit ? PLUGIN_ISLAND_GAP : -MERGED_BLOB_WIDTH;
+function resolveMotherPresenceOnShow(cur, prevHas, showTerm, showPlug, hasSplitSlot, reduced) {
+  if (!prevHas) {
+    return {
+      phase: reduced ? "visible" : "entering",
+      mode: hasSplitSlot ? "merge-left" : "solo",
+      showTerminal: showTerm,
+      showPlugins: showPlug,
+    };
+  }
+  var nextPhase = cur.phase === "exiting" ? "visible" : cur.phase;
+  if (cur.showTerminal === showTerm && cur.showPlugins === showPlug && cur.phase === nextPhase) return cur;
+  return Object.assign({}, cur, { phase: nextPhase, showTerminal: showTerm, showPlugins: showPlug });
+}
+
+function resolveMotherPresenceOnHide(cur, hasSplitSlot, reduced) {
+  if (reduced) return { phase: "hidden", mode: "solo", showTerminal: false, showPlugins: false };
   return {
-    width: Math.max(0, isFill ? w - 2 : w) + "px",
-    marginRight: (isFill ? gap + 2 : gap) + "px",
+    phase: "exiting",
+    mode: hasSplitSlot ? "merge-left" : "solo",
+    showTerminal: cur.showTerminal,
+    showPlugins: cur.showPlugins,
   };
 }
 
-function WorkbenchRightGooStage({ ready, slots, hasMother, motherWidth }) {
-  if (!ready || (!hasMother && !slots.length)) return null;
-  var fillMotherW = Math.max(0, motherWidth - 2);
+function useAnimatedMotherPresence(hasMother, showTerminal, showPlugins, hasSplitSlot) {
+  var showTerm = Boolean(showTerminal);
+  var showPlug = Boolean(showPlugins);
+  var active = Boolean(hasMother);
+  var [presence, setPresence] = useGooState(function () {
+    return { phase: active ? "visible" : "hidden", mode: "solo", showTerminal: showTerm, showPlugins: showPlug };
+  });
+  var prevHasRef = useGooRef(active);
+
+  useGooLayoutEffect(function () {
+    var prevHas = prevHasRef.current;
+    prevHasRef.current = active;
+    var reduced = isReducedMotion();
+    if (active) {
+      setPresence(function (cur) { return resolveMotherPresenceOnShow(cur, prevHas, showTerm, showPlug, hasSplitSlot, reduced); });
+      return;
+    }
+    if (prevHas) {
+      setPresence(function (cur) { return resolveMotherPresenceOnHide(cur, hasSplitSlot, reduced); });
+    }
+  }, [active, showTerm, showPlug, Boolean(hasSplitSlot)]);
+
+  useGooEffect(function () {
+    if (presence.phase !== "entering") return undefined;
+    var raf1 = 0;
+    var raf2 = 0;
+    raf1 = window.requestAnimationFrame(function () {
+      raf2 = window.requestAnimationFrame(function () {
+        setPresence(function (cur) {
+          return cur.phase === "entering" ? Object.assign({}, cur, { phase: "visible" }) : cur;
+        });
+      });
+    });
+    return function () {
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [presence.phase]);
+
+  useGooEffect(function () {
+    if (presence.phase !== "exiting") return undefined;
+    var duration = presence.mode === "merge-left" ? MERGE_ANIMATION_MS : SOLO_EXIT_ANIMATION_MS;
+    var timer = window.setTimeout(function () {
+      setPresence(function (cur) {
+        return cur.phase === "exiting"
+          ? { phase: "hidden", mode: "solo", showTerminal: false, showPlugins: false }
+          : cur;
+      });
+    }, duration);
+    return function () { window.clearTimeout(timer); };
+  }, [presence.phase, presence.mode]);
+
+  return {
+    phase: presence.phase,
+    mode: presence.mode,
+    showTerminal: active ? showTerm : presence.showTerminal,
+    showPlugins: active ? showPlug : presence.showPlugins,
+  };
+}
+
+function buildGooBlobStyle(geo, isFill) {
+  var w = Math.max(0, Number(geo && geo.width) || 0);
+  var ml = Number(geo && geo.marginLeft) || 0;
+  var mr = Number(geo && geo.marginRight) || 0;
+  if (!isFill) {
+    return { width: w + "px", marginLeft: ml + "px", marginRight: mr + "px" };
+  }
+  var fillW = Math.max(0, w - 2);
+  var inset = w - fillW;
+  return { width: fillW + "px", marginLeft: ml + "px", marginRight: (mr + inset) + "px" };
+}
+
+function computeSlotLayoutItem(slot, hasSplitRight, hasRightAlive, hasLeftAlive) {
+  if (slot.phase === "split") {
+    return {
+      key: slot.key,
+      width: slot.slotWidthPx,
+      marginLeft: 0,
+      marginRight: hasSplitRight ? PLUGIN_ISLAND_GAP : 0,
+      visualPhase: "split",
+    };
+  }
+  if (hasRightAlive) {
+    return {
+      key: slot.key,
+      width: MERGED_BLOB_WIDTH,
+      marginLeft: 0,
+      marginRight: -MERGED_BLOB_WIDTH,
+      visualPhase: "merged",
+    };
+  }
+  if (hasLeftAlive) {
+    return {
+      key: slot.key,
+      width: MERGED_BLOB_WIDTH,
+      marginLeft: -MERGED_BLOB_WIDTH,
+      marginRight: 0,
+      visualPhase: "merged",
+    };
+  }
+  return {
+    key: slot.key,
+    width: slot.slotWidthPx,
+    marginLeft: 0,
+    marginRight: 0,
+    visualPhase: slot.phase === "entering" ? "solo-entering" : "solo-exiting",
+  };
+}
+
+function computeMotherLayoutItem(motherPresence, motherWidth) {
+  if (!motherPresence || motherPresence.phase === "hidden") return null;
+  if (motherPresence.phase === "visible") {
+    return {
+      width: motherWidth,
+      marginLeft: 0,
+      marginRight: 0,
+      visualPhase: "visible",
+    };
+  }
+  if (motherPresence.mode === "merge-left") {
+    return {
+      width: MERGED_BLOB_WIDTH,
+      marginLeft: -MERGED_BLOB_WIDTH,
+      marginRight: 0,
+      visualPhase: "merged",
+    };
+  }
+  return {
+    width: motherWidth,
+    marginLeft: 0,
+    marginRight: 0,
+    visualPhase: motherPresence.phase === "entering" ? "solo-entering" : "solo-exiting",
+  };
+}
+
+function resolveClusterSoloState(slots, motherPresence, motherActive, anyAliveSlot) {
+  if (!motherActive && !anyAliveSlot) {
+    var motherExiting = motherPresence && motherPresence.phase === "exiting";
+    var slotExiting = slots.some(function (s) { return s.phase === "merging"; });
+    if (motherExiting || slotExiting) return "exiting";
+  }
+  if (motherPresence && motherPresence.phase === "entering" && motherPresence.mode === "solo" && !anyAliveSlot) {
+    return "entering";
+  }
+  var motherRendered = motherPresence && motherPresence.phase !== "hidden";
+  if (!motherRendered && slots.length === 1 && slots[0].phase === "entering") {
+    return "entering";
+  }
+  return "idle";
+}
+
+function computeRightClusterLayout(slots, motherPresence, motherWidth) {
+  var list = Array.isArray(slots) ? slots : [];
+  var motherActive = !!(motherPresence && (motherPresence.phase === "visible" || motherPresence.phase === "entering"));
+  var motherSplit = !!(motherPresence && motherPresence.phase === "visible");
+  var anyAliveSlot = list.some(function (s) { return s.phase !== "merging"; });
+  var slotGeos = list.map(function (slot, index) {
+    var after = list.slice(index + 1);
+    var hasSplitRight = motherSplit || after.some(function (s) { return s.phase === "split"; });
+    var hasRightAlive = motherActive || after.some(function (s) { return s.phase !== "merging"; });
+    var hasLeftAlive = list.slice(0, index).some(function (s) { return s.phase !== "merging"; });
+    return computeSlotLayoutItem(slot, hasSplitRight, hasRightAlive, hasLeftAlive);
+  });
+  var motherGeo = computeMotherLayoutItem(motherPresence, motherWidth);
+  var soloState = resolveClusterSoloState(list, motherPresence, motherActive, anyAliveSlot);
+  return {
+    slots: slotGeos,
+    mother: motherGeo,
+    soloState: soloState,
+  };
+}
+
+function renderGooLayerBlobs(layout, isFill) {
+  return (
+    <>
+      {layout.slots.map(function (geo) {
+        return (
+          <span
+            key={geo.key}
+            className={"workbench-island-goo-blob is-right-plugin is-" + geo.visualPhase}
+            style={buildGooBlobStyle(geo, isFill)}
+          />
+        );
+      })}
+      {layout.mother ? (
+        <span
+          className={"workbench-island-goo-blob is-right-mother is-" + layout.mother.visualPhase}
+          style={buildGooBlobStyle(layout.mother, isFill)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function WorkbenchRightGooStage({ ready, layout }) {
+  if (!ready || !layout || (!layout.mother && !layout.slots.length)) return null;
   return (
     <div className="workbench-island-goo-stage workbench-right-goo-stage" aria-hidden="true">
       <svg className="workbench-island-goo-defs" width="0" height="0">
@@ -235,38 +498,28 @@ function WorkbenchRightGooStage({ ready, slots, hasMother, motherWidth }) {
         </defs>
       </svg>
       <div className="workbench-island-goo-layer workbench-right-goo-layer is-border">
-        {slots.map(function (slot) {
-          return (
-            <span
-              key={slot.key}
-              className={"workbench-island-goo-blob is-right-plugin" + (slot.phase === "split" ? " is-split" : " is-merged")}
-              style={computeGooSlotGeometry(slot, false)}
-            />
-          );
-        })}
-        {hasMother ? <span className="workbench-island-goo-blob is-right-mother" style={{ width: motherWidth + "px" }} /> : null}
+        {renderGooLayerBlobs(layout, false)}
       </div>
       <div className="workbench-island-goo-layer workbench-right-goo-layer is-fill">
-        {slots.map(function (slot) {
-          return (
-            <span
-              key={slot.key}
-              className={"workbench-island-goo-blob is-right-plugin" + (slot.phase === "split" ? " is-split" : " is-merged")}
-              style={computeGooSlotGeometry(slot, true)}
-            />
-          );
-        })}
-        {hasMother ? <span className="workbench-island-goo-blob is-right-mother" style={{ width: fillMotherW + "px" }} /> : null}
+        {renderGooLayerBlobs(layout, true)}
       </div>
     </div>
   );
 }
 
 export {
+  MOTHER_SHELL_CHROME_PX,
+  MOTHER_SEP_WIDTH_PX,
   buildPluginIslandCandidates,
   useIslandExpirationClock,
-  useRightClusterMeasurements,
+  computeMotherCapsuleWidth,
+  useMotherSlotMeasurements,
+  useRightClusterBudget,
+  reconcileAnimatedSlots,
   useAnimatedPluginIslandSlots,
+  useAnimatedMotherPresence,
+  buildGooBlobStyle,
+  computeRightClusterLayout,
   WorkbenchRightGooStage,
   allocatePluginIslands,
 };

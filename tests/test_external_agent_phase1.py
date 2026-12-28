@@ -84,7 +84,7 @@ def _service(tasks=None):
 def test_recommended_agent_catalog_has_pinned_registry_distributions():
     from cyrene.plugins.builtin.cyrene_extensions.extension_catalog import RECOMMENDED_AGENTS, RECOMMENDED_AGENT_ORDER
 
-    assert RECOMMENDED_AGENT_ORDER == ("opencode", "codex-acp", "pi-acp")
+    assert RECOMMENDED_AGENT_ORDER == ("opencode", "codex-acp", "pi-acp", "gemini")
     for agent_id in RECOMMENDED_AGENT_ORDER:
         spec = RECOMMENDED_AGENTS[agent_id]
         assert spec["kind"] == "agent"
@@ -152,14 +152,14 @@ async def test_inline_proposal_rejects_invalid_manifests_and_sources(saved_setti
     with pytest.raises(ValueError, match="proposal_source_invalid"):
         await service.create_agent_install_proposal({"type": "inline"})
 
-    # Unsupported model access modes fall back to the safe Cyrene-managed default.
+    # External ACP agents always normalize to native agent_managed mode.
     from cyrene.plugins.builtin.cyrene_extensions import extension_agent_runtime as agent_runtime
 
     fallback = await service.create_agent_install_proposal(
         {"type": "inline", "manifest": _inline_manifest(modelAccess={"mode": "everything"})}
     )
     proposal = agent_runtime.get_agent_proposal(fallback["proposalId"])
-    assert proposal["manifest"]["modelAccess"]["mode"] == "cyrene_managed"
+    assert proposal["manifest"]["modelAccess"]["mode"] == "agent_managed"
 
 
 class _FakeStreamResponse:

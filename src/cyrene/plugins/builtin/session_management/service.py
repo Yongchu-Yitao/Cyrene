@@ -64,6 +64,7 @@ class SessionManagementService:
         self.worker = None
         self._notification_failures = {}
         self._task_event_observers = []
+        self._task_lifecycle_observers = []
 
     def add_task_event_observer(self, observer):
         if observer not in self._task_event_observers:
@@ -72,6 +73,23 @@ class SessionManagementService:
     def remove_task_event_observer(self, observer):
         if observer in self._task_event_observers:
             self._task_event_observers.remove(observer)
+
+    def add_task_lifecycle_observer(self, observer):
+        if observer not in self._task_lifecycle_observers:
+            self._task_lifecycle_observers.append(observer)
+
+    def remove_task_lifecycle_observer(self, observer):
+        if observer in self._task_lifecycle_observers:
+            self._task_lifecycle_observers.remove(observer)
+
+    async def _emit_lifecycle_event(self, event_name, owner, target, details):
+        for observer in list(self._task_lifecycle_observers):
+            try:
+                maybe = observer(event_name, owner, target, dict(details))
+                if asyncio.iscoroutine(maybe):
+                    await maybe
+            except Exception:
+                logger.exception("Task lifecycle observer failed for %s (%s)", target, event_name)
 
     _NOTIFICATION_RETRY_BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0)
 
@@ -215,7 +233,16 @@ class SessionManagementService:
                     if not task_workspace:
                         raise ValueError("workspace_path is required")
                     create_kwargs = {}
-                    for opt_key in ("permission_mode", "reasoning_effort", "boost_group_id", "boost_task_key"):
+                    for opt_key in (
+                        "permission_mode",
+                        "reasoning_effort",
+                        "boost_group_id",
+                        "boost_task_key",
+                        "executor_id",
+                        "agent_binding",
+                        "acp_config_values",
+                        "permission_policy",
+                    ):
                         if args.get(opt_key):
                             create_kwargs[opt_key] = args[opt_key]
                     await asyncio.to_thread(self.host.create, owner, target, args["title"], task_workspace, **create_kwargs)
@@ -235,6 +262,16 @@ class SessionManagementService:
                 self.store.save(key, fingerprint, result)
                 from cyrene.workbench.chat.chat_events import publish_chat_changed
                 chat = self.host.chat(target) or self.host.chat(owner) or {}
+                await self._emit_lifecycle_event(
+                    operation,
+                    owner,
+                    target,
+                    {
+                        "title": str(args.get("title") or chat.get("title") or ""),
+                        "origin_context_id": str(origin_context_id or self.store.origin_context_id(target) or ""),
+                        "result": dict(result) if isinstance(result, dict) else {},
+                    },
+                )
                 await publish_chat_changed(target, chat.get("projectId", ""), "assistant_task_updated")
                 return result
 
@@ -472,6 +509,37 @@ class SessionManagementService:
                     "owner_version": self.host.version(self.host.chat_metadata(owner)),
                 },
             )
+
+    def record_external_task_event(self, target: str, event: dict) -> bool:
+        """Bridge external ACP terminal/permission events into managed task notifications."""
+        if not target or not isinstance(event, dict) or not self.store.is_managed_session(target):
+            return False
+        record = self.store.session(target)
+        if record is None:
+            return False
+        owner = record["owner"]
+        try:
+            _, chat = self._owned(owner, target)
+        except ValueError:
+            return False
+        owner_chat = self.host.chat_metadata(owner)
+        if not owner_chat:
+            return False
+        normalized = {**event, "session_id": target}
+        pq = normalized.get("pending_question") if isinstance(normalized.get("pending_question"), dict) else {}
+        token = str(normalized.get("node_id") or pq.get("id") or normalized.get("run_id") or "")
+        event_id = "managed_ext_" + digest([target, self.host.version(chat), token, normalized.get("status")])
+        self.store.notify(
+            event_id,
+            owner,
+            target,
+            {
+                "event": normalized,
+                "target_version": self.host.version(chat),
+                "owner_version": self.host.version(owner_chat),
+            },
+        )
+        return True
 
     async def _notify_observers(self, row, payload):
         event = payload.get("event") or {}

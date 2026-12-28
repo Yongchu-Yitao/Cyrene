@@ -242,3 +242,181 @@ def test_task_context_execute_avoids_redundant_path_reads_and_inactive_expansion
         assert full_root["documents"]["cold_a"]["body"] == cold_a_body
         assert full_root["documents"]["cold_b"]["body"] == cold_b_body
         assert full_root["documents"]["live"]["summary"] == "paused live"
+
+
+def test_mutate_one_heals_duplicate_message_ordinals_without_truncating_tail(tmp_path):
+    import json
+    import sqlite3
+    from cyrene.workbench.chat.chat_application import merge_chat_messages_chronologically
+
+    db_file = tmp_path / "dup_heal.db"
+    repo = ChatRepository(str(db_file))
+    initial = [
+        {"id": f"m_{i}", "role": "user" if i % 2 == 0 else "assistant",
+         "content": f"turn-{i}", "createdAt": f"2026-12-28T03:{i:02d}:00+00:00"}
+        for i in range(12)
+    ]
+    repo.write({"chats": [{"id": "assistant_global", "messages": initial}]})
+
+    # Inject duplicate message_id rows mid-table, shifting raw SQLite ordinals ahead of deduped len.
+    with sqlite3.connect(db_file) as conn:
+        rows = conn.execute(
+            "SELECT message_id, payload_json FROM workbench_chat_messages WHERE chat_id='assistant_global' ORDER BY ordinal"
+        ).fetchall()
+        conn.execute("DELETE FROM workbench_chat_messages WHERE chat_id='assistant_global'")
+        injected = [*rows[:4], rows[3], rows[4], *rows[4:8], rows[7], *rows[8:]]
+        conn.executemany(
+            "INSERT INTO workbench_chat_messages(chat_id, ordinal, message_id, payload_json) VALUES (?,?,?,?)",
+            [("assistant_global", idx, mid, payload) for idx, (mid, payload) in enumerate(injected)],
+        )
+        conn.commit()
+
+    # Repeated mutate_one calls must never drop tail messages and must heal duplicate ordinals.
+    for step in range(4):
+        entry = {
+            "id": f"extra_{step}",
+            "role": "user",
+            "content": f"extra-{step}",
+            "createdAt": f"2026-12-28T04:0{step}:00+00:00",
+        }
+        repo.mutate_one(
+            "assistant_global",
+            lambda chat, item=entry: merge_chat_messages_chronologically(chat, [item]),
+        )
+
+    loaded = repo.get("assistant_global")
+    expected_ids = [*(f"m_{i}" for i in range(12)), *(f"extra_{step}" for step in range(4))]
+    assert [m["id"] for m in loaded["messages"]] == expected_ids
+
+    with sqlite3.connect(db_file) as conn:
+        stored = conn.execute(
+            "SELECT ordinal, message_id FROM workbench_chat_messages WHERE chat_id='assistant_global' ORDER BY ordinal"
+        ).fetchall()
+        summary = json.loads(
+            conn.execute("SELECT summary_json FROM workbench_chats WHERE chat_id='assistant_global'").fetchone()[0]
+        )
+    assert [ord_val for ord_val, _ in stored] == list(range(len(expected_ids)))
+    assert [mid for _, mid in stored] == expected_ids
+    assert summary["messageCount"] == len(expected_ids)
+
+
+def test_write_turn_after_mid_turn_guidance_and_interruption_preserves_all_turns(tmp_path):
+    import sqlite3
+    from cyrene.workbench.chat.chat_application import merge_chat_messages_chronologically
+    from cyrene.workbench.persistence.chat_append import merge_tail
+
+    db_file = tmp_path / "mid_turn.db"
+    repo = ChatRepository(str(db_file))
+    history = [
+        {"id": f"hist_{i}", "role": "user" if i % 2 == 0 else "assistant",
+         "content": f"history-{i}", "createdAt": f"2026-12-28T03:{10 + i:02d}:00+00:00"}
+        for i in range(10)
+    ]
+    repo.write({"chats": [{"id": "assistant_global", "messages": history}]})
+
+    # Begin turn: user_start appended via write_turn.
+    base_start = repo.get_for_append("assistant_global")
+    turn_chat = deepcopy(base_start)
+    user_start = {
+        "id": "msg_turn_start",
+        "role": "user",
+        "content": "继续刚刚的任务。",
+        "createdAt": "2026-12-28T04:14:52+00:00",
+    }
+    turn_chat["messages"].append(user_start)
+    repo.write_turn(turn_chat, base_chat=base_start)
+
+    # Live checkpoints before mid-turn guidance/interruption.
+    act_1 = {
+        "id": "run_1:activity:1",
+        "role": "assistant",
+        "content": "",
+        "activityCard": True,
+        "intermediate": True,
+        "timelineVersion": 1,
+        "timelineOrder": 1,
+        "status": "running",
+        "createdAt": "2026-12-28T04:14:58+00:00",
+    }
+    assert repo.upsert_live_message("assistant_global", act_1)
+
+    # Mid-turn guidance and speech-mute interruption persisted with role='user'.
+    guidance = {
+        "id": "msg_guidance_1",
+        "role": "user",
+        "content": "我身体太差了。",
+        "guidance": True,
+        "createdAt": "2026-12-28T04:15:20+00:00",
+    }
+    interruption = {
+        "id": "msg_interrupt_1",
+        "role": "user",
+        "content": "别说了。",
+        "interruption": True,
+        "createdAt": "2026-12-28T04:15:22+00:00",
+    }
+    repo.mutate_one("assistant_global", lambda c: merge_chat_messages_chronologically(c, [guidance]))
+    repo.mutate_one("assistant_global", lambda c: merge_chat_messages_chronologically(c, [interruption]))
+
+    act_2 = {
+        "id": "run_1:activity:2",
+        "role": "assistant",
+        "content": "",
+        "activityCard": True,
+        "intermediate": True,
+        "timelineVersion": 1,
+        "timelineOrder": 2,
+        "status": "running",
+        "createdAt": "2026-12-28T04:15:25+00:00",
+    }
+    assert repo.upsert_live_message("assistant_global", act_2)
+
+    # get_for_append must anchor at msg_turn_start, not at guidance/interruption.
+    finalize_base = repo.get_for_append("assistant_global")
+    assert finalize_base["messages"][0]["id"] == "msg_turn_start"
+
+    final_chat = deepcopy(finalize_base)
+    final_additions = [
+        {**act_1, "status": "completed"},
+        guidance,
+        interruption,
+        {**act_2, "status": "completed"},
+        {
+            "id": "run_1:message:3",
+            "role": "assistant",
+            "content": "怎么了？先照顾好身体。",
+            "status": "completed",
+            "processingDurationMs": 1200,
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            "createdAt": "2026-12-28T04:15:27+00:00",
+        },
+    ]
+    merge_chat_messages_chronologically(final_chat, final_additions)
+    repo.write_turn(final_chat, base_chat=finalize_base)
+
+    expected_ids = [
+        *(f"hist_{i}" for i in range(10)),
+        "msg_turn_start",
+        "run_1:activity:1",
+        "msg_guidance_1",
+        "msg_interrupt_1",
+        "run_1:activity:2",
+        "run_1:message:3",
+    ]
+    persisted = repo.get("assistant_global")
+    assert [m["id"] for m in persisted["messages"]] == expected_ids
+
+    with sqlite3.connect(db_file) as conn:
+        raw_ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT message_id FROM workbench_chat_messages WHERE chat_id='assistant_global' ORDER BY ordinal"
+            ).fetchall()
+        ]
+    assert raw_ids == expected_ids
+
+    # Also verify merge_tail directly when base_chat only saw post-guidance messages.
+    narrow_base = {"id": "assistant_global", "messages": [guidance, act_2]}
+    narrow_local = {"id": "assistant_global", "messages": final_additions}
+    merged_narrow = merge_tail(narrow_base, narrow_local, deepcopy(persisted))
+    assert [m["id"] for m in merged_narrow["messages"]] == expected_ids

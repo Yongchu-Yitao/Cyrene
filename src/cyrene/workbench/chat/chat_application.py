@@ -139,6 +139,15 @@ def agent_fields(chat: Mapping[str, Any]) -> dict[str, Any]:
     return fields
 
 
+def _default_boost_allow_external_agents() -> bool:
+    try:
+        from cyrene.platform import settings_store
+
+        return bool(settings_store.get("boost_allow_external_agents_default", False))
+    except Exception:
+        return False
+
+
 def new_chat(
     project_id: str,
     title: str = "",
@@ -186,6 +195,7 @@ def new_chat(
             True if project_memory_active is None else bool(project_memory_active)
         ),
         "boostActive": bool(boost_active),
+        "boostAllowExternalAgents": _default_boost_allow_external_agents(),
     }
     fields = _builtin_agent_fields(model)
     if isinstance(agent, Mapping):
@@ -600,6 +610,8 @@ def deduplicate_projected_messages(messages: list[Any]) -> list[Any]:
     """
 
     result: list[Any] = []
+    seen_ids: dict[str, int] = {}
+    seen_user_requests: dict[str, int] = {}
     activity_indices: dict[tuple[str, ...], list[int]] = {}
     reply_indices: dict[str, int] = {}
     for raw in messages_in_chronological_order(messages):
@@ -607,9 +619,25 @@ def deduplicate_projected_messages(messages: list[Any]) -> list[Any]:
             result.append(raw)
             continue
         message = dict(raw)
+        msg_id = str(message.get("id") or "").strip()
+        if msg_id and msg_id in seen_ids:
+            idx = seen_ids[msg_id]
+            result[idx] = {**result[idx], **message}
+            continue
         if str(message.get("role") or "") == "user":
+            req_id = str(message.get("clientRequestId") or "").strip()
+            if req_id and req_id in seen_user_requests:
+                idx = seen_user_requests[req_id]
+                result[idx] = {**result[idx], **message}
+                if msg_id:
+                    seen_ids[msg_id] = idx
+                continue
             activity_indices.clear()
             reply_indices.clear()
+            if msg_id:
+                seen_ids[msg_id] = len(result)
+            if req_id:
+                seen_user_requests[req_id] = len(result)
             result.append(message)
             continue
         activity_key = _activity_tool_call_key(message)
@@ -879,6 +907,7 @@ def public_chat_light(
         "modelSelectionId": chat.get("modelSelectionId") or "",
         "reasoningEffort": chat.get("reasoningEffort") or "",
         "boostActive": bool(chat.get("boostActive")),
+        "boostAllowExternalAgents": bool(chat.get("boostAllowExternalAgents")),
         "completedTurnCount": completed_turn_count(chat),
         "projectMemoryEnabled": isinstance(chat.get("projectMemorySnapshot"), Mapping),
         "projectMemoryModifiedAt": str(

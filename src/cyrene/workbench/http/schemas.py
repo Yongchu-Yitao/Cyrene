@@ -132,6 +132,7 @@ class ChatCreateBody(APIBody):
     remoteDeviceIds: list[str] = Field(default_factory=list, max_length=50)
     reasoningEffort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
     boostActive: bool | None = None
+    boostAllowExternalAgents: bool | None = None
     contextActivations: ComposerContextActivationsBody | None = None
 
 
@@ -147,6 +148,7 @@ class ChatUpdateBody(APIBody):
     model: str | None = Field(default=None, max_length=500)
     reasoningEffort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
     boostActive: bool | None = None
+    boostAllowExternalAgents: bool | None = None
     soulActive: bool | None = None
     workspaceActive: bool | None = None
     shortTermMemoryActive: bool | None = None
@@ -184,6 +186,7 @@ class ChatMessageBody(APIBody):
     model: str | None = Field(default=None, max_length=500)
     reasoningEffort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
     boost: bool | None = None
+    boostAllowExternalAgents: bool | None = None
     stream: bool = False
     retry: bool = False
     forkReplay: bool = False

@@ -1149,6 +1149,7 @@ class AgentSession:
         }
 
         marked_streamed = False
+        reply_chunks: list[str] = []
 
         async def publish(event: Mapping[str, Any]) -> None:
             nonlocal marked_streamed
@@ -1160,6 +1161,10 @@ class AgentSession:
                 marked_streamed = True
                 with self._state_lock:
                     self._streamed_transition_keys.add(transition_key)
+            if source_type == "reply_delta":
+                delta_text = str(event.get("delta") or "")
+                if delta_text:
+                    reply_chunks.append(delta_text)
             payload = {
                 key: clone_json_value(value)
                 for key, value in event.items()
@@ -1174,6 +1179,8 @@ class AgentSession:
                 _owned_data=True,
             )
 
+        publish.buffered_reply = lambda: "".join(reply_chunks)
+        publish.stream_source_id = stream_id
         return publish
 
     def _attach_plugin_packs(self) -> None:
@@ -1674,6 +1681,84 @@ class AgentSession:
         except Exception:
             logger.exception("Failed to fan runtime guidance out to child Agents")
         return None if already_mounted else guidance
+
+    def _mount_interrupted_assistant_prefix(
+        self,
+        trigger: ContextNode,
+        stream_sink: Any,
+        guidance_events: Sequence[Mapping[str, Any]],
+        *,
+        run_id: str,
+        transition_key: str,
+    ) -> ContextNode:
+        """Persist the exact user-perceived prefix before splicing preemption guidance."""
+        watermark: Mapping[str, Any] | None = None
+        generation = 0
+        for event in reversed(guidance_events):
+            payload = event.get("payload") if isinstance(event, Mapping) else None
+            if not isinstance(payload, Mapping):
+                continue
+            raw_wm = payload.get("spoken_watermark")
+            if isinstance(raw_wm, Mapping) and raw_wm:
+                watermark = raw_wm
+                generation = int(payload.get("generation") or raw_wm.get("generation") or 0)
+                break
+        if watermark is None:
+            return trigger
+        buffered_fn = getattr(stream_sink, "buffered_reply", None)
+        buffered = str(buffered_fn() if callable(buffered_fn) else "")
+        explicit_kept = watermark.get("kept_text")
+        if isinstance(explicit_kept, str):
+            delivered_prefix = explicit_kept
+        else:
+            raw_chars = next(
+                (
+                    watermark[key]
+                    for key in ("display_chars", "rendered_chars", "played_chars")
+                    if key in watermark and watermark[key] is not None
+                ),
+                None,
+            )
+            if raw_chars is not None:
+                try:
+                    limit = max(0, int(raw_chars))
+                except (TypeError, ValueError):
+                    limit = len(buffered)
+                delivered_prefix = buffered[:limit]
+            elif watermark.get("preserve_partial_prefix") is True:
+                delivered_prefix = buffered
+            else:
+                delivered_prefix = ""
+        if not delivered_prefix:
+            return trigger
+        partial_key = f"{transition_key}:partial:{generation}:{len(delivered_prefix)}"
+        node_id = self._stable_id("assistant_partial", partial_key)
+        with self._linearized_context_commit():
+            if self._transitions.closed or self._is_cancelled(run_id):
+                return trigger
+            try:
+                return self.store.get_node(self.tree.id, node_id)
+            except NodeNotFoundError:
+                return self.store.mount(
+                    self.tree.id,
+                    trigger.id,
+                    {
+                        "role": "assistant",
+                        "content": delivered_prefix,
+                        "partial": True,
+                        "interrupted": True,
+                        "intermediate": True,
+                        "answer_complete": False,
+                        "trigger_model": False,
+                        "spoken_chars": len(delivered_prefix),
+                        "generation": generation,
+                        "caused_by": transition_key,
+                        "run_id": run_id,
+                        "task_context_id": self.task_contexts.field("active"),
+                        "stream_source_id": str(getattr(stream_sink, "stream_source_id", "") or ""),
+                    },
+                    node_id=node_id,
+                )
 
     def _mark_assistant_intermediate(self, assistant: ContextNode) -> ContextNode:
         with self._linearized_context_commit():
@@ -3766,8 +3851,15 @@ class AgentSession:
                     self._streamed_transition_keys.discard(transition_key)
                 guidance_events = await self._collect_guidance()
                 if guidance_events:
-                    mounted_guidance = await self._mount_guidance(
+                    guidance_parent = self._mount_interrupted_assistant_prefix(
                         trigger,
+                        model_services["model_stream"],
+                        guidance_events,
+                        run_id=run_id,
+                        transition_key=transition_key,
+                    )
+                    mounted_guidance = await self._mount_guidance(
+                        guidance_parent,
                         guidance_events,
                         run_id=run_id,
                     )

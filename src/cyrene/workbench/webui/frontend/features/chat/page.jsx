@@ -70,7 +70,62 @@ function wbcCompleteBrowserTakeover(activeChat, payload, handleAnswer) {
   return Promise.resolve();
 }
 
-function WorkbenchChatPage({ active, project, modelOverride, railOverride, isolated, assistantBrowserRequest, onAssistantBrowserOpened, requestedChatId, requestedChatRevision, protectedChatId, renderConversation, hideConversationPanel, workspaceContent, onActivateWorkspace, newChatRequestId, pinnedSessions, onActiveChatChange, onActiveChatIdChange, onChatsChange, onWorkspaceTabsChange, workspaceTabRequest, onWorkspaceTabRequestHandled, navCollapsed, onToggleNavCollapsed, collapseControl, moduleDock }) {
+function hasRightCompanion(pane) {
+  return Boolean(pane && pane.content);
+}
+
+function hasTwoPaneColumns(panePresentation, pinnedCards, hasCompanion) {
+  return panePresentation.paneHasTwoColumns || pinnedCards.length > 0 || hasCompanion;
+}
+
+function renderCompanionRightCard(pane) {
+  if (!pane || !pane.content) return null;
+  var card = { id: pane.id || "companion-right", kind: pane.kind || "duplex-side" };
+  return <WbcPaneCardFrame
+    key={card.id}
+    card={card}
+    grip={<WbcSplitGripBar menuType="content" onClose={pane.onClose} />}
+  >
+    {pane.content}
+  </WbcPaneCardFrame>;
+}
+
+function renderRightPaneWithCompanion(opts) {
+  if (opts.pinnedCards.length) {
+    return <section key="right" className="wbc-pane-column right wbc-pinned-card-column" aria-label="已固定卡片">
+      <div className="wbc-pinned-card-scroll">
+        {opts.companionCard ? <div className="wbc-pinned-ordinary-pane" key="companion-right">{opts.companionCard}</div> : null}
+        {opts.cards.map(function (card, index) { return <div className="wbc-pinned-ordinary-pane" key={card.id}>{opts.renderPaneCard(card, "right", opts.cards.length, "right:" + index)}</div>; })}
+        {opts.pinnedCardsError && <p role="status" className="wbc-card-error">{opts.pinnedCardsError}</p>}
+        {opts.pinnedCards.map(card => <PinnedAssistantCard chatId={opts.activeChatId} key={card.card_id} card={card} />)}
+      </div>
+    </section>;
+  }
+  if (!opts.cards.length) {
+    return opts.companionCard ? <section key="right" className="wbc-pane-column right">{opts.companionCard}</section> : null;
+  }
+  return <section key="right" className="wbc-pane-column right vertical" style={{ gridTemplateRows: "1fr 1fr" }}>
+    {opts.cards.map(function (card, index) { return opts.renderPaneCard(card, "right", opts.cards.length, "right:" + index); })}
+    {opts.companionCard}
+  </section>;
+}
+
+function canClosePaneColumnWithExtras(side, pinnedCount, hasCompanion, cards, canClosePaneCard) {
+  return ((!pinnedCount && !hasCompanion) || side === "right") && cards.every(canClosePaneCard);
+}
+
+function buildRightColumnCloseAction(side, owner, pinnedCards, pinnedPlacement, companionRightPane) {
+  if (side !== "right") return null;
+  var unpin = pinnedCards.length ? function () { return unpinConversationCards(owner, pinnedPlacement); } : null;
+  var closeCompanion = companionRightPane && typeof companionRightPane.onClose === "function" ? companionRightPane.onClose : null;
+  if (!unpin && !closeCompanion) return null;
+  return async function () {
+    if (closeCompanion) closeCompanion();
+    if (unpin) await unpin();
+  };
+}
+
+function WorkbenchChatPage({ active, project, modelOverride, railOverride, isolated, assistantBrowserRequest, onAssistantBrowserOpened, requestedChatId, requestedChatRevision, protectedChatId, renderConversation, companionRightPane, hideConversationPanel, workspaceContent, onActivateWorkspace, newChatRequestId, pinnedSessions, onActiveChatChange, onActiveChatIdChange, onChatsChange, onWorkspaceTabsChange, workspaceTabRequest, onWorkspaceTabRequestHandled, navCollapsed, onToggleNavCollapsed, collapseControl, moduleDock }) {
   workbenchServices.i18n().use();
   var dataStore = workbenchServices.data();
   dataStore.useVersion();
@@ -1344,7 +1399,10 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     return ensureChat().then(function (chatId) {
       setActiveChat(function (prev) {
         if (!prev || prev.id !== chatId) return prev;
-        return typeof preparedInput.boost === "boolean" ? { ...prev, permissionMode: preparedInput.mode, boostActive: preparedInput.boost } : { ...prev, permissionMode: preparedInput.mode };
+        var next = { ...prev, permissionMode: preparedInput.mode };
+        if (typeof preparedInput.boost === "boolean") next.boostActive = preparedInput.boost;
+        if (typeof preparedInput.boostAllowExternalAgents === "boolean") next.boostAllowExternalAgents = preparedInput.boostAllowExternalAgents;
+        return next;
       });
       // The engine owns the stream (so it outlives this page) and enforces a
       // single in-flight run per conversation.
@@ -2024,7 +2082,8 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     activeChatId, sideVisible && !floatingConversationPanelOpen && !compactContextLayout
   );
   var paneCardCount = panePresentation.paneCardCount;
-  var paneHasTwoColumns = panePresentation.paneHasTwoColumns || pinnedCards.length > 0;
+  var hasCompanionRightPane = hasRightCompanion(companionRightPane);
+  var paneHasTwoColumns = hasTwoPaneColumns(panePresentation, pinnedCards, hasCompanionRightPane);
   var paneAxisDropAvailable = panePresentation.paneAxisDropAvailable;
   var paneOnlyCard = panePresentation.paneOnlyCard;
   var singlePaneDropUsesContextTracks = panePresentation.singlePaneDropUsesContextTracks;
@@ -2280,7 +2339,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   }
 
   function canClosePaneColumn(side) {
-    return (!pinnedCards.length || side === "right") && paneLayout[side].every(canClosePaneCard);
+    return canClosePaneColumnWithExtras(side, pinnedCards.length, hasCompanionRightPane, paneLayout[side], canClosePaneCard);
   }
 
   function closePaneCardWithConfirmation(card, ownerChatId) {
@@ -2291,10 +2350,10 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   async function closePaneColumn(side) {
     if (!canClosePaneColumn(side)) return { closed: false };
     var owner = String(activeChatId || "");
-    var unpin = side === "right" && pinnedCards.length ? () => unpinConversationCards(owner, pinnedPlacement) : null;
+    var beforeClose = buildRightColumnCloseAction(side, owner, pinnedCards, pinnedPlacement, companionRightPane);
     try {
       return await wbcClosePaneCardsWithConfirmation(
-        { projectId, surfaceSuppressionRef, closePaneCard, canClosePaneCard }, paneLayout[side], owner, unpin
+        { projectId, surfaceSuppressionRef, closePaneCard, canClosePaneCard }, paneLayout[side], owner, beforeClose
       );
     } catch (err) {
       workbenchServices.feedback().showToast("关闭卡片栏失败，请重试。" + wbcErrorText(err), "error");
@@ -2636,13 +2695,16 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   }
 
   function renderPaneColumn(side, cards) {
-    if (side === "right" && pinnedCards.length) return <section key={side} className="wbc-pane-column right wbc-pinned-card-column" aria-label="已固定卡片">
-      <div className="wbc-pinned-card-scroll">
-        {cards.map(function (card, index) { return <div className="wbc-pinned-ordinary-pane" key={card.id}>{renderPaneCard(card, side, cards.length, side + ":" + index)}</div>; })}
-        {pinnedCardsError && <p role="status" className="wbc-card-error">{pinnedCardsError}</p>}
-        {pinnedCards.map(card => <PinnedAssistantCard chatId={activeChatId} key={card.card_id} card={card} />)}
-      </div>
-    </section>;
+    if (side === "right" && (pinnedCards.length || hasCompanionRightPane)) {
+      return renderRightPaneWithCompanion({
+        cards: cards,
+        companionCard: renderCompanionRightCard(companionRightPane),
+        pinnedCards: pinnedCards,
+        pinnedCardsError: pinnedCardsError,
+        activeChatId: activeChatId,
+        renderPaneCard: renderPaneCard,
+      });
+    }
     if (!cards.length) return null;
     var ratio = side === "left" ? paneLayout.leftRatio : paneLayout.rightRatio;
     return (

@@ -284,6 +284,8 @@ def _project_prepared_messages(
             continue
         if role == "assistant":
             content_str = str(value.get("content") or "")
+            if value.get("partial") is True and value.get("interrupted") is True and content_str:
+                content_str = f"{content_str}\n\n[Interrupted by user before completion]"
             calls = value.get("tool_calls")
             pre_tool_replies = value.get("pre_tool_replies")
             if calls and pre_tool_replies:

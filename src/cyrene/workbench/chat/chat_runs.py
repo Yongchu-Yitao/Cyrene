@@ -155,6 +155,53 @@ def _ndjson_line(payload: dict[str, Any]) -> str:
     return _serialize_event_json(payload) + "\n"
 
 
+def _notify_duplex_stream_observer(
+    chat_id: str,
+    run_id: str,
+    event_type: str,
+    event: dict[str, Any],
+) -> None:
+    """Mirror personal assistant stream deltas into cyrene_duplex when operational."""
+    if chat_id != "assistant_global":
+        return
+    try:
+        from cyrene.core.plugin import application_plugin_service
+
+        duplex = application_plugin_service("duplex")
+        if duplex is None:
+            return
+        if event_type == "reply_start":
+            source_id = str(event.get("sourceId") or f"utt_{run_id}")
+            duplex.on_main_stream_started(chat_id, utterance_id=source_id, run_id=run_id)
+        elif event_type == "reply_delta":
+            delta = str(event.get("delta") or event.get("content") or "")
+            if delta:
+                duplex.on_main_stream_delta(
+                    chat_id,
+                    delta,
+                    utterance_id=str(event.get("sourceId") or f"utt_{run_id}"),
+                    run_id=run_id,
+                )
+        elif event_type in {"reply_done", "saved", "error", "interrupted", "awaiting_user"}:
+            final_text = ""
+            if event_type == "reply_done":
+                final_text = str(event.get("response") or event.get("content") or "")
+            elif event_type == "saved":
+                messages = event.get("assistantMessages")
+                if isinstance(messages, list):
+                    final_text = "\n".join(
+                        str(item.get("content") or "").strip()
+                        for item in messages
+                        if isinstance(item, dict)
+                        and item.get("role") == "assistant"
+                        and str(item.get("content") or "").strip()
+                        and not item.get("activityCard")
+                    )
+            duplex.on_main_stream_finished(chat_id, run_id=run_id, final_text=final_text)
+    except Exception:
+        logger.debug("Duplex stream observer skipped for %s", chat_id, exc_info=True)
+
+
 _LLM_CALL_HEAVY_REPLAY_FIELDS = frozenset({"messages", "tools", "context_trace"})
 
 
@@ -953,6 +1000,33 @@ class ChatRun:
             )
         return ""
 
+    def visible_interrupted_messages(self) -> list[dict[str, Any]]:
+        """Return non-empty partial assistant/activity timeline records when interrupted."""
+        now = utc_now_iso()
+        out: list[dict[str, Any]] = []
+        for raw in self.timeline.messages():
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            role = str(item.get("role") or "")
+            if role != "assistant":
+                continue
+            content = str(item.get("content") or "").strip()
+            trace = item.get("trace") if isinstance(item.get("trace"), list) else []
+            reasoning = str(item.get("reasoning") or "").strip()
+            attachments = item.get("attachments") if isinstance(item.get("attachments"), list) else []
+            if not content and not trace and not reasoning and not attachments and not item.get("assistantCard"):
+                continue
+            item["status"] = "cancelled"
+            item["interrupted"] = True
+            item.setdefault("runId", self.run_id)
+            if not str(item.get("createdAt") or item.get("created_at") or "").strip():
+                item["createdAt"] = now
+            if item.get("reasoningActive"):
+                item["reasoningActive"] = False
+            out.append(item)
+        return out
+
     def terminal_timeline_messages(
         self,
         activity_messages: list[dict[str, Any]],
@@ -1033,6 +1107,8 @@ class ChatRun:
         ``_publish_lock`` so SQLite contention cannot delay live delivery.
         """
         event_type = str(event.get("type") or "")
+        if event_type in {"reply_start", "reply_delta", "reply_done", "saved", "error", "interrupted", "awaiting_user"}:
+            _notify_duplex_stream_observer(self.chat_id, self.run_id, event_type, event)
         if _accepts_usage_event(event_type):
             try:
                 await _publish_usage_event(event, session_id=self.chat_id)
@@ -1274,11 +1350,73 @@ class ChatRunManager:
             return self._event_store.load_by_run_id(target)
         return None
 
-    def interrupt(self, chat_id: str) -> bool:
-        """Cancel a live run and wake attached streams immediately."""
+    def _persist_interrupted_timeline_messages(
+        self,
+        chat_id: str,
+        run_id: str,
+        partial_messages: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Persist interrupted partial assistant messages before notifying clients."""
+        if not partial_messages or self._repository is None:
+            return []
+        now = utc_now_iso()
+        additions: list[dict[str, Any]] = []
+        for raw in partial_messages:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            item["status"] = "cancelled"
+            item["interrupted"] = True
+            item.setdefault("runId", run_id)
+            if not str(item.get("createdAt") or item.get("created_at") or "").strip():
+                item["createdAt"] = now
+            additions.append(item)
+        if not additions:
+            return []
+
+        def persist(chat: dict[str, Any]) -> bool:
+            model = str(chat.get("model") or "")
+            if model:
+                for item in additions:
+                    item.setdefault("model", model)
+            merge_chat_messages_chronologically(chat, additions)
+            if chat.get("status") == "running":
+                chat["status"] = "idle"
+            chat["updatedAt"] = max(str(chat.get("updatedAt") or ""), now)
+            return True
+
+        self._repository.mutate_one(str(chat_id or ""), persist)
+        return additions
+
+    async def _commit_and_publish_interrupt(
+        self,
+        run: ChatRun,
+        partial_messages: list[dict[str, Any]],
+    ) -> None:
+        if partial_messages and self._repository is not None:
+            try:
+                await asyncio.to_thread(
+                    self._persist_interrupted_timeline_messages,
+                    run.chat_id,
+                    run.run_id,
+                    partial_messages,
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to persist partial interrupted reply for %s",
+                    run.chat_id,
+                    exc_info=True,
+                )
+        interrupt_event: dict[str, Any] = {"type": "interrupted", "chatId": run.chat_id}
+        if partial_messages:
+            interrupt_event["assistantMessages"] = partial_messages
+        await run.publish(interrupt_event)
+
+    def _begin_interrupt(self, chat_id: str) -> tuple[ChatRun, list[dict[str, Any]]] | None:
         run = self.get(chat_id)
         if run is None:
-            return False
+            return None
+        partial_messages = run.visible_interrupted_messages()
         self.conversation_runtime.request_cancel(chat_id, "user_interrupted")
         run.status = "cancelled"
         run.termination_reason = "user_interrupted"
@@ -1288,13 +1426,31 @@ class ChatRunManager:
             run.chat_id,
             reason=run.termination_reason,
         )
+        return run, partial_messages
+
+    def interrupt(self, chat_id: str) -> bool:
+        """Cancel a live run, committing visible partial replies before publishing interrupted."""
+        started = self._begin_interrupt(chat_id)
+        if started is None:
+            return False
+        run, partial_messages = started
         try:
-            asyncio.create_task(run.publish({"type": "interrupted", "chatId": run.chat_id}))
+            asyncio.create_task(self._commit_and_publish_interrupt(run, partial_messages))
         except RuntimeError:
-            pass
-        # Keep streams attached until the cancelled runner has closed its inbox
-        # and persisted the terminal outcome. ``publish`` provides immediate UI
-        # feedback; ``_drive`` sends the final wake after ``run.done`` is set.
+            if partial_messages and self._repository is not None:
+                try:
+                    self._persist_interrupted_timeline_messages(run.chat_id, run.run_id, partial_messages)
+                except Exception:
+                    logger.warning("Failed to persist partial interrupted reply for %s", run.chat_id, exc_info=True)
+        return True
+
+    async def interrupt_and_persist(self, chat_id: str) -> bool:
+        """Cancel a live run and await durable persistence of partial output before publishing."""
+        started = self._begin_interrupt(chat_id)
+        if started is None:
+            return False
+        run, partial_messages = started
+        await self._commit_and_publish_interrupt(run, partial_messages)
         return True
 
     async def terminate(

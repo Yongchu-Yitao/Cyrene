@@ -138,6 +138,33 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+.motion-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 240ms cubic-bezier(.25, .1, .25, 1);
+  min-width: 0;
+}
+
+.motion-disclosure[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.motion-clip {
+  min-height: 0;
+  overflow: hidden;
+  display: flow-root;
+}
+
+.motion-disclosure[data-open="true"][data-settled="true"] > .motion-clip {
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-disclosure {
+    transition: none;
+  }
+}
+
 /* Match the regular font used by PDF.js to measure character advances. */
 .pdfViewer .textLayer {
   font-weight: normal;

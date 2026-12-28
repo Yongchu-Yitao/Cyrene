@@ -31,6 +31,9 @@ _TASK_SCHEMA = {
         "key": {"type": "string", "minLength": 1, "maxLength": 48},
         "name": {"type": "string", "minLength": 1, "maxLength": 60},
         "role": {"type": "string", "enum": ["api", "ui", "metrics", "verify", "general"]},
+        "executor_id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "permission_policy": {"type": "string", "enum": ["ask_user", "auto_read_only", "auto_in_worktree", "auto_all"]},
+        "inspect_worktree_of": {"type": "string", "minLength": 1, "maxLength": 48},
         "goal": {"type": "string", "maxLength": 2000},
         "files": {"type": "array", "maxItems": 30, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
         "deliverable": {"type": "string", "maxLength": 1000},
@@ -196,11 +199,26 @@ def setup(context: PluginSetupContext) -> None:
         return
 
     is_pa = bool(context.data.get("personal_assistant"))
+    allow_external = bool(context.data.get("boost_allow_external_agents"))
 
     async def mount_commander_prompt(_event: HookEvent) -> dict[str, str]:
+        from cyrene.agents.executor_pool import list_executors
+
         groups = svc.store.list_groups_for_owner(session_id, active_only=True)
+        group_allows = any(bool(g.get("allow_external_agents")) for g in groups)
+        effective_allow = allow_external or group_allows
+        executors = (
+            [ex.to_public_dict() for ex in list_executors(include_external=True)]
+            if effective_allow
+            else []
+        )
         return {
-            "context": commander_prompt(is_personal_assistant=is_pa, active_groups=groups),
+            "context": commander_prompt(
+                is_personal_assistant=is_pa,
+                active_groups=groups,
+                allow_external_agents=effective_allow,
+                available_executors=executors,
+            ),
             "context_position": "system",
             "context_kind": "boost_commander_policy",
             "context_source": "cyrene_boost",
@@ -263,6 +281,18 @@ def application_setup(context) -> None:
                     minimum=MIN_CONCURRENCY,
                     maximum=MAX_CONCURRENCY,
                 ),
+                plugin_setting_spec(
+                    "boost_allow_external_agents_default",
+                    "boolean",
+                    False,
+                    tab="external-agents",
+                ),
+                plugin_setting_spec(
+                    "boost_worktree_isolation_enabled",
+                    "boolean",
+                    True,
+                    tab="external-agents",
+                ),
             ),
         ),
     )
@@ -282,6 +312,7 @@ plugin_pack = PluginPack(
                 "contract": {"type": "string", "maxLength": 4000},
                 "concurrency": {"type": "integer", "minimum": 1, "maximum": 12},
                 "workspace_path": {"type": "string", "maxLength": 4096},
+                "allow_external_agents": {"type": "boolean"},
                 "self_work": {
                     "type": "object",
                     "properties": {
@@ -331,11 +362,14 @@ plugin_pack = PluginPack(
         ),
         _make_tool(
             "boost_control",
-            "Control tasks inside a Boost group: retry a single failed task (preserving all completed work), add a follow-up task, stop one task, or stop the entire group.",
+            "Control tasks inside a Boost group: retry a single failed task (preserving all completed work), "
+            "add a follow-up task, stop one task, stop the entire group, merge a reviewed task branch, "
+            "or reassign a task to another Agent.",
             {
                 "group_id": _ID,
-                "action": {"type": "string", "enum": ["retry", "add_task", "stop_task", "stop_group"]},
+                "action": {"type": "string", "enum": ["retry", "add_task", "stop_task", "stop_group", "merge", "reassign"]},
                 "task_key": {"type": "string", "maxLength": 48},
+                "executor_id": {"type": "string", "maxLength": 64},
                 "message": {"type": "string", "maxLength": 4000},
                 "task": _TASK_SCHEMA,
             },

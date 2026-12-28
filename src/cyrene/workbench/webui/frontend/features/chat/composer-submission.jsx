@@ -137,7 +137,7 @@ function prepareSubmissionContext(options, submittedDescriptor, activateContext)
 }
 
 function submissionPayload(options, text, submittedCommand, submittedContextActivations) {
-    var { attachments, mode, agentManagedModels, selectedModelId, reasoningEffort, boostSupported, boostActive, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef } = options;
+    var { attachments, mode, agentManagedModels, selectedModelId, reasoningEffort, boostSupported, boostActive, boostAllowExternal, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef } = options;
     var payload = {
       message: text,
       attachments: attachments,
@@ -146,8 +146,11 @@ function submissionPayload(options, text, submittedCommand, submittedContextActi
       model: agentManagedModels ? "" : selectedModelId,
       reasoningEffort: agentManagedModels ? "" : reasoningEffort,
     };
-    if (boostSupported && !agentManagedModels) payload.boost = Boolean(boostActive);
-    else if (boostActive && !agentManagedModels) payload.boost = true;
+    if (boostSupported) payload.boost = Boolean(boostActive);
+    else if (boostActive) payload.boost = true;
+    if (boostActive || typeof boostAllowExternal === "boolean") {
+      payload.boostAllowExternalAgents = Boolean(boostAllowExternal);
+    }
     if (soulAvailable) payload.soulActive = personaOn;
     if (workspaceAvailable) {
       payload.workspaceOverride = workspaceOverride;

@@ -126,12 +126,12 @@ def test_profile_is_a_settings_item_without_a_collapsed_settings_icon_stack():
 
     assert '{ id: "profile", labelKey: "settings.page.profile", icon: "chart-line" }' in settings
     assert 'ids: ["general", "appearance", "shortcuts"]' in settings
-    assert 'ids: ["models", "agents", "search", "voice", "media"]' in settings
+    assert 'ids: ["models", "agents", "external-agents", "search", "voice", "media"]' in settings
     assert '{ id: "plugins", labelKey: "settings.pluginsTab", icon: "tools" }' not in settings
     assert 'tab === "plugins"' not in settings
     assert 'mode === "plugins"' not in settings
     icon_names = re.findall(r'\{ id: "[^"]+", labelKey: "[^"]+", icon: "([^"]+)"[^}]*\}', settings)
-    assert len(icon_names) == 21
+    assert len(icon_names) == 22
     assert len(set(icon_names)) == len(icon_names)
     assert 'className="settings-action-icon"' in settings
     build_source = (root / "src/cyrene/workbench/webui/build-jsx.mjs").read_text(encoding="utf-8")
@@ -151,7 +151,7 @@ def test_profile_is_a_settings_item_without_a_collapsed_settings_icon_stack():
     assert '"rail.profile": "个人信息"' in translations
     assert '"profile.basicInfo": "个人信息"' in translations
     for label in (
-        "语言与桌面", "界面与外观", "键盘快捷键", "模型服务", "助手行为",
+        "语言与桌面", "界面与外观", "键盘快捷键", "模型服务", "助手行为", "外部助手",
         "语音交互", "消息渠道", "远程设备", "连接与服务", "插件中心",
         "服务集成", "预算管理", "用量统计", "数据管理", "关于 Cyrene",
     ):

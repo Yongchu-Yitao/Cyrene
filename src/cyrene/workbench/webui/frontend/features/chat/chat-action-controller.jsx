@@ -142,6 +142,7 @@ function wbcHandleRetryMessage(context, messageId) {
       mode: retryMode,
       retryTruncateAfterMessageId: selection.truncateAfterMessageId,
       ...(typeof chat.boostActive === "boolean" ? { boost: chat.boostActive } : {}),
+      ...(typeof chat.boostAllowExternalAgents === "boolean" ? { boostAllowExternalAgents: chat.boostAllowExternalAgents } : {}),
     }, context.model);
   }
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;

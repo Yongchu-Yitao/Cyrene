@@ -530,6 +530,16 @@
         "name": "Boost 并行任务调度",
         "description": "提供按次生效的并行任务组、指挥群、DAG 依赖调度与文件归属软保护。"
       }
+    },
+    "cyrene_duplex": {
+      "en": {
+        "name": "Full-Duplex Harness",
+        "description": "Personal assistant pseudo-full-duplex control plane with parallel steering arbitration, side replies, generation-fenced task deliveries, and API voice ports."
+      },
+      "zh": {
+        "name": "全双工交互控制面",
+        "description": "面向个人助理的伪全双工 Harness：乐观先干、并行监听裁决、副作用微闸门、防幽灵回包围栏与纯 API 语音预留接口。"
+      }
     }
   },
   "plugins": {
@@ -3656,7 +3666,7 @@
     "boost_control": {
       "en": {
         "name": "Control Boost tasks",
-        "description": "Control tasks inside a Boost group: retry a single failed task (preserving all completed work), add a follow-up task, stop one task, or stop the entire group."
+        "description": "Control tasks inside a Boost group: retry a single failed task (preserving all completed work), add a follow-up task, stop one task, stop the entire group, merge a reviewed task branch, or reassign a task to another Agent."
       },
       "zh": {
         "name": "控制 Boost 任务",
@@ -3681,6 +3691,16 @@
       "zh": {
         "name": "在 Boost 指挥群提问",
         "description": "在指挥群中向同组任务或发起者提出定向问题并等待回复。"
+      }
+    },
+    "exit_voice_mode": {
+      "en": {
+        "description": "End the active live full-duplex voice conversation mode and release the microphone. Use this whenever the user asks to exit, close, leave, or turn off voice mode or voice chat.",
+        "name": "Exit voice mode"
+      },
+      "zh": {
+        "name": "退出语音模式",
+        "description": "结束正在进行的实时语音对话并释放麦克风。用户要求退出、关闭或离开语音聊天时使用。"
       }
     }
   }

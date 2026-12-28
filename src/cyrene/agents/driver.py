@@ -1,11 +1,4 @@
-"""Driver protocol and registry for the unified Agent Runtime.
-
-Routes and UI never branch on ``opencode`` / ``codex`` / ``pi`` product names;
-they ask the registry for a driver by name and speak the internal protocol
-below (handoff §5/§20).  Phase 1 ships the ACP stdio driver in a later step;
-this module defines the stable internal SPI, a typed registry, and a uniform
-error boundary (unknown driver → ``protocol_mismatch``).
-"""
+"""Driver protocol and registry for the unified Agent Runtime."""
 
 from __future__ import annotations
 
@@ -19,11 +12,7 @@ from cyrene.localization import localized
 
 @dataclass(frozen=True)
 class AgentStartRequest:
-    """Normalized start context handed to a driver's ``connect``.
-
-    Never carries long-lived credentials; gateway short-term tokens and
-    Agent-owned credentials are injected by the model binders separately.
-    """
+    """Normalized start context handed to a driver's ``connect``."""
 
     installation_id: str
     settings: dict[str, Any] = field(default_factory=dict)
@@ -31,12 +20,15 @@ class AgentStartRequest:
     chat_id: str = ""
     run_id: str = ""
     workspace_path: str = ""
+    actor_id: str = "primary"
+    parent_run_id: str | None = None
+    session_key: str = ""
+    permission_evaluator: Any = None
+    keep_warm: bool = True
 
 
 @runtime_checkable
 class AgentDriver(Protocol):
-    """Driver side: inspect an installation and create a connection."""
-
     async def inspect(self, installation: dict[str, Any]) -> AgentDescriptor: ...
 
     async def connect(self, request: AgentStartRequest) -> "AgentConnection": ...
@@ -44,13 +36,6 @@ class AgentDriver(Protocol):
 
 @runtime_checkable
 class AgentConnection(Protocol):
-    """Connection side: session lifecycle, prompt, interaction, events.
-
-    Every optional operation must be gated by a capability check first;
-    unsupported operations return the stable ``capability_missing`` failure
-    kind instead of failing silently (handoff §5).
-    """
-
     async def authenticate(self, request: dict[str, Any]) -> dict[str, Any]: ...
 
     async def open_session(self, request: dict[str, Any]) -> dict[str, Any]: ...

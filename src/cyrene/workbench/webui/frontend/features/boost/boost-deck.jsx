@@ -116,6 +116,9 @@ function groupMetaText(group, prog) {
 function BoostCardTaskRow({ task, onClick }) {
   var role = task.role || "general";
   var status = task.status || "queued";
+  var agentLabel = task.executor_name && task.executor_id && task.executor_id !== "cyrene"
+    ? task.executor_name
+    : "";
   return (
     <button type="button" className="wbc-boost-card-row" onClick={onClick}>
       <span className={"wbc-boost-badge is-sm wbc-boost-role-" + role}>
@@ -125,6 +128,8 @@ function BoostCardTaskRow({ task, onClick }) {
         <span className="wbc-boost-card-row-name">{task.name}</span>
         {task.is_self_work ? (
           <span className="wbc-boost-card-self-tag">{wbcT("boost.selfShort", "亲自")}</span>
+        ) : agentLabel ? (
+          <span className="wbc-boost-card-self-tag">{agentLabel}</span>
         ) : null}
         {task.goal ? <span className="wbc-boost-card-row-goal">{task.goal}</span> : null}
       </span>

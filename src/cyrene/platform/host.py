@@ -765,8 +765,6 @@ def _run_electron_mode() -> None:
             enable_background_plugins=True,
         )
         app.state.web_port = int(selected_port)
-        from cyrene.agents.model_gateway import configure_model_gateway
-        configure_model_gateway(selected_port)
         import uvicorn
         config = uvicorn.Config(app, host="127.0.0.1", port=selected_port, log_level="info")
         server = uvicorn.Server(config)
@@ -953,8 +951,6 @@ def _run_web_gui() -> None:
             enable_background_plugins=True,
         )
         app.state.web_port = int(selected_port)
-        from cyrene.agents.model_gateway import configure_model_gateway
-        configure_model_gateway(selected_port)
         import uvicorn
         config = uvicorn.Config(app, host="127.0.0.1", port=selected_port, log_level="info")
         server = uvicorn.Server(config)

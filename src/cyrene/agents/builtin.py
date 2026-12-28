@@ -1,7 +1,8 @@
 """Built-in Cyrene Agent descriptor and external-driver binding normalization.
 
-The built-in entry describes the native Plugin/ContextTree Agent.  External
-ACP Agents use drivers; the native Agent deliberately has no subprocess driver.
+The built-in entry describes the native Plugin/ContextTree Agent using Cyrene's
+own model configurations.  External ACP Agents always run in native
+``agent_managed`` mode using their own authentication and ACP config options.
 """
 
 from __future__ import annotations
@@ -20,8 +21,6 @@ BUILTIN_DRIVER = "cyrene_builtin"
 BUILTIN_PROTOCOL_VERSION = 1
 BUILTIN_AGENT_VERSION = "1.0.0"
 
-# The built-in agent keeps the full Workbench surface it already offers today;
-# external agents start from their probed/declared capabilities instead.
 BUILTIN_AGENT_CAPABILITIES: dict[str, Any] = {
     "session": {"load": "supported", "fork": "supported", "close": "supported"},
     "input": {
@@ -122,7 +121,7 @@ def _first(raw: dict[str, Any], *keys: str) -> Any:
 
 
 def normalize_agent_binding(raw: dict[str, Any] | None) -> AgentBinding:
-    """Normalize a raw chat/request binding; absent/legacy → built-in Agent."""
+    """Normalize a raw chat/request binding; absent/legacy -> built-in Agent."""
     if not isinstance(raw, dict):
         return builtin_binding()
     installation_id = str(_first(raw, "installationId", "installation_id") or "").strip()
@@ -145,8 +144,14 @@ def normalize_model_access(
     raw: dict[str, Any] | None,
     *,
     default_model: str = "",
+    is_external: bool = False,
 ) -> ModelAccess:
-    """Normalize a raw modelAccess snapshot; absent/legacy → cyrene-managed."""
+    """Normalize a raw modelAccess snapshot.
+
+    External ACP agents always run in native ``agent_managed`` mode.
+    """
+    if is_external:
+        return ModelAccess(mode="agent_managed")
     if not isinstance(raw, dict):
         return default_model_access(model=default_model)
     return ModelAccess(
@@ -165,24 +170,27 @@ def normalize_agent_fields(
     capabilities_raw: dict[str, Any] | None = None,
     capabilities_revision: int | None = None,
 ) -> dict[str, Any]:
-    """Return the camelCase chat-storage block (handoff §14).
-
-    ``agent`` / ``modelAccess`` / ``capabilities`` / ``capabilitiesRevision``
-    are normalized together so a chat always has a coherent snapshot.  External
-    agents may start with ``capabilities: {}`` until a probe fills them.
-    """
+    """Return the camelCase chat-storage block."""
     installation_id = (
         str(_first(agent_raw, "installationId", "installation_id") or "").strip()
         if isinstance(agent_raw, dict)
         else ""
     )
-    if not installation_id or installation_id == BUILTIN_INSTALLATION_ID:
+    is_external = bool(installation_id and installation_id != BUILTIN_INSTALLATION_ID)
+    if not is_external:
         agent_dict = dict(_BUILTIN_BINDING_PUBLIC_DICT)
         capabilities = _clone_builtin_capabilities()
     else:
         agent_dict = normalize_agent_binding(agent_raw).to_public_dict()
         capabilities = normalize_capabilities(capabilities_raw)
-    if not isinstance(model_access_raw, dict):
+    if is_external:
+        model_access_dict = {
+            "mode": "agent_managed",
+            "profileId": "",
+            "protocol": "",
+            "model": "",
+        }
+    elif not isinstance(model_access_raw, dict):
         model_access_dict = {
             "mode": "cyrene_managed",
             "profileId": "",
@@ -218,11 +226,7 @@ def normalize_agent_fields(
 
 
 def chat_agent_fields(chat: dict[str, Any]) -> dict[str, Any]:
-    """Normalize the agent block of one stored chat for public snapshots.
-
-    Read-only normalization: legacy chats without agent fields surface the
-    built-in Cyrene Agent without rewriting the store.
-    """
+    """Normalize the agent block of one stored chat for public snapshots."""
     if not isinstance(chat, dict):
         chat = {}
     stored_agent = chat.get("agent") if isinstance(chat.get("agent"), dict) else None
@@ -261,5 +265,4 @@ class BuiltinAgentDriver:
 
 
 def builtin_driver() -> BuiltinAgentDriver:
-    """Driver factory registered under ``BUILTIN_DRIVER`` in the registry."""
     return BuiltinAgentDriver()

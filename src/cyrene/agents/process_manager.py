@@ -1,10 +1,18 @@
-"""Installation-keyed ACP stdio process lifecycle.
+"""Multi-instance concurrent ACP stdio process pool.
 
-Phase 1 keeps one shared ACP process per installation id.  The manager is the
-only place that turns an installation record into a running transport; it
-re-validates the record (driver, enabled, install state, bare command) and
-applies the runtime's own argument allowlist so Manifest-provided args are
-never executed (handoff §17).
+Manages warm ACP stdio transports keyed by ``(installation_id, session_key)``
+so multiple instances of the same external ACP (e.g., parallel Codex or
+OpenCode workers running in isolated Git worktrees) execute concurrently
+without blocking one another.
+
+Lifecycle properties:
+* Re-validates the installation record before every spawn.
+* Supports official ACP registry arguments for curated agents (``opencode``,
+  ``codex-acp``, ``pi-acp``, ``gemini``) plus validated flag-only manifest args.
+* Keeps idle processes warm up to ``idle_ttl_seconds`` and enforces an LRU cap
+  (``max_instances``) to prevent runaway background processes.
+* Automatically replaces crashed transports or transports whose spawn
+  signature (command, args, cwd, env) changed.
 """
 
 from __future__ import annotations
@@ -14,7 +22,10 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -30,16 +41,31 @@ logger = logging.getLogger(__name__)
 
 ACP_STDIO_DRIVER = "acp_stdio"
 
-# Built-in ACP stdio invocation profiles.  These are the *only* argument
-# sources in phase 1: known recommended agents map to fixed built-in args, and
-# every other agent runs with zero args.  Manifest/installation args are
-# deliberately ignored and logged (never executed) until a reviewed profile
-# mechanism lands.
+# Curated official ACP stdio invocation arguments.
 BUILTIN_PROFILE_ARGS: dict[str, tuple[str, ...]] = {
     "opencode": ("acp",),
     "codex-acp": (),
     "pi-acp": (),
+    "gemini": ("--acp",),
 }
+
+# Safe CLI argument token pattern for reviewed official ACP registry manifests.
+_SAFE_ARG_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:=/-]{1,80}$")
+
+DEFAULT_IDLE_TTL_SECONDS = 180.0
+DEFAULT_MAX_POOL_INSTANCES = 12
+
+
+@dataclass
+class _PoolEntry:
+    pool_key: tuple[str, str]
+    installation_id: str
+    session_key: str
+    transport: AcpStdioTransport
+    signature: str
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    in_use: bool = False
+    last_used_at: float = field(default_factory=time.monotonic)
 
 
 def configured_agent_proxy_environment() -> dict[str, str]:
@@ -53,19 +79,26 @@ def profile_args_for(agent_id: str) -> tuple[str, ...]:
     return BUILTIN_PROFILE_ARGS.get(str(agent_id or "").strip(), ())
 
 
+def _safe_manifest_args(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    tokens: list[str] = []
+    for item in raw[:8]:
+        token = str(item or "").strip()
+        if not token or not _SAFE_ARG_TOKEN_RE.fullmatch(token):
+            return ()
+        if token.startswith("/") or ".." in token:
+            return ()
+        tokens.append(token)
+    return tuple(tokens)
+
+
 _MANAGED_BIN_CHECKED = False
 _MANAGED_BIN_RESULT: str | None = None
 
 
 def _managed_runtime_bin_dir() -> str | None:
-    """Bin directory holding the managed Node.js/npm runtime, if resolvable.
-
-    ACP adapter shims are ``#!/usr/bin/env node`` wrappers, so the managed
-    Node runtime must be visible to the child even when the parent process was
-    launched from a minimal GUI PATH. The optional environment Plugin exposes
-    this through the application service port. The result is memoized per
-    process because it only affects newly spawned children.
-    """
+    """Bin directory holding the managed Node.js/npm runtime, if resolvable."""
     global _MANAGED_BIN_CHECKED, _MANAGED_BIN_RESULT
     if _MANAGED_BIN_CHECKED:
         return _MANAGED_BIN_RESULT
@@ -84,21 +117,10 @@ def _managed_runtime_bin_dir() -> str | None:
 
 
 def agent_child_path_dirs(installation: dict[str, Any]) -> list[str]:
-    """Extra PATH directories to prepend for an ACP child process.
-
-    Managed installs live under ``extensions/agents/<agent_id>/<version>``;
-    the adapter shim and any bundled runtime dependency (e.g. the ``pi``
-    executable for pi-acp) sit on that prefix's ``node_modules/.bin``.
-    Prepending that directory plus the managed Node bin directory lets
-    adapters resolve their own executables regardless of the parent PATH.
-    """
+    """Extra PATH directories to prepend for an ACP child process."""
     dirs: list[str] = []
     managed_path = str(installation.get("managed_path") or "").strip()
     if managed_path:
-        # Resolve only the directory itself, not the shim file: npm's
-        # node_modules/.bin shims are symlinks to the real script, so
-        # resolving the file would inject the package's dist/ dir instead of
-        # the .bin directory that holds sibling executables (e.g. pi).
         shim_dir = Path(managed_path).parent.resolve()
         if shim_dir.is_dir() and str(shim_dir) not in dirs:
             dirs.append(str(shim_dir))
@@ -116,13 +138,7 @@ def prepend_path_dirs(path: str, dirs: list[str]) -> str:
 
 
 def agent_child_path(installation: dict[str, Any]) -> str:
-    """Return the effective PATH used to validate and spawn an Agent.
-
-    Managed bins stay first for reproducibility, while the complete user PATH
-    remains available as a fallback for every Agent command and runtime
-    dependency. ``ensure_user_path`` augments ``os.environ`` during normal app
-    startup, including GUI launches whose inherited PATH is minimal.
-    """
+    """Return the effective PATH used to validate and spawn an Agent."""
     return prepend_path_dirs(
         os.environ.get("PATH", ""),
         agent_child_path_dirs(installation),
@@ -130,33 +146,29 @@ def agent_child_path(installation: dict[str, Any]) -> str:
 
 
 class AcpProcessManager:
-    """Spawns, caches, and reaps ACP stdio transports keyed by installation."""
+    """Multi-instance warm ACP stdio process pool keyed by ``(installation_id, session_key)``."""
 
     def __init__(
         self,
         *,
         transport_factory: Callable[..., AcpStdioTransport] | None = None,
         which_fn: Callable[[str], str | None] | None = None,
+        idle_ttl_seconds: float = DEFAULT_IDLE_TTL_SECONDS,
+        max_instances: int = DEFAULT_MAX_POOL_INSTANCES,
     ) -> None:
-        self._transports: dict[str, AcpStdioTransport] = {}
-        self._transport_signatures: dict[str, str] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._entries: dict[tuple[str, str], _PoolEntry] = {}
+        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._global_lock = asyncio.Lock()
         self._transport_factory = transport_factory or AcpStdioTransport
         self._which_fn = which_fn
+        self._idle_ttl_seconds = max(0.0, float(idle_ttl_seconds))
+        self._max_instances = max(1, int(max_instances))
 
     # ------------------------------------------------------------------
     # Validation (stable AgentRuntimeError kinds)
     # ------------------------------------------------------------------
 
     def validate_installation(self, installation: dict[str, Any] | None) -> None:
-        """Validate the states that must hold *before* any process starts.
-
-        Raises ``AgentRuntimeError`` with stable kinds: ``protocol_mismatch``
-        (wrong driver), ``agent_disabled`` (explicitly disabled),
-        ``agent_crashed`` (runtime in a failed state), and
-        ``dependency_missing`` (incomplete install / unresolvable command).
-        """
         if not isinstance(installation, dict):
             raise AgentRuntimeError(
                 "dependency_missing",
@@ -229,9 +241,6 @@ class AcpProcessManager:
                 ),
                 detail={"command": command},
             )
-        # The owning Plugin records executable dependencies declaratively.
-        # The runtime validates those names without knowing which Plugin or
-        # catalog produced the installation record.
         raw_dependencies = installation.get("runtime_dependencies")
         dependencies = raw_dependencies if isinstance(raw_dependencies, list) else []
         for raw_dependency in dependencies:
@@ -260,39 +269,39 @@ class AcpProcessManager:
                 )
 
     def _which(self, command: str, search_path: str) -> str | None:
-        """Resolve a bare command with the same PATH policy used for spawning."""
         if self._which_fn is not None:
             return self._which_fn(command)
         return shutil.which(command, path=search_path)
 
     def resolve_args(self, installation: dict[str, Any]) -> tuple[str, ...]:
-        """Return the built-in profile args for this installation.
+        """Return invocation args for an ACP agent.
 
-        Manifest-provided args are never used in phase 1; they are logged so an
-        operator can see the profile is pending review.
+        Known recommended agents use their curated profile args.  Other
+        verified installations may supply validated safe flag tokens from their
+        manifest.
         """
         agent_id = str(installation.get("agent_id") or "").strip()
-        args = profile_args_for(agent_id)
-        manifest = installation.get("manifest")
-        declared_args: Any = None
-        if isinstance(manifest, dict):
-            drivers = manifest.get("drivers")
-            if isinstance(drivers, list):
-                for driver in drivers:
-                    if isinstance(driver, dict) and str(driver.get("kind") or "") == ACP_STDIO_DRIVER:
-                        declared_args = driver.get("args")
-                        break
-        if declared_args:
-            logger.warning(
-                "ignoring manifest-provided args for agent %r (profile args %r used; "
-                "manifest args not executed in phase 1)",
-                agent_id,
-                args,
-            )
-        return args
+        if agent_id in BUILTIN_PROFILE_ARGS:
+            return BUILTIN_PROFILE_ARGS[agent_id]
+        raw_args = installation.get("args")
+        if raw_args is None:
+            manifest = installation.get("manifest")
+            if isinstance(manifest, dict):
+                raw_args = manifest.get("args")
+                if raw_args is None and isinstance(manifest.get("drivers"), list):
+                    for driver in manifest["drivers"]:
+                        if isinstance(driver, dict) and str(driver.get("kind") or "") == ACP_STDIO_DRIVER:
+                            raw_args = driver.get("args")
+                            break
+        if raw_args:
+            safe = _safe_manifest_args(raw_args)
+            if safe:
+                return safe
+            logger.warning("ignoring unsafe manifest args for agent %r: %r", agent_id, raw_args)
+        return ()
 
     # ------------------------------------------------------------------
-    # Transport lifecycle
+    # Transport lifecycle (multi-instance warm pool)
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -303,22 +312,11 @@ class AcpProcessManager:
         env: dict[str, str],
         cwd: str | None,
     ) -> str:
-        """Fingerprint process inputs without retaining credential values.
-
-        Cyrene-managed model access is represented by a short-lived gateway
-        token in the child environment.  Reusing an ACP process after that
-        token changes leaves the Agent holding a revoked credential because a
-        running process cannot have its environment updated.
-        """
         payload = json.dumps(
             {
                 "command": command,
                 "args": list(args),
                 "cwd": cwd or "",
-                # PATH carries only the injected runtime dirs, which cannot be
-                # changed inside a running process; excluding it avoids tearing
-                # down live transports when npm discoverability changes
-                # (extension enablement, nvm installs) mid-session.
                 "env": sorted((key, value) for key, value in env.items() if key != "PATH"),
             },
             ensure_ascii=True,
@@ -326,19 +324,43 @@ class AcpProcessManager:
         ).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
+    async def evict_idle(self, *, force_to_limit: bool = False) -> int:
+        """Close idle entries past TTL or exceeding ``max_instances``."""
+        now = time.monotonic()
+        to_close: list[_PoolEntry] = []
+        async with self._global_lock:
+            for key, entry in list(self._entries.items()):
+                if entry.transport.is_closed:
+                    self._entries.pop(key, None)
+                    continue
+                if not entry.in_use and self._idle_ttl_seconds > 0 and (now - entry.last_used_at) >= self._idle_ttl_seconds:
+                    self._entries.pop(key, None)
+                    to_close.append(entry)
+            if force_to_limit and len(self._entries) >= self._max_instances:
+                idle_entries = sorted(
+                    (e for e in self._entries.values() if not e.in_use),
+                    key=lambda e: e.last_used_at,
+                )
+                while len(self._entries) >= self._max_instances and idle_entries:
+                    victim = idle_entries.pop(0)
+                    self._entries.pop(victim.pool_key, None)
+                    to_close.append(victim)
+        for entry in to_close:
+            try:
+                await entry.transport.close()
+            except Exception:
+                logger.warning("Failed closing evicted ACP transport %s", entry.pool_key, exc_info=True)
+        return len(to_close)
+
     async def get_transport(
         self,
         installation: dict[str, Any],
         *,
+        session_key: str = "default",
         env: dict[str, str] | None = None,
         cwd: str | None = None,
     ) -> AcpStdioTransport:
-        """Return the shared transport for an installation, creating it on demand.
-
-        The installation record is re-validated on every request. A running
-        transport is reused only when its complete spawn configuration still
-        matches; scoped model credentials and proxy changes force a restart.
-        """
+        """Return or spawn a transport for ``(installation_id, session_key)``."""
         installation_id = str(installation.get("installation_id") or "")
         if not installation_id:
             raise AgentRuntimeError(
@@ -348,6 +370,8 @@ class AcpProcessManager:
                     "安装记录缺少 installation_id",
                 ),
             )
+        normalized_session = str(session_key or "default").strip() or "default"
+        pool_key = (installation_id, normalized_session)
         self.validate_installation(installation)
         args = self.resolve_args(installation)
         command = str(installation.get("command") or "").strip()
@@ -365,31 +389,33 @@ class AcpProcessManager:
             env=child_env,
             cwd=cwd,
         )
-        transport = self._transports.get(installation_id)
+
+        entry = self._entries.get(pool_key)
         if (
-            transport is not None
-            and not transport.is_closed
-            and self._transport_signatures.get(installation_id) == signature
+            entry is not None
+            and not entry.transport.is_closed
+            and entry.signature == signature
         ):
-            return transport
+            entry.last_used_at = time.monotonic()
+            return entry.transport
+
+        await self.evict_idle(force_to_limit=True)
+
         async with self._global_lock:
-            transport = self._transports.get(installation_id)
+            entry = self._entries.get(pool_key)
             if (
-                transport is not None
-                and not transport.is_closed
-                and self._transport_signatures.get(installation_id) == signature
+                entry is not None
+                and not entry.transport.is_closed
+                and entry.signature == signature
             ):
-                return transport
-            if transport is not None:
-                self._transports.pop(installation_id, None)
-                self._transport_signatures.pop(installation_id, None)
+                entry.last_used_at = time.monotonic()
+                return entry.transport
+            if entry is not None:
+                self._entries.pop(pool_key, None)
                 try:
-                    await transport.close()
+                    await entry.transport.close()
                 except Exception:
-                    logger.exception(
-                        "Failed to replace stale ACP transport for %s",
-                        installation_id,
-                    )
+                    logger.exception("Failed to replace stale ACP transport for %s", pool_key)
             managed_path = str(installation.get("managed_path") or "").strip()
             which_fn = self._which_fn
             if which_fn is None:
@@ -406,74 +432,131 @@ class AcpProcessManager:
                 which_fn=which_fn,
             )
             await transport.start()
-            self._transports[installation_id] = transport
-            self._transport_signatures[installation_id] = signature
+            new_entry = _PoolEntry(
+                pool_key=pool_key,
+                installation_id=installation_id,
+                session_key=normalized_session,
+                transport=transport,
+                signature=signature,
+                lock=self._locks.setdefault(pool_key, asyncio.Lock()),
+                in_use=False,
+                last_used_at=time.monotonic(),
+            )
+            self._entries[pool_key] = new_entry
             return transport
 
     async def acquire_transport(
         self,
         installation: dict[str, Any],
         *,
+        session_key: str = "default",
         env: dict[str, str] | None = None,
         cwd: str | None = None,
+        keep_warm: bool = True,
     ) -> tuple[AcpStdioTransport, Callable[[], Awaitable[None]]]:
-        """Lease one installation transport exclusively to a connection.
+        """Lease a transport exclusively for ``(installation_id, session_key)``.
 
-        ACP stdio has one notification stream, so sharing a transport between
-        concurrent sessions would misroute events. The lease serializes turns,
-        probes and authentication while preserving the process between turns.
+        Different ``session_key`` values for the same ``installation_id`` get
+        independent subprocesses and run in parallel.  When ``keep_warm`` is
+        True, releasing a healthy lease leaves the process warm in the pool
+        until idle TTL or explicit release.
         """
         installation_id = str(installation.get("installation_id") or "")
-        lock = self._locks.setdefault(installation_id, asyncio.Lock())
+        normalized_session = str(session_key or "default").strip() or "default"
+        pool_key = (installation_id, normalized_session)
+        lock = self._locks.setdefault(pool_key, asyncio.Lock())
         await lock.acquire()
         try:
-            transport = await self.get_transport(installation, env=env, cwd=cwd)
+            transport = await self.get_transport(
+                installation,
+                session_key=normalized_session,
+                env=env,
+                cwd=cwd,
+            )
+            entry = self._entries.get(pool_key)
+            if entry is not None:
+                entry.in_use = True
+                entry.last_used_at = time.monotonic()
         except BaseException:
             lock.release()
             raise
 
-        async def release_lease() -> None:
+        released = False
+
+        async def release_lease(*, force_close: bool = False) -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
             try:
-                await self.release(installation_id)
+                entry_ref = self._entries.get(pool_key)
+                if entry_ref is not None:
+                    entry_ref.in_use = False
+                    entry_ref.last_used_at = time.monotonic()
+                if force_close or not keep_warm or transport.is_closed:
+                    await self.release_session(installation_id, normalized_session)
             finally:
                 if lock.locked():
                     lock.release()
 
         return transport, release_lease
 
-    async def release(self, installation_id: str) -> None:
-        """Close and forget the transport for one installation."""
-        target = str(installation_id or "")
-        transport = self._transports.pop(target, None)
-        self._transport_signatures.pop(target, None)
-        if transport is not None:
+    async def release_session(self, installation_id: str, session_key: str) -> None:
+        """Close and forget one specific ``(installation_id, session_key)`` transport."""
+        pool_key = (str(installation_id or ""), str(session_key or "default").strip() or "default")
+        entry = self._entries.pop(pool_key, None)
+        if entry is not None:
             try:
-                await transport.close()
+                await entry.transport.close()
             except Exception:
-                logger.exception("Failed to close ACP transport for %s", target)
+                logger.exception("Failed to close ACP transport for %s", pool_key)
+
+    async def release(self, installation_id: str) -> None:
+        """Close and forget all transports belonging to one installation."""
+        target = str(installation_id or "")
+        entries = [
+            self._entries.pop(key)
+            for key in list(self._entries)
+            if key[0] == target
+        ]
+        if not entries:
+            return
+        results = await asyncio.gather(
+            *(entry.transport.close() for entry in entries),
+            return_exceptions=True,
+        )
+        for entry, result in zip(entries, results):
+            if isinstance(result, Exception):
+                logger.warning("Failed to close ACP transport %s: %s", entry.pool_key, result)
 
     async def close_all(self) -> None:
         """Gracefully shut down every managed transport."""
-        transports = list(self._transports.values())
-        self._transports.clear()
-        self._transport_signatures.clear()
-        if not transports:
+        entries = list(self._entries.values())
+        self._entries.clear()
+        self._locks.clear()
+        if not entries:
             return
         results = await asyncio.gather(
-            *(transport.close() for transport in transports),
+            *(entry.transport.close() for entry in entries),
             return_exceptions=True,
         )
-        for transport, result in zip(transports, results):
+        for result in results:
             if isinstance(result, Exception):
                 logger.warning("ACP transport close failed: %s", result)
 
     def active_count(self) -> int:
-        return sum(1 for transport in self._transports.values() if not transport.is_closed)
+        return sum(1 for entry in self._entries.values() if not entry.transport.is_closed)
 
-    def get(self, installation_id: str) -> AcpStdioTransport | None:
-        transport = self._transports.get(str(installation_id or ""))
-        if transport is not None and not transport.is_closed:
-            return transport
+    def get(self, installation_id: str, *, session_key: str | None = None) -> AcpStdioTransport | None:
+        target = str(installation_id or "")
+        if session_key is not None:
+            entry = self._entries.get((target, str(session_key or "default").strip() or "default"))
+            if entry is not None and not entry.transport.is_closed:
+                return entry.transport
+            return None
+        for key, entry in self._entries.items():
+            if key[0] == target and not entry.transport.is_closed:
+                return entry.transport
         return None
 
 

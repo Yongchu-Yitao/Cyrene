@@ -79,6 +79,7 @@ def _make_send_operation(*, should_generate_title: bool, is_external_agent: bool
     op.chat = {"id": "wbchat_first"}
     op.agent_message = "你好"
     op.external = SimpleNamespace()
+    op.origin = SimpleNamespace(agent_message_kind="")
     op.options = SimpleNamespace(retry=False, lang="zh", boost=False, requested_effort="")
     op.environment = SimpleNamespace(workspace_dir="/tmp/ws")
     op.routes = SimpleNamespace(register_attachments_kb=lambda *_a, **_k: None)

@@ -11,6 +11,17 @@ from .service import BoostGroupService, configured_max_concurrency
 def register_routes(context, service: BoostGroupService) -> None:
     router = context.router
 
+    @router.get("/api/workbench/executors")
+    async def list_workbench_executors(include_external: bool = True):
+        from cyrene.agents.executor_pool import list_executors
+
+        return {
+            "executors": [
+                ex.to_public_dict()
+                for ex in list_executors(include_external=bool(include_external))
+            ]
+        }
+
     @router.get("/api/workbench/boost/groups")
     async def list_groups(owner_session_id: str = ""):
         owner = str(owner_session_id or "").strip()
@@ -114,5 +125,68 @@ def register_routes(context, service: BoostGroupService) -> None:
                 answer=str(body.get("answer") or "").strip(),
                 client_request_id=str(body.get("client_request_id") or "").strip(),
             )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @router.post("/api/workbench/boost/groups/{group_id}/tasks/{task_key}/reassign")
+    async def reassign_task(group_id: str, task_key: str, body: dict = Body(...)):
+        group = service.store.get_group(group_id)
+        if group is None:
+            return JSONResponse({"error": "Boost task group not found"}, status_code=404)
+        try:
+            executor_id = str((body or {}).get("executor_id") or (body or {}).get("executorId") or "").strip()
+            if not executor_id:
+                raise ValueError("executor_id is required")
+            req_id = str((body or {}).get("client_request_id") or f"ui_reassign_{task_key}_{executor_id}_{group['updated_at']}")
+            res = await service.control(
+                group["owner_session_id"],
+                {
+                    "group_id": group_id,
+                    "action": "reassign",
+                    "task_key": task_key,
+                    "executor_id": executor_id,
+                    "message": str((body or {}).get("message") or ""),
+                },
+                effect=req_id,
+                workspace=group["workspace_path"],
+            )
+            return {"ok": True, **res, "group": service.store.get_group_snapshot(group_id)}
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @router.post("/api/workbench/boost/groups/{group_id}/tasks/{task_key}/merge")
+    async def merge_task(group_id: str, task_key: str, body: dict = Body(default={})):
+        group = service.store.get_group(group_id)
+        if group is None:
+            return JSONResponse({"error": "Boost task group not found"}, status_code=404)
+        try:
+            req_id = str((body or {}).get("client_request_id") or f"ui_merge_{task_key}_{group['updated_at']}")
+            res = await service.control(
+                group["owner_session_id"],
+                {"group_id": group_id, "action": "merge", "task_key": task_key},
+                effect=req_id,
+                workspace=group["workspace_path"],
+            )
+            return {"ok": True, **res, "group": service.store.get_group_snapshot(group_id)}
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @router.post("/api/workbench/boost/groups/{group_id}/commander")
+    async def switch_commander(group_id: str, body: dict = Body(...)):
+        group = service.store.get_group(group_id)
+        if group is None:
+            return JSONResponse({"error": "Boost task group not found"}, status_code=404)
+        try:
+            executor_id = str((body or {}).get("executor_id") or (body or {}).get("executorId") or "").strip()
+            if not executor_id:
+                raise ValueError("executor_id is required")
+            req_id = str((body or {}).get("client_request_id") or f"ui_cmd_{executor_id}_{group['updated_at']}")
+            res = await service.control(
+                group["owner_session_id"],
+                {"group_id": group_id, "action": "set_commander", "executor_id": executor_id},
+                effect=req_id,
+                workspace=group["workspace_path"],
+            )
+            return {"ok": True, **res, "group": service.store.get_group_snapshot(group_id)}
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)

@@ -125,19 +125,20 @@ _AGENT_BASE_CAPABILITIES: dict[str, dict] = {
     "session": {"load": "supported", "fork": "unknown", "close": "supported"},
     "input": {"text": "supported", "image": "unknown", "file": "unknown", "audio": "unknown"},
     "output": {"streaming": "supported", "reasoning": "unknown", "toolLifecycle": "supported", "artifacts": "unknown", "diff": "unknown"},
-    "interaction": {"permission": "agent_defined", "elicitation": "unknown", "steer": "unknown", "cancel": "supported"},
-    "model": {"agentManaged": "supported", "cyreneManaged": ["openai_chat", "openai_responses"], "switchDuringSession": "unsupported", "reasoningEffort": "supported"},
+    "interaction": {"permission": "agent_defined", "elicitation": "unknown", "steer": "supported", "cancel": "supported"},
+    "model": {"agentManaged": "supported", "cyreneManaged": [], "switchDuringSession": "unsupported", "reasoningEffort": "supported"},
 }
 
 RECOMMENDED_AGENTS: dict[str, dict] = {
     "opencode": {
         "agentId": "opencode", "name": "OpenCode", "kind": "agent",
         "displayName": "OpenCode", "publisher": "Anomaly", "recommended": True,
-        "description": "Open-source coding agent driven over ACP stdio.",
-        "description_zh": "通过 ACP stdio 驱动的开源编程智能体。",
-        "driver": "acp_stdio", "protocol_version": 1, "command": "opencode",
+        "description": "Open-source coding assistant for implementation and code review.",
+        "description_zh": "开源编程助手，支持代码编写与审查。",
+        "driver": "acp_stdio", "protocol_version": 1, "command": "opencode", "args": ["acp"],
+        "login_command": "opencode auth login",
         "recommended_version": "1.18.18", "version_source": "acp_registry",
-        "default_model_access": "cyrene_managed", "risk": "medium",
+        "default_model_access": "agent_managed", "risk": "medium",
         "capabilities": _AGENT_BASE_CAPABILITIES,
         "distribution": {
             "kind": "binary",
@@ -155,9 +156,10 @@ RECOMMENDED_AGENTS: dict[str, dict] = {
     "codex-acp": {
         "agentId": "codex-acp", "name": "Codex ACP", "kind": "agent",
         "displayName": "Codex ACP", "publisher": "Agent Client Protocol", "recommended": True,
-        "description": "Codex CLI exposed through the Agent Client Protocol.",
-        "description_zh": "通过 Agent Client Protocol 提供的 Codex CLI。",
-        "driver": "acp_stdio", "protocol_version": 1, "command": "codex-acp",
+        "description": "OpenAI Codex coding assistant for planning and implementation.",
+        "description_zh": "OpenAI Codex 编程助手，擅长任务规划与代码实现。",
+        "driver": "acp_stdio", "protocol_version": 1, "command": "codex-acp", "args": [],
+        "login_command": "codex login",
         "recommended_version": "1.2.0", "version_source": "acp_registry",
         "default_model_access": "agent_managed", "risk": "medium",
         "capabilities": _AGENT_BASE_CAPABILITIES,
@@ -167,20 +169,30 @@ RECOMMENDED_AGENTS: dict[str, dict] = {
     "pi-acp": {
         "agentId": "pi-acp", "name": "Pi ACP", "kind": "agent",
         "displayName": "Pi ACP", "publisher": "Sergii Kozak", "recommended": True,
-        "description": "Pi coding agent exposed through the Agent Client Protocol.",
-        "description_zh": "通过 Agent Client Protocol 提供的 Pi 编程智能体。",
-        "driver": "acp_stdio", "protocol_version": 1, "command": "pi-acp",
+        "description": "Lightweight coding assistant for fast edits and debugging.",
+        "description_zh": "轻量级编程助手，适合快速代码修改与调试。",
+        "driver": "acp_stdio", "protocol_version": 1, "command": "pi-acp", "args": [],
+        "login_command": "pi",
         "recommended_version": "0.0.33", "version_source": "acp_registry",
         "default_model_access": "agent_managed", "risk": "medium",
         "capabilities": _AGENT_BASE_CAPABILITIES,
         "distribution": {"kind": "npm", "package": "pi-acp@0.0.33"},
-        # The pi-acp adapter spawns the ``pi`` executable when a session/new
-        # request arrives, but the adapter package does not bundle it. Install
-        # the pinned runtime alongside the adapter (same staging prefix) so the
-        # agent works without relying on a global npm install or shell PATH.
         "dependency": {"kind": "npm", "package": "@earendil-works/pi-coding-agent@0.74.2", "bin": "pi"},
         "repository": "https://github.com/svkozak/pi-acp",
     },
+    "gemini": {
+        "agentId": "gemini", "name": "Gemini CLI", "kind": "agent",
+        "displayName": "Gemini CLI", "publisher": "Google", "recommended": True,
+        "description": "Google Gemini coding assistant for design and multi-file analysis.",
+        "description_zh": "Google Gemini 编程助手，擅长方案设计与多文件分析。",
+        "driver": "acp_stdio", "protocol_version": 1, "command": "gemini", "args": ["--acp"],
+        "login_command": "gemini",
+        "recommended_version": "0.74.1", "version_source": "acp_registry",
+        "default_model_access": "agent_managed", "risk": "medium",
+        "capabilities": _AGENT_BASE_CAPABILITIES,
+        "distribution": {"kind": "npm", "package": "@google/gemini-cli@0.74.1"},
+        "repository": "https://github.com/google-gemini/gemini-cli",
+    },
 }
 
-RECOMMENDED_AGENT_ORDER = ("opencode", "codex-acp", "pi-acp")
+RECOMMENDED_AGENT_ORDER = ("opencode", "codex-acp", "pi-acp", "gemini")

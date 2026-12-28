@@ -348,16 +348,17 @@ async def test_per_turn_boost_clamps_effort_preserves_preference_and_rejects_ext
     assert recorded["effort"] == "xhigh"
     assert op.chat["reasoningEffort"] == "medium"
 
-    # 2. External agent with Boost -> rejected 400
+    # 2. External agent with Boost -> now supported (external ACP can act as Commander)
     op_ext = object.__new__(_SendOperation)
     op_ext.chat_id = "c2"
-    op_ext.chat = {"id": "c2"}
+    op_ext.chat = {"id": "c2", "modelAccess": {"mode": "agent_managed"}}
     op_ext.is_external_agent = True
     op_ext.options = SendOptions.parse({"message": "hi", "boost": True, "lang": "zh"})
     op_ext.service = SimpleNamespace(run_manager=SimpleNamespace(get=lambda _: None))
     selected, err = await op_ext._select_model()
-    assert selected is None
-    assert err.status_code == 400
+    assert err is None
+    assert selected is not None
+    assert op_ext.chat["boostActive"] is True
 
 
 @pytest.mark.asyncio
@@ -391,7 +392,12 @@ async def test_boost_http_routes_and_builtin_discovery(tmp_path):
     assert "boost" in exposed
     assert "boost" in provided
     assert "boost_settings" in provided
-    assert any(s.key == "boost_max_concurrency" for s in provided["boost_settings"].specs)
+    spec_keys = {s.key for s in provided["boost_settings"].specs}
+    assert {
+        "boost_max_concurrency",
+        "boost_allow_external_agents_default",
+        "boost_worktree_isolation_enabled",
+    }.issubset(spec_keys)
     assert PluginApplicationHost is not None
 
     owner_chat = {"id": "chat_http", "kind": "chat", "projectId": "p_http", "workspaceOverride": str(tmp_path)}

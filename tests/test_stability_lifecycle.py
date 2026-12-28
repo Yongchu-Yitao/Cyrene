@@ -16,19 +16,30 @@ from cyrene.workbench.core_adapter.conversation_runtime import ConversationConfi
 
 def blocked_transport(**kwargs):
     entered = asyncio.Event()
+    from acp.client.connection import ClientSideConnection
+    from cyrene.agents.acp_transport import _BoundedStdioTransport
+
     class Stdin:
+        def is_closing(self):
+            return False
+        def close(self):
+            return None
         def write(self, data):
             json.loads(data)
         async def drain(self):
             entered.set()
             await asyncio.Event().wait()
-    process = SimpleNamespace(returncode=None, pid=1, stdin=Stdin())
+
+    reader = asyncio.StreamReader()
+    process = SimpleNamespace(returncode=None, pid=1, stdin=Stdin(), stdout=reader, stderr=None)
     def terminate():
         process.returncode = -15
     process.terminate = terminate
     transport = AcpStdioTransport("fake-agent", **kwargs)
     transport._started = True
     transport.process = process
+    transport._sdk_transport = _BoundedStdioTransport(transport, reader, process.stdin)
+    transport.connection = ClientSideConnection(transport.client, transport._sdk_transport, use_unstable_protocol=True)
     return transport, entered
 
 
@@ -36,8 +47,7 @@ def blocked_transport(**kwargs):
 async def test_request_deadline_covers_pipe_backpressure():
     transport, _ = blocked_transport(request_timeout=0.02)
     with pytest.raises(AcpTransportError, match="timed out"):
-        await asyncio.wait_for(transport.request("initialize"), 1)
-    assert not transport._pending
+        await asyncio.wait_for(transport.request("initialize", {}), 1)
     assert transport._closed
     assert transport.process.returncode is not None
 
@@ -46,38 +56,37 @@ async def test_request_deadline_covers_pipe_backpressure():
 async def test_unlimited_prompt_still_has_finite_write_deadline():
     transport, _ = blocked_transport(write_timeout=0.02)
     with pytest.raises(AcpTransportError, match="write did not settle"):
-        await asyncio.wait_for(transport.request("session/prompt", timeout=0), 1)
-    assert not transport._pending
+        await asyncio.wait_for(transport.request("session/prompt", {}, timeout=0), 1)
 
 
 @pytest.mark.asyncio
 async def test_cancel_during_write_retires_stream_and_releases_request():
     transport, entered = blocked_transport()
-    request = asyncio.create_task(transport.request("initialize"))
+    request = asyncio.create_task(transport.request("initialize", {}))
     await entered.wait()
     request.cancel()
     with pytest.raises(asyncio.CancelledError):
         await request
-    assert not transport._pending
     assert transport._closed
     with pytest.raises(AcpTransportError):
-        await transport.request("initialize")
+        await transport.request("initialize", {})
 
 
 @pytest.mark.asyncio
 async def test_queue_overflow_is_terminal_and_does_not_evict_permission():
-    transport = AcpStdioTransport("fake-agent", notification_limit=2)
+    transport, _ = blocked_transport(notification_limit=2)
     pending = asyncio.get_running_loop().create_future()
-    transport._pending[1] = pending
+    transport.connection._conn._pending[1] = pending
     permission = {"jsonrpc": "2.0", "id": 42, "method": ACP_METHOD_REQUEST_PERMISSION, "params": {}}
     delta = {"jsonrpc": "2.0", "method": "session/update", "params": {}}
     transport._queue_notification(permission)
     transport._queue_notification(delta)
     transport._queue_notification(delta)
-    with pytest.raises(AcpTransportError) as raised:
+    with pytest.raises(ConnectionError):
         await pending
-    assert raised.value.detail["kind"] == "event_overflow"
-    assert raised.value.retryable is False
+    assert transport._terminal_error is not None
+    assert transport._terminal_error.detail["kind"] == "event_overflow"
+    assert transport._terminal_error.retryable is False
     iterator = transport.notifications()
     assert await anext(iterator) == permission
     assert await anext(iterator) == delta

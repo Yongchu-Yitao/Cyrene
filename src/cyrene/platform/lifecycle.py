@@ -13,7 +13,7 @@ async def shutdown_background_work() -> None:
     preserving the Plugin ContextTrees that startup recovery reopens.
     """
     from cyrene.agents import get_acp_runtime_service
-    from cyrene.agents.model_gateway import revoke_all_model_gateway_scopes
+    from cyrene.agents.swarm_mcp import get_swarm_mcp_bridge
 
     await get_acp_runtime_service().close_all()
-    revoke_all_model_gateway_scopes()
+    await get_swarm_mcp_bridge().close()

@@ -16,10 +16,16 @@ import {
   computePluginIslandPopoverAnchor,
 } from "./topbar-plugin-island.jsx"
 import {
+  MOTHER_SEP_WIDTH_PX,
   buildPluginIslandCandidates,
   useIslandExpirationClock,
-  useRightClusterMeasurements,
+  computeMotherCapsuleWidth,
+  useMotherSlotMeasurements,
+  useRightClusterBudget,
   useAnimatedPluginIslandSlots,
+  useAnimatedMotherPresence,
+  buildGooBlobStyle,
+  computeRightClusterLayout,
   WorkbenchRightGooStage,
   allocatePluginIslands,
 } from "./topbar-right-goo.jsx"
@@ -288,23 +294,9 @@ function WorkbenchRuntimeMenuItem({ kind, label, title, count, isOpen, onClick, 
   );
 }
 
-function WorkbenchTerminalChip({ compact, runningTerminals, isOpen, onClick, onContextMenu, onKeyDown, t }) {
-  var m = buildTerminalChipMeta(runningTerminals, isOpen, t);
-  if (compact) return <WorkbenchRuntimeMenuItem kind="terminal" label={m.idleLabel} title={m.tip} count={m.count} isOpen={isOpen} onClick={onClick} onKeyDown={onKeyDown} />;
+function WorkbenchTerminalChipBody({ m }) {
   return (
-    <button
-      type="button"
-      data-workbench-topbar-item="runtime-terminals"
-      data-cyrene-context-menu="true"
-      className={m.cls}
-      aria-haspopup="dialog"
-      aria-expanded={isOpen}
-      aria-label={m.tip}
-      title={m.tip}
-      onClick={onClick}
-      onContextMenu={onContextMenu}
-      onKeyDown={onKeyDown}
-    >
+    <>
       {m.hasRunning ? <span className="workbench-runtime-live-dot" aria-hidden="true" /> : null}
       <span className="workbench-runtime-term-icon" aria-hidden="true"><WorkbenchTerminalIcon /></span>
       {m.hasRunning ? (
@@ -316,30 +308,40 @@ function WorkbenchTerminalChip({ compact, runningTerminals, isOpen, onClick, onC
       ) : (
         <span className="workbench-runtime-term-label is-idle-text">{m.idleLabel}</span>
       )}
-    </button>
+    </>
   );
 }
 
-function WorkbenchPluginIconStack({ compact, pluginTools, overflowCount, candidates, isOpen, onClick, onContextMenu, onKeyDown, t }) {
-  var count = pluginTools.length;
-  var tip = t("workbench.runtimeDock.pluginsTip", { count: count }, "Plugins ({count})");
-  if (compact) return <WorkbenchRuntimeMenuItem kind="plugin" label={t("workbench.runtimeDock.plugins", "Plugins")} title={tip} count={count} isOpen={isOpen} onClick={onClick} onKeyDown={onKeyDown} />;
-  var visible = pluginTools.slice(0, 3);
-
+function WorkbenchTerminalChip({ compact, asSizer, hidden, runningTerminals, isOpen, onClick, onContextMenu, onKeyDown, t }) {
+  var m = buildTerminalChipMeta(runningTerminals, isOpen, t);
+  if (compact) return <WorkbenchRuntimeMenuItem kind="terminal" label={m.idleLabel} title={m.tip} count={m.count} isOpen={isOpen} onClick={onClick} onKeyDown={onKeyDown} />;
+  if (asSizer) return <span className={m.cls} aria-hidden="true"><WorkbenchTerminalChipBody m={m} /></span>;
   return (
     <button
       type="button"
-      data-workbench-topbar-item="runtime-plugins"
-      data-cyrene-context-menu="true"
-      className={"workbench-runtime-plugin-btn" + (isOpen ? " active" : "") + (overflowCount > 0 ? " has-overflow-islands" : "")}
+      data-workbench-topbar-item={hidden ? undefined : "runtime-terminals"}
+      data-cyrene-context-menu={hidden ? undefined : "true"}
+      className={m.cls}
+      tabIndex={hidden ? -1 : 0}
+      aria-hidden={hidden || undefined}
       aria-haspopup="dialog"
       aria-expanded={isOpen}
-      aria-label={tip}
-      title={tip}
+      aria-label={m.tip}
+      title={m.tip}
       onClick={onClick}
       onContextMenu={onContextMenu}
       onKeyDown={onKeyDown}
     >
+      <WorkbenchTerminalChipBody m={m} />
+    </button>
+  );
+}
+
+function WorkbenchPluginIconStackBody({ pluginTools, overflowCount, candidates }) {
+  var count = pluginTools.length;
+  var visible = pluginTools.slice(0, 3);
+  return (
+    <>
       <span className="workbench-runtime-plugin-stack" aria-hidden="true">
         {visible.length ? visible.map(function (tool, index) {
           var key = String(tool.pack_id || "") + ":" + String(tool.id || tool.view || index);
@@ -360,6 +362,34 @@ function WorkbenchPluginIconStack({ compact, pluginTools, overflowCount, candida
       </span>
       <span className="workbench-runtime-plugin-count">{count}</span>
       {overflowCount > 0 ? <span className="workbench-runtime-overflow-dot" aria-hidden="true" /> : null}
+    </>
+  );
+}
+
+function WorkbenchPluginIconStack({ compact, asSizer, hidden, pluginTools, overflowCount, candidates, isOpen, onClick, onContextMenu, onKeyDown, t }) {
+  var count = pluginTools.length;
+  var tip = t("workbench.runtimeDock.pluginsTip", { count: count }, "Plugins ({count})");
+  if (compact) return <WorkbenchRuntimeMenuItem kind="plugin" label={t("workbench.runtimeDock.plugins", "Plugins")} title={tip} count={count} isOpen={isOpen} onClick={onClick} onKeyDown={onKeyDown} />;
+  var cls = "workbench-runtime-plugin-btn" + (isOpen ? " active" : "") + (overflowCount > 0 ? " has-overflow-islands" : "");
+  if (asSizer) return <span className={cls} aria-hidden="true"><WorkbenchPluginIconStackBody pluginTools={pluginTools} overflowCount={overflowCount} candidates={candidates} /></span>;
+
+  return (
+    <button
+      type="button"
+      data-workbench-topbar-item={hidden ? undefined : "runtime-plugins"}
+      data-cyrene-context-menu={hidden ? undefined : "true"}
+      className={cls}
+      tabIndex={hidden ? -1 : 0}
+      aria-hidden={hidden || undefined}
+      aria-haspopup="dialog"
+      aria-expanded={isOpen}
+      aria-label={tip}
+      title={tip}
+      onClick={onClick}
+      onContextMenu={onContextMenu}
+      onKeyDown={onKeyDown}
+    >
+      <WorkbenchPluginIconStackBody pluginTools={pluginTools} overflowCount={overflowCount} candidates={candidates} />
     </button>
   );
 }
@@ -685,17 +715,76 @@ function WorkbenchRuntimePopover({ menu, tab, setTab, dragging, projectId, termi
   ), document.body);
 }
 
-function WorkbenchRightMotherCapsule({ compact, motherRef, showTerminal, showPlugins, runningTerminals, pluginTools, overflowCount, candidates, pop, onOpenContextMenu, onKeyDown, t }) {
-  var renderTerm = compact || showTerminal;
-  var renderPlugins = compact || showPlugins;
-  if (!renderTerm && !renderPlugins) return null;
+function WorkbenchRightMotherSizer({ termSizerRef, pluginSizerRef, runningTerminals, pluginTools, overflowCount, candidates, t }) {
+  return (
+    <div className="workbench-island-sat-sizer workbench-runtime-dock-sizer" aria-hidden="true">
+      <span ref={termSizerRef} className="workbench-runtime-dock-sizer-item">
+        <WorkbenchTerminalChip asSizer runningTerminals={runningTerminals} isOpen={false} t={t} />
+      </span>
+      <span ref={pluginSizerRef} className="workbench-runtime-dock-sizer-item">
+        <WorkbenchPluginIconStack asSizer pluginTools={pluginTools} overflowCount={overflowCount} candidates={candidates} isOpen={false} t={t} />
+      </span>
+    </div>
+  );
+}
+
+function buildMotherSlotStyle(visible, measuredWidth) {
+  if (!visible) return { width: "0px" };
+  return measuredWidth > 0 ? { width: measuredWidth + "px" } : undefined;
+}
+
+function WorkbenchRightCompactMother({ runningTerminals, pluginTools, overflowCount, candidates, pop, onOpenContextMenu, onKeyDown, t }) {
   var termOpen = pop.isOpen && pop.tab === "terminal";
   var plugOpen = pop.isOpen && pop.tab === "plugin";
   return (
-    <div ref={compact ? undefined : motherRef} className={compact ? "workbench-avatar-runtime" : "workbench-island workbench-runtime-dock"} role="group" aria-label={t("workbench.runtimeDock.title", "Terminals and plugins")}>
-      {renderTerm && <WorkbenchTerminalChip compact={compact} runningTerminals={runningTerminals} isOpen={termOpen} onClick={function (e) { pop.openOrToggle(e, "terminal"); }} onContextMenu={function (e) { onOpenContextMenu(e, { kind: "terminal" }); }} onKeyDown={onKeyDown} t={t} />}
-      {!compact && showTerminal && showPlugins && <span className="workbench-island-sep" aria-hidden="true" />}
-      {renderPlugins && <WorkbenchPluginIconStack compact={compact} pluginTools={pluginTools} overflowCount={overflowCount} candidates={candidates} isOpen={plugOpen} onClick={function (e) { pop.openOrToggle(e, "plugin"); }} onContextMenu={function (e) { onOpenContextMenu(e, { kind: "plugin-menu" }); }} onKeyDown={onKeyDown} t={t} />}
+    <div className="workbench-avatar-runtime" role="group" aria-label={t("workbench.runtimeDock.title", "Terminals and plugins")}>
+      <WorkbenchTerminalChip compact runningTerminals={runningTerminals} isOpen={termOpen} onClick={function (e) { pop.openOrToggle(e, "terminal"); }} onContextMenu={function (e) { onOpenContextMenu(e, { kind: "terminal" }); }} onKeyDown={onKeyDown} t={t} />
+      <WorkbenchPluginIconStack compact pluginTools={pluginTools} overflowCount={overflowCount} candidates={candidates} isOpen={plugOpen} onClick={function (e) { pop.openOrToggle(e, "plugin"); }} onContextMenu={function (e) { onOpenContextMenu(e, { kind: "plugin-menu" }); }} onKeyDown={onKeyDown} t={t} />
+    </div>
+  );
+}
+
+function slotVisibilityClass(base, visible) {
+  return base + (visible ? " is-visible" : " is-hidden");
+}
+
+function buildMotherCapsuleView(gooReady, motherGeo, showTerminal, showPlugins, slotWidths) {
+  var interactive = motherGeo.visualPhase === "visible";
+  var termVisible = Boolean(showTerminal);
+  var plugVisible = Boolean(showPlugins);
+  var sepVisible = termVisible && plugVisible;
+  return {
+    interactive: interactive,
+    termHidden: !interactive || !termVisible,
+    plugHidden: !interactive || !plugVisible,
+    dockCls: "workbench-island workbench-runtime-dock is-" + motherGeo.visualPhase,
+    dockStyle: gooReady ? buildGooBlobStyle(motherGeo, false) : undefined,
+    termCls: slotVisibilityClass("workbench-runtime-dock-slot is-terminal", termVisible),
+    termStyle: buildMotherSlotStyle(termVisible, slotWidths.termWidth),
+    sepCls: slotVisibilityClass("workbench-runtime-dock-sep-slot", sepVisible),
+    sepStyle: { width: (sepVisible ? MOTHER_SEP_WIDTH_PX : 0) + "px" },
+    plugCls: slotVisibilityClass("workbench-runtime-dock-slot is-plugins", plugVisible),
+    plugStyle: buildMotherSlotStyle(plugVisible, slotWidths.pluginWidth),
+  };
+}
+
+function WorkbenchRightMotherCapsule({ compact, gooReady, motherGeo, showTerminal, showPlugins, slotWidths, runningTerminals, pluginTools, overflowCount, candidates, pop, onOpenContextMenu, onKeyDown, t }) {
+  if (compact) {
+    return <WorkbenchRightCompactMother runningTerminals={runningTerminals} pluginTools={pluginTools} overflowCount={overflowCount} candidates={candidates} pop={pop} onOpenContextMenu={onOpenContextMenu} onKeyDown={onKeyDown} t={t} />;
+  }
+  if (!motherGeo) return null;
+  var v = buildMotherCapsuleView(gooReady, motherGeo, showTerminal, showPlugins, slotWidths);
+  return (
+    <div className={v.dockCls} style={v.dockStyle} role="group" aria-hidden={!v.interactive} aria-label={t("workbench.runtimeDock.title", "Terminals and plugins")}>
+      <span className={v.termCls} style={v.termStyle}>
+        <WorkbenchTerminalChip hidden={v.termHidden} runningTerminals={runningTerminals} isOpen={pop.isOpen && pop.tab === "terminal"} onClick={function (e) { pop.openOrToggle(e, "terminal"); }} onContextMenu={function (e) { onOpenContextMenu(e, { kind: "terminal" }); }} onKeyDown={onKeyDown} t={t} />
+      </span>
+      <span className={v.sepCls} style={v.sepStyle} aria-hidden="true">
+        <span className="workbench-island-sep" />
+      </span>
+      <span className={v.plugCls} style={v.plugStyle}>
+        <WorkbenchPluginIconStack hidden={v.plugHidden} pluginTools={pluginTools} overflowCount={overflowCount} candidates={candidates} isOpen={pop.isOpen && pop.tab === "plugin"} onClick={function (e) { pop.openOrToggle(e, "plugin"); }} onContextMenu={function (e) { onOpenContextMenu(e, { kind: "plugin-menu" }); }} onKeyDown={onKeyDown} t={t} />
+      </span>
     </div>
   );
 }
@@ -735,16 +824,23 @@ function createRuntimeDockActions({ activePage, onOpenPage, pop, islandPop, setD
   };
 }
 
-function WorkbenchRightDesktopCluster({ clusterRef, gooReady, animatedSlots, eligibleIslands, hasMother, motherWidth, mother, islandPop, pop, onMeasureIsland, onKeyDown }) {
-  var cls = "workbench-right-cluster" + (gooReady ? " is-goo-ready" : "") + (animatedSlots.length ? " has-plugin-islands" : "");
+function WorkbenchRightDesktopCluster({ clusterRef, gooReady, layout, animatedSlots, eligibleIslands, mother, motherSizer, islandPop, pop, onMeasureIsland, onKeyDown }) {
+  var hasVisibleItems = !!(layout.mother || animatedSlots.length);
+  var soloCls = layout.soloState !== "idle" ? (" is-solo-" + layout.soloState) : "";
+  var cls = "workbench-right-cluster"
+    + (gooReady ? " is-goo-ready" : "")
+    + (animatedSlots.length ? " has-plugin-islands" : "")
+    + (hasVisibleItems ? "" : " is-empty")
+    + soloCls;
   return (
     <div ref={clusterRef} className={cls}>
-      <WorkbenchRightGooStage ready={gooReady} slots={animatedSlots} hasMother={hasMother} motherWidth={motherWidth} />
-      {animatedSlots.map(function (slot) {
+      <WorkbenchRightGooStage ready={gooReady} layout={layout} />
+      {animatedSlots.map(function (slot, index) {
         return (
           <WorkbenchPluginIslandDroplet
             key={slot.key}
             slot={slot}
+            geo={layout.slots[index]}
             isOpen={islandPop.openKey === slot.key}
             onToggle={function (event, item) { pop.close(); islandPop.openOrToggle(event, item); }}
             onContextMenu={function (event, item) { openTopbarContextMenu(event, { kind: "plugin-island", slot: item }); }}
@@ -753,11 +849,17 @@ function WorkbenchRightDesktopCluster({ clusterRef, gooReady, animatedSlots, eli
         );
       })}
       {mother}
+      {motherSizer}
       {eligibleIslands.map(function (item) {
         return <WorkbenchPluginIslandSizer key={item.key} decl={item.decl} state={item.state} onMeasure={onMeasureIsland} />;
       })}
     </div>
   );
+}
+
+function buildRightDockSizerDeps(compact, runningTerminals, pluginCount) {
+  var primary = runningTerminals[0];
+  return [compact ? 1 : 0, runningTerminals.length, primary ? String(primary.title || "") : "", pluginCount].join(":");
 }
 
 function WorkbenchTopbarRuntimeDock({ renderCompact, activeProject, activePage, candidates, onOpenPage, onSettings, onKeyDown, t }) {
@@ -766,13 +868,14 @@ function WorkbenchTopbarRuntimeDock({ renderCompact, activeProject, activePage, 
   var [dragging, setDragging] = useDockState(false);
   var [measuredWidths, setMeasuredWidths] = useDockState({});
   var clusterRef = useDockRef(null);
-  var motherRef = useDockRef(null);
+  var termSizerRef = useDockRef(null);
+  var pluginSizerRef = useDockRef(null);
   var visibility = useTopbarVisibility();
   var data = useRuntimeDockData(projectId, pop.isOpen);
   var islandPop = usePluginIslandPopoverState(data.topbarIslands, data.topbarIslandStates);
   var nowMs = useIslandExpirationClock(data.topbarIslandStates);
   var runningTerminals = data.terminals.filter(dockTerminalRunning);
-  var compact = !!renderCompact;
+  var compact = Boolean(renderCompact);
   var hasMother = visibility.showTerminal || visibility.showPlugins;
 
   function handleMeasureIsland(key, width) {
@@ -785,19 +888,26 @@ function WorkbenchTopbarRuntimeDock({ renderCompact, activeProject, activePage, 
   }
 
   var islandSet = buildPluginIslandCandidates(data.topbarIslands, data.topbarIslandStates, projectId, visibility.hiddenIslands, measuredWidths, nowMs);
-  var measureDeps = [visibility.showTerminal, visibility.showPlugins, runningTerminals.length, data.pluginTools.length, islandSet.eligible.length].join(":");
-  var metrics = useRightClusterMeasurements(clusterRef, motherRef, measureDeps);
-  var allocation = compact ? { docked: [], overflow: islandSet.allLive } : allocatePluginIslands(islandSet.eligible, metrics.budgetPx, visibility.widthOverrides);
-  var animatedSlots = useAnimatedPluginIslandSlots(allocation.docked);
+  var sizerDeps = buildRightDockSizerDeps(compact, runningTerminals, data.pluginTools.length);
+  var slotWidths = useMotherSlotMeasurements(termSizerRef, pluginSizerRef, sizerDeps);
+  var budgetMotherW = computeMotherCapsuleWidth(slotWidths.termWidth, slotWidths.pluginWidth, visibility.showTerminal, visibility.showPlugins);
+  var budgetPx = useRightClusterBudget(clusterRef, budgetMotherW, islandSet.eligible.length);
+  var allocation = compact ? { docked: [], overflow: islandSet.allLive } : allocatePluginIslands(islandSet.eligible, budgetPx, visibility.widthOverrides);
+  var animatedSlots = useAnimatedPluginIslandSlots(allocation.docked, hasMother);
+  var hasSplitSlot = animatedSlots.some(function (s) { return s.phase !== "merging"; });
+  var motherPresence = useAnimatedMotherPresence(hasMother, visibility.showTerminal, visibility.showPlugins, hasSplitSlot);
+  var renderedMotherW = computeMotherCapsuleWidth(slotWidths.termWidth, slotWidths.pluginWidth, motherPresence.showTerminal, motherPresence.showPlugins);
+  var layout = computeRightClusterLayout(animatedSlots, motherPresence, renderedMotherW);
   var dockedKeys = new Set(allocation.docked.map(function (item) { return item.key; }));
   var menuOverflowIslands = islandSet.allLive.filter(function (item) { return !dockedKeys.has(item.key); });
   var actions = createRuntimeDockActions({ activePage: activePage, onOpenPage: onOpenPage, pop: pop, islandPop: islandPop, setDragging: setDragging, refreshTerminals: data.refreshTerminals });
-  var mother = <WorkbenchRightMotherCapsule compact={compact} motherRef={motherRef} showTerminal={visibility.showTerminal} showPlugins={visibility.showPlugins} runningTerminals={runningTerminals} pluginTools={data.pluginTools} overflowCount={menuOverflowIslands.length} candidates={candidates} pop={pop} onOpenContextMenu={openTopbarContextMenu} onKeyDown={onKeyDown} t={t} />;
-  var gooReady = !compact && (hasMother ? metrics.motherWidth > 0 : animatedSlots.length > 0);
+  var gooReady = !compact && (layout.mother ? renderedMotherW > 0 : animatedSlots.length > 0);
+  var mother = <WorkbenchRightMotherCapsule compact={compact} gooReady={gooReady} motherGeo={layout.mother} showTerminal={motherPresence.showTerminal} showPlugins={motherPresence.showPlugins} slotWidths={slotWidths} runningTerminals={runningTerminals} pluginTools={data.pluginTools} overflowCount={menuOverflowIslands.length} candidates={candidates} pop={pop} onOpenContextMenu={openTopbarContextMenu} onKeyDown={onKeyDown} t={t} />;
+  var motherSizer = <WorkbenchRightMotherSizer termSizerRef={termSizerRef} pluginSizerRef={pluginSizerRef} runningTerminals={runningTerminals} pluginTools={data.pluginTools} overflowCount={menuOverflowIslands.length} candidates={candidates} t={t} />;
 
   return (
     <>
-      {compact ? renderCompact(mother) : <WorkbenchRightDesktopCluster clusterRef={clusterRef} gooReady={gooReady} animatedSlots={animatedSlots} eligibleIslands={islandSet.eligible} hasMother={hasMother} motherWidth={metrics.motherWidth} mother={mother} islandPop={islandPop} pop={pop} onMeasureIsland={handleMeasureIsland} onKeyDown={onKeyDown} />}
+      {compact ? renderCompact(mother) : <WorkbenchRightDesktopCluster clusterRef={clusterRef} gooReady={gooReady} layout={layout} animatedSlots={animatedSlots} eligibleIslands={islandSet.eligible} mother={mother} motherSizer={motherSizer} islandPop={islandPop} pop={pop} onMeasureIsland={handleMeasureIsland} onKeyDown={onKeyDown} />}
       <WorkbenchRuntimePopover menu={pop.menu} tab={pop.tab} setTab={pop.setTab} dragging={dragging} projectId={projectId} terminals={data.terminals} pluginTools={data.pluginTools} overflowIslands={menuOverflowIslands} allLiveIslands={islandSet.allLive} candidates={candidates} onClose={pop.close} onCreateTerminal={actions.createTerminal} onOpenTerminal={actions.openTerminal} onDeleteTerminal={actions.deleteTerminal} onOpenPlugin={actions.openPlugin} onSelectIsland={actions.selectOverflowIsland} onStartDrag={actions.startDrag} onEndDrag={actions.endDrag} onSettings={function () { pop.close(); if (onSettings) onSettings("plugins"); }} t={t} />
       <WorkbenchPluginIslandPopover popover={islandPop.popover} projectId={projectId} onClose={islandPop.close} onOpenSplitView={actions.openIslandSplitView} onStartDrag={actions.startIslandDrag} onEndDrag={actions.endIslandDrag} t={t} />
     </>

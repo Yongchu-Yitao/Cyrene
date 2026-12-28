@@ -224,3 +224,27 @@ test('dock and grip share lightweight status reads and suspend hidden polling', 
   assert.equal(reads,2);
   stopSecond(); assert.equal(subscriptions,0); assert.equal(timers.size,0);
 });
+
+test('duplex activity hints fill idle states without disrupting active main replies', async () => {
+  assert.equal(state({ chat: { status: 'idle' }, duplexHint: 'tool' }), 'tool');
+  assert.equal(state({ chat: { status: 'idle' }, duplexHint: 'waiting' }), 'waiting');
+  assert.equal(state({ runtime: { replying: true }, duplexHint: 'tool' }), 'replying');
+  assert.equal(state({ runtime: { replying: true }, duplexHint: 'waiting' }), 'replying');
+  assert.equal(state({ completion: true, duplexHint: 'tool' }), 'done');
+  assert.equal(state({ completion: true, duplexHint: 'waiting' }), 'waiting');
+  assert.equal(state({ chat: { status: 'failed' }, duplexHint: 'tool' }), 'error');
+
+  const f = fixture();
+  await settle();
+  assert.equal(f.states.at(-1), 'idle');
+  f.listeners.get('cyrene:duplex-activity')?.({ detail: { sessionId: 'other', hint: 'tool' } });
+  assert.equal(f.states.at(-1), 'idle');
+  f.listeners.get('cyrene:duplex-activity')?.({ detail: { sessionId: 'assistant-a', hint: 'tool' } });
+  assert.equal(f.states.at(-1), 'tool');
+  f.listeners.get('cyrene:duplex-activity')?.({ detail: { sessionId: 'assistant-a', hint: 'waiting' } });
+  assert.equal(f.states.at(-1), 'waiting');
+  f.listeners.get('cyrene:duplex-activity')?.({ detail: { sessionId: 'assistant-a', hint: null } });
+  assert.equal(f.states.at(-1), 'idle');
+  f.stop();
+  assert.equal(f.listeners.size, 0);
+});

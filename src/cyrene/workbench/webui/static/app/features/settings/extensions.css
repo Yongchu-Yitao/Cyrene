@@ -665,6 +665,18 @@
   background: transparent;
 }
 
+.settings-overlay .wb-external-agents-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.wb-external-agents-host {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 .wb-plugin-center-back {
   min-width: 72px;
   justify-content: center;
@@ -2175,20 +2187,445 @@
 
 .wb-plugin-center-popover .wb-agent-section-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.wb-plugin-center-popover .wb-agent-section-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .wb-plugin-center-popover .wb-agent-section-head h4 {
   margin: 0;
   color: var(--wb-text);
-  font-size: calc(14.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(14px * var(--wb-ui-font-scale, 1));
+  font-weight: 600;
 }
 
-.wb-plugin-center-popover .wb-agent-section-head > span {
+.wb-plugin-center-popover .wb-agent-section-head span,
+.wb-plugin-center-popover .wb-agent-section-title > span {
   color: var(--wb-faint);
   font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+}
+
+.wb-plugin-center-popover .wb-agent-add-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-muted);
+}
+
+.wb-plugin-center-popover .wb-agent-add-custom:hover {
+  color: var(--wb-text);
+}
+
+.wb-plugin-center-popover .wb-agent-available-summary {
+  cursor: default;
+}
+
+.wb-plugin-center-popover .wb-agent-version {
+  color: var(--wb-faint);
+  font: calc(11px * var(--wb-ui-font-scale, 1))/1 var(--wb-mono, monospace);
+}
+
+.wb-plugin-center-popover .wb-agent-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wb-line) 50%, transparent);
+  color: var(--wb-muted);
+  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+  font-weight: 500;
+}
+
+.wb-plugin-center-popover .wb-agent-status-chip.ok {
+  background: color-mix(in srgb, var(--wb-green) 12%, transparent);
+  color: var(--wb-green);
+}
+
+.wb-plugin-center-popover .wb-agent-status-chip.warn {
+  background: color-mix(in srgb, var(--wb-amber, #d97706) 14%, transparent);
+  color: var(--wb-amber, #b45309);
+}
+
+.wb-plugin-center-popover .wb-agent-status-chip.error {
+  background: color-mix(in srgb, var(--wb-red) 12%, transparent);
+  color: var(--wb-red);
+}
+
+.wb-agent-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: none;
+}
+
+.wb-plugin-center-popover .wb-agent-expand-chevron {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wb-muted);
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, transform .18s ease;
+}
+
+.wb-plugin-center-popover .wb-agent-expand-chevron:hover {
+  background: color-mix(in srgb, var(--wb-line) 50%, transparent);
+  color: var(--wb-text);
+}
+
+.wb-plugin-center-popover .wb-agent-expand-chevron.open svg {
+  transform: rotate(180deg);
+}
+
+.wb-plugin-center-popover .wb-agent-details.wb-agent-details-simple {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 2px 16px 14px;
+  border-top: 1px solid color-mix(in srgb, var(--wb-line) 72%, transparent);
+}
+
+.wb-plugin-center-popover .wb-agent-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-line) 62%, transparent);
+}
+
+.wb-plugin-center-popover .wb-agent-setting-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wb-plugin-center-popover .wb-agent-setting-copy strong {
+  color: var(--wb-text);
+  font-size: calc(13px * var(--wb-ui-font-scale, 1));
+  font-weight: 550;
+}
+
+.wb-plugin-center-popover .wb-agent-setting-copy small {
+  color: var(--wb-muted);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  line-height: 1.45;
+}
+
+.wb-plugin-center-popover .wb-agent-inline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-plugin-center-popover .wb-agent-inline-status.ok { color: var(--wb-green); }
+.wb-plugin-center-popover .wb-agent-inline-status.warn { color: var(--wb-amber, #b45309); }
+.wb-plugin-center-popover .wb-agent-inline-status.neutral { color: var(--wb-muted); }
+
+.wb-plugin-center-popover .wb-agent-setting-control {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+.wb-plugin-center-popover .wb-agent-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--wb-line) 55%, var(--wb-surface));
+}
+
+.wb-plugin-center-popover .wb-agent-seg-btn {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
+  white-space: nowrap;
+}
+
+.wb-plugin-center-popover .wb-agent-seg-btn:hover:not(:disabled) {
+  color: var(--wb-text);
+}
+
+.wb-plugin-center-popover .wb-agent-seg-btn.active {
+  background: var(--wb-card-bg);
+  color: var(--wb-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.wb-plugin-center-popover .wb-agent-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+}
+
+.wb-plugin-center-popover .wb-agent-footer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wb-plugin-center-popover .wb-agent-probe-pill {
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.wb-plugin-center-popover .wb-agent-probe-pill.ok {
+  background: color-mix(in srgb, var(--wb-green) 12%, transparent);
+  color: var(--wb-green);
+}
+
+.wb-plugin-center-popover .wb-agent-probe-pill.error {
+  background: color-mix(in srgb, var(--wb-red) 10%, transparent);
+  color: var(--wb-red);
+}
+
+.wb-btn.ghost.danger-text {
+  color: var(--wb-red);
+}
+
+.wb-btn.ghost.danger-text:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wb-red) 10%, transparent);
+}
+
+.wb-plugin-center-popover .wb-agent-advanced {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed color-mix(in srgb, var(--wb-line) 70%, transparent);
+}
+
+.wb-plugin-center-popover .wb-agent-advanced > summary {
+  width: fit-content;
+  color: var(--wb-faint);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  cursor: pointer;
+  user-select: none;
+}
+
+.wb-plugin-center-popover .wb-agent-advanced > summary:hover {
+  color: var(--wb-muted);
+}
+
+.wb-plugin-center-popover .wb-agent-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 12px;
+}
+
+.wb-plugin-center-popover .wb-agent-advanced-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+}
+
+.wb-plugin-center-popover .wb-agent-advanced-block h5 {
+  margin: 0 0 8px;
+  color: var(--wb-muted);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 600;
+}
+
+.wb-extension-modal.wb-agent-login-modal {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.wb-agent-login-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wb-agent-login-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--wb-line);
+  background: color-mix(in srgb, var(--wb-card-bg) 82%, var(--wb-surface));
+}
+
+.wb-agent-login-status .wb-agent-status-dot {
+  margin-top: 6px;
+}
+
+.wb-agent-login-status.ok {
+  border-color: color-mix(in srgb, var(--wb-green) 30%, var(--wb-line));
+  background: color-mix(in srgb, var(--wb-green) 7%, var(--wb-card-bg));
+}
+
+.wb-agent-login-status.ok .wb-agent-status-dot { color: var(--wb-green); }
+.wb-agent-login-status.warn .wb-agent-status-dot { color: var(--wb-amber, #d97706); }
+.wb-agent-login-status.neutral .wb-agent-status-dot { color: var(--wb-faint); }
+
+.wb-agent-login-status strong {
+  display: block;
+  color: var(--wb-text);
+  font-size: calc(13px * var(--wb-ui-font-scale, 1));
+}
+
+.wb-agent-login-status p {
+  margin: 3px 0 0;
+  color: var(--wb-muted);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  line-height: 1.45;
+}
+
+.wb-agent-login-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--wb-text);
+  font-size: calc(12.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 550;
+}
+
+.wb-agent-login-method-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-agent-login-method {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 10px;
+  background: var(--wb-control-bg);
+  cursor: pointer;
+}
+
+.wb-agent-login-method.selected {
+  border-color: color-mix(in srgb, var(--wb-accent) 45%, var(--wb-line));
+  background: color-mix(in srgb, var(--wb-accent) 7%, var(--wb-control-bg));
+}
+
+.wb-agent-login-method input {
+  margin-top: 3px;
+  accent-color: var(--wb-accent);
+}
+
+.wb-agent-login-method strong {
+  display: block;
+  color: var(--wb-text);
+  font-size: calc(12.5px * var(--wb-ui-font-scale, 1));
+}
+
+.wb-agent-login-method small {
+  display: block;
+  margin-top: 2px;
+  color: var(--wb-muted);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+}
+
+.wb-agent-terminal-login .wb-hint {
+  margin: 0 0 8px;
+  color: var(--wb-muted);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  line-height: 1.5;
+}
+
+.wb-agent-command-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--wb-surface) 88%, var(--wb-card-bg));
+}
+
+.wb-agent-command-pill code {
+  min-width: 0;
+  overflow: auto;
+  color: var(--wb-text);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  white-space: nowrap;
+}
+
+.wb-agent-login-feedback {
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  line-height: 1.45;
+}
+
+.wb-agent-login-feedback.ok {
+  background: color-mix(in srgb, var(--wb-green) 11%, transparent);
+  color: var(--wb-green);
+}
+
+.wb-agent-login-feedback.info {
+  background: color-mix(in srgb, var(--wb-accent) 10%, transparent);
+  color: var(--wb-text);
+}
+
+.wb-agent-login-feedback.error {
+  background: color-mix(in srgb, var(--wb-red) 10%, transparent);
+  color: var(--wb-red);
+}
+
+.wb-agent-login-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wb-agent-login-foot-left,
+.wb-agent-login-foot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .wb-plugin-center-popover .wb-agent-setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .wb-plugin-center-popover .wb-agent-seg {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .wb-plugin-center-popover .wb-agent-advanced-dl {
+    grid-template-columns: 1fr;
+  }
 }
 
 .wb-plugin-center-popover .wb-agent-state {

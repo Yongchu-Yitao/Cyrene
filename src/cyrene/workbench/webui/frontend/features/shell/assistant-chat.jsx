@@ -1,4 +1,5 @@
 import { AssistantHomeTranscript } from "../chat/assistant-home-transcript.jsx"
+import { AssistantDuplexSideReplies, AssistantDuplexVoiceButton, useAssistantDuplex } from "../chat/assistant-duplex.jsx"
 import { useHistoryWindow } from "../chat/history-window.jsx"
 import { useMainTranscriptResize } from "../chat/transcript-resize-hooks.jsx"
 import { WbcErrorNotice } from "../chat/messages.jsx"
@@ -141,17 +142,25 @@ function observeAssistantChatSync({
   };
 }
 
-function useAssistantChatSync({ sessionId, model, engine, active, cache, answeredIds, stick }) {
+function useAssistantChatSync({ sessionId, model, engine, active, personalAssistant, cache, answeredIds, stick, onDuplexSideChange }) {
   var [chat, setChat] = React.useState(function () { return cache && cache.details[sessionId] || null; });
   var [runtime, setRuntime] = React.useState(function () { return engine.get(sessionId); });
   var [refreshError, setRefreshError] = React.useState("");
   var refreshRef = React.useRef(function () {});
   var live = React.useRef(true);
+  var duplex = useAssistantDuplex({
+    sessionId,
+    enabled: Boolean(personalAssistant && sessionId === "assistant_global"),
+    runtime,
+    engine,
+    setChat,
+  });
+  var hasExternalDuplexHost = useDuplexSideSync(personalAssistant, onDuplexSideChange, duplex);
   React.useEffect(() => observeAssistantChatSync({
     sessionId, model, engine, active, cache, answeredIds, stick,
     live, refreshRef, setChat, setRuntime, setRefreshError,
   }), [sessionId, model, engine, active, cache, answeredIds, stick]);
-  return { chat, setChat, runtime, refreshError, refreshRef, live };
+  return { chat, setChat, runtime, refreshError, refreshRef, live, duplex, hasExternalDuplexHost };
 }
 
 // A conversation surface, not a pane workspace. The shared engine owns streams
@@ -178,7 +187,25 @@ function assistantConversationState(chat, runtime, answeredIds, answering, sendi
   return { visible, pending, running };
 }
 
-function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, onOpenBoost, permissionRequests = EMPTY_PERMISSION_REQUESTS, active = true, personalAssistant = false, cache, gripActions }) {
+function useDuplexSideSync(personalAssistant, onDuplexSideChange, duplex) {
+  var external = personalAssistant && typeof onDuplexSideChange === "function";
+  React.useEffect(function () {
+    if (!external) return;
+    if (!duplex.state.sideReplies.length) { onDuplexSideChange(null); return; }
+    onDuplexSideChange({
+      id: "duplex-side",
+      kind: "duplex-side",
+      onClose: duplex.clearSideReplies,
+      content: <AssistantDuplexSideReplies sideReplies={duplex.state.sideReplies} onDismissSideReply={duplex.dismissSideReply} />,
+    });
+  }, [external, onDuplexSideChange, duplex.state.sideReplies]);
+  React.useEffect(function () {
+    return function () { if (external) onDuplexSideChange(null); };
+  }, [external, onDuplexSideChange]);
+  return external;
+}
+
+function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, onOpenBoost, permissionRequests = EMPTY_PERMISSION_REQUESTS, active = true, personalAssistant = false, cache, gripActions, onDuplexSideChange }) {
   var chatService = workbenchServices.chat();
   var model = chatService.Model;
   var engine = chatService.Runtimes;
@@ -197,9 +224,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
   resizeRestored.current = function () {
     if (scrollRef.current) lastScrollTop.current = scrollRef.current.scrollTop;
   };
-  var { chat, setChat, runtime, refreshError, refreshRef, live } = useAssistantChatSync({
-    sessionId, model, engine, active, cache, answeredIds, stick,
-  });
+  var { chat, setChat, runtime, refreshError, refreshRef, live, duplex, hasExternalDuplexHost } = useAssistantChatSync({ sessionId, model, engine, active, personalAssistant, cache, answeredIds, stick, onDuplexSideChange });
   useWbcComposerReserveHeight(mainRef, chat?.id, true);
   const history = useHistoryWindow(chat, scrollRef, stick, runtime?.retryTruncateAfterMessageId);
   const visible = history.messages;
@@ -258,7 +283,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
   async function guidance(text, attachments) {
     history.followLatest();
     setShowScrollToBottom(false);
-    try { return await model.sendGuidance(sessionId, text, "assistant_guide_" + Date.now(), attachments); }
+    try { return await duplex.submitGuidance(text, attachments, (requestId) => model.sendGuidance(sessionId, text, requestId, attachments)); }
     catch (err) { fail(err); throw err; }
   }
   async function answer(questionId, value, mode) {
@@ -285,7 +310,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
   var displayError = error || (failure && failure.message) || "";
   var showGrip = assistantGripVisible(personalAssistant, chat);
   var showWelcome = !!chat && !visible.length && !running && !pending;
-  return <section ref={mainRef} className="wbc-main assistant-chat" data-cyrene-personal-composer={personalAssistant && active ? "true" : undefined} aria-label={title || "Cyrene 个人助理"} aria-busy={!chat}>
+  return <section ref={mainRef} className={"wbc-main assistant-chat" + (personalAssistant && !hasExternalDuplexHost && duplex.state.sideReplies.length ? " has-duplex-side-pane" : "")} data-cyrene-personal-composer={personalAssistant && active ? "true" : undefined} aria-label={title || "Cyrene 个人助理"} aria-busy={!chat}>
     {showGrip ? <AssistantGripLogo shared={personalAssistant} loading={!chat} welcome={personalAssistant && showWelcome} welcomeRef={welcomeRef} surfaceRef={mainRef} sessionId={sessionId} gripActions={gripActions} /> : null}
     {refreshError && <p className="wbc-card-notice" role="status">{refreshError}</p>}
     {displayError && <WbcErrorNotice message={displayError} kind={chat ? "message" : "load"} />}
@@ -302,10 +327,12 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
         {pending && React.createElement(chatService.QuestionPrompt, { pending: pending, onAnswer: answer, busy: answering })}
       </div>
     </div>
+    {personalAssistant && !hasExternalDuplexHost && <AssistantDuplexSideReplies sideReplies={duplex.state.sideReplies} onDismissSideReply={duplex.dismissSideReply} onClearSideReplies={duplex.clearSideReplies} />}
     {chat && React.createElement(chatService.Composer, {
       chat: { ...chat, pendingQuestion: pending }, project, runtime, running,
       onSend: send, onAnswer: answer, onGuidance: guidance, onInterrupt: interrupt,
       draftNamespace: "personal-assistant:", hideToolsButton: true, error: displayError, errorKind: "message",
+      duplexVoiceButton: personalAssistant && duplex.voice.ready ? <AssistantDuplexVoiceButton voice={duplex.voice} disabled={Boolean(pending)} /> : null,
       topOverlay: showScrollToBottom ? <WbcScrollToBottomButton onClick={scrollToBottom} /> : null,
     })}
   </section>;

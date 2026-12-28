@@ -7514,15 +7514,25 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
 
 .workbench-status-mic-eq i {
   display: block;
-  width: 2.2px;
+  width: 2px;
   border-radius: 999px;
   background: #f97316;
+  transform-origin: center;
+  will-change: transform;
   animation: wb-status-mic-bar 880ms ease-in-out infinite;
+  transition: transform 65ms linear, opacity 65ms linear;
 }
 
-.workbench-status-mic-eq i:nth-child(1) { height: 5px; animation-delay: 0ms; }
-.workbench-status-mic-eq i:nth-child(2) { height: 11px; animation-delay: 160ms; }
-.workbench-status-mic-eq i:nth-child(3) { height: 7px; animation-delay: 320ms; }
+.workbench-status-mic-eq.is-live-meter i {
+  height: 13px !important;
+  animation: none;
+}
+
+.workbench-status-mic-eq i:nth-child(1) { height: 4px; animation-delay: 0ms; }
+.workbench-status-mic-eq i:nth-child(2) { height: 9px; animation-delay: 120ms; }
+.workbench-status-mic-eq i:nth-child(3) { height: 12px; animation-delay: 240ms; }
+.workbench-status-mic-eq i:nth-child(4) { height: 8px; animation-delay: 360ms; }
+.workbench-status-mic-eq i:nth-child(5) { height: 5px; animation-delay: 480ms; }
 
 @keyframes wb-status-mic-bar {
   0%, 100% { transform: scaleY(0.45); opacity: 0.75; }
@@ -8807,7 +8817,8 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   isolation: isolate;
 }
 
-.workbench-right-cluster:empty {
+.workbench-right-cluster:empty,
+.workbench-right-cluster.is-empty {
   margin-right: 0;
 }
 
@@ -8815,20 +8826,62 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   --wb-island-border: color-mix(in srgb, var(--wb-text) 17%, var(--wb-line));
 }
 
+.workbench-right-goo-stage {
+  transform-origin: right center;
+  transition:
+    opacity 200ms ease,
+    transform 240ms var(--wb-island-unfold);
+}
+
 .workbench-right-goo-layer {
   filter: url(#wb-right-goo-filter);
 }
 
-.workbench-right-cluster .workbench-island-goo-blob.is-right-mother {
-  transition: width 320ms var(--wb-island-unfold);
+.workbench-right-cluster.is-solo-entering .workbench-right-goo-stage,
+.workbench-right-cluster.is-solo-entering .workbench-island.workbench-runtime-dock,
+.workbench-right-cluster.is-solo-entering .workbench-plugin-island-sat {
+  opacity: 0;
+  transform: translateX(6px) scale(0.84);
+  pointer-events: none;
+  transition: none;
+}
+
+.workbench-right-cluster.is-solo-exiting .workbench-right-goo-stage,
+.workbench-right-cluster.is-solo-exiting .workbench-island.workbench-runtime-dock,
+.workbench-right-cluster.is-solo-exiting .workbench-plugin-island-sat {
+  opacity: 0;
+  transform: translateX(6px) scale(0.84);
+  pointer-events: none;
+  transition:
+    opacity 180ms ease,
+    transform 200ms cubic-bezier(0.32, 0, 0.67, 0);
+}
+
+.workbench-right-cluster.is-goo-ready .workbench-island-goo-blob.is-right-mother.is-visible,
+.workbench-right-cluster.is-goo-ready .workbench-island.workbench-runtime-dock.is-visible {
+  transition:
+    margin-left 440ms var(--wb-island-spring) 0ms,
+    width 320ms var(--wb-island-unfold) 0ms,
+    opacity 200ms ease,
+    transform 240ms var(--wb-island-unfold);
+}
+
+.workbench-right-cluster.is-goo-ready .workbench-island-goo-blob.is-right-mother.is-merged,
+.workbench-right-cluster.is-goo-ready .workbench-island.workbench-runtime-dock.is-merged {
+  transition:
+    width 220ms cubic-bezier(0.36, 0, 0.2, 1) 0ms,
+    margin-left 360ms var(--wb-island-suck) 55ms,
+    transform 200ms ease;
 }
 
 .workbench-right-cluster .workbench-island-goo-blob.is-right-plugin.is-split,
 .workbench-plugin-island-sat.is-split {
   transition:
     margin-right 440ms var(--wb-island-spring) 0ms,
+    margin-left 440ms var(--wb-island-spring) 0ms,
     width 340ms var(--wb-island-unfold) 0ms,
-    transform 220ms var(--wb-island-spring);
+    opacity 200ms ease,
+    transform 240ms var(--wb-island-spring);
 }
 
 .workbench-right-cluster .workbench-island-goo-blob.is-right-plugin.is-merged,
@@ -8836,6 +8889,7 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   transition:
     width 220ms cubic-bezier(0.36, 0, 0.2, 1) 0ms,
     margin-right 360ms var(--wb-island-suck) 55ms,
+    margin-left 360ms var(--wb-island-suck) 55ms,
     transform 200ms ease;
 }
 
@@ -8861,6 +8915,7 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   box-sizing: border-box;
   overflow: hidden;
   pointer-events: none;
+  transform-origin: right center;
   -webkit-app-region: no-drag;
 }
 
@@ -8928,6 +8983,8 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
 }
 
 .workbench-plugin-island-sat.is-split .workbench-plugin-island-btn,
+.workbench-plugin-island-sat.is-solo-entering .workbench-plugin-island-btn,
+.workbench-plugin-island-sat.is-solo-exiting .workbench-plugin-island-btn,
 .workbench-plugin-island-sizer .workbench-plugin-island-btn {
   opacity: 1;
   transform: scale(1);
@@ -9533,13 +9590,113 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   height: 36px;
   padding: 3px;
   margin-right: 0;
-  gap: 1px;
+  gap: 0;
   flex: 0 0 auto;
+  overflow: hidden;
+  transform-origin: right center;
   border-radius: var(--wb-island-r);
   background: var(--wb-card-bg);
   border: 1px solid var(--wb-island-border);
   box-shadow: var(--wb-topbar-tab-shadow);
   transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.workbench-island.workbench-runtime-dock.is-merged {
+  z-index: 1;
+  pointer-events: none;
+}
+
+.workbench-island.workbench-runtime-dock.is-merged .workbench-runtime-dock-slot,
+.workbench-island.workbench-runtime-dock.is-merged .workbench-runtime-dock-sep-slot {
+  opacity: 0;
+  transform: scale(0.76);
+  pointer-events: none;
+  transition:
+    opacity 95ms ease 0ms,
+    transform 120ms ease 0ms;
+}
+
+.workbench-runtime-dock-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 0 0 auto;
+  height: 28px;
+  overflow: hidden;
+  opacity: 1;
+  transform: scale(1);
+  transform-origin: center;
+}
+
+.workbench-runtime-dock-slot.is-terminal {
+  justify-content: flex-end;
+  transform-origin: right center;
+}
+
+.workbench-runtime-dock-slot.is-plugins {
+  justify-content: flex-start;
+  transform-origin: left center;
+}
+
+.workbench-right-cluster.is-goo-ready .workbench-runtime-dock-slot {
+  transition:
+    width 320ms var(--wb-island-unfold),
+    opacity 180ms ease 85ms,
+    transform 240ms var(--wb-island-unfold) 75ms;
+}
+
+.workbench-runtime-dock-slot.is-hidden {
+  opacity: 0;
+  transform: scale(0.84);
+  pointer-events: none;
+}
+
+.workbench-right-cluster.is-goo-ready .workbench-runtime-dock-slot.is-hidden {
+  transition:
+    width 320ms var(--wb-island-unfold),
+    opacity 110ms ease 0ms,
+    transform 150ms ease 0ms;
+}
+
+.workbench-runtime-dock-sep-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  height: 28px;
+  overflow: hidden;
+  opacity: 1;
+}
+
+.workbench-right-cluster.is-goo-ready .workbench-runtime-dock-sep-slot {
+  transition:
+    width 320ms var(--wb-island-unfold),
+    opacity 160ms ease 95ms;
+}
+
+.workbench-runtime-dock-sep-slot .workbench-island-sep {
+  margin: 0;
+}
+
+.workbench-runtime-dock-sep-slot.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.workbench-right-cluster.is-goo-ready .workbench-runtime-dock-sep-slot.is-hidden {
+  transition:
+    width 320ms var(--wb-island-unfold),
+    opacity 90ms ease 0ms;
+}
+
+.workbench-runtime-dock-sizer {
+  gap: 0;
+}
+
+.workbench-runtime-dock-sizer-item {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
 }
 
 .workbench-island.workbench-runtime-dock:hover,
@@ -10041,6 +10198,10 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   .workbench-runtime-popover-portal.is-closing .workbench-runtime-popover,
   .workbench-runtime-popover-portal.is-closing .workbench-session-menu-scrim,
   .workbench-right-cluster .workbench-island-goo-blob,
+  .workbench-right-goo-stage,
+  .workbench-right-cluster.is-goo-ready .workbench-island.workbench-runtime-dock,
+  .workbench-right-cluster.is-goo-ready .workbench-runtime-dock-slot,
+  .workbench-right-cluster.is-goo-ready .workbench-runtime-dock-sep-slot,
   .workbench-plugin-island-sat,
   .workbench-plugin-island-btn,
   .workbench-plugin-island-ind,

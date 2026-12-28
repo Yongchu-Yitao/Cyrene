@@ -1,3 +1,4 @@
+from cyrene.plugins.builtin.cyrene_duplex import plugin_pack as duplex
 from cyrene.core.plugin import PluginRegistry
 from cyrene.core.plugin.core_impl.context import CONTEXT_PLUGINS
 from cyrene.plugins.builtin.cyrene_knowledge import plugin_pack as knowledge
@@ -16,9 +17,9 @@ def test_assistant_profile_preserves_ordinary_config_and_resolves_real_tools():
     assistant = personal_assistant_config(ordinary)
     assert ordinary.extra_direct_tool_names == ()
     assert assistant == personal_assistant_config(assistant)
-    assert set(assistant.extra_direct_tool_names) == {*TOOL_NAMES, *ASSISTANT_SCHEDULE_TOOL_NAMES, *CARD_TOOL_NAMES, "SearchKnowledge", "SearchLibrary", "ask_user", "send_message", "send_file", "WebSearch"}
+    assert set(assistant.extra_direct_tool_names) == {*TOOL_NAMES, *ASSISTANT_SCHEDULE_TOOL_NAMES, *CARD_TOOL_NAMES, "exit_voice_mode", "SearchKnowledge", "SearchLibrary", "ask_user", "send_message", "send_file", "WebSearch"}
     registry = PluginRegistry()
-    for pack in (management, content, delivery, schedule, cards, knowledge):
+    for pack in (management, content, delivery, schedule, cards, knowledge, duplex):
         registry.register_pack(pack, source="test")
     assert ask_user.TOOL_NAME == "ask_user"
     from cyrene.core.plugin.tool_scope import ScopedPluginRegistry
@@ -58,6 +59,8 @@ def test_personal_prompt_uses_existing_hook_and_changes_fingerprint():
     assert "toolbox" not in assistant.lower()
     assert "update_plan_progress" not in assistant
     assert "do not have bash or shell access" in assistant.lower()
+    assert "task router and coordinator" in assistant.lower()
+    assert "task sessions perform the execution work" in assistant.lower()
     assert "file_checks" not in assistant
     assert "Bash sleep" not in assistant
     assert asyncio.run(_mounted_prompt(False)) == ordinary
@@ -116,7 +119,7 @@ def test_assistant_two_turns_parse_and_execute_session_creation(tmp_path, monkey
             assert json.loads(result['content'])['success'] is True
             return {'content': '已创建对话', 'tool_calls': []}
         registry = PluginRegistry()
-        for pack in (management, content, delivery, schedule, cards, knowledge):
+        for pack in (management, content, delivery, schedule, cards, knowledge, duplex):
             registry.register_pack(pack, source='test')
         registry.register_plugin(ask_user.plugin, source='test')
         registry.register_plugin(Plugin('TestProvider', 'test', {'type': 'object'}, provider, kind='model',
@@ -164,7 +167,7 @@ def test_assistant_blocks_bash_and_guides_task_dispatch(tmp_path, monkeypatch):
 
     async def scenario():
         registry = PluginRegistry()
-        for pack in (management, content, delivery, schedule, cards, knowledge):
+        for pack in (management, content, delivery, schedule, cards, knowledge, duplex):
             registry.register_pack(pack, source="test")
         for standalone in (ask_user.plugin, edit_plugin.plugin, glob_plugin.plugin, grep_plugin.plugin):
             registry.register_plugin(standalone, source="test")
@@ -278,7 +281,7 @@ def test_assistant_task_excludes_card_tools_and_card_context_hook(tmp_path):
     from cyrene.plugins.builtin.cyrene_cards.context import setup as setup_cards_context
 
     registry = PluginRegistry()
-    for pack in (management, content, delivery, schedule, cards, knowledge):
+    for pack in (management, content, delivery, schedule, cards, knowledge, duplex):
         registry.register_pack(pack, source="test")
 
     ordinary = ConversationConfig(session_id="managed_1", workspace_dir=str(tmp_path), db_path="")

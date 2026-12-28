@@ -65,6 +65,9 @@ class ChatGuidanceApplicationService:
         origin_session_id: str = "",
         agent_message_kind: str = "",
         attachments: list[dict[str, Any]] | None = None,
+        delivery_mode: str = "",
+        generation: int = 0,
+        spoken_watermark: dict[str, Any] | None = None,
     ) -> ChatGuidanceResult:
         normalized, public_attachments = _guidance_attachments(attachments)
         if not message and not normalized:
@@ -104,6 +107,9 @@ class ChatGuidanceApplicationService:
                 origin_session_id=origin_session_id,
                 agent_message_kind=agent_message_kind,
                 attachments=normalized,
+                delivery_mode=delivery_mode,
+                generation=generation,
+                spoken_watermark=spoken_watermark,
             )
         except GuidanceAdmissionClosed:
             await run.done.wait()

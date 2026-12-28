@@ -11,7 +11,7 @@ function wbcToolPresentationText(entry, kind) {
   if (["terminal", "diff", "error"].indexOf(kind) < 0) return "";
   var value = entry && entry.output != null ? entry.output : entry && entry.input;
   var text = typeof value === "string" ? value : wbcStructuredEventSummary(value);
-  return (kind === "error" ? wbcLocalizedToolErrorText(text) : text).slice(0, 12000);
+  return (kind === "error" ? wbcLocalizedToolErrorText(text) : wbcLocalizedGuidanceStatusText(text) || text).slice(0, 12000);
 }
 
 function wbcTraceDedupeKey(trace) {
@@ -237,9 +237,32 @@ function wbcLocalizedValidationToken(value, kind) {
   return "“" + localized + "”";
 }
 
+function wbcLocalizedGuidanceStatusText(text) {
+  if (
+    /^Skipped because new user guidance arrived before execution\.?$/i.test(text)
+    || text === "因执行前收到新的用户引导，已跳过。"
+  ) {
+    return wbcT(
+      "workbenchChat.toolError.skippedForGuidance",
+      "Skipped because new user guidance arrived before execution."
+    );
+  }
+  var blocked = text.match(/^Blocked ['"]([^'"]+)['"] before side effects because new user instructions preempted the current turn\.?$/i);
+  if (blocked) {
+    return wbcT(
+      "workbenchChat.toolError.blockedForPreemption",
+      "Blocked {tool} before side effects because new user instructions preempted the current turn.",
+      { tool: wbcLocalizedValidationToken(blocked[1], "tool") }
+    );
+  }
+  return "";
+}
+
 function wbcLocalizedToolErrorText(value) {
   var text = String(value || "").trim();
   if (!text) return "";
+  var guidanceStatus = wbcLocalizedGuidanceStatusText(text);
+  if (guidanceStatus) return guidanceStatus;
   var invalid = text.match(/^(?:插件参数无效：\s*)?Invalid arguments for Plugin\s+['\"][^'\"]+['\"]\s+at\s+([^:]+):\s*(.+)$/i);
   if (!invalid) return text;
   var path = String(invalid[1] || "").trim().replace(/^arguments\.?/, "") || "arguments";

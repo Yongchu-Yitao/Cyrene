@@ -135,6 +135,7 @@ class ConversationConfig:
     keep_warm_for_commit: bool = False
     workspace_baseline_ready: Callable[[], Awaitable[Any]] | None = None
     boost_active: bool = False
+    boost_allow_external_agents: bool = False
 
 
 def _make_baseline_barrier(
@@ -360,6 +361,77 @@ class ConversationRuntime:
     def context_checkpoint(self, chat_id: str, config: ConversationConfig | None = None) -> dict[str, Any] | None:
         """Read a tree's durable outcome without binding Plugins or resuming Hooks."""
         return self.context_checkpoints((chat_id,), config).get(str(chat_id))
+
+    def read_only_context_snapshot(
+        self,
+        chat_id: str,
+        *,
+        max_messages: int = 12,
+        config: ConversationConfig | None = None,
+    ) -> dict[str, Any]:
+        """Return a lock-free read-only snapshot for duplex side replies and arbitration."""
+        from cyrene.core.context.graph_reads import graph_snapshot
+        from cyrene.core.context.paths import context_path, select_context_leaf
+        from cyrene.core.context.tasks import STATE_KEY
+
+        target = str(chat_id or "").strip()
+        empty = {
+            "chat_id": target,
+            "active_context_id": "",
+            "context_catalog": [],
+            "recent_messages": [],
+            "checkpoint": None,
+        }
+        if not target:
+            return empty
+        with ContextStoreRouter(self._state_root(config) / "context") as router:
+            try:
+                nodes, committed = graph_snapshot(router, target)
+            except TreeNotFoundError:
+                return empty
+            if not nodes:
+                return empty
+            leaf = select_context_leaf(nodes, committed)
+            path = context_path(nodes, leaf.id)
+        root_value = path[0].value if path and isinstance(path[0].value, Mapping) else {}
+        task_state = root_value.get(STATE_KEY) if isinstance(root_value.get(STATE_KEY), Mapping) else {}
+        active_context_id = str(task_state.get("active") or "")
+        docs = task_state.get("documents") if isinstance(task_state.get("documents"), Mapping) else {}
+        catalog = [
+            {
+                "context_id": str(cid),
+                "title": str(doc.get("title") or ""),
+                "summary": str(doc.get("summary") or "")[:240],
+                "active": str(cid) == active_context_id,
+            }
+            for cid, doc in docs.items()
+            if isinstance(doc, Mapping) and not doc.get("archived")
+        ]
+        recent: list[dict[str, Any]] = []
+        limit = max(1, int(max_messages or 12))
+        for node in path[1:]:
+            val = node.value if isinstance(node.value, Mapping) else {}
+            role = str(val.get("role") or "")
+            if role not in {"user", "assistant"}:
+                continue
+            content = str(val.get("content") or "").strip()
+            if not content:
+                continue
+            recent.append({
+                "node_id": node.id,
+                "role": role,
+                "content": content[:2000],
+                "partial": bool(val.get("partial")),
+                "interrupted": bool(val.get("interrupted")),
+            })
+        checkpoint = context_checkpoint_from_nodes(path)
+        return {
+            "chat_id": target,
+            "active_context_id": active_context_id,
+            "context_catalog": catalog[:24],
+            "recent_messages": recent[-limit:],
+            "checkpoint": checkpoint,
+        }
 
     def context_checkpoints(self, chat_ids, config: ConversationConfig | None = None):
         """Batch status reads; unchanged trees reuse only their small checkpoint."""
@@ -841,6 +913,10 @@ class ConversationRuntime:
         }
         plugin_context_data.update(_assistant_context_data(config, personal_assistant))
         plugin_context_data["boost_active"] = bool(is_boost_commander)
+        plugin_context_data["boost_allow_external_agents"] = bool(
+            config.boost_allow_external_agents
+            or (chat.get("boostAllowExternalAgents") if isinstance(chat, Mapping) else False)
+        )
         plugin_context_data["boost_group_id"] = str(chat.get("boostGroupId") or "") if chat else ""
         plugin_context_data["assistant_owner_session_id"] = (
             str(chat.get("assistantOwnerSessionId") or "")

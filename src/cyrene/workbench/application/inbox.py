@@ -897,6 +897,9 @@ class WorkbenchAgentInbox:
         origin_session_id: str = "",
         agent_message_kind: str = "",
         attachments: list[dict[str, Any]] | None = None,
+        delivery_mode: str = "",
+        generation: int = 0,
+        spoken_watermark: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         dedupe_key = f"guidance:{client_request_id}" if client_request_id else ""
         async with self._guidance_admission_lock:
@@ -911,18 +914,25 @@ class WorkbenchAgentInbox:
                 raise GuidanceAdmissionClosed(
                     "Workbench agent inbox is no longer accepting guidance"
                 )
+            guidance_payload: dict[str, Any] = {
+                "text": str(text).strip(),
+                "client_request_id": str(client_request_id),
+                "public_message_id": str(public_message_id),
+                "public_created_at": str(public_created_at),
+                "agent_originated": bool(agent_originated),
+                "origin_session_id": str(origin_session_id),
+                "agent_message_kind": str(agent_message_kind),
+                "attachments": attachments or [],
+            }
+            if delivery_mode:
+                guidance_payload["delivery_mode"] = str(delivery_mode).strip().lower()
+            if generation:
+                guidance_payload["generation"] = int(generation)
+            if isinstance(spoken_watermark, dict) and spoken_watermark:
+                guidance_payload["spoken_watermark"] = dict(spoken_watermark)
             event = await self.put(
                 "guidance",
-                {
-                    "text": str(text).strip(),
-                    "client_request_id": str(client_request_id),
-                    "public_message_id": str(public_message_id),
-                    "public_created_at": str(public_created_at),
-                    "agent_originated": bool(agent_originated),
-                    "origin_session_id": str(origin_session_id),
-                    "agent_message_kind": str(agent_message_kind),
-                    "attachments": attachments or [],
-                },
+                guidance_payload,
                 priority=100,
                 dedupe_key=dedupe_key,
             )
@@ -934,6 +944,41 @@ class WorkbenchAgentInbox:
                 payload={"event_id": event["event_id"], "client_request_id": client_request_id},
             )
         return event
+
+    def promote_guidance_to_preempt(
+        self,
+        event_id: str,
+        *,
+        generation: int = 0,
+        spoken_watermark: dict[str, Any] | None = None,
+    ) -> bool:
+        """Upgrade a queued non-interrupting guidance item to immediate preemption."""
+        target_id = str(event_id or "").strip()
+        if not target_id or self._closed or self._closing:
+            return False
+        matched: dict[str, Any] | None = None
+        for _priority, _seq, candidate in list(self._queue._queue):
+            if str(candidate.get("event_id") or "") == target_id:
+                matched = candidate
+                break
+        if matched is None:
+            for candidate in self._guidance:
+                if str(candidate.get("event_id") or "") == target_id:
+                    matched = candidate
+                    break
+        if matched is None:
+            return False
+        payload = matched.setdefault("payload", {})
+        if isinstance(payload, dict):
+            payload["delivery_mode"] = "preempt"
+            if generation:
+                payload["generation"] = int(generation)
+            if isinstance(spoken_watermark, dict) and spoken_watermark:
+                payload["spoken_watermark"] = dict(spoken_watermark)
+        self._guidance_signal.set()
+        if self._guidance_listener is not None:
+            self._guidance_listener({"type": "guidance_promoted", "event_id": target_id, "payload": payload})
+        return True
 
     async def wait_for_guidance(self) -> bool:
         """Wake a model wait as soon as durable user guidance is available."""
@@ -1663,6 +1708,32 @@ class WorkbenchGuidanceChannel:
     async def acknowledge(self, events: list[dict[str, Any]]) -> None:
         if events:
             await self._on_owner(lambda: self._inbox.acknowledge(events))
+
+    async def promote_to_preempt(
+        self,
+        event_id: str,
+        *,
+        generation: int = 0,
+        spoken_watermark: dict[str, Any] | None = None,
+    ) -> bool:
+        """Upgrade a queued boundary guidance item on the owner loop and wake waiters."""
+        promoted = bool(
+            await self._on_owner(
+                lambda: self._inbox.promote_guidance_to_preempt(
+                    event_id,
+                    generation=generation,
+                    spoken_watermark=spoken_watermark,
+                )
+            )
+        )
+        if promoted:
+            with self._lock:
+                if not self._closed:
+                    self._revision += 1
+                    self._notified = True
+                    self._interrupt_pending = True
+            self._wake(True)
+        return promoted
 
     def close(self) -> None:
         with self._lock:

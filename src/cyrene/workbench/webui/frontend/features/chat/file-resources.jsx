@@ -280,6 +280,24 @@ function wbcNotifySavedRun(chatId, messages, event, runtime) {
   });
 }
 
+function wbcExtractInterruptedMessages(event, runtime) {
+  if (event && Array.isArray(event.assistantMessages) && event.assistantMessages.length) {
+    return event.assistantMessages;
+  }
+  var list = runtime && runtime.timeline && Array.isArray(runtime.timeline.messages)
+    ? runtime.timeline.messages
+    : [];
+  return list.filter(function (item) {
+    if (!item || item.role !== "assistant" || !item.id) return false;
+    return Boolean(String(item.content || "").trim())
+      || (Array.isArray(item.trace) && item.trace.length > 0)
+      || Boolean(String(item.reasoning || "").trim())
+      || Boolean(item.assistantCard);
+  }).map(function (item) {
+    return Object.assign({}, item, { status: "cancelled", interrupted: true, reasoningActive: false });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Streaming runtime engine (module-level — survives view switches)
 // ---------------------------------------------------------------------------
@@ -1234,9 +1252,9 @@ var WorkbenchChatRuntimes = (function () {
         fire("onSettled", chatId);
       },
       onInterrupted: function (event) {
-        publishLifecycle(chatId, "cancelled", event);
-        clear(chatId);
-        fire("onInterrupted", chatId);
+        var cur = get(chatId), partial = wbcExtractInterruptedMessages(event, cur), meta = { ...(event || {}), type: "interrupted" };
+        if (partial.length) { fire("onAssistantSaved", chatId, partial, meta); wbcNotifySavedRun(chatId, partial, meta, cur); }
+        publishLifecycle(chatId, "cancelled", event); clear(chatId); fire("onInterrupted", chatId);
       },
       onError: function (err) {
         if (err && err.awaitingSettlement) {

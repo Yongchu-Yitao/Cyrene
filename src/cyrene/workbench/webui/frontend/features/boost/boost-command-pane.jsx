@@ -4,10 +4,14 @@ import { wbcRenderMarkdown, wbcT } from "../../workbench-chat.jsx"
 import {
   answerBoostApproval,
   boostSlotUsage,
+  mergeBoostTask,
+  reassignBoostTask,
   retryBoostTask,
   sendBoostGroupMessage,
+  switchBoostCommander,
   useBoostGroup,
   useRegisterOpenBoostGroup,
+  useWorkbenchExecutors,
 } from "./boost-api.jsx"
 
 var { useEffect, useRef, useState } = React;
@@ -255,11 +259,26 @@ function BoostMetaRow({ label, items, mono }) {
   );
 }
 
-function BoostInlineDetail({ task, tasksByKey, onMention, onOpenChat, onRetry, onClose }) {
+function BoostInlineDetail({ task, tasksByKey, executors, onMention, onOpenChat, onRetry, onReassign, onMerge, onClose }) {
+  var [switching, setSwitching] = useState(false);
+  var [merging, setMerging] = useState(false);
   if (!task) return null;
   var files = Array.isArray(task.files) ? task.files.filter(Boolean) : [];
   var deps = resolveDepNames(Array.isArray(task.depends_on) ? task.depends_on : [], tasksByKey);
   var inlineSingleFile = deps.length === 0 && files.length === 1;
+  var availableExecutors = (Array.isArray(executors) ? executors : []).filter(function (ex) { return ex && ex.available !== false; });
+  var currentExecutorId = String(task.executor_id || "cyrene");
+  function handleAgentChange(e) {
+    var nextId = String(e.target.value || "").trim();
+    if (!nextId || nextId === currentExecutorId || !onReassign || switching) return;
+    setSwitching(true);
+    Promise.resolve(onReassign(task.task_key, nextId)).finally(function () { setSwitching(false); });
+  }
+  function handleMerge() {
+    if (!onMerge || merging) return;
+    setMerging(true);
+    Promise.resolve(onMerge(task.task_key)).finally(function () { setMerging(false); });
+  }
   return (
     <div className="wbc-boost-detail-box">
       <div className="wbc-boost-detail-head">
@@ -273,7 +292,29 @@ function BoostInlineDetail({ task, tasksByKey, onMention, onOpenChat, onRetry, o
       {task.goal ? <div className="wbc-boost-detail-goal">{task.goal}</div> : null}
       <div className="wbc-boost-detail-meta">
         <div className="wbc-boost-meta-chips">
-          <span className="wbc-boost-meta-chip">{taskOwnerLabel(task)}</span>
+          {!task.is_self_work && availableExecutors.length > 1 ? (
+            <label className="wbc-boost-agent-switch-wrap">
+              <span className="wbc-boost-meta-label">{wbcT("workbenchChat.agent", "Agent")}</span>
+              <select
+                className="wbc-boost-agent-select"
+                value={currentExecutorId}
+                disabled={switching}
+                aria-label={wbcT("boost.switchAgent", "切换 Agent")}
+                onChange={handleAgentChange}
+              >
+                {availableExecutors.map(function (ex) {
+                  return <option key={ex.executorId} value={ex.executorId}>{ex.displayName}</option>;
+                })}
+              </select>
+            </label>
+          ) : (
+            <span className="wbc-boost-meta-chip">{task.executor_name || taskOwnerLabel(task)}</span>
+          )}
+          {task.merge_status === "pending_review" && onMerge ? (
+            <button type="button" className="wbc-boost-btn is-sm primary" disabled={merging} onClick={handleMerge}>
+              {wbcT("boost.mergeChanges", "合并改动")}
+            </button>
+          ) : null}
           {deps.length === 0 ? <span className="wbc-boost-meta-chip">{wbcT("boost.noDeps", "无依赖")}</span> : null}
           {inlineSingleFile ? <span className="wbc-boost-meta-chip mono" title={files[0]}>{files[0]}</span> : null}
         </div>
@@ -757,7 +798,8 @@ function BoostCommandComposer({ tasks, draft, setDraft, mentionOpen, setMentionO
   );
 }
 
-function BoostPaneHeader({ group, stats, clockText, onClose }) {
+function BoostPaneHeader({ group, stats, clockText, executors, onSwitchCommander, onClose }) {
+  var [cmdBusy, setCmdBusy] = useState(false);
   var isRunning = group.status === "running";
   var subParts = commandGroupSubmeta(group, stats);
   var isIndeterminate = isRunning && stats.completed === 0;
@@ -766,6 +808,14 @@ function BoostPaneHeader({ group, stats, clockText, onClose }) {
     + (stats.failed > 0 ? " is-failed" : "")
     + (isIndeterminate ? " is-indeterminate" : "");
   var widthPct = Math.max(stats.pct, stats.running > 0 ? 12 : 0) + "%";
+  var availableExecutors = (Array.isArray(executors) ? executors : []).filter(function (ex) { return ex && ex.available !== false; });
+  var currentCommander = String(group.commander_executor_id || "cyrene");
+  function handleCommanderChange(e) {
+    var nextId = String(e.target.value || "").trim();
+    if (!nextId || nextId === currentCommander || !onSwitchCommander || cmdBusy) return;
+    setCmdBusy(true);
+    Promise.resolve(onSwitchCommander(nextId)).finally(function () { setCmdBusy(false); });
+  }
   return (
     <div className="wbc-boost-pane-top">
       <header className="wbc-boost-pane-head">
@@ -777,6 +827,20 @@ function BoostPaneHeader({ group, stats, clockText, onClose }) {
           </div>
         </div>
         <div className="wbc-boost-pane-head-right">
+          {availableExecutors.length > 1 && onSwitchCommander ? (
+            <select
+              className="wbc-boost-agent-select is-header"
+              value={currentCommander}
+              disabled={cmdBusy}
+              title={wbcT("boost.switchCommander", "切换指挥 Agent")}
+              aria-label={wbcT("boost.switchCommander", "切换指挥 Agent")}
+              onChange={handleCommanderChange}
+            >
+              {availableExecutors.map(function (ex) {
+                return <option key={ex.executorId} value={ex.executorId}>{ex.displayName}</option>;
+              })}
+            </select>
+          ) : null}
           {clockText ? (
             <span className={"wbc-boost-time-badge" + (isRunning ? " is-running" : "")}>
               {isRunning ? <span className="wbc-boost-live-dot" aria-hidden="true" /> : null}
@@ -797,7 +861,7 @@ function BoostPaneHeader({ group, stats, clockText, onClose }) {
   );
 }
 
-function BoostTopControls({ group, tasks, tasksByKey, selectedKey, selectedTask, onSelect, onPrefill, onOpenChat, onRefresh }) {
+function BoostTopControls({ group, tasks, tasksByKey, executors, selectedKey, selectedTask, onSelect, onPrefill, onOpenChat, onRefresh }) {
   var constraintText = group.active_constraint && group.active_constraint.text;
   return (
     <div className="wbc-boost-top-controls">
@@ -807,9 +871,12 @@ function BoostTopControls({ group, tasks, tasksByKey, selectedKey, selectedTask,
           <BoostInlineDetail
             task={selectedTask}
             tasksByKey={tasksByKey}
+            executors={executors}
             onMention={function (t) { onPrefill("@" + t.name + " "); }}
             onOpenChat={onOpenChat}
             onRetry={function (k) { retryBoostTask(group.group_id, k).then(onRefresh).catch(function () {}); }}
+            onReassign={function (k, exId) { return reassignBoostTask(group.group_id, k, exId).then(onRefresh).catch(function () {}); }}
+            onMerge={function (k) { return mergeBoostTask(group.group_id, k).then(onRefresh).catch(function () {}); }}
             onClose={function () { onSelect(""); }}
           />
         </div>
@@ -824,6 +891,7 @@ export function WbcBoostCommandPane({ group, initialTaskKey, embeddedInSplit, on
   var [mentionOpen, setMentionOpen] = useState(false);
   var [draft, setDraft] = useState("");
   var [busy, setBusy] = useState(false);
+  var executors = useWorkbenchExecutors();
   var inputRef = useRef(null);
   var streamRef = useRef(null);
   var prevCountRef = useRef(0);
@@ -874,8 +942,15 @@ export function WbcBoostCommandPane({ group, initialTaskKey, embeddedInSplit, on
 
   return (
     <aside className={"wbc-boost-pane" + (embeddedInSplit ? " is-split" : "")} aria-label={wbcT("boost.commandGroup", "指挥群")}>
-      <BoostPaneHeader group={group} stats={stats} clockText={clockText} onClose={onClose} />
-      <BoostTopControls group={group} tasks={tasks} tasksByKey={tasksByKey} selectedKey={selectedKey} selectedTask={selectedTask} onSelect={setSelectedKey} onPrefill={prefillAndFocus} onOpenChat={onOpenChat} onRefresh={onRefresh} />
+      <BoostPaneHeader
+        group={group}
+        stats={stats}
+        clockText={clockText}
+        executors={executors}
+        onSwitchCommander={function (exId) { return switchBoostCommander(group.group_id, exId).then(onRefresh).catch(function () {}); }}
+        onClose={onClose}
+      />
+      <BoostTopControls group={group} tasks={tasks} tasksByKey={tasksByKey} executors={executors} selectedKey={selectedKey} selectedTask={selectedTask} onSelect={setSelectedKey} onPrefill={prefillAndFocus} onOpenChat={onOpenChat} onRefresh={onRefresh} />
       <div ref={streamRef} className="wbc-boost-stream">
         {entries.map(function (entry) {
           return <BoostStreamEntry key={entry.msg.message_id} entry={entry} group={group} tasksByKey={tasksByKey} selectedKey={selectedKey} onSelectTask={setSelectedKey} onRefresh={onRefresh} onOpenFile={onOpenFile} onOpenChat={onOpenChat} onPrefill={prefillAndFocus} />;

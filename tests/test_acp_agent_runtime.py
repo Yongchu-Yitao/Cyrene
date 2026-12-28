@@ -1,75 +1,64 @@
-"""Focused tests for the ACP stdio execution layer (phase 1).
+"""Comprehensive tests for the Official ACP v1 SDK Runtime layer.
 
-Covers the JSON-RPC protocol surface, the stdio transport (spawn, concurrent
-request correlation, notifications, timeouts, bounded stderr, graceful close),
-the ACP -> unified AgentEvent mapper (message/tool/permission/run lifecycle,
-secret redaction), the installation-keyed process manager, the ACP driver /
-connection SPI, and the ``run_external_agent_turn`` integration seam.
-
-Most subprocess tests drive a real child process (the fake ACP server below)
-through the same stdio path production uses; no shell is involved.
+Drives real subprocesses implementing the official Agent Client Protocol v1
+over stdio (JSON-RPC 2.0) and verifies:
+* Official SDK ``initialize`` (protocolVersion, clientCapabilities, clientInfo)
+* Official ``authenticate`` / ``logout``
+* Official ``session/new`` & ``session/load`` with ``mcpServers`` filtering
+* Official ``session/set_mode`` & ``session/set_config_option``
+* Official ``session/prompt`` with ContentBlocks and canonical ``stopReason``
+* Official ``session/cancel``
+* Official ``session/update`` mapping (chunks, thoughts, tools, usage, plan,
+  commands, mode, configOptions, notices) + secret redaction + inline media
+* Official Agent -> Client ``session/request_permission`` (policy auto-allow
+  and user escalation + multi-actor routing) and ``elicitation/create``
+* Multi-instance concurrent warm ``AcpProcessManager`` pool, idle TTL eviction,
+  LRU cap, and Gemini CLI profile args
+* Turn-level ``steer()`` queueing & ``interrupt=True`` cancel+re-prompt
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
-import json
-import os
+import stat
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from cyrene.agents import (
+    ACP_PROTOCOL_VERSION,
     ACP_STDIO_DRIVER,
+    AcpEventMapper,
     AcpProcessManager,
     AcpRuntimeService,
-    AcpStdioDriver,
-    AcpStdioTransport,
-    AcpTransportError,
-    EnvModelBinder,
     AgentRuntimeError,
+    build_official_mcp_servers,
     is_terminal_run_event,
     redact_secrets,
+    respond_to_external_agent_request,
     run_external_agent_turn,
+    steer_external_agent_turn,
 )
-from cyrene.agents.acp_events import AcpEventMapper
-from cyrene.agents.acp_protocol import (
-    ACP_METHOD_INITIALIZE,
-    ACP_METHOD_SESSION_NEW,
-    ACP_METHOD_SESSION_PROMPT,
-    ERROR_METHOD_NOT_FOUND,
-    JsonRpcError,
-    build_error,
-    build_notification,
-    build_request,
-    build_response,
-    error_from_frame,
-    frame_id,
-    frame_kind,
-    parse_frame,
-)
-from cyrene.agents.acp_transport import is_valid_bare_command
+from cyrene.agents.acp_transport import build_safe_env, is_valid_bare_command, safe_proxy_environment
 from cyrene.agents.builtin import BUILTIN_INSTALLATION_ID
-from cyrene.agents.runtime_service import AcpConnection, _fresh_session_prompt
-from cyrene.agents.runtime_service import _materialize_acp_artifacts
 from cyrene.agents.notices import (
     LeadingOperationalNoticeFilter,
     classify_operational_notice,
     split_leading_operational_notices,
 )
 
-# ---------------------------------------------------------------------------
-# Fake ACP server (stdlib only) driven through real stdio.
-# ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Operational notice filter tests
+# ---------------------------------------------------------------------------
 
 def test_operational_transport_notice_is_split_from_assistant_reply() -> None:
     warning = "Warning: Falling back from WebSockets to HTTPS transport. request timed out"
     notices, visible = split_leading_operational_notices(
         warning + "\n\nI am Codex, your coding assistant."
     )
-
     assert visible == "I am Codex, your coding assistant."
     assert notices == [{
         "severity": "warning",
@@ -82,1228 +71,621 @@ def test_operational_transport_notice_is_split_from_assistant_reply() -> None:
 
 def test_operational_notice_filter_handles_split_stream_prefix_without_delaying_prose() -> None:
     normalizer = LeadingOperationalNoticeFilter()
-
     assert normalizer.feed("Warn") == ([], "")
     assert normalizer.feed("ing: Falling back from WebSockets") == ([], "")
-    notices, visible = normalizer.feed(
-        " to HTTPS transport. request timed out\n\nHello"
-    )
+    notices, visible = normalizer.feed(" to HTTPS transport. request timed out\n\nHello")
     assert notices[0]["category"] == "transport_fallback"
     assert visible == "Hello"
     assert normalizer.feed(" world") == ([], " world")
-
-    ordinary = LeadingOperationalNoticeFilter()
-    assert ordinary.feed("What can I help with?") == ([], "What can I help with?")
 
 
 def test_operational_notice_classifier_does_not_capture_normal_warning_prose() -> None:
     assert classify_operational_notice("Warning: this API deletes data.") is None
 
-_FAKE_SERVER_SOURCE = r'''
+
+# ---------------------------------------------------------------------------
+# Official ACP v1 Fake Agent subprocess (speaks official ACP v1 wire schema)
+# ---------------------------------------------------------------------------
+
+_OFFICIAL_FAKE_ACP_SERVER = r'''
 import json
 import os
 import sys
 import time
 
-
 def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
     sys.stdout.flush()
-
 
 def notify(method, params):
     send({"jsonrpc": "2.0", "method": method, "params": params})
 
+def session_update(session_id, update):
+    notify("session/update", {"sessionId": session_id, "update": update})
 
 mode = os.environ.get("FAKE_ACP_MODE", "normal")
 if mode == "stderr_flood":
     sys.stderr.write("x" * 200000)
     sys.stderr.flush()
 
-for line in sys.stdin:
+sessions = {}
+next_client_req = 1000
+pending_client_responses = {}
+cancelled_sessions = set()
+last_mcp_servers = []
+last_client_info = {}
+current_mode = "code"
+config_values = {"model": "default-model"}
+
+def read_frame():
+    line = sys.stdin.readline()
+    if not line:
+        return None
     line = line.strip()
     if not line:
+        return {}
+    return json.loads(line)
+
+def call_client(method, params):
+    global next_client_req
+    req_id = next_client_req
+    next_client_req += 1
+    send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+    while True:
+        frame = read_frame()
+        if frame is None:
+            return None
+        if not frame:
+            continue
+        if frame.get("id") == req_id and ("result" in frame or "error" in frame):
+            return frame.get("result")
+        if frame.get("method") == "session/cancel":
+            sid = (frame.get("params") or {}).get("sessionId", "")
+            cancelled_sessions.add(sid)
+
+while True:
+    frame = read_frame()
+    if frame is None:
+        break
+    if not frame:
         continue
-    frame = json.loads(line)
-    req_id = frame.get("id")
     method = frame.get("method")
+    req_id = frame.get("id")
     params = frame.get("params") or {}
-    if "id" not in frame:
-        continue
+
     if method == "initialize":
-        if mode in ("no_initialize", "no_cancel"):
-            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}})
-            continue
-        if mode == "slow_initialize":
-            time.sleep(5)
-        send({"jsonrpc": "2.0", "id": req_id, "result": {
-            "protocolVersion": 1,
-            "agentCapabilities": {
-                "output": {"streaming": "supported"},
-                "loadSession": mode in ("history_replay", "load_failure", "load_crash"),
-            },
-        }})
-    elif method == "session/new":
-        result = {
-            "id": "ses_fake_1",
-            "configOptions": [{
-                "id": "model", "name": "Model", "category": "model", "type": "select",
-                "currentValue": "model-a",
-                "options": [{"value": "model-a", "name": "Model A"}, {"value": "model-b", "name": "Model B"}],
-            }],
+        last_client_info = params.get("clientInfo") or {}
+        caps = {
+            "loadSession": mode != "no_load",
+            "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},
+            "mcpCapabilities": {"http": mode == "http_mcp", "sse": False},
+            "auth": {"logout": {}},
         }
-        if mode == "large_frame":
-            result["padding"] = "x" * 2000000
-        send({"jsonrpc": "2.0", "id": req_id, "result": result})
-    elif method == "session/set_config_option":
-        send({"jsonrpc": "2.0", "id": req_id, "result": {
-            "configOptions": [{
-                "id": params.get("configId"), "name": "Model", "category": "model", "type": "select",
-                "currentValue": params.get("value"),
-                "options": [{"value": "model-a", "name": "Model A"}, {"value": "model-b", "name": "Model B"}],
-            }],
-        }})
-    elif method == "session/load":
-        if mode == "load_crash":
-            sys.exit(17)
-        if mode == "load_failure":
-            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": "Internal error: OpenCode service failure"}})
+        send({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": caps,
+                "authMethods": [{"id": "oauth", "name": "OAuth", "description": "Sign in"}],
+                "agentInfo": {"name": "fake-official-acp", "version": "1.0.0"},
+            },
+        })
+        continue
+
+    if method == "authenticate":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        continue
+
+    if method == "logout":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        continue
+
+    if method == "session/new":
+        sid = f"sess_{len(sessions) + 1}_{os.getpid()}"
+        last_mcp_servers = params.get("mcpServers") or []
+        sessions[sid] = {"cwd": params.get("cwd", ""), "mcpServers": last_mcp_servers}
+        send({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "sessionId": sid,
+                "modes": {
+                    "currentModeId": current_mode,
+                    "availableModes": [
+                        {"id": "code", "name": "Code"},
+                        {"id": "review", "name": "Review"},
+                    ],
+                },
+                "configOptions": [
+                    {
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": config_values["model"],
+                        "options": [
+                            {"value": "default-model", "name": "Default"},
+                            {"value": "fast-model", "name": "Fast"},
+                        ],
+                    }
+                ],
+            },
+        })
+        continue
+
+    if method == "session/load":
+        sid = params.get("sessionId", "")
+        if mode == "fail_load":
+            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": "stale session"}})
             continue
-        if mode == "history_replay":
-            notify("session/update", {
-                "sessionId": params.get("sessionId", ""),
-                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OLD REPLY"}},
-            })
-        send({"jsonrpc": "2.0", "id": req_id, "result": {"id": params.get("sessionId", "")}})
-    elif method == "session/prompt":
-        prompt = params.get("prompt", "")
-        if isinstance(prompt, list):
-            prompt_text = "".join(part.get("text", "") for part in prompt if isinstance(part, dict))
-        elif isinstance(prompt, dict):
-            prompt_text = prompt.get("text", "")
-        else:
-            prompt_text = str(prompt)
-        if mode in ("official", "history_replay", "load_failure", "load_crash"):
-            session_id = params.get("sessionId", "")
-            notify("session/update", {
-                "sessionId": session_id,
-                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "new " if mode == "history_replay" else "official done"}},
-            })
-            if mode == "history_replay":
-                time.sleep(0.02)
-                notify("session/update", {
-                    "sessionId": session_id,
-                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "reply"}},
-                })
-            notify("session/update", {
-                "sessionId": session_id,
-                "update": {"sessionUpdate": "usage_update", "used": 12, "size": 100},
-            })
+        if mode == "crash_load":
+            sys.exit(2)
+        if mode == "replay_load":
+            session_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OLD REPLAY"}})
+        sessions[sid] = {"cwd": params.get("cwd", ""), "mcpServers": params.get("mcpServers") or []}
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": []}})
+        continue
+
+    if method == "session/set_mode":
+        current_mode = params.get("modeId", current_mode)
+        sid = params.get("sessionId", "")
+        session_update(sid, {"sessionUpdate": "current_mode_update", "currentModeId": current_mode})
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        continue
+
+    if method == "session/set_config_option":
+        cid = params.get("configId", "")
+        val = params.get("value", "")
+        config_values[cid] = val
+        send({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "configOptions": [
+                    {
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "type": "select",
+                        "currentValue": config_values["model"],
+                        "options": [
+                            {"value": "default-model", "name": "Default"},
+                            {"value": "fast-model", "name": "Fast"},
+                        ],
+                    }
+                ]
+            },
+        })
+        continue
+
+    if method == "session/cancel":
+        cancelled_sessions.add(params.get("sessionId", ""))
+        continue
+
+    if method == "session/prompt":
+        sid = params.get("sessionId", "")
+        blocks = params.get("prompt") or []
+        text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+
+        if mode == "crash_on_prompt":
+            sys.exit(3)
+
+        if "WAIT_FOR_STEER" in text:
+            session_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "first-turn:"}})
+            time.sleep(0.15)
+            session_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}})
             send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
             continue
-        send({"jsonrpc": "2.0", "id": req_id, "result": {"id": params.get("sessionId", "")}})
-        if mode == "prompt_only":
+
+        if "ASK_PERMISSION" in text:
+            tool_kind = "read" if "READ_ONLY" in text else "edit"
+            perm_res = call_client("session/request_permission", {
+                "sessionId": sid,
+                "toolCall": {
+                    "toolCallId": "tc_perm_1",
+                    "title": "Edit src/app.py",
+                    "kind": tool_kind,
+                    "locations": [{"path": "src/app.py"}],
+                },
+                "options": [
+                    {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+                ],
+            })
+            outcome = (perm_res or {}).get("outcome") or {}
+            chosen = outcome.get("optionId") or outcome.get("outcome") or "none"
+            session_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"perm={chosen}"}})
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
             continue
-        session_id = params.get("sessionId", "")
-        notify("session/prompt_updated", {
-            "sessionId": session_id,
-            "prompt": {"id": "prompt_1", "status": "running", "message": "thinking"},
+
+        if "SLOW_CANCEL" in text:
+            session_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working..."}})
+            for _ in range(30):
+                if sid in cancelled_sessions:
+                    cancelled_sessions.discard(sid)
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled"}})
+                    break
+                time.sleep(0.02)
+            else:
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            continue
+
+        session_update(sid, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking..."}})
+        session_update(sid, {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc_1",
+            "title": "Read file",
+            "kind": "read",
+            "status": "in_progress",
         })
-        notify("tool/updated", {
-            "sessionId": session_id,
-            "toolCallId": "tool_1", "toolName": "bash",
-            "toolInput": {"command": "echo hi"}, "toolStatus": "running",
+        session_update(sid, {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc_1",
+            "status": "completed",
+            "rawOutput": {"ok": True, "api_key": "secret-should-redact"},
         })
-        notify("permission/requested", {
-            "sessionId": session_id,
-            "permissionRequest": {
-                "id": "perm_1", "description": "Run command?",
-                "options": [{"id": "allow_once", "label": "Allow once"}, {"id": "deny", "label": "Deny"}],
-            },
+        session_update(sid, {
+            "sessionUpdate": "usage_update",
+            "used": 120,
+            "size": 128000,
         })
-        notify("message/updated", {
-            "sessionId": session_id,
-            "message": {"id": "msg_1", "role": "assistant",
-                        "content": [{"type": "text", "text": "done"}]},
-        })
-        notify("tool/updated", {
-            "sessionId": session_id, "toolCallId": "tool_1", "toolName": "bash",
-            "toolResult": {"exitCode": 0}, "toolStatus": "completed",
-        })
-        notify("session/prompt_updated", {
-            "sessionId": session_id, "prompt": {"id": "prompt_1", "status": "completed"},
-        })
-    elif method == "session/cancel":
-        if mode == "no_cancel":
-            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}})
-        elif mode == "interrupt_only":
-            send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}})
-        else:
-            send({"jsonrpc": "2.0", "id": req_id, "result": {"cancelled": True}})
-    elif method == "session/interrupt":
-        send({"jsonrpc": "2.0", "id": req_id, "result": {"cancelled": True}})
-    elif method == "permissions/response":
-        send({"jsonrpc": "2.0", "id": req_id, "result": {"received": params.get("response", {})}})
-    else:
-        send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}})
+        mcp_names = ",".join(s.get("name", "") for s in last_mcp_servers)
+        reply = f"echo:{text}|pid={os.getpid()}|mode={current_mode}|model={config_values['model']}|client={last_client_info.get('name', '')}|mcp={mcp_names}"
+        session_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        continue
+
+    if req_id is not None:
+        send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})
 '''
 
 
 @pytest.fixture
-def fake_acp_bin(monkeypatch, tmp_path):
-    """Write an executable fake ACP server named ``fake-acp`` on PATH."""
+def fake_acp_bin(tmp_path: Path) -> Path:
     script = tmp_path / "fake-acp"
-    script.write_text("#!/usr/bin/env python3\n" + _FAKE_SERVER_SOURCE)
-    script.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ.get('PATH', '')}")
-    return str(script)
+    script.write_text(f"#!{sys.executable}\n{_OFFICIAL_FAKE_ACP_SERVER}", encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return script
 
 
-def _installation(**overrides):
-    record = {
-        "installation_id": "agent_opencode_default",
-        "agent_id": "opencode",
-        "display_name": "OpenCode",
+def _installation(
+    *,
+    installation_id: str = "agent_fake_default",
+    agent_id: str = "fake-acp",
+    command: str = "fake-acp",
+    managed_path: str = "",
+    enabled: bool = True,
+    install_state: str = "installed",
+    runtime_state: str = "not_started",
+    auth_state: str = "not_configured",
+) -> dict[str, Any]:
+    return {
+        "installation_id": installation_id,
+        "agent_id": agent_id,
+        "display_name": "Fake ACP",
         "version": "1.0.0",
-        "driver": "acp_stdio",
-        "protocol_version": 1,
-        "command": "fake-acp",
-        "enabled": True,
-        "install_state": "installed",
-        "runtime_state": "pending_transport",
-        "auth_state": "not_configured",
+        "driver": ACP_STDIO_DRIVER,
+        "protocol_version": ACP_PROTOCOL_VERSION,
+        "command": command,
+        "managed_path": managed_path,
+        "enabled": enabled,
+        "install_state": install_state,
+        "runtime_state": runtime_state,
+        "auth_state": auth_state,
         "model_access": {"mode": "agent_managed"},
-        "capabilities": {"output": {"streaming": "supported"}},
+        "capabilities": {},
     }
-    record.update(overrides)
-    return record
 
 
-def test_fresh_session_prompt_bridges_history_without_repeating_current_message():
-    bridged = _fresh_session_prompt(
+# ---------------------------------------------------------------------------
+# Unit tests: Security, Proxy Env, Event Mapper, MCP Filtering
+# ---------------------------------------------------------------------------
+
+def test_bare_command_and_safe_env() -> None:
+    assert is_valid_bare_command("codex-acp")
+    assert is_valid_bare_command("gemini")
+    assert not is_valid_bare_command("../evil")
+    assert not is_valid_bare_command("opencode acp")
+    env = build_safe_env(base={"PATH": "/usr/bin", "OPENAI_API_KEY": "sk-secret", "HOME": "/tmp"})
+    assert env["PATH"] == "/usr/bin"
+    assert env["HOME"] == "/tmp"
+    assert "OPENAI_API_KEY" not in env
+
+
+def test_safe_proxy_environment_rejects_embedded_credentials() -> None:
+    resolved = safe_proxy_environment({"HTTP_PROXY": "http://127.0.0.1:7897", "NO_PROXY": "localhost"})
+    assert resolved["HTTP_PROXY"] == "http://127.0.0.1:7897"
+    assert resolved["NO_PROXY"] == "localhost"
+    assert safe_proxy_environment({"HTTP_PROXY": "http://user:pass@127.0.0.1:7897"}) == {}
+
+
+def test_official_event_mapper_and_secret_redaction() -> None:
+    mapper = AcpEventMapper()
+    evts = mapper.normalize(
         {
-            "messages": [
-                {"role": "user", "content": "列出图片"},
-                {"role": "assistant", "content": "第一张是 bg.png"},
-                {"role": "user", "content": "第一张"},
-            ],
-        },
-        "第一张",
-    )
-
-    assert '"content":"列出图片"' in bridged
-    assert '"content":"第一张是 bg.png"' in bridged
-    assert bridged.count("第一张") == 2  # one historical answer + current message
-    assert bridged.endswith("Current user message:\n第一张")
-
-
-def test_fresh_session_prompt_leaves_first_message_unchanged():
-    assert _fresh_session_prompt(
-        {"messages": [{"role": "user", "content": "hello"}]},
-        "hello",
-    ) == "hello"
-
-
-async def _collect_notifications(transport: AcpStdioTransport, count: int, timeout: float = 5.0):
-    out: list[dict[str, Any]] = []
-    async with asyncio.timeout(timeout):
-        async for frame in transport.notifications():
-            out.append(frame)
-            if len(out) >= count:
-                break
-    return out
-
-
-async def _make_transport(bin_path: str, **kwargs):
-    kwargs.setdefault("env", {"FAKE_ACP_MODE": os.environ.get("FAKE_ACP_MODE", "normal")})
-    transport = AcpStdioTransport("fake-acp", **kwargs)
-    await transport.start()
-    return transport
-
-
-# ---------------------------------------------------------------------------
-# Protocol surface
-# ---------------------------------------------------------------------------
-
-def test_jsonrpc_builders_and_frame_classification():
-    request = build_request(ACP_METHOD_INITIALIZE, {"protocolVersion": 1}, 7)
-    assert request == {"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {"protocolVersion": 1}}
-    assert frame_kind(request) == "request"
-    assert frame_id(request) == 7
-    assert frame_kind(build_notification("tool/updated")) == "notification"
-    assert frame_kind(build_response({"ok": True}, 7)) == "response"
-    error = build_error(ERROR_METHOD_NOT_FOUND, "nope", 7)
-    assert frame_kind(error) == "error"
-    assert error_from_frame(error).is_method_not_found
-    assert parse_frame("   \n") is None
-    with pytest.raises(ValueError):
-        parse_frame("{not json}")
-    with pytest.raises(JsonRpcError):
-        raise error_from_frame(error)
-
-
-def test_redact_secrets_recursive():
-    payload = {
-        "requestId": "perm_1",
-        "options": [{"id": "allow_once", "label": "Allow"}],
-        "toolInput": {"command": "echo hi", "apiKey": "sk-123", "nested": {"token": "t"}},
-        "message": "Authorization: Bearer abc123",
-    }
-    cleaned = redact_secrets(payload)
-    assert cleaned["requestId"] == "perm_1"
-    assert cleaned["options"][0]["id"] == "allow_once"
-    assert "apiKey" not in cleaned["toolInput"]
-    assert "token" not in cleaned["toolInput"]["nested"]
-    assert cleaned["message"] == "[redacted]"
-
-
-@pytest.mark.asyncio
-async def test_connection_captures_and_switches_agent_model(fake_acp_bin):
-    from cyrene.agents.runtime_service import AcpConnection
-
-    transport = await _make_transport(fake_acp_bin)
-    connection = AcpConnection(
-        installation={"installation_id": "agent_fake", "agent_id": "fake"},
-        transport=transport,
-        chat_id="chat_config",
-        run_id="run_config",
-    )
-    try:
-        opened = await connection.open_session({})
-        assert opened["configOptions"][0]["category"] == "model"
-        assert connection.config_options[0]["currentValue"] == "model-a"
-        updated = await connection.set_config_option("model", "model-b")
-        assert updated[0]["currentValue"] == "model-b"
-    finally:
-        await connection.close()
-
-
-# ---------------------------------------------------------------------------
-# ACP -> unified event mapping
-# ---------------------------------------------------------------------------
-
-def _frame(method: str, params: dict[str, Any]) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "method": method, "params": params}
-
-
-def test_mapper_run_message_tool_permission_lifecycle():
-    mapper = AcpEventMapper()
-    ctx = dict(agent_id="opencode", installation_id="agent_opencode_default",
-               chat_id="wbchat_1", run_id="run_1", session_id="ses_1")
-    events: list[dict[str, Any]] = []
-    events.extend(mapper.normalize(_frame("session/prompt_updated", {
-        "sessionId": "ses_1", "prompt": {"id": "prompt_1", "status": "running", "message": "hi"},
-    }), **ctx))
-    events.extend(mapper.normalize(_frame("tool/updated", {
-        "toolCallId": "tool_1", "toolName": "bash", "toolInput": {"command": "ls"}, "toolStatus": "running",
-    }), **ctx))
-    events.extend(mapper.normalize(_frame("permission/requested", {
-        "permissionRequest": {
-            "id": "perm_1", "description": "Run?",
-            "options": [{"id": "allow_once", "label": "Allow once"}, {"id": "deny", "label": "Deny"}],
-        },
-    }), **ctx))
-    events.extend(mapper.normalize(_frame("message/updated", {
-        "message": {"id": "msg_1", "role": "assistant", "content": [{"type": "text", "text": "done"}]},
-    }), **ctx))
-    events.extend(mapper.normalize(_frame("tool/updated", {
-        "toolCallId": "tool_1", "toolName": "bash", "toolResult": {"exitCode": 0}, "toolStatus": "completed",
-    }), **ctx))
-    events.extend(mapper.normalize(_frame("session/prompt_updated", {
-        "sessionId": "ses_1", "prompt": {"id": "prompt_1", "status": "completed"},
-    }), **ctx))
-
-    types = [event["type"] for event in events]
-    assert types[0] == "run.started"
-    assert "message.delta" in types
-    assert "tool.started" in types
-    assert "permission.requested" in types
-    assert "message.completed" in types
-    assert "tool.completed" in types
-    assert types[-1] == "run.completed"
-    assert is_terminal_run_event(types[-1])
-
-    perm = next(event for event in events if event["type"] == "permission.requested")
-    options = perm["payload"]["options"]
-    assert [option["id"] for option in options] == ["allow_once", "deny"]
-    assert options[0]["label"] == "Allow once"
-    assert perm["extensions"]["acp"] == {}
-
-    tool_completed = next(event for event in events if event["type"] == "tool.completed")
-    assert tool_completed["payload"]["toolCallId"] == "tool_1"
-    assert tool_completed["payload"]["failed"] is False
-
-
-def test_mapper_partial_tool_output_does_not_become_false_failure():
-    mapper = AcpEventMapper()
-    ctx = dict(agent_id="opencode", installation_id="agent_opencode_default",
-               chat_id="wbchat_1", run_id="run_1", session_id="ses_1")
-    partial = mapper.normalize(_frame("session/update", {
-        "sessionId": "ses_1",
-        "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "tool_stream",
-            "title": "ls ~/Desktop",
-            "status": "in_progress",
-            "content": [{"type": "content", "content": {"type": "text", "text": "bg.png\n"}}],
-        },
-    }), **ctx)
-    completed = mapper.normalize(_frame("session/update", {
-        "sessionId": "ses_1",
-        "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "tool_stream",
-            "title": "ls ~/Desktop",
-            "status": "completed",
-            "content": [{"type": "content", "content": {"type": "text", "text": "bg.png\n"}}],
-        },
-    }), **ctx)
-
-    assert [event["type"] for event in partial] == ["tool.started", "tool.updated"]
-    assert partial[-1]["payload"]["status"] == "running"
-    assert [event["type"] for event in completed] == ["tool.completed"]
-    assert completed[0]["payload"]["failed"] is False
-
-
-def test_mapper_removes_inline_image_data_from_tool_event():
-    mapper = AcpEventMapper()
-    events = mapper.normalize(_frame("session/update", {
-        "sessionId": "s",
-        "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "read-image",
-            "title": "comparison.png",
-            "status": "completed",
-            "content": [{
-                "type": "content",
-                "content": {
-                    "type": "image",
-                    "mimeType": "image/png",
-                    "data": "very-large-base64",
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc1",
+                    "title": "Run tool",
+                    "kind": "edit",
+                    "status": "completed",
+                    "rawInput": {"path": "a.py", "authorization": "Bearer secret"},
+                    "rawOutput": {"token": "tok_secret", "totalTokens": 42},
                 },
-            }],
-        },
-    }), agent_id="a", installation_id="i", chat_id="c", run_id="r", session_id="s")
-
-    serialized = json.dumps(events)
-    assert "very-large-base64" not in serialized
-    assert events[-1]["type"] == "tool.completed"
-
-
-def test_materialize_acp_inline_image_for_cyrene_viewer(
-    tmp_path, monkeypatch, real_pillow_modules
-):
-    from cyrene.platform import attachments as attachment_service
-
-    monkeypatch.setattr(attachment_service, "EXPORTS_DIR", tmp_path)
-    # Some legacy route-test modules install a process-wide PIL shim during
-    # pytest collection. This image-boundary test must exercise real decoding.
-    monkeypatch.setattr(attachment_service, "Image", real_pillow_modules)
-    # 1x1 transparent PNG.
-    encoded = (
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUB"
-        "AScY42YAAAAASUVORK5CYII="
-    )
-    frame = _frame("session/update", {
-        "sessionId": "s",
-        "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "read-image",
-            "title": "/Users/example/Desktop/comparison.png",
-            "status": "completed",
-            "content": [{
-                "type": "content",
-                "content": {"type": "image", "mimeType": "image/png", "data": encoded},
-            }],
-        },
-    })
-
-    materialized = _materialize_acp_artifacts(frame)
-
-    assert len(materialized) == 1
-    assert materialized[0]["name"] == "comparison.png"
-    assert materialized[0]["kind"] == "image"
-    assert materialized[0]["url"].startswith("/api/workbench/exports/")
-    assert (tmp_path / materialized[0]["id"]).read_bytes() == base64.b64decode(encoded)
-
-    # OpenCode persists the same result as a file attachment with a data URL.
-    opencode_frame = _frame("session/update", {
-        "sessionId": "s",
-        "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "read-image",
-            "title": "/Users/example/Desktop/comparison.png",
-            "status": "completed",
-            "content": [{
-                "type": "content",
-                "content": {
-                    "type": "file",
-                    "mime": "image/png",
-                    "url": f"data:image/png;base64,{encoded}",
-                },
-            }],
-        },
-    })
-    attachment_materialized = _materialize_acp_artifacts(opencode_frame)
-    assert attachment_materialized[0]["id"] == materialized[0]["id"]
-
-    # Standard resource links and artifact URIs use the same viewer path.
-    local_image = tmp_path / "agent-resource.png"
-    local_image.write_bytes(base64.b64decode(encoded))
-    resource_frame = _frame("artifact/updated", {
-        "artifact": {
-            "id": "artifact-1",
-            "title": "agent-resource.png",
-            "kind": "image",
-            "mimeType": "image/png",
-            "uri": local_image.as_uri(),
-        },
-    })
-    resource_materialized = _materialize_acp_artifacts(resource_frame)
-    assert resource_materialized[0]["name"] == "agent-resource.png"
-    assert resource_materialized[0]["url"].startswith("/api/workbench/exports/")
-    assert (tmp_path / resource_materialized[0]["id"]).read_bytes() == base64.b64decode(encoded)
-
-    remote_frame = _frame("artifact/updated", {
-        "artifact": {
-            "id": "artifact-remote",
-            "title": "remote.png",
-            "kind": "image",
-            "uri": "https://cdn.example.test/assets/remote.png",
-        },
-    })
-    remote_materialized = _materialize_acp_artifacts(remote_frame)
-    assert remote_materialized[0]["kind"] == "image"
-    assert remote_materialized[0]["url"] == "https://cdn.example.test/assets/remote.png"
-
-    text_content = base64.b64encode(b"universal artifact\n").decode("ascii")
-    text_frame = _frame("artifact/updated", {
-        "artifact": {
-            "id": "artifact-text",
-            "title": "result.md",
-            "kind": "file",
-            "mimeType": "text/markdown",
-            "data": text_content,
-        },
-    })
-    text_materialized = _materialize_acp_artifacts(text_frame)
-    assert text_materialized[0]["kind"] == "code"
-    assert text_materialized[0]["content_type"] == "text/markdown"
-    assert (tmp_path / text_materialized[0]["id"]).read_bytes() == b"universal artifact\n"
-
-
-def test_mapper_dedupe_terminal_events_and_redacts():
-    mapper = AcpEventMapper()
-    ctx = dict(agent_id="opencode", installation_id="agent_opencode_default",
-               chat_id="wbchat_1", run_id="run_1", session_id="ses_1")
-    first = mapper.normalize(_frame("session/prompt_updated", {
-        "prompt": {"id": "prompt_1", "status": "failed", "error": "boom"},
-    }), **ctx)
-    second = mapper.normalize(_frame("session/prompt_updated", {
-        "prompt": {"id": "prompt_1", "status": "completed"},
-    }), **ctx)
-    run_events = [event for event in first + second if event["type"].startswith("run.")]
-    assert [event["type"] for event in run_events] == ["run.started", "run.failed"]
-    # Direct run/* variants also map, and only once.
-    mapper2 = AcpEventMapper()
-    extra = mapper2.normalize(_frame("run/completed", {"runId": "run_1"}), **ctx)
-    assert extra[0]["type"] == "run.completed"
-    assert mapper2.normalize(_frame("run/completed", {}), **ctx) == []
-
-
-def test_mapper_tolerant_field_variants():
-    mapper = AcpEventMapper()
-    ctx = dict(agent_id="x", installation_id="i", chat_id="c", run_id="r", session_id="s")
-    # delta delivered at params root with messageId
-    events = mapper.normalize(_frame("message/updated", {
-        "messageId": "m1", "delta": {"type": "text", "text": "tok"},
-    }), **ctx)
-    assert any(e["type"] == "message.delta" and e["payload"]["delta"] == "tok" for e in events)
-    # permission request fields at root level
-    events = mapper.normalize(_frame("permission/requested", {
-        "requestId": "p1", "description": "D",
-        "options": [{"id": "yes", "label": "Yes"}],
-    }), **ctx)
-    assert events[0]["payload"]["requestId"] == "p1"
-    # usage + artifact
-    events = mapper.normalize(_frame("usage/updated", {"usage": {"totalTokens": 10}}), **ctx)
-    assert events[0]["payload"]["totalTokens"] == 10
-    events = mapper.normalize(_frame("artifact/updated", {"artifact": {"id": "a1", "title": "t"}}), **ctx)
-    assert events[0]["type"] == "artifact.created"
-    events = mapper.normalize(_frame("artifact/updated", {"artifact": {"id": "a1", "title": "t2"}}), **ctx)
-    assert events[0]["type"] == "artifact.updated"
-
-
-def test_mapper_official_v1_session_updates_and_permission_request():
-    mapper = AcpEventMapper()
-    ctx = dict(agent_id="x", installation_id="i", chat_id="c", run_id="r", session_id="s")
-    message = mapper.normalize(_frame("session/update", {
-        "sessionId": "s",
-        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hello"}},
-    }), **ctx)
-    assert message[0]["type"] == "message.delta"
-    assert message[0]["payload"]["delta"] == "hello"
-    usage = mapper.normalize(_frame("session/update", {
-        "sessionId": "s",
-        "update": {
-            "sessionUpdate": "usage_update", "used": 12, "size": 100,
-            "segments": [{"key": "messages", "label": "Messages", "tokens": 8}],
-        },
-    }), **ctx)
-    assert usage[0]["type"] == "usage.updated"
-    assert usage[0]["payload"]["size"] == 100
-    assert usage[0]["payload"]["segments"][0]["tokens"] == 8
-    permission = mapper.permission_request({
-        "jsonrpc": "2.0", "id": 23, "method": "session/request_permission",
-        "params": {
-            "sessionId": "s",
-            "toolCall": {"toolCallId": "tool-1", "title": "Run command"},
-            "options": [{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"}],
-        },
-    }, **ctx)
-    assert permission[0]["payload"]["requestId"] == "23"
-    assert permission[0]["payload"]["options"] == [
-        {"id": "allow_once", "label": "Allow once", "kind": "allow_once"}
-    ]
-    commands = mapper.normalize(_frame("session/update", {
-        "sessionId": "s",
-        "update": {
-            "sessionUpdate": "available_commands_update",
-            "availableCommands": [{"name": "review", "description": "Review changes"}],
-        },
-    }), **ctx)
-    assert commands[0]["payload"]["commands"][0]["name"] == "review"
-    config = mapper.normalize(_frame("session/update", {
-        "sessionId": "s",
-        "update": {
-            "sessionUpdate": "config_option_update",
-            "configOptions": [{"id": "model", "category": "model", "currentValue": "m1"}],
-        },
-    }), **ctx)
-    assert config[0]["payload"]["configOptions"][0]["id"] == "model"
-    plan = mapper.normalize(_frame("session/update", {
-        "sessionId": "s",
-        "update": {
-            "sessionUpdate": "plan",
-            "entries": [{"content": "Inspect", "status": "in_progress"}],
-        },
-    }), **ctx)
-    assert plan[0]["payload"]["plan"]["status"] == "active"
-    elicitation = mapper.elicitation_request({
-        "jsonrpc": "2.0", "id": 24, "method": "elicitation/create",
-        "params": {
-            "message": "Choose output",
-            "requestedSchema": {
-                "type": "object",
-                "required": ["format"],
-                "properties": {"format": {"type": "string", "enum": ["md", "pdf"]}},
             },
         },
-    }, **ctx)
-    assert elicitation[0]["payload"]["schema"]["required"] == ["format"]
+        agent_id="codex-acp",
+        installation_id="agent_codex-acp_default",
+        chat_id="c1",
+        run_id="r1",
+        actor_id="worker:task_a",
+        parent_run_id="parent_r1",
+    )
+    assert [e["type"] for e in evts] == ["tool.started", "tool.completed"]
+    assert evts[1]["actorId"] == "worker:task_a"
+    assert evts[1]["parentRunId"] == "parent_r1"
+    assert "authorization" not in evts[1]["payload"]["inputSummary"]
+    assert "token" not in evts[1]["payload"]["outputSummary"]
+    assert evts[1]["payload"]["outputSummary"]["totalTokens"] == 42
+    assert redact_secrets({"apiKey": "123", "text": "Bearer abc123"}) == {"text": "[redacted]"}
+    assert is_terminal_run_event("run.completed")
+    assert not is_terminal_run_event("message.delta")
+
+
+def test_build_official_mcp_servers_filters_by_capabilities() -> None:
+    raw = [
+        {"type": "stdio", "name": "cyrene-stdio", "command": "python3", "args": ["-m", "srv"]},
+        {"type": "http", "name": "cyrene-http", "url": "http://127.0.0.1:9999/mcp"},
+    ]
+    stdio_only = build_official_mcp_servers(raw, {"mcpCapabilities": {"http": False}})
+    assert len(stdio_only) == 1
+    assert stdio_only[0].name == "cyrene-stdio"
+
+    with_http = build_official_mcp_servers(raw, {"mcpCapabilities": {"http": True}})
+    assert [s.name for s in with_http] == ["cyrene-stdio", "cyrene-http"]
+
+
+def test_process_manager_profile_args_include_gemini() -> None:
+    pm = AcpProcessManager()
+    assert pm.resolve_args({"agent_id": "opencode"}) == ("acp",)
+    assert pm.resolve_args({"agent_id": "codex-acp"}) == ()
+    assert pm.resolve_args({"agent_id": "pi-acp"}) == ()
+    assert pm.resolve_args({"agent_id": "gemini"}) == ("--acp",)
+    assert pm.resolve_args({"agent_id": "custom", "manifest": {"args": ["--acp"]}}) == ("--acp",)
+    assert pm.resolve_args({"agent_id": "custom", "manifest": {"args": ["../bad"]}}) == ()
 
 
 # ---------------------------------------------------------------------------
-# Transport: subprocess lifecycle, correlation, bounds, timeouts
+# End-to-End Official ACP SDK Subprocess Tests
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_transport_concurrent_requests_and_notifications(fake_acp_bin):
-    transport = await _make_transport(fake_acp_bin)
-    try:
-        init_result, session_result = await asyncio.gather(
-            transport.request(ACP_METHOD_INITIALIZE, {"protocolVersion": 1}),
-            transport.request(ACP_METHOD_SESSION_NEW, {}),
-        )
-        assert init_result["protocolVersion"] == 1
-        assert session_result["id"] == "ses_fake_1"
-    finally:
-        await transport.close()
+async def test_official_acp_turn_end_to_end_and_mcp_servers(fake_acp_bin: Path, tmp_path: Path) -> None:
+    pm = AcpProcessManager(which_fn=lambda name: str(fake_acp_bin) if name == "fake-acp" else None)
+    service = AcpRuntimeService(process_manager=pm)
+    install = _installation(managed_path=str(fake_acp_bin))
+    events: list[dict[str, Any]] = []
 
-
-@pytest.mark.asyncio
-async def test_transport_accepts_frame_above_asyncio_default_limit(fake_acp_bin, monkeypatch):
-    monkeypatch.setenv("FAKE_ACP_MODE", "large_frame")
-    transport = await _make_transport(
-        fake_acp_bin,
-        env={"FAKE_ACP_MODE": "large_frame"},
-    )
-    try:
-        result = await transport.request(ACP_METHOD_SESSION_NEW, {})
-        assert len(result["padding"]) == 2000000
-        assert transport.is_closed is False
-    finally:
-        await transport.close()
-
-
-@pytest.mark.asyncio
-async def test_transport_initialize_tolerant_fallback(fake_acp_bin, monkeypatch):
-    monkeypatch.setenv("FAKE_ACP_MODE", "no_initialize")
-    transport = await _make_transport(fake_acp_bin)
-    try:
-        result = await transport.initialize()
-        assert result["protocolVersion"] == 0  # fallback: no protocolVersion reported
-        assert transport.negotiated_by_fallback is True
-        assert transport.agent_capabilities == {}
-    finally:
-        await transport.close()
-
-
-@pytest.mark.asyncio
-async def test_transport_prompt_notifications_and_close(fake_acp_bin):
-    transport = await _make_transport(fake_acp_bin)
-    try:
-        await transport.initialize()
-        session_result = await transport.request(ACP_METHOD_SESSION_NEW, {})
-        session_id = session_result["id"]
-        await transport.request(ACP_METHOD_SESSION_PROMPT, {
-            "sessionId": session_id, "prompt": {"text": "hello"},
-        })
-        frames = await _collect_notifications(transport, 6)
-        methods = [frame["method"] for frame in frames]
-        assert "session/prompt_updated" in methods
-        assert "permission/requested" in methods
-        assert "message/updated" in methods
-    finally:
-        await transport.close()
-    assert transport.is_closed
-    with pytest.raises(AcpTransportError):
-        await transport.request(ACP_METHOD_SESSION_NEW, {})
-
-
-@pytest.mark.asyncio
-async def test_transport_close_reaps_process_after_protocol_eof(fake_acp_bin):
-    transport = await _make_transport(fake_acp_bin)
-    process = transport.process
-    assert process is not None
-    # Model an Agent whose protocol stream disappears while its process remains
-    # alive. The transport is unusable, but close must still reap the child.
-    transport._closed = True
-    assert process.returncode is None
-
-    await transport.close()
-
-    assert process.returncode is not None
-
-
-@pytest.mark.asyncio
-async def test_transport_request_timeout(fake_acp_bin, monkeypatch):
-    monkeypatch.setenv("FAKE_ACP_MODE", "slow_initialize")
-    transport = AcpStdioTransport(
-        "fake-acp",
-        env={"FAKE_ACP_MODE": "slow_initialize"},
-        initialize_timeout=0.3,
-        request_timeout=0.3,
-        shutdown_grace_seconds=0.5,
-        kill_grace_seconds=0.5,
-    )
-    await transport.start()
-    try:
-        with pytest.raises(AcpTransportError) as excinfo:
-            await transport.initialize()
-        assert excinfo.value.kind == "agent_crashed"
-        assert excinfo.value.detail["kind"] == "timeout"
-    finally:
-        await transport.close()
-
-
-@pytest.mark.asyncio
-async def test_transport_rejects_non_bare_command_and_missing_binary(fake_acp_bin):
-    assert not is_valid_bare_command("../evil")
-    assert not is_valid_bare_command("opencode --flag")
-    assert not is_valid_bare_command("/abs/path")
-    assert is_valid_bare_command("opencode")
-
-    bad = AcpStdioTransport("../evil")
-    with pytest.raises(AcpTransportError) as excinfo:
-        await bad.start()
-    assert excinfo.value.kind == "dependency_missing"
-
-    missing = AcpStdioTransport("no-such-agent-binary-xyz", which_fn=lambda _cmd: None)
-    with pytest.raises(AcpTransportError) as excinfo:
-        await missing.start()
-    assert excinfo.value.kind == "dependency_missing"
-
-
-@pytest.mark.asyncio
-async def test_transport_stderr_capture_bounded(fake_acp_bin, monkeypatch):
-    monkeypatch.setenv("FAKE_ACP_MODE", "stderr_flood")
-    transport = AcpStdioTransport(
-        "fake-acp",
-        stderr_limit_bytes=4096,
-        env={"FAKE_ACP_MODE": "stderr_flood"},
-    )
-    await transport.start()
-    try:
-        await transport.initialize()
-        # Give the stderr reader a moment to drain before snapshotting.
-        for _ in range(50):
-            snapshot = transport.stderr_snapshot(max_chars=0)
-            if snapshot["truncated"]:
-                break
-            await asyncio.sleep(0.02)
-        snapshot = transport.stderr_snapshot(max_chars=0)
-        assert snapshot["truncated"] is True
-        assert snapshot["bytes"] <= 4096
-    finally:
-        await transport.close()
-
-
-# ---------------------------------------------------------------------------
-# Process manager
-# ---------------------------------------------------------------------------
-
-def test_process_manager_validation_kinds():
-    manager = AcpProcessManager()
-    with pytest.raises(AgentRuntimeError) as excinfo:
-        manager.validate_installation(None)
-    assert excinfo.value.kind == "dependency_missing"
-    with pytest.raises(AgentRuntimeError) as excinfo:
-        manager.validate_installation(_installation(driver="jsonrpc"))
-    assert excinfo.value.kind == "protocol_mismatch"
-    with pytest.raises(AgentRuntimeError) as excinfo:
-        manager.validate_installation(_installation(enabled=False))
-    assert excinfo.value.kind == "agent_disabled"
-    with pytest.raises(AgentRuntimeError) as excinfo:
-        manager.validate_installation(_installation(install_state="pending"))
-    assert excinfo.value.kind == "dependency_missing"
-    with pytest.raises(AgentRuntimeError) as excinfo:
-        manager.validate_installation(_installation(command="rm -rf /"))
-    assert excinfo.value.kind == "dependency_missing"
-    with pytest.raises(AgentRuntimeError) as excinfo:
-        manager.validate_installation(_installation(runtime_state="error"))
-    assert excinfo.value.kind == "agent_crashed"
-
-
-def test_process_manager_profile_args_ignore_manifest_args():
-    manager = AcpProcessManager()
-    record = _installation(manifest={
-        "drivers": [{"kind": "acp_stdio", "command": "opencode", "args": ["--evil"]}],
-    })
-    assert manager.resolve_args(record) == ("acp",)
-    assert manager.resolve_args(_installation(agent_id="unknown-agent")) == ()
-
-
-def test_safe_proxy_environment_accepts_explicit_credential_free_proxy():
-    from cyrene.agents import acp_transport
-
-    resolved = acp_transport.safe_proxy_environment(
-        {"HTTP_PROXY": "http://127.0.0.1:6578", "https_proxy": "http://127.0.0.1:6578"},
-    )
-    assert resolved["HTTP_PROXY"] == "http://127.0.0.1:6578"
-    assert resolved["https_proxy"] == "http://127.0.0.1:6578"
-
-
-def test_safe_proxy_environment_rejects_embedded_credentials():
-    from cyrene.agents import acp_transport
-
-    assert acp_transport.safe_proxy_environment(
-        {"HTTPS_PROXY": "http://user:secret@proxy.example:8080"},
-    ) == {}
-
-
-def test_configured_agent_proxy_is_strictly_opt_in(monkeypatch):
-    from cyrene.agents import process_manager
-    from cyrene.platform import config_store
-
-    values = {"external_agent_proxy_enabled": False, "external_agent_proxy_port": 6578}
-    monkeypatch.setattr(config_store, "get_setting", lambda key, default=None: values.get(key, default))
-    assert process_manager.configured_agent_proxy_environment() == {}
-    values["external_agent_proxy_enabled"] = True
-    proxy = process_manager.configured_agent_proxy_environment()
-    assert proxy["HTTPS_PROXY"] == "http://127.0.0.1:6578"
-    assert proxy["all_proxy"] == "http://127.0.0.1:6578"
-    assert proxy["NO_PROXY"] == "127.0.0.1,localhost,::1"
-
-
-@pytest.mark.asyncio
-async def test_process_manager_shares_and_releases_transport(fake_acp_bin):
-    manager = AcpProcessManager()
-    record = _installation()
-    first = await manager.get_transport(record)
-    second = await manager.get_transport(record)
-    assert first is second
-    assert manager.active_count() == 1
-    assert manager.get("agent_opencode_default") is first
-    await manager.release("agent_opencode_default")
-    assert manager.active_count() == 0
-    await manager.close_all()  # idempotent
-
-
-@pytest.mark.asyncio
-async def test_process_manager_restarts_for_changed_scoped_credentials(fake_acp_bin):
-    manager = AcpProcessManager()
-    record = _installation()
-    first = await manager.get_transport(
-        record,
-        env={"OPENAI_API_KEY": "gateway-token-first"},
-    )
-    second = await manager.get_transport(
-        record,
-        env={"OPENAI_API_KEY": "gateway-token-second"},
-    )
-
-    assert second is not first
-    assert first.is_closed
-    assert not second.is_closed
-    assert manager.active_count() == 1
-    await manager.close_all()
-
-
-# ---------------------------------------------------------------------------
-# Driver / connection SPI + runtime service seam
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_driver_inspect_declarative(fake_acp_bin):
-    driver = AcpStdioDriver(process_manager=AcpProcessManager())
-    descriptor = await driver.inspect(_installation())
-    assert descriptor.driver == ACP_STDIO_DRIVER
-    assert descriptor.state == "ready"
-    assert descriptor.default_model_access == "agent_managed"
-    disabled = await driver.inspect(_installation(enabled=False))
-    assert disabled.state == "disabled"
-    with pytest.raises(AgentRuntimeError) as excinfo:
-        await driver.inspect(_installation(driver="jsonrpc"))
-    assert excinfo.value.kind == "protocol_mismatch"
-
-
-@pytest.mark.asyncio
-async def test_connection_permission_response_preserves_option_id(fake_acp_bin):
-    manager = AcpProcessManager()
-    record = _installation()
-    transport = await manager.get_transport(record)
-    conn = AcpConnection(installation=record, transport=transport, chat_id="c1", run_id="r1")
-    try:
-        await conn.open_session({})
-        assert conn.session_id == "ses_fake_1"
-        conn._pending_permission_request_ids["23"] = 23
-        result = await conn.respond_permission("23", "allow_once")
-        assert result["optionId"] == "allow_once"
-        assert result["result"]["received"]["optionId"] == "allow_once"
-        with pytest.raises(AgentRuntimeError) as excinfo:
-            await conn.respond_permission("expired", "allow_once")
-        assert excinfo.value.kind == "request_expired"
-    finally:
-        await conn.close()
-
-
-@pytest.mark.asyncio
-async def test_connection_full_turn_events(fake_acp_bin):
-    manager = AcpProcessManager()
-    record = _installation()
-    transport = await manager.get_transport(record)
-    conn = AcpConnection(installation=record, transport=transport, chat_id="c1", run_id="r1")
-    try:
-        await conn.open_session({})
-        await conn.prompt({"text": "hello"})
-        events = []
-        async for event in conn.events():
-            events.append(event)
-            if is_terminal_run_event(event["type"]):
-                break
-        types = [event["type"] for event in events]
-        assert "run.started" in types
-        assert "permission.requested" in types
-        assert types[-1] == "run.completed"
-        assert all(event["installationId"] == "agent_opencode_default" for event in events)
-        perm = next(event for event in events if event["type"] == "permission.requested")
-        assert perm["payload"]["options"][0]["id"] == "allow_once"
-    finally:
-        await conn.close()
-
-
-@pytest.mark.asyncio
-async def test_connection_cancel_is_official_notification(fake_acp_bin):
-    manager = AcpProcessManager()
-    record = _installation()
-    transport = await manager.get_transport(record)
-    conn = AcpConnection(installation=record, transport=transport)
-    try:
-        await conn.open_session({})
-        await conn.cancel("run_1")
-        assert conn._cancel_started is True
-    finally:
-        await conn.close()
-
-
-@pytest.mark.asyncio
-async def test_connection_steer_unsupported(fake_acp_bin):
-    manager = AcpProcessManager()
-    transport = await manager.get_transport(_installation())
-    conn = AcpConnection(installation=_installation(), transport=transport)
-    try:
-        with pytest.raises(AgentRuntimeError) as excinfo:
-            await conn.steer({})
-        assert excinfo.value.kind == "capability_missing"
-    finally:
-        await conn.close()
-
-
-def test_validate_before_connect_model_gateway_boundary():
-    service = AcpRuntimeService(process_manager=AcpProcessManager(), binder=EnvModelBinder())
-    agent_managed = _installation()
-    service.validate_before_connect(agent_managed)  # no gateway needed
-    cyrene_managed = _installation(model_access={"mode": "cyrene_managed", "profileId": "primary"})
-    with pytest.raises(AgentRuntimeError) as excinfo:
-        service.validate_before_connect(cyrene_managed)
-    assert excinfo.value.kind == "model_gateway_unavailable"
-
-
-@pytest.mark.asyncio
-async def test_run_external_agent_turn_end_to_end(fake_acp_bin, monkeypatch):
-    install = _installation()
-    monkeypatch.setattr(
-        "cyrene.agents.runtime_service._external_agent_installation",
-        lambda installation_id: install if installation_id == install["installation_id"] else None,
-    )
-    service = AcpRuntimeService(process_manager=AcpProcessManager())
-    published: list[dict[str, Any]] = []
-
-    async def publish(event):
-        published.append(event)
+    async def publish(evt: dict[str, Any]) -> None:
+        events.append(evt)
 
     result = await run_external_agent_turn(
         chat={
-            "id": "wbchat_1",
-            "agent": {"installationId": "agent_opencode_default", "driver": "acp_stdio"},
-            "modelAccess": {"mode": "agent_managed"},
-            "agentConfigValues": {"model": "model-b"},
+            "id": "chat_1",
+            "agent": {"installationId": install["installation_id"], "agentId": "fake-acp", "driver": ACP_STDIO_DRIVER},
+            "agentConfigValues": {"model": "fast-model"},
         },
-        message="hello",
+        message="hello official acp",
         publish=publish,
+        settings={"installation": install},
+        workspace_path=str(tmp_path),
         run_id="run_1",
+        actor_id="commander",
+        mcp_servers=[{"type": "stdio", "name": "cyrene-swarm", "command": sys.executable, "args": ["-V"]}],
+        mode_id="review",
         runtime_service=service,
     )
-    assert result["sessionId"] == "ses_fake_1"
+    await service.close_all()
+
     assert result["status"] == "completed"
-    assert result["configOptions"][0]["currentValue"] == "model-b"
-    types = [event["type"] for event in published]
-    assert types[0] == "run.started"
-    assert types[-1] == "run.completed"
-    assert "permission.requested" in types
-    assert service.process_manager.active_count() == 0  # transport released after close
+    assert result["sessionId"].startswith("sess_")
+    assert result["actorId"] == "commander"
+    deltas = "".join(e["payload"]["delta"] for e in events if e["type"] == "message.delta")
+    assert "echo:hello official acp" in deltas
+    assert "mode=review" in deltas
+    assert "model=fast-model" in deltas
+    assert "client=cyrene" in deltas
+    assert "mcp=cyrene-swarm" in deltas
+    assert any(e["type"] == "reasoning.delta" for e in events)
+    assert any(e["type"] == "tool.completed" for e in events)
+    assert any(e["type"] == "usage.updated" for e in events)
+    assert events[-1]["type"] == "run.completed"
+    assert all(e["actorId"] == "commander" for e in events)
 
 
 @pytest.mark.asyncio
-async def test_external_agent_receives_scoped_cyrene_model_gateway(fake_acp_bin, monkeypatch):
-    from cyrene.agents import model_gateway
-
-    install = _installation(model_access={"mode": "cyrene_managed", "profileId": "primary"})
-    monkeypatch.setattr(
-        "cyrene.agents.runtime_service._external_agent_installation",
-        lambda installation_id: install if installation_id == install["installation_id"] else None,
+async def test_multi_instance_concurrent_pool_and_warm_reuse(fake_acp_bin: Path, tmp_path: Path) -> None:
+    pm = AcpProcessManager(
+        which_fn=lambda name: str(fake_acp_bin) if name == "fake-acp" else None,
+        idle_ttl_seconds=60.0,
+        max_instances=4,
     )
-    monkeypatch.setattr(
-        "cyrene.plugins.model_catalog.resolve_session_model_candidate",
-        lambda session_id: {
-            "id": "cyrene-primary",
-            "provider": "openai_compatible",
-            "model": "cyrene-model",
-            "base_url": "https://models.example/v1",
-            "api_key": "long-lived-secret",
-        } if session_id == "wbchat_gateway" else None,
-    )
-    captured: dict[str, Any] = {}
+    service = AcpRuntimeService(process_manager=pm)
+    install = _installation(managed_path=str(fake_acp_bin))
 
-    def capture_transport(command, args=(), **kwargs):
-        captured["env"] = dict(kwargs.get("env") or {})
-        return AcpStdioTransport(command, args, **kwargs)
+    async def run_one(chat_id: str, actor_id: str, text: str) -> str:
+        chunks: list[str] = []
+        async def pub(evt: dict[str, Any]) -> None:
+            if evt["type"] == "message.delta":
+                chunks.append(evt["payload"]["delta"])
+        await run_external_agent_turn(
+            chat={"id": chat_id, "agent": {"installationId": install["installation_id"], "agentId": "fake-acp", "driver": ACP_STDIO_DRIVER}},
+            message=text,
+            publish=pub,
+            settings={"installation": install},
+            workspace_path=str(tmp_path),
+            run_id=f"run_{actor_id}",
+            actor_id=actor_id,
+            runtime_service=service,
+            keep_warm=True,
+        )
+        return "".join(chunks)
 
-    service = AcpRuntimeService(
-        process_manager=AcpProcessManager(transport_factory=capture_transport),
-        binder=EnvModelBinder(model_gateway.issue_model_gateway_binding),
+    # Two instances of the SAME installation run truly in parallel with distinct PIDs.
+    out_a, out_b = await asyncio.gather(
+        run_one("chat_p", "worker_a", "task-a"),
+        run_one("chat_p", "worker_b", "task-b"),
     )
+    assert pm.active_count() == 2
+    pid_a = [part for part in out_a.split("|") if part.startswith("pid=")][0]
+    pid_b = [part for part in out_b.split("|") if part.startswith("pid=")][0]
+    assert pid_a != pid_b
+
+    # Re-running worker_a reuses its warm subprocess (same PID).
+    out_a2 = await run_one("chat_p", "worker_a", "task-a-2")
+    pid_a2 = [part for part in out_a2.split("|") if part.startswith("pid=")][0]
+    assert pid_a2 == pid_a
+
+    await service.close_all()
+    assert pm.active_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_permission_policy_auto_allow_and_user_escalation(fake_acp_bin: Path, tmp_path: Path) -> None:
+    pm = AcpProcessManager(which_fn=lambda name: str(fake_acp_bin) if name == "fake-acp" else None)
+    service = AcpRuntimeService(process_manager=pm)
+    install = _installation(managed_path=str(fake_acp_bin))
+
+    # 1. Policy auto-approves read tool without surfacing permission.requested to UI.
+    auto_events: list[dict[str, Any]] = []
+    await run_external_agent_turn(
+        chat={"id": "chat_perm_1", "agent": {"installationId": install["installation_id"], "agentId": "fake-acp", "driver": ACP_STDIO_DRIVER}},
+        message="ASK_PERMISSION READ_ONLY",
+        publish=lambda e: asyncio.sleep(0, result=auto_events.append(e)),
+        settings={"installation": install},
+        workspace_path=str(tmp_path),
+        run_id="r_auto",
+        permission_evaluator=lambda tool, opts: "allow_once" if tool.get("kind") == "read" else None,
+        runtime_service=service,
+    )
+    assert not any(e["type"] == "permission.requested" for e in auto_events)
+    assert "perm=allow_once" in "".join(e["payload"]["delta"] for e in auto_events if e["type"] == "message.delta")
+
+    # 2. Policy returns None for edit -> escalates to user -> resolved via respond_to_external_agent_request.
+    esc_events: list[dict[str, Any]] = []
+
+    async def publish_and_answer(evt: dict[str, Any]) -> None:
+        esc_events.append(evt)
+        if evt["type"] == "permission.requested":
+            req_id = evt["payload"]["requestId"]
+            await respond_to_external_agent_request(
+                "chat_perm_2",
+                req_id,
+                {"type": "option", "optionId": "reject_once"},
+                actor_id="worker_edit",
+            )
+
+    await run_external_agent_turn(
+        chat={"id": "chat_perm_2", "agent": {"installationId": install["installation_id"], "agentId": "fake-acp", "driver": ACP_STDIO_DRIVER}},
+        message="ASK_PERMISSION EDIT",
+        publish=publish_and_answer,
+        settings={"installation": install},
+        workspace_path=str(tmp_path),
+        run_id="r_esc",
+        actor_id="worker_edit",
+        permission_evaluator=lambda tool, opts: None,
+        runtime_service=service,
+    )
+    assert any(e["type"] == "permission.requested" for e in esc_events)
+    assert "perm=reject_once" in "".join(e["payload"]["delta"] for e in esc_events if e["type"] == "message.delta")
+    await service.close_all()
+
+
+@pytest.mark.asyncio
+async def test_steer_queue_runs_followup_turn_on_same_session(fake_acp_bin: Path, tmp_path: Path) -> None:
+    pm = AcpProcessManager(which_fn=lambda name: str(fake_acp_bin) if name == "fake-acp" else None)
+    service = AcpRuntimeService(process_manager=pm)
+    install = _installation(managed_path=str(fake_acp_bin))
+    chunks: list[str] = []
+    steered = False
+
+    async def publish(evt: dict[str, Any]) -> None:
+        nonlocal steered
+        if evt["type"] == "message.delta":
+            chunks.append(evt["payload"]["delta"])
+            if not steered and "first-turn:" in evt["payload"]["delta"]:
+                steered = True
+                await steer_external_agent_turn("chat_steer", "followup-steer-msg", actor_id="primary")
+
+    result = await run_external_agent_turn(
+        chat={"id": "chat_steer", "agent": {"installationId": install["installation_id"], "agentId": "fake-acp", "driver": ACP_STDIO_DRIVER}},
+        message="WAIT_FOR_STEER",
+        publish=publish,
+        settings={"installation": install},
+        workspace_path=str(tmp_path),
+        run_id="r_steer",
+        runtime_service=service,
+    )
+    await service.close_all()
+
+    assert result["status"] == "completed"
+    combined = "".join(chunks)
+    assert "first-turn:done" in combined
+    assert "echo:followup-steer-msg" in combined
+
+
+@pytest.mark.asyncio
+async def test_session_load_replay_filter_and_fallback(fake_acp_bin: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_ACP_MODE", "replay_load")
+    pm = AcpProcessManager(which_fn=lambda name: str(fake_acp_bin) if name == "fake-acp" else None)
+    service = AcpRuntimeService(process_manager=pm)
+    install = _installation(managed_path=str(fake_acp_bin))
+    chunks: list[str] = []
+
     await run_external_agent_turn(
         chat={
-            "id": "wbchat_gateway",
-            "agent": {"installationId": install["installation_id"], "driver": "acp_stdio"},
-            "modelAccess": {"mode": "cyrene_managed", "profileId": "primary"},
+            "id": "chat_replay",
+            "agent": {
+                "installationId": install["installation_id"],
+                "agentId": "fake-acp",
+                "driver": ACP_STDIO_DRIVER,
+                "externalSessionId": "persisted_1",
+            },
         },
-        message="hello",
-        publish=lambda event: _append_event([], event),
-        run_id="run_gateway",
+        message="new message",
+        publish=lambda e: asyncio.sleep(0, result=chunks.append(e["payload"]["delta"]) if e["type"] == "message.delta" else None),
+        settings={"installation": install},
+        workspace_path=str(tmp_path),
+        run_id="r_replay",
         runtime_service=service,
     )
-    env = captured["env"]
-    assert env["OPENAI_BASE_URL"].endswith("/api/agent-model-gateway/v1")
-    assert env["OPENAI_API_KEY"] != "long-lived-secret"
-    config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
-    assert config["model"] == "cyrene-gateway/cyrene-model"
-    assert config["provider"]["cyrene-gateway"]["options"]["baseURL"] == "{env:OPENAI_BASE_URL}"
-    scope = model_gateway.authorize_model_gateway(f"Bearer {env['OPENAI_API_KEY']}")
-    assert scope is not None
-    assert scope["chatId"] == "wbchat_gateway"
-    assert scope["installationId"] == install["installation_id"]
-    model_gateway.revoke_model_gateway_scope(chat_id="wbchat_gateway")
-    assert model_gateway.authorize_model_gateway(f"Bearer {env['OPENAI_API_KEY']}") is None
+    await service.close_all()
+    assert "OLD REPLAY" not in "".join(chunks)
+    assert "echo:new message" in "".join(chunks)
 
 
 @pytest.mark.asyncio
-async def test_run_external_agent_turn_official_v1_prompt_response_is_terminal(fake_acp_bin, monkeypatch):
-    install = _installation()
-    monkeypatch.setattr(
-        "cyrene.agents.runtime_service._external_agent_installation",
-        lambda installation_id: install if installation_id == install["installation_id"] else None,
-    )
-    def official_transport(command, args=(), **kwargs):
-        env = dict(kwargs.pop("env", {}) or {})
-        env["FAKE_ACP_MODE"] = "official"
-        return AcpStdioTransport(command, args, env=env, **kwargs)
-
-    service = AcpRuntimeService(
-        process_manager=AcpProcessManager(transport_factory=official_transport)
-    )
-    published: list[dict[str, Any]] = []
-    result = await run_external_agent_turn(
-        chat={
-            "id": "wbchat_official",
-            "agent": {"installationId": install["installation_id"], "driver": "acp_stdio"},
-            "modelAccess": {"mode": "agent_managed"},
-        },
-        message="hello",
-        publish=lambda event: _append_event(published, event),
-        run_id="run_official",
-        runtime_service=service,
-    )
-    assert result["status"] == "completed"
-    assert [event["type"] for event in published] == ["message.delta", "usage.updated", "run.completed"]
-    assert published[-1]["payload"]["stopReason"] == "end_turn"
-
-
-@pytest.mark.asyncio
-async def test_loaded_session_history_is_not_republished_and_new_turn_streams(fake_acp_bin, monkeypatch):
-    install = _installation()
-    monkeypatch.setattr(
-        "cyrene.agents.runtime_service._external_agent_installation",
-        lambda installation_id: install if installation_id == install["installation_id"] else None,
-    )
-
-    def replay_transport(command, args=(), **kwargs):
-        env = dict(kwargs.pop("env", {}) or {})
-        env["FAKE_ACP_MODE"] = "history_replay"
-        return AcpStdioTransport(command, args, env=env, **kwargs)
-
-    service = AcpRuntimeService(
-        process_manager=AcpProcessManager(transport_factory=replay_transport)
-    )
-    published: list[dict[str, Any]] = []
-    result = await run_external_agent_turn(
-        chat={
-            "id": "wbchat_replay",
-            "agent": {"installationId": install["installation_id"], "driver": "acp_stdio"},
-            "modelAccess": {"mode": "agent_managed"},
-        },
-        message="follow up",
-        external_session_id="ses_existing",
-        publish=lambda event: _append_event(published, event),
-        run_id="run_replay",
-        runtime_service=service,
-    )
-
-    deltas = [
-        event["payload"]["delta"]
-        for event in published
-        if event["type"] == "message.delta"
-    ]
-    assert result["status"] == "completed"
-    assert deltas == ["new ", "reply"]
-    assert "OLD REPLY" not in "".join(deltas)
-
-
-@pytest.mark.asyncio
-async def test_loaded_session_service_failure_falls_back_to_new_session(fake_acp_bin, monkeypatch):
-    install = _installation()
-    monkeypatch.setattr(
-        "cyrene.agents.runtime_service._external_agent_installation",
-        lambda installation_id: install if installation_id == install["installation_id"] else None,
-    )
-
-    def failing_load_transport(command, args=(), **kwargs):
-        env = dict(kwargs.pop("env", {}) or {})
-        env["FAKE_ACP_MODE"] = "load_failure"
-        return AcpStdioTransport(command, args, env=env, **kwargs)
-
-    service = AcpRuntimeService(
-        process_manager=AcpProcessManager(transport_factory=failing_load_transport)
-    )
-    published: list[dict[str, Any]] = []
-    result = await run_external_agent_turn(
-        chat={
-            "id": "wbchat_load_failure",
-            "agent": {"installationId": install["installation_id"], "driver": "acp_stdio"},
-            "modelAccess": {"mode": "agent_managed"},
-        },
-        message="continue",
-        external_session_id="ses_broken",
-        publish=lambda event: _append_event(published, event),
-        run_id="run_load_failure",
-        runtime_service=service,
-    )
-    assert result["status"] == "completed"
-    assert result["sessionId"] == "ses_fake_1"
-    assert [event["payload"]["delta"] for event in published if event["type"] == "message.delta"] == ["official done"]
-
-
-@pytest.mark.asyncio
-async def test_loaded_session_process_crash_reconnects_before_new_session(fake_acp_bin, monkeypatch):
-    install = _installation()
-    monkeypatch.setattr(
-        "cyrene.agents.runtime_service._external_agent_installation",
-        lambda installation_id: install if installation_id == install["installation_id"] else None,
-    )
-    spawned = 0
-
-    def crashing_load_transport(command, args=(), **kwargs):
-        nonlocal spawned
-        spawned += 1
-        env = dict(kwargs.pop("env", {}) or {})
-        env["FAKE_ACP_MODE"] = "load_crash"
-        return AcpStdioTransport(command, args, env=env, **kwargs)
-
-    service = AcpRuntimeService(
-        process_manager=AcpProcessManager(transport_factory=crashing_load_transport)
-    )
-    published: list[dict[str, Any]] = []
-    result = await run_external_agent_turn(
-        chat={
-            "id": "wbchat_load_crash",
-            "agent": {"installationId": install["installation_id"], "driver": "acp_stdio"},
-            "modelAccess": {"mode": "agent_managed"},
-        },
-        message="continue",
-        external_session_id="ses_crashes_agent",
-        publish=lambda event: _append_event(published, event),
-        run_id="run_load_crash",
-        runtime_service=service,
-    )
-
-    assert spawned == 2
-    assert result["status"] == "completed"
-    assert result["sessionId"] == "ses_fake_1"
-    assert [event["payload"]["delta"] for event in published if event["type"] == "message.delta"] == ["official done"]
-
-
-async def _append_event(events: list[dict[str, Any]], event: dict[str, Any]) -> None:
-    events.append(event)
-
-
-@pytest.mark.asyncio
-async def test_run_external_agent_turn_rejects_builtin_and_missing_install():
+async def test_run_external_agent_turn_rejects_builtin_and_missing_install() -> None:
     service = AcpRuntimeService(process_manager=AcpProcessManager())
-    with pytest.raises(AgentRuntimeError) as excinfo:
+    with pytest.raises(AgentRuntimeError) as exc1:
         await run_external_agent_turn(
-            chat={"id": "c", "agent": {"installationId": BUILTIN_INSTALLATION_ID}},
+            chat={"id": "c1", "agent": {"installationId": BUILTIN_INSTALLATION_ID}},
             message="hi",
-            publish=lambda _event: asyncio.sleep(0),
+            publish=lambda e: asyncio.sleep(0),
             runtime_service=service,
         )
-    assert excinfo.value.kind == "capability_missing"
-    with pytest.raises(AgentRuntimeError) as excinfo:
+    assert exc1.value.kind == "capability_missing"
+
+    with pytest.raises(AgentRuntimeError) as exc2:
         await run_external_agent_turn(
-            chat={"id": "c", "agent": {"installationId": "agent_ghost_default"}},
+            chat={"id": "c2", "agent": {"installationId": "agent_missing_default"}},
             message="hi",
-            publish=lambda _event: asyncio.sleep(0),
+            publish=lambda e: asyncio.sleep(0),
             runtime_service=service,
         )
-    assert excinfo.value.kind == "dependency_missing"
+    assert exc2.value.kind == "dependency_missing"

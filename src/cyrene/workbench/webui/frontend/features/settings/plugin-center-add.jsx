@@ -8,22 +8,21 @@ import {
 } from "./shared.jsx"
 import { WbModalHeader } from "../../shared/feedback/modal-parts.jsx"
 import { ExtensionCard, TaskList, displayName, displayDescription } from "./plugin-center-catalog.jsx"
-import { AgentProposalDialog, AgentTab, agentId, installationId } from "./plugin-center-agents.jsx"
 import { BindDialog, SourcesDialog } from "./plugin-center-admin.jsx"
 import { McpConfigurationDialog } from "./plugin-center-mcp.jsx"
 import { CliHooksPanel } from "./plugin-center-cli-hooks.jsx"
 
-var KIND_IDS = ["recommended", "skill", "mcp", "cli", "toolchain", "agent"]
+var KIND_IDS = ["recommended", "skill", "mcp", "cli", "toolchain"]
 var ACTIVE_TASK_STATES = ["queued", "running", "cancelling"]
 var TERMINAL_TASK_STATES = ["completed", "failed", "cancelled", "canceled", "interrupted"]
-var EMPTY_CATALOG = { owner_pack: "", projection: null, items: [], tasks: [], agents: { recommended: [], installed: [] }, python_prompt_required: false }
+var EMPTY_CATALOG = { owner_pack: "", projection: null, items: [], tasks: [], python_prompt_required: false }
 
 function availableKindIds(props) {
   var modules = Array.isArray(props && props.pluginModules) ? props.pluginModules : []
   var packs = Array.isArray(props && props.pluginPacks) ? props.pluginPacks : []
   var cliPack = packs.find(function (pack) { return String(pack && pack.id || "") === "cyrene_cli" })
   var output = []
-  if (modules.indexOf("extensions") >= 0) output = output.concat(["recommended", "toolchain", "agent"])
+  if (modules.indexOf("extensions") >= 0) output = output.concat(["recommended", "toolchain"])
   if (modules.indexOf("skills") >= 0) output.push("skill")
   if (modules.indexOf("mcp") >= 0) output.push("mcp")
   // A freshly loaded application pack is registered before its frontend
@@ -61,7 +60,6 @@ function kindText(kind, t) {
   if (kind === "mcp") return text(t, "settings.extensionTab.mcp", "MCP", "MCP")
   if (kind === "cli") return text(t, "settings.extensionTab.cli", "Command-line Tools", "命令行工具")
   if (kind === "toolchain") return text(t, "settings.extensionTab.toolchains", "Runtime", "运行环境")
-  if (kind === "agent") return text(t, "settings.extensionTab.agent", "Agents", "Agent")
   return text(t, "settings.extensionTab.skills", "Skills", "技能")
 }
 
@@ -125,8 +123,6 @@ function PluginCenterGlyph(props) {
     ? <><rect x="9" y="3" width="6" height="5" rx="1" /><rect x="3" y="16" width="6" height="5" rx="1" /><rect x="15" y="16" width="6" height="5" rx="1" /><path d="M12 8v4M6 16v-2h12v2" /></>
     : props.kind === "toolchain"
     ? <><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-3 3-3-3Z" /><path d="m5 19 1 1" /></>
-    : props.kind === "agent"
-    ? <><rect x="4" y="7" width="16" height="13" rx="2" /><path d="M12 3v4M8 12h.01M16 12h.01M8 16h8M2 12h2M20 12h2" /></>
     : <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3M13 15h4" /></>
   return <svg className="wb-plugin-center-glyph-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{glyph}</svg>
 }
@@ -179,11 +175,11 @@ function usePluginCenterModel(props) {
   var [localPath, setLocalPath] = useStateSt(""), [manualOpen, setManualOpen] = useStateSt(false)
   var [manualMcp, setManualMcp] = useStateSt(emptyManualMcp)
   var [installerOpen, setInstallerOpen] = useStateSt(false), [sourcesOpen, setSourcesOpen] = useStateSt(false)
-  var [proposalOpen, setProposalOpen] = useStateSt(false), [mcpEditorItem, setMcpEditorItem] = useStateSt(null)
-  var [bindItem, setBindItem] = useStateSt(null), [agentExpandedId, setAgentExpandedId] = useStateSt("")
+  var [mcpEditorItem, setMcpEditorItem] = useStateSt(null)
+  var [bindItem, setBindItem] = useStateSt(null)
   var [requestedVersion, setRequestedVersion] = useStateSt(""), [texChoice, setTexChoice] = useStateSt("tinytex")
   overlayStateRef.current = {
-    installerOpen: installerOpen, sourcesOpen: sourcesOpen, proposalOpen: proposalOpen,
+    installerOpen: installerOpen, sourcesOpen: sourcesOpen,
     mcpEditorItem: mcpEditorItem, bindItem: bindItem,
   }
   return {
@@ -202,8 +198,8 @@ function usePluginCenterModel(props) {
     localPath: localPath, setLocalPath: setLocalPath, manualOpen: manualOpen, setManualOpen: setManualOpen,
     manualMcp: manualMcp, setManualMcp: setManualMcp,
     installerOpen: installerOpen, setInstallerOpen: setInstallerOpen, sourcesOpen: sourcesOpen, setSourcesOpen: setSourcesOpen,
-    proposalOpen: proposalOpen, setProposalOpen: setProposalOpen, mcpEditorItem: mcpEditorItem, setMcpEditorItem: setMcpEditorItem,
-    bindItem: bindItem, setBindItem: setBindItem, agentExpandedId: agentExpandedId, setAgentExpandedId: setAgentExpandedId,
+    mcpEditorItem: mcpEditorItem, setMcpEditorItem: setMcpEditorItem,
+    bindItem: bindItem, setBindItem: setBindItem,
     requestedVersion: requestedVersion, setRequestedVersion: setRequestedVersion, texChoice: texChoice, setTexChoice: setTexChoice,
   }
 }
@@ -230,7 +226,7 @@ function useCatalogController(model) {
     return jsonRequest(path, { signal: controller.signal }).then(function (payload) {
       if (model.loadSequenceRef.current !== loadId) return payload
       var collection = selected === "skill" ? "skills" : selected === "toolchain" ? "toolchains" : selected
-      var items = selected === "agent" ? [] : Array.isArray(payload.items) ? payload.items : Array.isArray(payload[collection]) ? payload[collection] : []
+      var items = Array.isArray(payload.items) ? payload.items : Array.isArray(payload[collection]) ? payload[collection] : []
       if (selected === "recommended") items = items.filter(function (item) {
         var itemKind = String(item && item.kind || "")
         return !itemKind || model.availableKinds.indexOf(itemKind) >= 0
@@ -241,9 +237,6 @@ function useCatalogController(model) {
         projection: null,
         items: items,
         tasks: tasks,
-        agents: selected === "agent"
-          ? { recommended: Array.isArray(payload.recommended) ? payload.recommended : [], installed: Array.isArray(payload.installed) ? payload.installed : [] }
-          : payload.agents && typeof payload.agents === "object" ? payload.agents : { recommended: [], installed: [] },
         python_prompt_required: payload.python_prompt_required === true,
       })
       var running = tasks.filter(taskIsActive).sort(function (left, right) {
@@ -659,7 +652,7 @@ function useMutationController(model, catalogController) {
   var t = model.t
   function toggleItem(item) {
     var kind = String(item && item.kind || model.kind)
-    var id = kind === "agent" ? String(installationId(item) || agentId(item)) : itemId(item)
+    var id = itemId(item)
     model.setBusy("toggle:" + id)
     jsonRequest("/api/plugin-center/" + encodeURIComponent(kind) + "/" + encodeURIComponent(id) + "/enabled", {
       method: "PUT", headers: { "Content-Type": "application/json" },
@@ -672,7 +665,7 @@ function useMutationController(model, catalogController) {
   }
   function removeItem(item) {
     var kind = String(item && item.kind || model.kind)
-    var id = kind === "agent" ? String(installationId(item) || agentId(item)) : itemId(item)
+    var id = itemId(item)
     var capabilities = Array.isArray(item && item.capabilities) ? item.capabilities : []
     var removableVersion = capabilities.indexOf("uninstall_managed") >= 0 ? item.managed_version : item.version
     var version = (kind === "cli" || kind === "toolchain") && removableVersion ? "?version=" + encodeURIComponent(String(removableVersion)) : ""
@@ -747,18 +740,7 @@ function useLegacyCatalogController(model, catalogController, installController)
       catalogController.notify(error && error.message || String(error), "error")
     }).finally(function () { model.setBusy("") })
   }
-  function installAgent(agent) {
-    installController.startInstall({ ...agent, id: agentId(agent), name: displayName({ id: agentId(agent), name: agent.displayName }, t), kind: "agent" }, {}).catch(function () {})
-  }
-  function replaceAgent(nextAgent) {
-    var target = installationId(nextAgent)
-    model.setCatalog(function (current) {
-      var agents = current.agents || { recommended: [], installed: [] }
-      var installed = (agents.installed || []).map(function (item) { return installationId(item) === target ? { ...item, ...nextAgent } : item })
-      return { ...current, agents: { ...agents, installed: installed } }
-    })
-  }
-  return { installCatalogItem: installCatalogItem, setDefault: setDefault, beginBind: beginBind, saveBinding: saveBinding, unbind: unbind, configureCliHook: configureCliHook, installAgent: installAgent, replaceAgent: replaceAgent, mutateLegacy: mutate }
+  return { installCatalogItem: installCatalogItem, setDefault: setDefault, beginBind: beginBind, saveBinding: saveBinding, unbind: unbind, configureCliHook: configureCliHook, mutateLegacy: mutate }
 }
 
 function focusKindTab(kind) {
@@ -773,7 +755,6 @@ function usePopoverController(model, catalogController, mcpController) {
     model.setOpen(false)
     model.setInstallerOpen(false)
     model.setSourcesOpen(false)
-    model.setProposalOpen(false)
     model.setMcpEditorItem(null)
     model.setBindItem(null)
     mcpController.clearMcpSecrets()
@@ -851,7 +832,6 @@ function usePopoverController(model, catalogController, mcpController) {
       var overlays = model.overlayStateRef.current || {}
       if (overlays.mcpEditorItem) { model.setMcpEditorItem(null); return }
       if (overlays.bindItem) { model.setBindItem(null); return }
-      if (overlays.proposalOpen) { model.setProposalOpen(false); return }
       if (overlays.sourcesOpen) { model.setSourcesOpen(false); return }
       if (overlays.installerOpen) { model.setInstallerOpen(false); mcpController.clearMcpSecrets(); return }
       closePopover(true)
@@ -904,11 +884,11 @@ function PluginCenterHeader(props) {
   var c = props.controller
   return <header className="wb-plugin-center-popover-head">
     <div className="wb-plugin-center-popover-heading"><h3 id="wb-plugin-center-add-title">{text(c.t, "settings.extensionCenter", "Plugin Center", "插件中心")}</h3>
-      <p>{text(c.t, "settings.extensionsSubtitle", "Install and manage Skills, MCP servers, command-line tools, runtimes, and Agents.", "安装与管理 Skill、MCP 服务、命令行工具、运行环境和 Agent。")}</p>
+      <p>{text(c.t, "settings.extensionsSubtitle", "Install and manage Skills, MCP servers, command-line tools, and runtimes.", "安装与管理 Skill、MCP 服务、命令行工具和运行环境。")}</p>
     </div>
     <div className="wb-plugin-center-popover-actions">
       {c.extensionsAvailable && <button type="button" className="wb-btn" disabled={c.mutating} onClick={function () { c.setSourcesOpen(true) }}>{text(c.t, "settings.extensionSources", "Sources", "源配置")}</button>}
-      {c.kind !== "recommended" && c.kind !== "agent" && <button type="button" className="wb-btn primary wb-extension-install-button" disabled={c.mutating} onClick={function () {
+      {c.kind !== "recommended" && <button type="button" className="wb-btn primary wb-extension-install-button" disabled={c.mutating} onClick={function () {
         c.setQuery(""); c.setResults([]); c.setCursor(""); c.setRequestedVersion(""); c.setSkillSelection(null); c.setInstallerOpen(true)
       }}>{c.t("settings.extensionInstallAction." + c.kind, kindText(c.kind, c.t))}</button>}
       {c.props.inline
@@ -1127,10 +1107,8 @@ function PluginCenterBody(props) {
       <span className="wb-extension-callout-action">{c.t("settings.extensionViewInstall", "View Python")}</span></button>}
     {c.notice && <div className={'wb-extension-notice ' + c.noticeKind} role={c.noticeKind === "error" ? "alert" : "status"}>{c.notice}</div>}
     <TaskList tasks={mergedTasks(c)} t={c.t} onCancel={c.cancelTask} />
-    {c.kind === "agent" ? <AgentTab t={c.t} listing={c.catalog.agents} busy={c.mutating}
-      expandedId={c.agentExpandedId} onToggleExpand={function (id) { c.setAgentExpandedId(c.agentExpandedId === id ? "" : id) }}
-      onInstall={c.installAgent} onToggle={c.toggleItem} onRemove={c.removeItem} onChanged={c.replaceAgent}
-      notify={c.notify} onOpenProposal={function () { c.setProposalOpen(true) }} /> : <React.Fragment><CatalogList controller={c} />{c.kind === "cli" && <CliHooksPanel t={c.t} notify={c.notify} />}</React.Fragment>}
+    <CatalogList controller={c} />
+    {c.kind === "cli" && <CliHooksPanel t={c.t} notify={c.notify} />}
   </div>
 }
 
@@ -1175,15 +1153,6 @@ function PluginInstallerDialog(props) {
 
 function PluginCenterOverlays(props) {
   var c = props.controller
-  function proposalStarted(payload) {
-    var nextTask = payload && payload.task
-    if (nextTask) {
-      c.setTask(nextTask)
-      c.setCatalog(function (current) { return Object.assign({}, current, { tasks: [nextTask].concat(current.tasks || []) }) })
-      c.notify(c.t("settings.pluginCenterInstallStarted", "Installation started."), "success")
-    }
-    return c.loadKind("agent").catch(function () {})
-  }
   return <React.Fragment>
     <PluginInstallerDialog controller={c} />
     {c.sourcesOpen && <SourcesDialog t={c.t} notify={c.notify} onClose={function () { c.setSourcesOpen(false) }} />}
@@ -1191,7 +1160,6 @@ function PluginCenterOverlays(props) {
     {c.mcpEditorItem && <McpConfigurationDialog item={c.mcpEditorItem} t={c.t} onClose={function () { c.setMcpEditorItem(null) }} onSaved={function () {
       return c.refreshAfterMutation(c.t("settings.saved", "Saved"))
     }} />}
-    {c.proposalOpen && <AgentProposalDialog t={c.t} onClose={function () { c.setProposalOpen(false) }} onStarted={proposalStarted} />}
   </React.Fragment>
 }
 

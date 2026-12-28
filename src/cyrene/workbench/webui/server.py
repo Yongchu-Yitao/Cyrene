@@ -329,8 +329,6 @@ async def run_web(bot: Any, db_path: str, port: int = WEB_PORT, instance_id: str
         enable_background_plugins=True,
     )
     app.state.web_port = int(port)
-    from cyrene.agents.model_gateway import configure_model_gateway
-    configure_model_gateway(port)
     requested_host = os.environ.get("CYRENE_WEB_HOST", "").strip() or "127.0.0.1"
     if requested_host not in {"127.0.0.1", "localhost", "::1"} and not os.environ.get("CYRENE_AUTH_TOKEN", "").strip():
         logger.warning(

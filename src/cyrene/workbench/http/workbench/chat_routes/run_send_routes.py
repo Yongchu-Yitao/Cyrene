@@ -213,7 +213,8 @@ class _SendOperation:
             return error
         await self._finalize_persisted_user_turn()
         self._build_agent_message()
-        if self.is_external_agent:
+        self._resolve_mention_routing()
+        if self.is_external_agent or self._mention_agent_override is not None:
             await self._capture_state_ids()
         else:
             self.state_ids_before = set()
@@ -564,17 +565,11 @@ class _SendOperation:
                 if selected_candidate is not None:
                     recovered_stale_selection = True
                     selected_key = str(selected_candidate.get("id") or selected_candidate.get("model") or selected_candidate.get("name") or "").strip()
-        if self.options.boost and self.is_external_agent:
-            return None, localized_error_response(
-                "Boost mode is only supported for Cyrene built-in Agents.",
-                "Boost 模式仅支持 Cyrene 内置 Agent。",
-                400,
-                "boost_unsupported_agent",
-                language=self.options.lang,
-            )
-        if not self.is_external_agent and not getattr(getattr(self, "origin", None), "agent_originated", False):
+        if not getattr(getattr(self, "origin", None), "agent_originated", False):
             if getattr(self.options, "boost_explicit", False):
                 self.chat["boostActive"] = bool(self.options.boost)
+            if getattr(self.options, "boost_allow_external_explicit", False):
+                self.chat["boostAllowExternalAgents"] = bool(self.options.boost_allow_external_agents)
         if selected_candidate is not None:
             await asyncio.to_thread(
                 self._persist_model_selection,
@@ -610,16 +605,78 @@ class _SendOperation:
         return fallback if fallback and fallback != "none" else ""
 
     def _effective_boost(self) -> bool:
-        if getattr(self, "is_external_agent", False):
-            return False
         origin = getattr(self, "origin", None)
         if origin is not None and getattr(origin, "agent_originated", False):
             return False
+        if getattr(self, "_mention_orchestration", False):
+            return True
         if getattr(self.options, "boost_explicit", False):
             return bool(self.options.boost)
         if self.options.boost:
             return True
         return bool(self.chat.get("boostActive"))
+
+    def _effective_allow_external_agents(self) -> bool:
+        if getattr(self, "_mention_orchestration", False):
+            return True
+        if getattr(self, "is_external_agent", False):
+            return True
+        if getattr(self.options, "boost_allow_external_explicit", False):
+            return bool(self.options.boost_allow_external_agents)
+        if getattr(self.options, "boost_allow_external_agents", False):
+            return True
+        return bool(self.chat.get("boostAllowExternalAgents"))
+
+    def _resolve_mention_routing(self) -> None:
+        """Detect zero-switch ``@Agent`` direct invocation or multi-agent orchestration."""
+        import re
+        from cyrene.agents.executor_pool import executor_agent_binding, parse_agent_mentions
+
+        self._mention_orchestration = False
+        self._mention_agent_override: dict[str, Any] | None = None
+        self._mention_actor_id = "primary"
+        self._mention_targets: list[str] = []
+
+        if self.origin.agent_originated or self.turn.input.command:
+            return
+        text = str(self.turn.input.public_message or "").strip()
+        if "@" not in text:
+            return
+        mentions = parse_agent_mentions(text, include_external=True)
+        if not mentions:
+            return
+
+        distinct_executors = []
+        seen_ids: set[str] = set()
+        for m in mentions:
+            if m.executor.executor_id not in seen_ids:
+                seen_ids.add(m.executor.executor_id)
+                distinct_executors.append(m.executor)
+
+        lead = mentions[0].executor
+        starts_with_mention = mentions[0].start <= 2
+        has_delegation_intent = bool(
+            re.search(
+                r"(指挥|统筹|分配|协调|调度|安排|派发|一起完成|协作|orchestrate|coordinate|delegate|dispatch|command)",
+                text,
+                flags=re.IGNORECASE,
+            )
+        )
+        # Multi-agent orchestration (zero switches required):
+        # e.g. "@codex 你来指挥 @gemini 做方案设计、@Cyrene 实现 TokenStore，最后让 @opencode 审查一遍。"
+        if len(distinct_executors) >= 2 or (starts_with_mention and has_delegation_intent):
+            self._mention_orchestration = True
+            self._mention_targets = [ex.executor_id for ex in distinct_executors]
+            if not lead.is_builtin:
+                self._mention_agent_override = executor_agent_binding(lead)
+                self._mention_actor_id = f"commander:{lead.executor_id}"
+            return
+
+        # Single external @Agent direct invocation (zero switches required):
+        # e.g. "@gemini 帮我分析下这个报错"
+        if starts_with_mention and not lead.is_builtin and not self.is_external_agent:
+            self._mention_agent_override = executor_agent_binding(lead)
+            self._mention_actor_id = f"mention:{lead.executor_id}"
 
     def _persist_model_selection(self, candidate: dict[str, Any], selected_key: str, recovered: bool) -> None:
         from cyrene.plugins.model_catalog import set_session_model_preference
@@ -699,7 +756,7 @@ class _SendOperation:
             self.chat.pop("pendingQuestion", None)
         if self.environment.model.candidate is None and not self.environment.model.agent_managed:
             self.chat["model"] = self.routes.get_model()
-        if self.origin.agent_message_kind != "assistant_wakeup":
+        if self.origin.agent_message_kind not in {"assistant_wakeup", "duplex_voice_wakeup"}:
             self.service.mark_user_activity(self.chat, self.turn.now)
         await asyncio.to_thread(
             self.service.repository.write_turn,
@@ -863,8 +920,10 @@ class _SendOperation:
             chat_metadata=self.chat,
             boost_active=bool(
                 not getattr(self, "is_external_agent", False)
+                and getattr(self, "_mention_agent_override", None) is None
                 and (self._effective_boost() or self.origin.agent_message_kind == "boost_group_event")
             ),
+            boost_allow_external_agents=self._effective_allow_external_agents(),
             keep_warm_for_commit=True,
             workspace_baseline_ready=getattr(self, "_workspace_baseline_ready", None),
         )
@@ -877,17 +936,29 @@ class _SendOperation:
             bool(self._effective_boost()),
             self.options.requested_effort,
         )
-        if self.is_external_agent:
+        use_external = self.is_external_agent or getattr(self, "_mention_agent_override", None) is not None
+        if use_external:
             _SendOperation._attach_session_naming(self, run)
+            is_ext_commander = bool(
+                (self._effective_boost() or self.origin.agent_message_kind == "boost_group_event")
+                and str(self.chat.get("kind") or "") != "assistant-task"
+            )
+            ext_message = self.agent_message
+            if is_ext_commander:
+                ext_message = self._build_external_commander_message(ext_message)
             try:
                 return await self.controller.external_turn.run(
                     run=run,
                     chat_id=self.chat_id,
                     chat=self.chat,
-                    message=self.agent_message,
+                    message=ext_message,
                     attachments=self.turn.input.normalized,
                     workspace_path=self.environment.workspace_dir,
                     projection=self.external,
+                    agent_override=getattr(self, "_mention_agent_override", None),
+                    actor_id=getattr(self, "_mention_actor_id", "primary"),
+                    boost_commander=is_ext_commander,
+                    allow_external_agents=self._effective_allow_external_agents(),
                 )
             finally:
                 _SendOperation._schedule_session_naming(self)
@@ -970,6 +1041,37 @@ class _SendOperation:
         self.agent_result = result
         return result
 
+    def _build_external_commander_message(self, user_message: str) -> str:
+        from cyrene.agents.executor_pool import list_executors
+        from cyrene.core.plugin import application_plugin_service
+
+        allow_ext = self._effective_allow_external_agents()
+        executors = list_executors(include_external=allow_ext)
+        exec_summary = ", ".join(f"{ex.executor_id} ({ex.display_name})" for ex in executors)
+        active_groups_text = ""
+        boost_svc = application_plugin_service("boost")
+        if boost_svc is not None and hasattr(boost_svc, "store"):
+            active = boost_svc.store.list_groups_for_owner(self.chat_id, active_only=True)
+            if active:
+                bits = [
+                    f"- {g['group_id']} ({g['title']}, status={g['status']}): "
+                    + ", ".join(f"{t['task_key']}[{t.get('executor_id', 'cyrene')}:{t['status']}]" for t in g.get("tasks", []))
+                    for g in active[:2]
+                ]
+                active_groups_text = "\nActive task groups:\n" + "\n".join(bits) + "\n"
+        return (
+            "[Cyrene Swarm Commander Mode]\n"
+            "You are acting as the Commander inside Cyrene via the connected `cyrene-swarm` MCP server.\n"
+            f"Available executors you can assign via `executor_id`: {exec_summary}.\n"
+            "Use `swarm_dispatch` to launch parallel/DAG tasks, `swarm_steer` to guide existing tasks, "
+            "`swarm_inspect` to check status/diffs, `swarm_control` (retry/add_task/merge/reassign/stop_task/stop_group), "
+            "and `swarm_deliver` when ready. Honor any explicit `@agent` assignments in the user's request. "
+            "For review workflows, set `inspect_worktree_of` on the review task and merge after reviewing.\n"
+            + active_groups_text
+            + "\nUser request:\n"
+            + str(user_message or "")
+        )
+
     async def _finalize_reply(self, reply_text: str) -> dict[str, Any]:
         active_run = self.service.run_manager.get_replayable(self.chat_id)
         request = ChatReplyFinalizationRequest(
@@ -980,7 +1082,7 @@ class _SendOperation:
             command=self.turn.input.command,
             retry=self.options.retry,
             is_side_agent=self.is_side_agent,
-            is_external_agent=self.is_external_agent,
+            is_external_agent=bool(self.is_external_agent or getattr(self, "_mention_agent_override", None) is not None),
             completed_turn_count_before=self.completed_turn_count_before,
             processing_started_at=self.processing_started_at,
             state_ids_before=self.state_ids_before,
@@ -1125,7 +1227,7 @@ class _SendOperation:
             "ok": True,
             "awaitingUser": pending is not None,
             "runId": run_id,
-            **({} if self.origin.agent_message_kind == "assistant_wakeup" else
+            **({} if self.origin.agent_message_kind in {"assistant_wakeup", "duplex_voice_wakeup"} else
                {"userMessage": self.service.public_message(self.turn.user_entry)}),
             "assistantMessages": [
                 self.service.public_message(item) for item in additions
@@ -1199,6 +1301,36 @@ class _SendOperation:
             assistant["status"] = "completed"
             timeline = [entry for entry in timeline if entry["id"] != final_record["id"]]
         return assistant, timeline
+
+    def _persist_cancelled_builtin_timeline(
+        self,
+        run: ChatRun,
+        partial_messages: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Persist visible partial assistant output so interrupted speech stays in chat history."""
+        if not partial_messages:
+            return []
+        now = self.service.utc_now_iso()
+        model = str(self.chat.get("model") or "")
+        turn_id = str(self.turn.user_entry.get("id") or "")
+        additions = self._builtin_timeline(partial_messages, model=model, now=now)
+        for item in additions:
+            item["status"] = "cancelled"
+            item["interrupted"] = True
+            item.setdefault("runId", run.run_id)
+            if turn_id:
+                item.setdefault("turnId", turn_id)
+        with self.service.repository.lock:
+            chat = self.service.repository.get_for_append(self.chat_id)
+            if not chat:
+                return []
+            base_chat = _clone_json(chat)
+            self.service.merge_chat_messages_chronologically(chat, additions)
+            if chat.get("status") == "running":
+                chat["status"] = "idle"
+            chat["updatedAt"] = max(str(chat.get("updatedAt") or ""), now)
+            self.service.repository.write_turn(chat, base_chat=base_chat)
+        return additions
 
     def _persist_builtin_result(
         self,
@@ -1482,6 +1614,20 @@ class _SendOperation:
             )
             if callable(release_idle):
                 await release_idle(self.chat_id)
+            partial_messages = run.visible_interrupted_messages()
+            if partial_messages:
+                try:
+                    await asyncio.to_thread(
+                        self._persist_cancelled_builtin_timeline,
+                        run,
+                        partial_messages,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to persist partial interrupted reply for %s",
+                        self.chat_id,
+                        exc_info=True,
+                    )
             resolved_before = await _resolve_before(cancel_if_pending=True)
             await self.service.finalize_workspace_changes(
                 chat_id=self.chat_id,
@@ -1606,7 +1752,7 @@ class _SendOperation:
                     "truncateAfterMessageId": self.turn.truncate_after_id,
                 }
             )
-        elif self.origin.agent_message_kind != "assistant_wakeup":
+        elif self.origin.agent_message_kind not in {"assistant_wakeup", "duplex_voice_wakeup"}:
             ack["userMessage"] = self.service.public_message(self.turn.user_entry)
 
         async def runner(run: ChatRun) -> None:
@@ -1636,7 +1782,7 @@ class _SendOperation:
             run_id=run.run_id,
             run_status="running",
             chatSummary=self.service.public_chat_light(self.chat),
-            **({} if self.origin.agent_message_kind == "assistant_wakeup" else
+            **({} if self.origin.agent_message_kind in {"assistant_wakeup", "duplex_voice_wakeup"} else
                {"userMessage": self.service.public_message(self.turn.user_entry)}),
         )
         if self.options.wants_stream:

@@ -1,11 +1,12 @@
-"""ACP (Agent Client Protocol) JSON-RPC surface for the Cyrene Agent Runtime.
+"""Official ACP (Agent Client Protocol) v1 protocol surface for Cyrene.
 
-Defines the exact JSON-RPC 2.0 framing used by the ``acp_stdio`` driver:
-method names, notification names, error codes, and small builders that keep
-frame construction in one place.  Protocol variants differ across agents
-(OpenCode ACP, Codex ACP, Pi ACP), so every method listed here may be retried
-through a tolerant fallback by the transport/runtime layer; product-specific
-branches never reach the chat UI (handoff §5/§20).
+Re-exports canonical protocol constants directly from the official
+``agent-client-protocol`` Python SDK (``acp``) alongside minimal JSON-RPC 2.0
+frame/error helpers used by transport validation and tests.
+
+Non-standard legacy methods (``session/prompt_updated``, ``message/updated``,
+``tool/updated``, ``run/*``, ``session/interrupt``, ``permissions/response``)
+have been removed in favor of the official ACP v1 wire specification.
 """
 
 from __future__ import annotations
@@ -13,81 +14,73 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from acp.meta import AGENT_METHODS, CLIENT_METHODS, PROTOCOL_VERSION
+
 JSONRPC_VERSION = "2.0"
 
-# Server methods the client may invoke (JSON-RPC requests).
-ACP_METHOD_INITIALIZE = "initialize"
-ACP_METHOD_SESSION_NEW = "session/new"
-ACP_METHOD_SESSION_LOAD = "session/load"
-ACP_METHOD_SESSION_PROMPT = "session/prompt"
-ACP_METHOD_SESSION_SET_CONFIG_OPTION = "session/set_config_option"
-ACP_METHOD_SESSION_CANCEL = "session/cancel"
-ACP_METHOD_SESSION_INTERRUPT = "session/interrupt"  # tolerant fallback for cancel
-ACP_METHOD_SESSION_UPDATE = "session/update"
-ACP_METHOD_PERMISSIONS_RESPONSE = "permissions/response"
-ACP_METHOD_REQUEST_PERMISSION = "session/request_permission"
-ACP_METHOD_ELICITATION_CREATE = "elicitation/create"
+# Official ACP protocol version (integer, currently 1).
+ACP_PROTOCOL_VERSION: int = int(PROTOCOL_VERSION)
 
-# Server -> client notifications.  ``run/*`` names are tolerated variants used
-# by some ACP implementations; the canonical ACP signal for run termination is
-# ``session/prompt_updated`` with a terminal prompt status.
-ACP_NOTIFY_SESSION_UPDATED = "session/updated"
-ACP_NOTIFY_SESSION_UPDATE = "session/update"
-ACP_NOTIFY_SESSION_PROMPT_UPDATED = "session/prompt_updated"
-ACP_NOTIFY_MESSAGE_UPDATED = "message/updated"
-ACP_NOTIFY_TOOL_UPDATED = "tool/updated"
-ACP_NOTIFY_PERMISSION_REQUESTED = "permission/requested"
-ACP_NOTIFY_PERMISSION_RESOLVED = "permission/resolved"
-ACP_NOTIFY_ELICITATION_REQUESTED = "elicitation/requested"
-ACP_NOTIFY_ARTIFACT_UPDATED = "artifact/updated"
-ACP_NOTIFY_USAGE_UPDATED = "usage/updated"
-ACP_NOTIFY_RUN_STARTED = "run/started"
-ACP_NOTIFY_RUN_COMPLETED = "run/completed"
-ACP_NOTIFY_RUN_FAILED = "run/failed"
-ACP_NOTIFY_RUN_CANCELLED = "run/cancelled"
+# Official Client -> Agent methods (JSON-RPC requests / notifications).
+ACP_METHOD_INITIALIZE: str = AGENT_METHODS["initialize"]
+ACP_METHOD_AUTHENTICATE: str = AGENT_METHODS["authenticate"]
+ACP_METHOD_LOGOUT: str = AGENT_METHODS["logout"]
+ACP_METHOD_SESSION_NEW: str = AGENT_METHODS["session_new"]
+ACP_METHOD_SESSION_LOAD: str = AGENT_METHODS["session_load"]
+ACP_METHOD_SESSION_SET_MODE: str = AGENT_METHODS["session_set_mode"]
+ACP_METHOD_SESSION_SET_CONFIG_OPTION: str = AGENT_METHODS["session_set_config_option"]
+ACP_METHOD_SESSION_PROMPT: str = AGENT_METHODS["session_prompt"]
+ACP_METHOD_SESSION_CANCEL: str = AGENT_METHODS["session_cancel"]
+
+# Official Agent -> Client methods (JSON-RPC requests / notifications).
+ACP_METHOD_SESSION_UPDATE: str = CLIENT_METHODS["session_update"]
+ACP_METHOD_REQUEST_PERMISSION: str = CLIENT_METHODS["session_request_permission"]
+ACP_METHOD_ELICITATION_CREATE: str = CLIENT_METHODS["elicitation_create"]
+ACP_METHOD_ELICITATION_COMPLETE: str = CLIENT_METHODS["elicitation_complete"]
+ACP_METHOD_FS_READ_TEXT_FILE: str = CLIENT_METHODS["fs_read_text_file"]
+ACP_METHOD_FS_WRITE_TEXT_FILE: str = CLIENT_METHODS["fs_write_text_file"]
+ACP_METHOD_AUTH_STATUS_UPDATE: str = CLIENT_METHODS["auth_status_update"]
+ACP_METHOD_QUOTA_STATUS_UPDATE: str = CLIENT_METHODS["quota_status_update"]
+
+# Canonical notification alias retained for explicitness.
+ACP_NOTIFY_SESSION_UPDATE: str = ACP_METHOD_SESSION_UPDATE
 
 ACP_SERVER_METHODS = frozenset({
     ACP_METHOD_INITIALIZE,
+    ACP_METHOD_AUTHENTICATE,
+    ACP_METHOD_LOGOUT,
     ACP_METHOD_SESSION_NEW,
     ACP_METHOD_SESSION_LOAD,
-    ACP_METHOD_SESSION_PROMPT,
+    ACP_METHOD_SESSION_SET_MODE,
     ACP_METHOD_SESSION_SET_CONFIG_OPTION,
+    ACP_METHOD_SESSION_PROMPT,
     ACP_METHOD_SESSION_CANCEL,
-    ACP_METHOD_SESSION_INTERRUPT,
+})
+
+ACP_CLIENT_METHODS = frozenset({
     ACP_METHOD_SESSION_UPDATE,
-    ACP_METHOD_PERMISSIONS_RESPONSE,
     ACP_METHOD_REQUEST_PERMISSION,
     ACP_METHOD_ELICITATION_CREATE,
+    ACP_METHOD_ELICITATION_COMPLETE,
+    ACP_METHOD_FS_READ_TEXT_FILE,
+    ACP_METHOD_FS_WRITE_TEXT_FILE,
+    ACP_METHOD_AUTH_STATUS_UPDATE,
+    ACP_METHOD_QUOTA_STATUS_UPDATE,
 })
 
 ACP_NOTIFICATIONS = frozenset({
-    ACP_NOTIFY_SESSION_UPDATED,
-    ACP_NOTIFY_SESSION_UPDATE,
-    ACP_NOTIFY_SESSION_PROMPT_UPDATED,
-    ACP_NOTIFY_MESSAGE_UPDATED,
-    ACP_NOTIFY_TOOL_UPDATED,
-    ACP_NOTIFY_PERMISSION_REQUESTED,
-    ACP_NOTIFY_PERMISSION_RESOLVED,
-    ACP_NOTIFY_ELICITATION_REQUESTED,
-    ACP_NOTIFY_ARTIFACT_UPDATED,
-    ACP_NOTIFY_USAGE_UPDATED,
-    ACP_NOTIFY_RUN_STARTED,
-    ACP_NOTIFY_RUN_COMPLETED,
-    ACP_NOTIFY_RUN_FAILED,
-    ACP_NOTIFY_RUN_CANCELLED,
+    ACP_METHOD_SESSION_UPDATE,
+    ACP_METHOD_ELICITATION_COMPLETE,
+    ACP_METHOD_AUTH_STATUS_UPDATE,
+    ACP_METHOD_QUOTA_STATUS_UPDATE,
 })
 
-# JSON-RPC 2.0 error codes (subset relevant to ACP).
+# Standard JSON-RPC 2.0 error codes.
 ERROR_PARSE_ERROR = -32700
 ERROR_INVALID_REQUEST = -32600
 ERROR_METHOD_NOT_FOUND = -32601
 ERROR_INVALID_PARAMS = -32602
 ERROR_INTERNAL_ERROR = -32603
-
-# ACP protocol version negotiated on ``initialize``.  The transport is tolerant:
-# a server that answers ``method not found`` to ``initialize`` is treated as
-# protocol version 1 with conservative capabilities (never a hard failure).
-ACP_PROTOCOL_VERSION = 1
 
 
 class JsonRpcError(Exception):
@@ -148,11 +141,7 @@ def build_error(
 
 
 def parse_frame(line: str) -> Any:
-    """Parse one newline-delimited JSON-RPC frame.
-
-    Returns ``None`` for blank/whitespace-only lines.  Raises ``ValueError``
-    for invalid JSON so the transport can record a protocol error.
-    """
+    """Parse one newline-delimited JSON-RPC frame."""
     if not line or not line.strip():
         return None
     return json.loads(line)

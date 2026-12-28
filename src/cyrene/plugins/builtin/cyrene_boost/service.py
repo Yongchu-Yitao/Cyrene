@@ -11,6 +11,10 @@ from pathlib import Path
 import re
 from typing import Any
 
+from cyrene.agents.builtin import normalize_agent_binding
+from cyrene.agents.executor_pool import executor_agent_binding, resolve_executor
+from cyrene.agents.permission_policy import normalize_permission_policy
+from cyrene.agents.worktree_manager import WorktreeLease, find_git_repo_root, get_worktree_manager
 from cyrene.platform import settings_store
 from cyrene.workbench.chat.chat_events import publish_chat_changed
 
@@ -39,6 +43,17 @@ def configured_max_concurrency() -> int:
     except (TypeError, ValueError):
         raw = DEFAULT_MAX_CONCURRENCY
     return max(MIN_CONCURRENCY, min(MAX_CONCURRENCY, raw))
+
+
+def configured_allow_external_agents_default() -> bool:
+    return bool(settings_store.get("boost_allow_external_agents_default", False))
+
+
+def configured_worktree_isolation_enabled() -> bool:
+    raw = settings_store.get("boost_worktree_isolation_enabled", True)
+    if raw is None:
+        return True
+    return bool(raw)
 
 
 def _sanitize_key(raw: str, fallback: str) -> str:
@@ -531,6 +546,18 @@ class BoostGroupService:
             self._ensure_no_other_active_group(owner_session_id)
             owner_chat = self._owner_chat(owner_session_id)
             owner_kind = str(owner_chat.get("kind") or "chat")
+            owner_binding = normalize_agent_binding(owner_chat.get("agent") if isinstance(owner_chat.get("agent"), dict) else None)
+            default_allow = (
+                bool(owner_chat.get("boostAllowExternalAgents"))
+                if "boostAllowExternalAgents" in owner_chat
+                else configured_allow_external_agents_default()
+            )
+            allow_external_agents = bool(
+                args.get("allow_external_agents")
+                or default_allow
+                or not owner_binding.is_builtin
+            )
+            commander_executor_id = "cyrene" if owner_binding.is_builtin else (owner_binding.agent_id or owner_binding.installation_id)
             title = str(args.get("title") or "").strip()
             if not title:
                 raise ValueError("Boost group title is required")
@@ -593,6 +620,22 @@ class BoostGroupService:
                 if role not in VALID_ROLES:
                     role = "general"
                 deps = [_sanitize_key(d, "") for d in (item.get("depends_on") or []) if str(d).strip()]
+                raw_executor = str(item.get("executor_id") or item.get("agent") or "cyrene").strip()
+                resolved_ex = resolve_executor(raw_executor, include_external=allow_external_agents)
+                if resolved_ex is None:
+                    if not allow_external_agents and resolve_executor(raw_executor, include_external=True) is not None:
+                        raise ValueError(
+                            f"External agent '{raw_executor}' is disabled for this Boost run. "
+                            "Enable external agents in Boost settings or assign to 'cyrene'."
+                        )
+                    raise ValueError(f"Unknown or unavailable agent executor: '{raw_executor}'")
+                inspect_of = _sanitize_key(item.get("inspect_worktree_of") or "", "")
+                raw_policy = str(item.get("permission_policy") or "").strip()
+                policy = (
+                    normalize_permission_policy(raw_policy)
+                    if raw_policy
+                    else ("auto_read_only" if inspect_of else resolved_ex.default_permission_policy)
+                )
                 task_rows.append(
                     {
                         "task_id": f"{group_id}:{key}",
@@ -607,6 +650,11 @@ class BoostGroupService:
                         "depends_on": deps,
                         "brief": str(item.get("brief") or item.get("goal") or "").strip(),
                         "status": "waiting_deps" if deps else "queued",
+                        "executor_id": resolved_ex.executor_id,
+                        "executor_name": resolved_ex.display_name,
+                        "agent_binding": executor_agent_binding(resolved_ex),
+                        "inspect_worktree_of": inspect_of,
+                        "permission_policy": policy,
                     }
                 )
 
@@ -628,6 +676,8 @@ class BoostGroupService:
                 "status": "running",
                 "requested_concurrency": requested_conc,
                 "effective_concurrency": effective_conc,
+                "allow_external_agents": allow_external_agents,
+                "commander_executor_id": commander_executor_id,
             }
             self.store.create_group(group_data, task_rows)
 
@@ -683,6 +733,8 @@ class BoostGroupService:
                         "key": t["task_key"],
                         "name": t["name"],
                         "role": t["role"],
+                        "executor_id": t.get("executor_id", "cyrene"),
+                        "executor_name": t.get("executor_name", "Cyrene"),
                         "status": t["status"],
                         "is_self_work": t["is_self_work"],
                         "session_id": t["session_id"],
@@ -772,20 +824,57 @@ class BoostGroupService:
                     continue
                 session_id = t["session_id"]
             else:
+                task_workspace = group["workspace_path"]
+                inspect_of = str(t.get("inspect_worktree_of") or "").strip()
+                worktree_updates: dict[str, Any] = {}
+                if inspect_of and inspect_of in by_key and by_key[inspect_of].get("worktree_path"):
+                    task_workspace = by_key[inspect_of]["worktree_path"]
+                elif t.get("worktree_path"):
+                    task_workspace = t["worktree_path"]
+                elif (
+                    configured_worktree_isolation_enabled()
+                    and t.get("role") in {"api", "ui", "general", "metrics"}
+                    and group.get("workspace_path")
+                    and (group.get("work_device") or {}).get("device_id", "local") == "local"
+                ):
+                    lease = await get_worktree_manager().create(
+                        group["workspace_path"],
+                        group_id,
+                        t["task_key"],
+                    )
+                    if lease.is_isolated:
+                        task_workspace = lease.worktree_path
+                        worktree_updates = {
+                            "worktree_path": lease.worktree_path,
+                            "branch_name": lease.branch_name,
+                            "base_commit": lease.base_commit,
+                            "merge_status": "isolated",
+                        }
+                        self.store.update_task(group_id, t["task_key"], **worktree_updates)
+                        t.update(worktree_updates)
+
+                create_args: dict[str, Any] = {
+                    "title": f"[{group['title']}] {t['name']}"[:80],
+                    "workspace_path": task_workspace,
+                    "message": message,
+                    "permission_mode": group["permission_mode"],
+                    "reasoning_effort": group["reasoning_effort"],
+                    "boost_group_id": group_id,
+                    "boost_task_key": t["task_key"],
+                }
+                if t.get("executor_id"):
+                    create_args["executor_id"] = t["executor_id"]
+                if isinstance(t.get("agent_binding"), dict) and t["agent_binding"]:
+                    create_args["agent_binding"] = t["agent_binding"]
+                if t.get("permission_policy"):
+                    create_args["permission_policy"] = t["permission_policy"]
+
                 res = await sm.command(
                     group["owner_session_id"],
                     "session_create",
-                    {
-                        "title": f"[{group['title']}] {t['name']}"[:80],
-                        "workspace_path": group["workspace_path"],
-                        "message": message,
-                        "permission_mode": group["permission_mode"],
-                        "reasoning_effort": group["reasoning_effort"],
-                        "boost_group_id": group_id,
-                        "boost_task_key": t["task_key"],
-                    },
-                    f"{effect_prefix}:start:{group_id}:{t['task_key']}",
-                    group["workspace_path"],
+                    create_args,
+                    f"{effect_prefix}:start:{group_id}:{t['task_key']}:{t.get('executor_id', 'cyrene')}",
+                    task_workspace,
                 )
                 _assert_command_delivered(res, f"start task '{t['name']}'")
                 session_id = str((res or {}).get("session_id") or "")
@@ -1281,6 +1370,18 @@ class BoostGroupService:
                 role = str(item.get("role") or "general").strip().lower()
                 if role not in VALID_ROLES:
                     role = "general"
+                raw_executor = str(item.get("executor_id") or item.get("agent") or "cyrene").strip()
+                allow_ext = bool(group.get("allow_external_agents"))
+                resolved_ex = resolve_executor(raw_executor, include_external=allow_ext)
+                if resolved_ex is None:
+                    raise ValueError(f"Unknown or unavailable agent executor: '{raw_executor}'")
+                inspect_of = _sanitize_key(item.get("inspect_worktree_of") or "", "")
+                raw_policy = str(item.get("permission_policy") or "").strip()
+                policy = (
+                    normalize_permission_policy(raw_policy)
+                    if raw_policy
+                    else ("auto_read_only" if inspect_of else resolved_ex.default_permission_policy)
+                )
                 new_task = {
                     "task_id": f"{group_id}:{key}",
                     "task_key": key,
@@ -1294,6 +1395,11 @@ class BoostGroupService:
                     "depends_on": deps,
                     "brief": str(item.get("brief") or item.get("goal") or "").strip(),
                     "status": "waiting_deps" if deps else "queued",
+                    "executor_id": resolved_ex.executor_id,
+                    "executor_name": resolved_ex.display_name,
+                    "agent_binding": executor_agent_binding(resolved_ex),
+                    "inspect_worktree_of": inspect_of,
+                    "permission_policy": policy,
                 }
                 _validate_dag([*group["tasks"], new_task], existing_keys | {key})
                 self.store.add_task(group_id, new_task)
@@ -1307,11 +1413,147 @@ class BoostGroupService:
                     sender_name=self._commander_label(group["owner_kind"]),
                     msg_kind="dispatch",
                     target_keys=[key],
-                    content=f"补派任务 @{name}：{new_task['goal'] or new_task['brief'][:100]}",
+                    content=f"补派任务 @{name}（{resolved_ex.display_name}）：{new_task['goal'] or new_task['brief'][:100]}",
                 )
                 started = await self._schedule_locked(group_id, effect_prefix=f"{effect}:add")
                 self._sync_group_status_locked(group_id)
                 response = {"group_id": group_id, "added_task": key, "started_tasks": started}
+
+            elif action == "merge":
+                t = self.store.get_task(group_id, task_key)
+                if not t:
+                    raise ValueError(f"Unknown task key '{task_key}'")
+                wt_path = str(t.get("worktree_path") or "").strip()
+                branch = str(t.get("branch_name") or "").strip()
+                if not wt_path or not branch:
+                    response = {"group_id": group_id, "task_key": task_key, "merge": {"status": "skipped_non_git"}}
+                else:
+                    repo_root = await asyncio.to_thread(find_git_repo_root, group["workspace_path"])
+                    lease = WorktreeLease(
+                        is_isolated=bool(repo_root),
+                        workspace_path=group["workspace_path"],
+                        worktree_path=wt_path,
+                        repo_root=repo_root or "",
+                        branch_name=branch,
+                        base_commit=str(t.get("base_commit") or ""),
+                        group_id=group_id,
+                        task_key=task_key,
+                    )
+                    merge_res = await get_worktree_manager().merge(lease, commit_message=f"boost({task_key}): {t['name']}")
+                    self.store.update_task(
+                        group_id,
+                        task_key,
+                        merge_status=merge_res.status,
+                        merge_commit=merge_res.merge_commit,
+                    )
+                    if merge_res.status in {"merged", "up_to_date"}:
+                        await get_worktree_manager().cleanup(lease, delete_branch=True)
+                    self.store.append_message(
+                        group_id,
+                        message_id=f"boost_msg_{_digest([group_id, 'merge', task_key, effect])[:16]}",
+                        sender_kind="commander",
+                        sender_key="commander",
+                        sender_name=self._commander_label(group["owner_kind"]),
+                        msg_kind="handoff",
+                        target_keys=[task_key],
+                        content=f"合并「{t['name']}」改动结果：{merge_res.status} — {merge_res.message}",
+                    )
+                    response = {"group_id": group_id, "task_key": task_key, "merge": merge_res.to_dict()}
+
+            elif action == "reassign":
+                t = self.store.get_task(group_id, task_key)
+                if not t:
+                    raise ValueError(f"Unknown task key '{task_key}'")
+                if t["is_self_work"]:
+                    raise ValueError("Cannot reassign commander self_work task")
+                raw_executor = str(args.get("executor_id") or "").strip()
+                resolved_ex = resolve_executor(raw_executor, include_external=True)
+                if resolved_ex is None:
+                    raise ValueError(f"Unknown or unavailable agent executor: '{raw_executor}'")
+                if t.get("session_id") and t.get("status") in ACTIVE:
+                    sm = self._sm()
+                    try:
+                        await sm.command(
+                            owner_session_id,
+                            "session_stop",
+                            {"session_id": t["session_id"], "discard_pending": True},
+                            f"{effect}:reassign_stop:{task_key}",
+                            t.get("worktree_path") or group["workspace_path"],
+                        )
+                    except Exception:
+                        logger.warning("Failed stopping old session before reassigning %s", task_key, exc_info=True)
+                if not resolved_ex.is_builtin and not group.get("allow_external_agents"):
+                    self.store.update_group(group_id, allow_external_agents=1)
+                by_key_now = {x["task_key"]: x for x in group["tasks"]}
+                unmet_deps = [d for d in t["depends_on"] if (by_key_now.get(d) or {}).get("status") != "completed"]
+                next_status = "waiting_deps" if unmet_deps else "queued"
+                extra_msg = str(args.get("message") or "").strip()
+                next_brief = extra_msg or t["brief"] or t["goal"]
+                if t.get("worktree_path"):
+                    next_brief = (
+                        f"{next_brief}\n\n"
+                        f"[Handoff note] You are continuing task '{t['name']}' in its existing isolated workspace "
+                        f"({t['worktree_path']}). Inspect existing files/commits and complete the deliverable."
+                    )
+                self.store.update_task(
+                    group_id,
+                    task_key,
+                    session_id="",
+                    executor_id=resolved_ex.executor_id,
+                    executor_name=resolved_ex.display_name,
+                    agent_binding=executor_agent_binding(resolved_ex),
+                    permission_policy=t.get("permission_policy") or resolved_ex.default_permission_policy,
+                    status=next_status,
+                    error="",
+                    pending_question={},
+                    brief=next_brief,
+                )
+                if group["status"] in {"completed", "cancelled"}:
+                    self.store.update_group(group_id, status="running", ended_at="")
+                self.store.append_message(
+                    group_id,
+                    message_id=f"boost_msg_{_digest([group_id, 'reassign', task_key, resolved_ex.executor_id, effect])[:16]}",
+                    sender_kind="commander",
+                    sender_key="commander",
+                    sender_name=self._commander_label(group["owner_kind"]),
+                    msg_kind="instruction",
+                    target_keys=[task_key],
+                    content=f"已将 @{t['name']} 切换为 {resolved_ex.display_name} 执行。",
+                    receipt_text=f"已切换 Agent：{resolved_ex.display_name}",
+                )
+                started = await self._schedule_locked(group_id, effect_prefix=f"{effect}:reassign")
+                self._sync_group_status_locked(group_id)
+                response = {
+                    "group_id": group_id,
+                    "task_key": task_key,
+                    "executor_id": resolved_ex.executor_id,
+                    "executor_name": resolved_ex.display_name,
+                    "started_tasks": started,
+                }
+
+            elif action == "set_commander":
+                raw_executor = str(args.get("executor_id") or "").strip()
+                resolved_ex = resolve_executor(raw_executor, include_external=True)
+                if resolved_ex is None:
+                    raise ValueError(f"Unknown or unavailable agent executor: '{raw_executor}'")
+                updates_g: dict[str, Any] = {"commander_executor_id": resolved_ex.executor_id}
+                if not resolved_ex.is_builtin:
+                    updates_g["allow_external_agents"] = 1
+                self.store.update_group(group_id, **updates_g)
+                self.store.append_message(
+                    group_id,
+                    message_id=f"boost_msg_{_digest([group_id, 'set_cmd', resolved_ex.executor_id, effect])[:16]}",
+                    sender_kind="commander",
+                    sender_key="commander",
+                    sender_name=resolved_ex.display_name,
+                    msg_kind="instruction",
+                    content=f"指挥 Agent 已切换为 {resolved_ex.display_name}。",
+                )
+                response = {
+                    "group_id": group_id,
+                    "commander_executor_id": resolved_ex.executor_id,
+                    "commander_name": resolved_ex.display_name,
+                }
 
             else:
                 raise ValueError(f"Unknown boost_control action: {action!r}")
@@ -1611,15 +1853,25 @@ class BoostGroupService:
                     resolved_answer = first_allow
             port = self._port()
             await self._record_resume_baseline(group_id, task_key, task["session_id"])
-            res = await port.answer(
-                task["session_id"],
-                {
-                    "question_id": question_id,
-                    "answer": resolved_answer,
-                    "clientRequestId": client_request_id or f"boost_ans_{_digest([group_id, task_key, question_id])[:16]}",
-                    "background": True,
-                },
-            )
+            ext_req_id = str(pq.get("externalRequestId") or "").strip()
+            if ext_req_id:
+                from cyrene.agents.runtime_service import respond_to_external_agent_request
+
+                res = await respond_to_external_agent_request(
+                    task["session_id"],
+                    ext_req_id,
+                    {"type": "option", "optionId": resolved_answer},
+                )
+            else:
+                res = await port.answer(
+                    task["session_id"],
+                    {
+                        "question_id": question_id,
+                        "answer": resolved_answer,
+                        "clientRequestId": client_request_id or f"boost_ans_{_digest([group_id, task_key, question_id])[:16]}",
+                        "background": True,
+                    },
+                )
             self.store.update_task(group_id, task_key, status="running", pending_question={})
             self._sync_group_status_locked(group_id)
             answer_label = next(
@@ -1687,6 +1939,71 @@ class BoostGroupService:
                     updates["preview"] = {"latest": ver_label, "versions": versions}
 
             self.store.update_task(group_id, task["task_key"], **updates)
+
+            # Worktree auto-merge (pure commander-driven review gate):
+            # Tasks with a downstream review task remain unmerged until the Commander
+            # inspects the review and decides to merge, rework, or reassign.
+            wt_path = str(task.get("worktree_path") or "").strip()
+            branch = str(task.get("branch_name") or "").strip()
+            if wt_path and branch and str(task.get("merge_status") or "") not in {"merged", "up_to_date"}:
+                has_downstream_review = any(
+                    not other.get("is_self_work")
+                    and other["task_key"] != task["task_key"]
+                    and (
+                        str(other.get("inspect_worktree_of") or "") == task["task_key"]
+                        or (other.get("role") == "verify" and task["task_key"] in (other.get("depends_on") or []))
+                    )
+                    for other in group["tasks"]
+                )
+                if has_downstream_review:
+                    self.store.update_task(group_id, task["task_key"], merge_status="pending_review")
+                else:
+                    repo_root = await asyncio.to_thread(find_git_repo_root, group["workspace_path"])
+                    if repo_root:
+                        lease = WorktreeLease(
+                            is_isolated=True,
+                            workspace_path=group["workspace_path"],
+                            worktree_path=wt_path,
+                            repo_root=repo_root,
+                            branch_name=branch,
+                            base_commit=str(task.get("base_commit") or ""),
+                            group_id=group_id,
+                            task_key=task["task_key"],
+                        )
+                        merge_res = await get_worktree_manager().merge(
+                            lease,
+                            commit_message=f"boost({task['task_key']}): {task['name']}",
+                        )
+                        self.store.update_task(
+                            group_id,
+                            task["task_key"],
+                            merge_status=merge_res.status,
+                            merge_commit=merge_res.merge_commit,
+                        )
+                        if merge_res.status in {"merged", "up_to_date"}:
+                            await get_worktree_manager().cleanup(lease, delete_branch=True)
+                        elif merge_res.status in {"conflict", "dirty_conflict"}:
+                            self.store.append_message(
+                                group_id,
+                                message_id=f"boost_msg_{_digest([group_id, 'merge_conflict', task['task_key'], utc_now_iso()])[:16]}",
+                                sender_kind="task",
+                                sender_key=task["task_key"],
+                                sender_name=task["name"],
+                                msg_kind="error",
+                                content=f"改动暂未自动合并（{merge_res.status}）：{merge_res.message}",
+                            )
+                            if wake_owner:
+                                await self._wake_owner(
+                                    group,
+                                    (
+                                        f"[Boost merge attention needed in group {group_id}]\n"
+                                        f"Task '{task['name']}' (key={task['task_key']}, branch={branch}) completed "
+                                        f"but auto-merge returned '{merge_res.status}': {merge_res.message}\n"
+                                        f"Conflict files: {', '.join(merge_res.conflict_files) or '(none)'}.\n"
+                                        "Decide whether to resolve conflicts, steer the task, or ask the user."
+                                    ),
+                                    f"boost_merge_conflict_{group_id}_{task['task_key']}",
+                                )
 
             # Forward answer if this task was answering a peer boost_ask (persisted across restarts)
             waiting_askers = self._pop_pending_peer_askers(group_id, task["task_key"])

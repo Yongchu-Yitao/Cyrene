@@ -9,7 +9,16 @@ import { ExtensionGlyph } from "./plugin-center-catalog.jsx"
 import { WbModalHeader } from "../../shared/feedback/modal-parts.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 
-var AGENT_ICON = <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="8" width="14" height="11" rx="3" /><path d="M12 8V4.5M9.5 13.5h.01M14.5 13.5h.01" /></svg>
+var AGENT_ICON = <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="3" /><path d="M12 8V4.5M9.5 13.5h.01M14.5 13.5h.01" /></svg>
+var PLUS_ICON = <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+var CHEVRON_ICON = <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+
+var PERMISSION_POLICIES = [
+  { id: "ask_user", key: "settings.agentPolicyAskShort", fallback: "Ask" },
+  { id: "auto_read_only", key: "settings.agentPolicyReadOnlyShort", fallback: "Read only" },
+  { id: "auto_in_worktree", key: "settings.agentPolicyWorktreeShort", fallback: "Workspace" },
+  { id: "auto_all", key: "settings.agentPolicyAllShort", fallback: "Allow all" },
+]
 
 var MANIFEST_TEMPLATE = JSON.stringify({
   manifestApi: "cyrene.agent/v1",
@@ -24,10 +33,10 @@ var MANIFEST_TEMPLATE = JSON.stringify({
     session: { load: "unknown" },
     input: { text: "supported", image: "unknown", file: "unknown", audio: "unknown" },
     output: { streaming: "supported", reasoning: "unknown", toolLifecycle: "unknown" },
-    interaction: { permission: "agent_defined", steer: "unknown", cancel: "supported" },
-    model: { agentManaged: "supported", cyreneManaged: ["openai_chat", "openai_responses"] },
+    interaction: { permission: "agent_defined", steer: "supported", cancel: "supported" },
+    model: { agentManaged: "supported", cyreneManaged: [] },
   },
-  modelAccess: { mode: "cyrene_managed", profileId: "primary" },
+  modelAccess: { mode: "agent_managed" },
 }, null, 2)
 
 function request(path, init) {
@@ -47,12 +56,6 @@ function installationId(agent) {
 
 function agentName(agent) {
   return String(agent && (agent.displayName || agent.display_name || agent.name || agentId(agent)) || "Agent")
-}
-
-function trustLabel(agent, t) {
-  var trust = String(agent && (agent.sourceTrust || agent.source_trust) || (agent.recommended ? "cyrene_recommended" : "external_unverified"))
-  var key = trust === "cyrene_recommended" ? "recommended" : trust === "external_verified" ? "externalVerified" : "externalUnverified"
-  return t("settings.agentSourceTrust." + key, trust.replace(/_/g, " "))
 }
 
 function stateLabel(prefix, value, t) {
@@ -78,66 +81,63 @@ function capabilityRows(agent) {
   return rows
 }
 
-function AgentCapabilities(props) {
-  var rows = capabilityRows(props.agent)
-  if (!rows.length) return <div className="wb-agent-capabilities-empty">{props.t("settings.agentCapabilitiesEmpty", "No capabilities reported yet.")}</div>
-  var grouped = {}
-  rows.forEach(function (row) { (grouped[row.group] || (grouped[row.group] = [])).push(row) })
-  return <div className="wb-agent-capabilities">{Object.keys(grouped).map(function (group) {
-    return <section key={group} className="wb-agent-capability-group"><h5>{props.t("settings.agentCapabilityGroup." + group, group)}</h5>{grouped[group].map(function (row) { return <div key={row.name}><code>{row.name}</code><span>{capabilityStateLabel(row.state, props.t)}</span></div> })}</section>
-  })}</div>
+function runtimeDetails(agent) {
+  var runtime = agent && agent.runtime && typeof agent.runtime === "object" ? agent.runtime : {}
+  return {
+    state: agent.runtimeState || agent.runtime_state || runtime.state || "unknown",
+    command: agent.command || runtime.command || "",
+    lastStarted: runtime.lastStartedAt || runtime.last_started_at || agent.lastStartedAt || agent.last_started_at || "",
+  }
 }
 
-function useAgentDetails(agent, expanded, onChanged, notify, t) {
-  var id = installationId(agent), [details, setDetails] = useStateSt(agent || {}), [busy, setBusy] = useStateSt("")
-  var [probeResult, setProbeResult] = useStateSt(null), [diagnostics, setDiagnostics] = useStateSt(null), [authResult, setAuthResult] = useStateSt(null)
-  function load() {
-    if (!id) return Promise.resolve(agent)
-    return request("/api/agents/" + encodeURIComponent(id)).then(function (payload) {
-      var next = payload.agent || payload
-      setDetails(next); if (onChanged) onChanged(next); return next
-    }).catch(function (error) { if (notify) notify(error.message, "error") })
+function agentUsability(agent, t) {
+  var installState = String(agent.installState || agent.install_state || "installed")
+  var auth = String(agent.authState || agent.auth_state || "not_configured")
+  var runtime = runtimeDetails(agent).state
+  if (installState !== "installed") return t("settings.agentUsability.notInstalled", "Unavailable · not installed")
+  if (agent.enabled === false) return t("settings.agentUsability.disabled", "Unavailable · disabled")
+  if (auth === "failed" || auth === "expired") return t("settings.agentUsability.auth", "Unavailable · login required")
+  if (runtime === "crashed" || runtime === "error") return t("settings.agentUsability.runtime", "Unavailable · runtime error")
+  return t("settings.agentUsability.available", "Available in Composer")
+}
+
+function cardStatusMeta(agent, t) {
+  var auth = String(agent && (agent.authState || agent.auth_state) || "not_configured")
+  var runtime = runtimeDetails(agent || {}).state
+  if (agent && agent.enabled === false) {
+    return { tone: "muted", label: t("settings.agentStatusDisabled", "Disabled") }
   }
-  useEffectSt(function () { if (expanded && id) load() }, [expanded, id])
-  function action(name, method, body) {
-    if (!id) return Promise.resolve(null)
-    setBusy(name)
-    return settingsFetch("/api/agents/" + encodeURIComponent(id) + "/" + name, { method: method || "POST", headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined }).then(readSettingsResponse)
-      .then(function (payload) {
-        if (name === "probe" || name === "restart") setProbeResult(payload || {})
-        if (name.indexOf("auth/") === 0) setAuthResult(payload || {})
-        if (name === "diagnostics") setDiagnostics(payload || {})
-        if (payload && payload.ok === false) {
-          if (notify) notify(String(payload.detail || payload.error || "Request failed"), "error")
-          if (name === "probe") return load().then(function () { return payload })
-          return payload
-        }
-        if (payload && payload.agent) {
-          setDetails(payload.agent)
-          if (onChanged) onChanged(payload.agent)
-          return payload
-        }
-        if (name === "diagnostics") return payload
-        return load().then(function () { return payload })
-      }).catch(function (error) {
-        var failure = { ok: false, error: error.message }
-        if (name === "probe" || name === "restart") setProbeResult(failure)
-        if (name.indexOf("auth/") === 0) setAuthResult(failure)
-        if (name === "diagnostics") setDiagnostics(failure)
-        if (notify) notify(error.message, "error")
-        throw error
-      }).finally(function () { setBusy("") })
+  if (auth === "failed" || auth === "expired") {
+    return { tone: "warn", label: t("settings.agentStatusNeedsLogin", "Sign-in required") }
   }
-  function saveModelAccess(mode, profileId) {
-    var modelAccess = { mode: mode }
-    if (mode === "cyrene_managed") modelAccess.profileId = String(profileId || "primary") || "primary"
-    return action("settings", "PATCH", { modelAccess: modelAccess }).then(function (payload) {
-      if (notify) notify(t ? t("settings.saved", "Saved") : "Saved", "success")
-      return payload
-    }).catch(function () {})
+  if (runtime === "crashed" || runtime === "error" || agent && agent.health === "unhealthy") {
+    return { tone: "error", label: t("settings.agentStatusError", "Connection issue") }
   }
-  return { details: details, busy: busy, load: load, action: action, saveModelAccess: saveModelAccess,
-    probeResult: probeResult, diagnostics: diagnostics, authResult: authResult }
+  if (auth === "connected") {
+    return { tone: "ok", label: t("settings.agentStatusConnected", "Ready") }
+  }
+  return { tone: "neutral", label: t("settings.agentStatusReady", "Installed") }
+}
+
+function loginCommandFor(agent) {
+  var auth = agent && agent.auth && typeof agent.auth === "object" ? agent.auth : {}
+  var explicit = String(agent && agent.loginCommand || auth.loginCommand || "").trim()
+  if (explicit) return explicit
+  var id = agentId(agent)
+  if (id === "opencode") return "opencode auth login"
+  if (id === "codex-acp") return "codex login"
+  if (id === "pi-acp") return "pi"
+  if (id === "gemini") return "gemini"
+  return String(runtimeDetails(agent || {}).command || id || "").trim()
+}
+
+function protocolAuthMethods(agent) {
+  var auth = agent && agent.auth && typeof agent.auth === "object" ? agent.auth : {}
+  var list = Array.isArray(agent && agent.authMethods) ? agent.authMethods
+    : Array.isArray(auth.methods) ? auth.methods : []
+  return list.filter(function (item) {
+    return item && typeof item === "object" && item.id && String(item.type || "agent") !== "terminal"
+  })
 }
 
 function resultNote(result) {
@@ -167,66 +167,388 @@ function checksum(agent) {
   return String(checksums.sha256 || agent.sha256 || "")
 }
 
-function runtimeDetails(agent) {
-  var runtime = agent && agent.runtime && typeof agent.runtime === "object" ? agent.runtime : {}
+function AgentCapabilities(props) {
+  var rows = capabilityRows(props.agent)
+  if (!rows.length) return <div className="wb-agent-capabilities-empty">{props.t("settings.agentCapabilitiesEmpty", "No capabilities reported yet.")}</div>
+  var grouped = {}
+  rows.forEach(function (row) { (grouped[row.group] || (grouped[row.group] = [])).push(row) })
+  return <div className="wb-agent-capabilities">{Object.keys(grouped).map(function (group) {
+    return <section key={group} className="wb-agent-capability-group"><h5>{props.t("settings.agentCapabilityGroup." + group, group)}</h5>{grouped[group].map(function (row) { return <div key={row.name}><code>{row.name}</code><span>{capabilityStateLabel(row.state, props.t)}</span></div> })}</section>
+  })}</div>
+}
+
+function useAgentDetails(agent, expanded, onChanged, notify, t) {
+  var id = installationId(agent), [details, setDetails] = useStateSt(agent || {}), [busy, setBusy] = useStateSt("")
+  var [probeResult, setProbeResult] = useStateSt(null), [diagnostics, setDiagnostics] = useStateSt(null), [authResult, setAuthResult] = useStateSt(null)
+  function load() {
+    if (!id) return Promise.resolve(agent)
+    return request("/api/agents/" + encodeURIComponent(id)).then(function (payload) {
+      var next = payload.agent || payload
+      setDetails(next); if (onChanged) onChanged(next); return next
+    }).catch(function (error) { if (notify) notify(error.message, "error") })
+  }
+  useEffectSt(function () { if (expanded && id) load() }, [expanded, id])
+  function action(name, method, body) {
+    if (!id) return Promise.resolve(null)
+    setBusy(name)
+    return settingsFetch("/api/agents/" + encodeURIComponent(id) + "/" + name, {
+      method: method || "POST",
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    }).then(readSettingsResponse)
+      .then(function (payload) {
+        if (name === "probe" || name === "restart") setProbeResult(payload || {})
+        if (name.indexOf("auth/") === 0) setAuthResult(payload || {})
+        if (name === "diagnostics") setDiagnostics(payload || {})
+        if (payload && payload.agent) {
+          setDetails(payload.agent)
+          if (onChanged) onChanged(payload.agent)
+        }
+        if (payload && payload.ok === false) {
+          if (name === "auth/start" && payload.requiresTerminalLogin) {
+            return payload
+          }
+          if (notify && name !== "auth/start") notify(String(payload.detail || payload.message || payload.error || "Request failed"), "error")
+          if (name === "probe") return load().then(function () { return payload })
+          return payload
+        }
+        if (payload && payload.agent) return payload
+        if (name === "diagnostics") return payload
+        return load().then(function () { return payload })
+      }).catch(function (error) {
+        var failure = { ok: false, error: error.message }
+        if (name === "probe" || name === "restart") setProbeResult(failure)
+        if (name.indexOf("auth/") === 0) setAuthResult(failure)
+        if (name === "diagnostics") setDiagnostics(failure)
+        if (notify && name !== "auth/start") notify(error.message, "error")
+        throw error
+      }).finally(function () { setBusy("") })
+  }
+  function savePermissionPolicy(policy) {
+    return action("settings", "PATCH", { defaultPermissionPolicy: String(policy || "auto_in_worktree") }).then(function (payload) {
+      if (notify) notify(t ? t("settings.saved", "Saved") : "Saved", "success")
+      return payload
+    }).catch(function () {})
+  }
   return {
-    state: agent.runtimeState || agent.runtime_state || runtime.state || "unknown",
-    command: agent.command || runtime.command || "",
-    lastStarted: runtime.lastStartedAt || runtime.last_started_at || agent.lastStartedAt || agent.last_started_at || "",
+    details: details, busy: busy, load: load, action: action, savePermissionPolicy: savePermissionPolicy,
+    probeResult: probeResult, diagnostics: diagnostics, authResult: authResult, setAuthResult: setAuthResult,
   }
 }
 
-function agentUsability(agent, t) {
-  var installState = String(agent.installState || agent.install_state || "installed")
+function AgentLoginDialog(props) {
+  var agent = props.controller.details || props.agent
+  var t = props.t
   var auth = String(agent.authState || agent.auth_state || "not_configured")
-  var runtime = runtimeDetails(agent).state
-  if (installState !== "installed") return t("settings.agentUsability.notInstalled", "Unavailable · not installed")
-  if (agent.enabled === false) return t("settings.agentUsability.disabled", "Unavailable · disabled")
-  if (auth === "failed" || auth === "expired") return t("settings.agentUsability.auth", "Unavailable · login required")
-  if (runtime === "crashed" || runtime === "error") return t("settings.agentUsability.runtime", "Unavailable · runtime error")
-  return t("settings.agentUsability.available", "Available in Composer")
+  var connected = auth === "connected"
+  var methods = protocolAuthMethods(agent)
+  var loginCmd = loginCommandFor(agent)
+  var [selectedMethod, setSelectedMethod] = useStateSt(function () { return methods[0] ? String(methods[0].id) : "" })
+  var [copied, setCopied] = useStateSt(false)
+  var [feedback, setFeedback] = useStateSt(null)
+  var [forceTerminal, setForceTerminal] = useStateSt(false)
+  var busy = props.controller.busy
+
+  useEffectSt(function () {
+    if (!selectedMethod && methods[0]) setSelectedMethod(String(methods[0].id))
+  }, [methods.length])
+
+  function copyCommand() {
+    if (!loginCmd) return
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(loginCmd).catch(function () {})
+      }
+      setCopied(true)
+      setTimeout(function () { setCopied(false) }, 1800)
+    } catch (_error) {}
+  }
+
+  function startProtocolLogin() {
+    setFeedback(null)
+    var body = selectedMethod ? { methodId: selectedMethod } : undefined
+    props.controller.action("auth/start", "POST", body).then(function (payload) {
+      if (payload && payload.requiresTerminalLogin) {
+        setForceTerminal(true)
+        setFeedback({ tone: "info", text: resultNote(payload) })
+      } else if (payload && payload.ok === false) {
+        setFeedback({ tone: "error", text: resultNote(payload) || t("settings.requestFailed", "Request failed") })
+      } else {
+        setFeedback({ tone: "ok", text: resultNote(payload) || t("settings.agentLoginSuccess", "Signed in.") })
+      }
+    }).catch(function (error) {
+      setFeedback({ tone: "error", text: error && error.message || t("settings.requestFailed", "Request failed") })
+    })
+  }
+
+  function verifyConnection() {
+    setFeedback(null)
+    props.controller.action("probe", "POST").then(function (payload) {
+      if (payload && payload.ok) {
+        setFeedback({ tone: "ok", text: t("settings.agentProbeOk", "Connection verified.") })
+      } else {
+        setFeedback({ tone: "error", text: resultNote(payload) || t("settings.agentProbeFailed", "Connection check failed.") })
+      }
+    }).catch(function (error) {
+      setFeedback({ tone: "error", text: error && error.message || t("settings.agentProbeFailed", "Connection check failed.") })
+    })
+  }
+
+  function logout() {
+    setFeedback(null)
+    props.controller.action("auth/logout", "POST").then(function (payload) {
+      if (payload && payload.ok) {
+        setFeedback({ tone: "info", text: resultNote(payload) || t("settings.agentLoggedOut", "Signed out.") })
+      } else {
+        setFeedback({ tone: "error", text: resultNote(payload) || t("settings.requestFailed", "Request failed") })
+      }
+    }).catch(function (error) {
+      setFeedback({ tone: "error", text: error && error.message || t("settings.requestFailed", "Request failed") })
+    })
+  }
+
+  var showProtocol = !connected && !forceTerminal && methods.length > 0
+  var showTerminal = forceTerminal || !showProtocol
+
+  return <div className="wb-extension-modal-scrim" onMouseDown={function (event) { if (event.target === event.currentTarget && !busy) props.onClose() }}>
+    <section className="wb-extension-modal wb-agent-login-modal" role="dialog" aria-modal="true" aria-labelledby="agent-login-title">
+      <WbModalHeader
+        as="header"
+        titleTag="h3"
+        titleId="agent-login-title"
+        title={agentName(agent)}
+        subtitle={t("settings.agentLoginModalSubtitle", "Manage sign-in for this assistant")}
+        tone="violet"
+        icon={AGENT_ICON}
+        closeLabel={t("settings.close", "Close")}
+        closeDisabled={!!busy}
+        onClose={props.onClose}
+      />
+      <div className="wb-modal-body">
+        <div className="wb-agent-login-body">
+          <div className={"wb-agent-login-status " + (connected ? "ok" : auth === "failed" || auth === "expired" ? "warn" : "neutral")}>
+            <span className="wb-agent-status-dot" aria-hidden="true" />
+            <div>
+              <strong>{stateLabel("Auth", auth, t)}</strong>
+              <p>{t("settings.agentModelOwnHint", "Uses this assistant's own account and model settings.")}</p>
+            </div>
+          </div>
+
+          {showProtocol && <div className="wb-agent-login-methods">
+            <span className="wb-agent-login-label">{t("settings.agentLoginMethodLabel", "Sign-in method")}</span>
+            <div className="wb-agent-login-method-list">
+              {methods.map(function (method) {
+                var mid = String(method.id)
+                return <label key={mid} className={"wb-agent-login-method" + (selectedMethod === mid ? " selected" : "")}>
+                  <input
+                    type="radio"
+                    name="agent-login-method"
+                    checked={selectedMethod === mid}
+                    disabled={!!busy}
+                    onChange={function () { setSelectedMethod(mid) }}
+                  />
+                  <span>
+                    <strong>{String(method.name || mid)}</strong>
+                    {method.description && <small>{String(method.description)}</small>}
+                  </span>
+                </label>
+              })}
+            </div>
+          </div>}
+
+          {showTerminal && <div className="wb-agent-terminal-login">
+            <span className="wb-agent-login-label">{t(connected ? "settings.agentTerminalSwitchLabel" : "settings.agentTerminalLoginLabel", connected ? "Switch account in terminal" : "Sign in via terminal")}</span>
+            <p className="wb-hint">{t("settings.agentTerminalLoginHint", "Run this command in your terminal to sign in, then click Verify connection.")}</p>
+            {loginCmd && <div className="wb-agent-command-pill">
+              <code className="mono">{loginCmd}</code>
+              <button type="button" className="wb-btn" onClick={copyCommand}>
+                {copied ? t("settings.agentCopied", "Copied") : t("settings.agentCopyCommand", "Copy")}
+              </button>
+            </div>}
+          </div>}
+
+          {feedback && <div className={"wb-agent-login-feedback " + feedback.tone} role={feedback.tone === "error" ? "alert" : "status"}>{feedback.text}</div>}
+        </div>
+      </div>
+      <footer className="wb-modal-foot wb-agent-login-foot">
+        <div className="wb-agent-login-foot-left">
+          {connected && <button type="button" className="wb-btn ghost danger-text" disabled={!!busy} onClick={logout}>
+            {t("settings.agentLoginLogout", "Sign out")}
+          </button>}
+        </div>
+        <div className="wb-agent-login-foot-right">
+          <button type="button" className="wb-btn ghost" disabled={!!busy} onClick={props.onClose}>
+            {t("settings.close", "Close")}
+          </button>
+          {showProtocol
+            ? <button type="button" className="wb-btn primary" disabled={!!busy} onClick={startProtocolLogin}>
+              {t("settings.agentLoginStart", "Sign in")}
+            </button>
+            : <button type="button" className={"wb-btn" + (connected ? "" : " primary")} disabled={!!busy} onClick={verifyConnection}>
+              {t("settings.agentVerifyConnection", "Verify connection")}
+            </button>}
+        </div>
+      </footer>
+    </section>
+  </div>
 }
 
 function AgentDetails(props) {
   var agent = props.controller.details || props.agent, t = props.t, id = installationId(agent)
-  var model = agent.modelAccess || agent.model_access || {}, runtime = runtimeDetails(agent), auth = agent.authState || agent.auth_state || "not_configured"
-  var authNote = resultNote(props.controller.authResult), probeNote = resultNote(props.controller.probeResult)
-  var diagnosticNote = diagnosticsNote(props.controller.diagnostics, t), errors = diagnosticsErrors(props.controller.diagnostics)
+  var runtime = runtimeDetails(agent)
+  var auth = String(agent.authState || agent.auth_state || "not_configured")
+  var connected = auth === "connected"
+  var policy = String(agent.defaultPermissionPolicy || "auto_in_worktree")
+  var probeResult = props.controller.probeResult
+  var probeText = probeResult
+    ? (probeResult.ok ? t("settings.agentProbeOk", "Connection verified.") : (resultNote(probeResult) || t("settings.agentProbeFailed", "Connection check failed.")))
+    : ""
+  var diagnosticNote = diagnosticsNote(props.controller.diagnostics, t)
+  var errors = diagnosticsErrors(props.controller.diagnostics)
   var busy = props.controller.busy
-  return <div className="wb-agent-details">
-    <section className="wb-agent-detail-section"><h4>{t("settings.agentSectionOverview", "Overview")}</h4><dl>
-      <div><dt>{t("settings.extensionVersion", "Version")}</dt><dd className="mono">{agent.version || "—"}</dd></div>
-      <div><dt>{t("settings.agentPublisher", "Publisher")}</dt><dd>{agent.publisher || "—"}</dd></div>
-      <div><dt>{t("settings.agentSourceUrl", "Manifest / repository")}</dt><dd className="mono">{sourceUrl(agent) || "—"}</dd></div>
-      <div><dt>{t("settings.agentChecksum", "SHA-256")}</dt><dd className="mono">{checksum(agent) || t("settings.agentUnverified", "Unverified")}</dd></div>
-      <div><dt>{t("settings.agentInstallationId", "Installation ID")}</dt><dd className="mono">{id || "—"}</dd></div>
-      <div><dt>{t("settings.agentDriverProtocol", "Driver / protocol")}</dt><dd className="mono">{[agent.driver, agent.protocolVersion || agent.protocol_version].filter(Boolean).join(" · ") || "—"}</dd></div>
-      <div><dt>{t("settings.agentLoginState", "Login")}</dt><dd>{stateLabel("Auth", auth, t)}</dd></div>
-      <div><dt>{t("settings.agentComposerAvailability", "Composer availability")}</dt><dd>{agentUsability(agent, t)}</dd></div>
-    </dl></section>
-    <section className="wb-agent-detail-section"><h4>{t("settings.agentSectionAuthModel", "Login & model")}</h4>
-      <div className="wb-agent-model-access">
-        <label><input type="radio" name={'model-access-' + id} checked={String(model.mode || "cyrene_managed") !== "agent_managed"} disabled={!!busy} onChange={function () { props.controller.saveModelAccess("cyrene_managed", model.profileId || model.profile_id || "primary") }} /><span><strong>{t("settings.agentModelCyrene", "Use Cyrene models")}</strong><small>{t("settings.agentModelCyreneHint", "Routes through the Cyrene Model Gateway; no long-lived key is exposed to the Agent.")}</small></span></label>
-        <label><input type="radio" name={'model-access-' + id} checked={String(model.mode || "") === "agent_managed"} disabled={!!busy} onChange={function () { props.controller.saveModelAccess("agent_managed") }} /><span><strong>{t("settings.agentModelOwn", "Use the Agent's own configuration")}</strong><small>{t("settings.agentModelOwnHint", "The Agent keeps its own OAuth, API key or environment configuration.")}</small></span></label>
+  var [loginOpen, setLoginOpen] = useStateSt(false)
+
+  return <div className="wb-agent-details wb-agent-details-simple">
+    <div className="wb-agent-setting-row">
+      <div className="wb-agent-setting-copy">
+        <strong>{t("settings.agentAccountRow", "Account & login")}</strong>
+        <small className={"wb-agent-inline-status " + (connected ? "ok" : auth === "failed" || auth === "expired" ? "warn" : "neutral")}>
+          <span className="wb-agent-status-dot" aria-hidden="true" />
+          <span>{stateLabel("Auth", auth, t)}</span>
+        </small>
       </div>
-      <div className="wb-agent-action-row"><button type="button" className="wb-btn" disabled={!!busy} onClick={function () { props.controller.action("auth/start").catch(function () {}) }}>{t("settings.agentLoginStart", "Start login")}</button><button type="button" className="wb-btn" disabled={!!busy} onClick={function () { props.controller.action("auth/logout").catch(function () {}) }}>{t("settings.agentLoginLogout", "Log out")}</button></div>
-      {authNote ? <div className="wb-agent-feedback" role="status">{authNote}</div> : <p className="wb-hint">{t("settings.agentAuthHint", "Login uses the methods advertised by the Agent. Some Agents require login in their own terminal instead.")}</p>}
-    </section>
-    <section className="wb-agent-detail-section"><h4>{t("settings.agentSectionCapabilities", "Capabilities")}</h4><AgentCapabilities agent={agent} t={t} /></section>
-    <section className="wb-agent-detail-section"><h4>{t("settings.agentSectionRuntime", "Runtime")}</h4><dl>
-      <div><dt>{t("settings.placeholderCommand", "Command")}</dt><dd className="mono">{runtime.command || "—"}</dd></div>
-      <div><dt>{t("settings.agentRuntimeState", "Process state")}</dt><dd>{stateLabel("Runtime", runtime.state, t)}</dd></div>
-      <div><dt>{t("settings.agentLastStarted", "Last started")}</dt><dd className="mono">{runtime.lastStarted ? workbenchServices.i18n().formatDate(runtime.lastStarted, { dateStyle: "medium", timeStyle: "short" }) : "—"}</dd></div>
-    </dl><div className="wb-agent-action-row"><button type="button" className="wb-btn" disabled={!!busy} onClick={function () { props.controller.action("restart").catch(function () {}) }}>{t("settings.agentRestart", "Restart Agent")}</button><button type="button" className="wb-btn" disabled={!!busy} onClick={function () { props.controller.action("probe").catch(function () {}) }}>{t("settings.agentProbe", "Test connection")}</button></div>{probeNote && <div className="wb-agent-feedback" role="status">{probeNote}</div>}</section>
-    <section className="wb-agent-detail-section wb-agent-diagnostics"><h4>{t("settings.agentSectionDiagnostics", "Diagnostics")}</h4><div className="wb-agent-action-row"><button type="button" className="wb-btn" disabled={!!busy} onClick={function () { props.controller.action("diagnostics", "GET").catch(function () {}) }}>{t("settings.agentLoadDiagnostics", "Load diagnostics")}</button></div>{diagnosticNote && <p className="wb-hint">{diagnosticNote}</p>}{errors.length > 0 && <ul className="wb-agent-errors">{errors.map(function (error, index) { return <li key={index} className="mono">{String(error)}</li> })}</ul>}</section>
+      <div className="wb-agent-setting-control">
+        <button
+          type="button"
+          className={"wb-btn" + (connected ? "" : " primary")}
+          disabled={!!busy}
+          onClick={function () { setLoginOpen(true) }}
+        >
+          {connected ? t("settings.agentLoginManage", "Manage login") : t("settings.agentLoginAction", "Sign in")}
+        </button>
+      </div>
+    </div>
+
+    <div className="wb-agent-setting-row">
+      <div className="wb-agent-setting-copy">
+        <strong>{t("settings.agentPermissionPolicy", "Default permission")}</strong>
+        <small>{t("settings.agentPermissionPolicyHint", "How file edits and commands are approved during tasks.")}</small>
+      </div>
+      <div className="wb-agent-setting-control">
+        <div className="wb-agent-seg" role="group" aria-label={t("settings.agentPermissionPolicy", "Default permission")}>
+          {PERMISSION_POLICIES.map(function (option) {
+            var active = policy === option.id
+            return <button
+              key={option.id}
+              type="button"
+              className={"wb-agent-seg-btn" + (active ? " active" : "")}
+              aria-pressed={active ? "true" : "false"}
+              disabled={!!busy}
+              onClick={function () { if (!active) props.controller.savePermissionPolicy(option.id) }}
+            >
+              {t(option.key, option.fallback)}
+            </button>
+          })}
+        </div>
+      </div>
+    </div>
+
+    <div className="wb-agent-footer-bar">
+      <div className="wb-agent-footer-actions">
+        <button type="button" className="wb-btn" disabled={!!busy} onClick={function () { props.controller.action("probe").catch(function () {}) }}>
+          {t("settings.agentProbe", "Test connection")}
+        </button>
+        <button type="button" className="wb-btn" disabled={!!busy} onClick={function () { props.controller.action("restart").catch(function () {}) }}>
+          {t("settings.agentRestart", "Restart")}
+        </button>
+        {probeText && <span className={"wb-agent-probe-pill " + (probeResult && probeResult.ok ? "ok" : "error")} role="status">{probeText}</span>}
+      </div>
+      <button type="button" className="wb-btn ghost danger-text" disabled={!!busy || props.busy} onClick={function () { props.onRemove(agent) }}>
+        {t("settings.uninstall", "Uninstall")}
+      </button>
+    </div>
+
+    <details className="wb-agent-advanced">
+      <summary>{t("settings.agentAdvancedDetails", "Advanced details")}</summary>
+      <div className="wb-agent-advanced-body">
+        <dl className="wb-agent-advanced-dl">
+          <div><dt>{t("settings.extensionVersion", "Version")}</dt><dd className="mono">{agent.version || "—"}</dd></div>
+          <div><dt>{t("settings.agentPublisher", "Publisher")}</dt><dd>{agent.publisher || "—"}</dd></div>
+          <div><dt>{t("settings.placeholderCommand", "Command")}</dt><dd className="mono">{runtime.command || "—"}</dd></div>
+          <div><dt>{t("settings.agentRuntimeState", "Process state")}</dt><dd>{stateLabel("Runtime", runtime.state, t)}</dd></div>
+          <div><dt>{t("settings.agentComposerAvailability", "Availability")}</dt><dd>{agentUsability(agent, t)}</dd></div>
+          <div><dt>{t("settings.agentSourceUrl", "Repository")}</dt><dd className="mono">{sourceUrl(agent) || "—"}</dd></div>
+          {checksum(agent) && <div><dt>{t("settings.agentChecksum", "SHA-256")}</dt><dd className="mono">{checksum(agent)}</dd></div>}
+        </dl>
+        <div className="wb-agent-advanced-block">
+          <h5>{t("settings.agentSectionCapabilities", "Capabilities")}</h5>
+          <AgentCapabilities agent={agent} t={t} />
+        </div>
+        <div className="wb-agent-advanced-block">
+          <div className="wb-agent-action-row">
+            <button type="button" className="wb-btn" disabled={!!busy} onClick={function () { props.controller.action("diagnostics", "GET").catch(function () {}) }}>
+              {t("settings.agentLoadDiagnostics", "Load diagnostics")}
+            </button>
+          </div>
+          {diagnosticNote && <p className="wb-hint">{diagnosticNote}</p>}
+          {errors.length > 0 && <ul className="wb-agent-errors">{errors.map(function (error, index) { return <li key={index} className="mono">{String(error)}</li> })}</ul>}
+        </div>
+      </div>
+    </details>
+
+    {loginOpen && <AgentLoginDialog agent={agent} controller={props.controller} t={t} onClose={function () { setLoginOpen(false) }} />}
   </div>
 }
 
 function AgentCard(props) {
   var agent = props.agent || {}, t = props.t, id = installationId(agent), installed = !!id || String(agent.installState || agent.install_state) === "installed"
-  var upgrade = String(agent.installState || agent.install_state) === "upgrade_available"
-  var expanded = props.expandedId === (id || agentId(agent)), details = useAgentDetails(agent, expanded, props.onChanged, props.notify, t)
-  return <article className={'wb-agent-card' + (expanded ? ' expanded' : '')}><div className="wb-extension-card-main"><button type="button" className="wb-extension-card-summary" onClick={function () { props.onToggleExpand(id || agentId(agent)) }} aria-expanded={expanded ? "true" : "false"}><span className="wb-extension-glyph agent"><ExtensionGlyph kind="agent" label={agentName(agent)} /></span><span className="wb-extension-copy"><span className="wb-extension-title-row"><strong>{agentName(agent)}</strong><span className="wb-agent-trust">{trustLabel(agent, t)}</span></span><span className="wb-extension-description">{agent.description || ""}</span><span className="wb-extension-meta"><span className="wb-agent-state">{stateLabel("InstallState", agent.installState || agent.install_state || (installed ? "installed" : "available"), t)}</span><span>{agent.version || ""}</span><span>{stateLabel("Runtime", agent.runtimeState || agent.runtime_state, t)}</span></span></span></button><div className="wb-extension-actions">{(!installed || upgrade) && <button type="button" className="wb-btn primary" disabled={props.busy} onClick={function () { props.onInstall(agent) }}>{t(upgrade ? "settings.agentUpgrade" : "settings.install", upgrade ? "Upgrade" : "Install")}</button>}{installed && agent.enabled !== undefined && Toggle(agent.enabled !== false, function () { props.onToggle(agent) }, props.busy, agentName(agent))}{installed && <button type="button" className="wb-btn danger" disabled={props.busy} onClick={function () { props.onRemove(agent) }}>{t("settings.uninstall", "Uninstall")}</button>}</div></div>{expanded && installed && <AgentDetails agent={agent} controller={details} t={t} />}</article>
+  var upgrade = agent.upgradeAvailable === true || String(agent.installState || agent.install_state) === "upgrade_available"
+  var expanded = installed && props.expandedId === (id || agentId(agent))
+  var details = useAgentDetails(agent, expanded, props.onChanged, props.notify, t)
+  var status = installed ? cardStatusMeta(details.details || agent, t) : null
+
+  return <article className={"wb-agent-card" + (expanded ? " expanded" : "") + (installed ? " installed" : " available")}>
+    <div className="wb-extension-card-main">
+      {installed
+        ? <button type="button" className="wb-extension-card-summary" onClick={function () { props.onToggleExpand(id || agentId(agent)) }} aria-expanded={expanded ? "true" : "false"}>
+          <span className="wb-extension-glyph agent"><ExtensionGlyph kind="agent" label={agentName(agent)} /></span>
+          <span className="wb-extension-copy">
+            <span className="wb-extension-title-row">
+              <strong>{agentName(agent)}</strong>
+              {status && <span className={"wb-agent-status-chip " + status.tone}><span className="wb-agent-status-dot" aria-hidden="true" />{status.label}</span>}
+              {agent.version && <span className="wb-agent-version">{agent.version}</span>}
+            </span>
+            {agent.description && <span className="wb-extension-description">{agent.description}</span>}
+          </span>
+        </button>
+        : <div className="wb-extension-card-summary wb-agent-available-summary">
+          <span className="wb-extension-glyph agent"><ExtensionGlyph kind="agent" label={agentName(agent)} /></span>
+          <span className="wb-extension-copy">
+            <span className="wb-extension-title-row">
+              <strong>{agentName(agent)}</strong>
+              {agent.version && <span className="wb-agent-version">{agent.version}</span>}
+            </span>
+            {agent.description && <span className="wb-extension-description">{agent.description}</span>}
+          </span>
+        </div>}
+      <div className="wb-extension-actions">
+        {(!installed || upgrade) && <button type="button" className={"wb-btn" + (installed ? "" : " primary")} disabled={props.busy} onClick={function () { props.onInstall(agent) }}>
+          {t(upgrade ? "settings.agentUpgrade" : "settings.install", upgrade ? "Upgrade" : "Install")}
+        </button>}
+        {installed && agent.enabled !== undefined && Toggle(agent.enabled !== false, function () { props.onToggle(agent) }, props.busy, agentName(agent))}
+        {installed && <button
+          type="button"
+          className={"wb-agent-expand-chevron" + (expanded ? " open" : "")}
+          aria-expanded={expanded ? "true" : "false"}
+          aria-label={t("settings.extensionDetailsFor", { name: agentName(agent) }, "Show details")}
+          onClick={function () { props.onToggleExpand(id || agentId(agent)) }}
+        >
+          {CHEVRON_ICON}
+        </button>}
+      </div>
+    </div>
+    {expanded && installed && <AgentDetails agent={agent} controller={details} t={t} busy={props.busy} onRemove={props.onRemove} />}
+  </article>
 }
 
 function AgentProposalDialog(props) {
@@ -251,12 +573,75 @@ function AgentProposalDialog(props) {
     setBusy("confirm")
     request("/api/plugin-center/agent/install-proposals/" + encodeURIComponent(id) + "/confirm", { method: "POST" }).then(function (payload) { if (props.onStarted) props.onStarted(payload); props.onClose() }).catch(function (reason) { setError(reason.message) }).finally(function () { setBusy("") })
   }
-  return <div className="wb-extension-modal-scrim" onMouseDown={function (event) { if (event.target === event.currentTarget && !busy) props.onClose() }}><section className="wb-extension-modal wb-agent-proposal-modal" role="dialog" aria-modal="true" aria-labelledby="agent-proposal-title"><WbModalHeader as="header" titleTag="h3" titleId="agent-proposal-title" title={t("settings.agentProposalTitle", "Install another Agent")} subtitle={t("settings.agentProposalSubmitHint", "Paste a cyrene.agent/v1 manifest. Cyrene validates it before installation.")} tone="violet" icon={AGENT_ICON} closeLabel={t("settings.close", "Close")} closeDisabled={!!busy} onClose={props.onClose} /><div className="wb-modal-body"><div className="wb-modal-surface wb-agent-proposal-body"><textarea className="wb-input mono" rows="16" value={value} disabled={!!busy} onChange={function (event) { setValue(event.target.value) }} />{error && <div className="wb-extension-notice error" role="alert">{error}</div>}{result && <div className="wb-agent-proposal-result"><strong>{t("settings.agentProposalReady", "Proposal ready")}</strong><pre>{JSON.stringify(result, null, 2)}</pre></div>}</div></div><footer className="wb-modal-foot"><button type="button" className="wb-btn ghost" disabled={!!busy} onClick={props.onClose}>{t("settings.cancel", "Cancel")}</button>{result ? <button type="button" className="wb-btn primary" disabled={!!busy} onClick={confirmProposal}>{t("settings.agentProposalConfirmInstall", "Confirm and install")}</button> : <button type="button" className="wb-btn primary" disabled={!!busy} onClick={createProposal}>{t("settings.agentProposalCreate", "Validate and create proposal")}</button>}</footer></section></div>
+  return <div className="wb-extension-modal-scrim" onMouseDown={function (event) { if (event.target === event.currentTarget && !busy) props.onClose() }}>
+    <section className="wb-extension-modal wb-agent-proposal-modal" role="dialog" aria-modal="true" aria-labelledby="agent-proposal-title">
+      <WbModalHeader as="header" titleTag="h3" titleId="agent-proposal-title" title={t("settings.agentProposalTitle", "Add custom assistant")} subtitle={t("settings.agentProposalSubmitHint", "Paste a cyrene.agent/v1 manifest. Cyrene validates it before installation.")} tone="violet" icon={AGENT_ICON} closeLabel={t("settings.close", "Close")} closeDisabled={!!busy} onClose={props.onClose} />
+      <div className="wb-modal-body">
+        <div className="wb-modal-surface wb-agent-proposal-body">
+          <textarea className="wb-input mono" rows="14" value={value} disabled={!!busy} onChange={function (event) { setValue(event.target.value) }} />
+          {error && <div className="wb-extension-notice error" role="alert">{error}</div>}
+          {result && <div className="wb-agent-proposal-result"><strong>{t("settings.agentProposalReady", "Proposal ready")}</strong><pre>{JSON.stringify(result, null, 2)}</pre></div>}
+        </div>
+      </div>
+      <footer className="wb-modal-foot">
+        <button type="button" className="wb-btn ghost" disabled={!!busy} onClick={props.onClose}>{t("settings.cancel", "Cancel")}</button>
+        {result
+          ? <button type="button" className="wb-btn primary" disabled={!!busy} onClick={confirmProposal}>{t("settings.agentProposalConfirmInstall", "Confirm and install")}</button>
+          : <button type="button" className="wb-btn primary" disabled={!!busy} onClick={createProposal}>{t("settings.agentProposalCreate", "Validate and create proposal")}</button>}
+      </footer>
+    </section>
+  </div>
 }
 
 function AgentTab(props) {
-  var t = props.t, recommended = Array.isArray(props.listing && props.listing.recommended) ? props.listing.recommended : [], installed = Array.isArray(props.listing && props.listing.installed) ? props.listing.installed : []
-  return <div className="wb-agent-tab"><section className="wb-agent-section"><div className="wb-agent-section-head"><h4>{t("settings.agentRecommended", "Recommended")}</h4><span>{recommended.length}</span></div><div className="wb-agent-recommended-list">{recommended.map(function (agent) { return <AgentCard key={agentId(agent)} {...props} agent={agent} /> })}</div></section><section className="wb-agent-section"><div className="wb-agent-section-head"><h4>{t("settings.agentInstalled", "Installed")}</h4><span>{installed.length}</span></div>{installed.length ? <div className="wb-agent-installed-list">{installed.map(function (agent) { return <AgentCard key={installationId(agent)} {...props} agent={agent} /> })}</div> : <div className="wb-extensions-empty">{t("settings.agentInstalledEmpty", "No Agents installed yet.")}</div>}</section><div className="wb-agent-install-other"><button type="button" className="wb-btn primary" onClick={props.onOpenProposal}>+ {t("settings.agentInstallOther", "Install another Agent")}</button><p>{t("settings.agentInstallOtherHint", "External Agents are marked by source trust and require confirmation.")}</p></div></div>
+  var t = props.t
+  var recommended = Array.isArray(props.listing && props.listing.recommended) ? props.listing.recommended : []
+  var installed = Array.isArray(props.listing && props.listing.installed) ? props.listing.installed : []
+
+  var recommendedById = {}
+  recommended.forEach(function (item) { recommendedById[agentId(item)] = item })
+
+  var installedAgentIds = {}
+  var enrichedInstalled = installed.map(function (item) {
+    var id = agentId(item)
+    installedAgentIds[id] = true
+    var rec = recommendedById[id]
+    if (!rec) return item
+    return Object.assign({}, item, {
+      description: item.description || rec.description || "",
+      upgradeAvailable: String(rec.installState || rec.install_state) === "upgrade_available",
+      latestVersion: rec.version || "",
+    })
+  })
+  var available = recommended.filter(function (item) { return !installedAgentIds[agentId(item)] })
+
+  return <div className="wb-agent-tab">
+    <section className="wb-agent-section">
+      <div className="wb-agent-section-head">
+        <div className="wb-agent-section-title">
+          <h4>{t("settings.agentInstalled", "Installed")}</h4>
+          <span>{enrichedInstalled.length}</span>
+        </div>
+        <button type="button" className="wb-btn ghost wb-agent-add-custom" onClick={props.onOpenProposal}>
+          {PLUS_ICON}
+          <span>{t("settings.agentInstallOther", "Add custom")}</span>
+        </button>
+      </div>
+      {enrichedInstalled.length
+        ? <div className="wb-agent-installed-list">{enrichedInstalled.map(function (agent) { return <AgentCard key={installationId(agent)} {...props} agent={agent} /> })}</div>
+        : <div className="wb-extensions-empty">{t("settings.agentInstalledEmpty", "No external assistants installed yet.")}</div>}
+    </section>
+
+    {available.length > 0 && <section className="wb-agent-section">
+      <div className="wb-agent-section-head">
+        <div className="wb-agent-section-title">
+          <h4>{t("settings.agentAvailable", "Available to install")}</h4>
+          <span>{available.length}</span>
+        </div>
+      </div>
+      <div className="wb-agent-recommended-list">{available.map(function (agent) { return <AgentCard key={agentId(agent)} {...props} agent={agent} /> })}</div>
+    </section>}
+  </div>
 }
 
-export { AgentProposalDialog, AgentTab, agentId, installationId }
+export { AgentProposalDialog, AgentTab, AgentLoginDialog, agentId, installationId }

@@ -9,12 +9,13 @@ from cyrene.core.plugin.tool_scope import PluginToolScope
 
 from cyrene.plugins.builtin.session_management import TOOL_NAMES
 from cyrene.plugins.builtin.cyrene_cards import TOOL_NAMES as ASSISTANT_CARD_TOOL_NAMES
+from cyrene.plugins.builtin.cyrene_duplex import TOOL_NAMES as ASSISTANT_DUPLEX_TOOL_NAMES
 from .conversation_runtime import ConversationConfig
 
 ASSISTANT_SCHEDULE_TOOL_NAMES = tuple(
     f"schedule.{action}" for action in ("create", "list", "edit", "pause", "resume", "cancel", "runs")
 )
-ASSISTANT_DIRECT_TOOL_NAMES = (*TOOL_NAMES, *ASSISTANT_SCHEDULE_TOOL_NAMES, *ASSISTANT_CARD_TOOL_NAMES, "SearchKnowledge", "SearchLibrary", "ask_user", "send_message", "send_file", "WebSearch")
+ASSISTANT_DIRECT_TOOL_NAMES = (*TOOL_NAMES, *ASSISTANT_SCHEDULE_TOOL_NAMES, *ASSISTANT_CARD_TOOL_NAMES, *ASSISTANT_DUPLEX_TOOL_NAMES, "SearchKnowledge", "SearchLibrary", "ask_user", "send_message", "send_file", "WebSearch")
 
 
 ASSISTANT_EXCLUDED_TOOL_MESSAGES = (

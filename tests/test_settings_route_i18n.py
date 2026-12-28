@@ -245,22 +245,3 @@ def test_office_error_translates_allowlisted_message_and_hides_unknowns(monkeypa
         "code": "office_install_failed",
     }
     assert secret not in unknown.body.decode("utf-8")
-
-
-def test_gateway_error_preserves_openai_shape_and_localizes(monkeypatch):
-    from cyrene.plugins.builtin.cyrene_extensions.agent_model_gateway_routes import _gateway_error
-
-    _language(monkeypatch, "zh")
-    response = _gateway_error(
-        "Cyrene model request failed",
-        "Cyrene 模型请求失败。",
-        "model_request_failed",
-        502,
-    )
-
-    assert _payload(response) == {
-        "error": {
-            "message": "Cyrene 模型请求失败。",
-            "code": "model_request_failed",
-        }
-    }

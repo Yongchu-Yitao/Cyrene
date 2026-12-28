@@ -218,10 +218,18 @@ NON_INTERRUPTING_AGENT_MESSAGE_KINDS = frozenset({
     "task_notification",
     "boost_group_event",
     "boost_worker_message",
+    "duplex_task_amend",
 })
 
 
 def interrupting_guidance(payload: dict[str, Any]) -> bool:
+    # Explicit delivery_mode takes precedence for full-duplex steering:
+    # "boundary" waits for a safe model/tool boundary; "preempt" interrupts now.
+    mode = str(payload.get("delivery_mode") or "").strip().lower()
+    if mode == "boundary":
+        return False
+    if mode == "preempt":
+        return True
     # Status notifications and Boost coordination messages wait for a normal
     # processing boundary so in-flight model generation is not cancelled.
     # Direct user guidance and explicit non-Boost task updates still steer immediately.
@@ -233,8 +241,11 @@ def interrupting_guidance(payload: dict[str, Any]) -> bool:
 
 def guidance_interrupt(event: dict[str, Any] | None) -> bool:
     event = event or {}
-    return (bool(event["interrupt"]) if event.get("type") == "guidance_recovered"
-            else interrupting_guidance(event.get("payload") or {}))
+    if event.get("type") == "guidance_recovered":
+        return bool(event["interrupt"])
+    if event.get("type") == "guidance_promoted":
+        return True
+    return interrupting_guidance(event.get("payload") or {})
 
 
 def inbox_payload(raw: Any) -> dict[str, Any]:

@@ -1,10 +1,9 @@
 """Cyrene unified Agent Runtime domain.
 
-Backend foundation for external Agent bindings and capabilities (phase 1).
-Routes and UI depend on this domain layer instead of branching on external
-product names.  The built-in Cyrene Agent remains fully backward compatible:
-whenever agent fields are absent, normalization falls back to the built-in
-Agent descriptor/binding.
+Provides the official Agent Client Protocol (ACP v1) runtime built on the
+official ``agent-client-protocol`` Python SDK, multi-instance concurrent
+process pooling, executor registry, permission policies, Git worktree
+isolation, and orchestration MCP bridge.
 """
 
 from __future__ import annotations
@@ -77,19 +76,28 @@ from cyrene.agents.acp_events import (
     redact_secrets,
 )
 from cyrene.agents.acp_protocol import (
+    ACP_CLIENT_METHODS,
+    ACP_METHOD_AUTHENTICATE,
     ACP_METHOD_INITIALIZE,
+    ACP_METHOD_LOGOUT,
+    ACP_METHOD_REQUEST_PERMISSION,
     ACP_METHOD_SESSION_CANCEL,
     ACP_METHOD_SESSION_LOAD,
     ACP_METHOD_SESSION_NEW,
     ACP_METHOD_SESSION_PROMPT,
     ACP_METHOD_SESSION_SET_CONFIG_OPTION,
+    ACP_METHOD_SESSION_SET_MODE,
+    ACP_METHOD_SESSION_UPDATE,
     ACP_NOTIFICATIONS,
     ACP_PROTOCOL_VERSION,
+    ACP_SERVER_METHODS,
     JsonRpcError,
 )
 from cyrene.agents.acp_transport import (
     AcpStdioTransport,
     AcpTransportError,
+    CyreneAcpClient,
+    PermissionEvaluator,
     build_safe_env,
 )
 from cyrene.agents.process_manager import (
@@ -97,43 +105,72 @@ from cyrene.agents.process_manager import (
     AcpProcessManager,
     get_process_manager,
 )
+from cyrene.agents.executor_pool import (
+    ExecutorDescriptor,
+    MentionMatch,
+    executor_agent_binding,
+    list_executors,
+    parse_agent_mentions,
+    resolve_executor,
+)
+from cyrene.agents.permission_policy import (
+    PermissionPolicyTier,
+    VALID_PERMISSION_POLICIES,
+    evaluate_permission_request,
+    make_permission_evaluator,
+    normalize_permission_policy,
+)
+from cyrene.agents.worktree_manager import (
+    MergeResult,
+    WorktreeLease,
+    WorktreeManager,
+    find_git_repo_root,
+    get_worktree_manager,
+)
 from cyrene.agents.runtime_service import (
     AcpConnection,
     AcpRuntimeService,
     AcpStdioDriver,
-    EnvModelBinder,
-    ModelBinding,
-    default_model_binder,
+    build_official_mcp_servers,
     discover_external_agent_config_options,
     get_acp_runtime_service,
-    run_external_agent_turn,
+    get_active_connection,
     respond_to_external_agent_request,
+    run_external_agent_turn,
+    steer_external_agent_turn,
 )
 
 register_driver(
     BUILTIN_DRIVER,
     builtin_driver,
     protocol_version=BUILTIN_PROTOCOL_VERSION,
-    description="Built-in Cyrene Agent (descriptor/probe only; legacy run path in phase 1)",
+    description="Built-in Cyrene Agent running in-process through the Plugin runtime",
 )
 
 register_driver(
     ACP_STDIO_DRIVER,
     AcpStdioDriver,
     protocol_version=ACP_PROTOCOL_VERSION,
-    description="ACP stdio JSON-RPC subprocess driver for external agents "
-    "(OpenCode ACP, Codex ACP, Pi ACP)",
+    description="Official ACP v1 stdio subprocess driver for external agents "
+    "(OpenCode, Codex ACP, Pi ACP, Gemini CLI)",
 )
 
 __all__ = [
+    "ACP_CLIENT_METHODS",
+    "ACP_METHOD_AUTHENTICATE",
     "ACP_METHOD_INITIALIZE",
+    "ACP_METHOD_LOGOUT",
+    "ACP_METHOD_REQUEST_PERMISSION",
     "ACP_METHOD_SESSION_CANCEL",
     "ACP_METHOD_SESSION_LOAD",
     "ACP_METHOD_SESSION_NEW",
     "ACP_METHOD_SESSION_PROMPT",
     "ACP_METHOD_SESSION_SET_CONFIG_OPTION",
+    "ACP_METHOD_SESSION_SET_MODE",
+    "ACP_METHOD_SESSION_UPDATE",
     "ACP_NOTIFICATIONS",
     "ACP_PROTOCOL_VERSION",
+    "ACP_SERVER_METHODS",
     "ACP_STDIO_DRIVER",
     "AcpConnection",
     "AcpEventMapper",
@@ -161,16 +198,24 @@ __all__ = [
     "CAPABILITY_STATES",
     "CORE_EVENT_TYPES",
     "CapabilityState",
+    "CyreneAcpClient",
     "DriverInfo",
     "DriverRegistry",
-    "EnvModelBinder",
+    "ExecutorDescriptor",
     "FAILURE_KINDS",
     "FailureKind",
     "JsonRpcError",
     "KNOWN_CAPABILITY_GROUPS",
+    "MentionMatch",
+    "MergeResult",
     "ModelAccess",
     "ModelAccessMode",
-    "ModelBinding",
+    "PermissionEvaluator",
+    "PermissionPolicyTier",
+    "VALID_PERMISSION_POLICIES",
+    "WorktreeLease",
+    "WorktreeManager",
+    "build_official_mcp_servers",
     "builtin_binding",
     "builtin_descriptor",
     "builtin_driver",
@@ -180,28 +225,38 @@ __all__ = [
     "chat_agent_fields",
     "default_model_access",
     "default_registry",
-    "default_model_binder",
     "discover_external_agent_config_options",
     "driver_names",
+    "evaluate_permission_request",
     "event_envelope",
+    "executor_agent_binding",
     "failure_kind",
-    "get_driver",
+    "find_git_repo_root",
     "get_acp_runtime_service",
+    "get_active_connection",
+    "get_driver",
     "get_process_manager",
+    "get_worktree_manager",
     "is_capability_available",
     "is_capability_supported",
     "is_failure_kind",
     "is_terminal_run_event",
+    "list_executors",
+    "make_permission_evaluator",
     "merge_capabilities",
     "normalize_agent_binding",
     "normalize_agent_fields",
     "normalize_capabilities",
     "normalize_capability_state",
     "normalize_model_access",
+    "normalize_permission_policy",
+    "parse_agent_mentions",
     "redact_secrets",
     "register_driver",
-    "run_external_agent_turn",
+    "resolve_executor",
     "respond_to_external_agent_request",
+    "run_external_agent_turn",
     "sanitize_event_payload",
+    "steer_external_agent_turn",
     "with_conservative_defaults",
 ]

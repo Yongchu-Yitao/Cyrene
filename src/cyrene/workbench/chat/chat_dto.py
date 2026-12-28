@@ -54,6 +54,7 @@ class ChatDetailDTO(ChatSummaryDTO, total=False):
     projectMemoryActive: bool
     reasoningEffort: str
     boostActive: bool
+    boostAllowExternalAgents: bool
     workspaceOverride: str
     agent: dict[str, Any]
     modelAccess: dict[str, Any]

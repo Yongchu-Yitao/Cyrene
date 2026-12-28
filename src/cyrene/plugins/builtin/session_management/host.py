@@ -35,7 +35,12 @@ class WorkbenchHost:
         reasoning_effort=None,
         boost_group_id="",
         boost_task_key="",
+        executor_id="",
+        agent_binding=None,
+        acp_config_values=None,
+        permission_policy="",
     ):
+        from cyrene.agents.builtin import normalize_agent_binding, normalize_agent_fields
         from cyrene.workbench.chat.chat_application import normalize_workspace_override
 
         workspace_path = normalize_workspace_override(workspace_path)
@@ -68,9 +73,19 @@ class WorkbenchHost:
             chat["boostGroupId"] = str(boost_group_id)
         if boost_task_key:
             chat["boostTaskKey"] = str(boost_task_key)
-        for key in ("contextActivations", "remoteDeviceIds", "modelSelectionId"):
-            if key in source:
-                chat[key] = deepcopy(source[key])
+        if executor_id:
+            chat["executorId"] = str(executor_id)
+        if permission_policy:
+            chat["permissionPolicy"] = str(permission_policy)
+        binding_obj = normalize_agent_binding(agent_binding) if isinstance(agent_binding, dict) else None
+        if binding_obj is not None and not binding_obj.is_builtin:
+            chat.update(normalize_agent_fields(agent_binding, {"mode": "agent_managed"}))
+            if isinstance(acp_config_values, dict) and acp_config_values:
+                chat["agentConfigValues"] = deepcopy(acp_config_values)
+        else:
+            for key in ("contextActivations", "remoteDeviceIds", "modelSelectionId"):
+                if key in source:
+                    chat[key] = deepcopy(source[key])
         # Do not inherit public dialogue, authorization or memory snapshots.
         return port.service.repository.insert(chat)
 
@@ -238,8 +253,16 @@ class WorkbenchHost:
                 )
             agent_message_kind = str(payload.get("agent_message_kind") or "").strip()
             if run is not None:
+                from cyrene.agents.builtin import normalize_agent_binding
+                from cyrene.agents.runtime_service import steer_external_agent_turn
                 from cyrene.workbench.control.control_services import ControlServiceError
 
+                if not normalize_agent_binding(chat.get("agent")).is_builtin:
+                    try:
+                        await steer_external_agent_turn(target, text)
+                        return True
+                    except Exception:
+                        return False
                 try:
                     # Ownership/version and admission exclusion are already held
                     # here; the public dispatcher would acquire the same lock.
@@ -272,11 +295,19 @@ class WorkbenchHost:
             return True
 
     async def answer(self, owner, target, question_id, answer, request_id):
+        from cyrene.agents.builtin import normalize_agent_binding
+        from cyrene.agents.runtime_service import respond_to_external_agent_request
+
         port = self.port()
         chat = self.chat(target) or {}
         if chat.get("kind") != KIND or chat.get(OWNER) != owner:
             raise ValueError("Target no longer belongs to this assistant")
         if any(m.get("clientRequestId") == request_id for m in chat.get("messages", [])):
+            return {"session_id": target, "question_id": question_id, "status": "answered"}
+        if not normalize_agent_binding(chat.get("agent")).is_builtin:
+            pending = chat.get("pendingQuestion") if isinstance(chat.get("pendingQuestion"), dict) else {}
+            req_id = str(pending.get("externalRequestId") or pending.get("id") or question_id or "").strip()
+            await respond_to_external_agent_request(target, req_id, {"type": "option", "optionId": str(answer or "")})
             return {"session_id": target, "question_id": question_id, "status": "answered"}
         checkpoint = port.run_manager.conversation_runtime.context_checkpoint(target) or {}
         pending = checkpoint.get("pending_question")

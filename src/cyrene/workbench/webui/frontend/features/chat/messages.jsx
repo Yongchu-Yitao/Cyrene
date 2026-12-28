@@ -530,6 +530,55 @@ function WbcGenericAttachment({ file, onOpenFile }) {
   );
 }
 
+function WbcVoiceListeningBubble({ voiceState }) {
+  var barsRef = useWbcRef(null);
+  var recognizing = voiceState === "recognizing";
+  useWbcEffect(function () {
+    var el = barsRef.current;
+    if (recognizing) {
+      if (el) {
+        for (var r = 0; r < el.children.length; r += 1) {
+          el.children[r].style.transform = "";
+          el.children[r].style.opacity = "";
+        }
+      }
+      return undefined;
+    }
+    if (typeof window === "undefined") return undefined;
+    function apply(levels) {
+      var target = barsRef.current;
+      if (!target || !Array.isArray(levels) || !levels.length) return;
+      var bars = target.children;
+      for (var i = 0; i < bars.length; i += 1) {
+        var v = Math.max(0, Math.min(1, Number(levels[i % levels.length]) || 0));
+        bars[i].style.transform = "scaleY(" + (0.24 + v * 0.76).toFixed(3) + ")";
+        bars[i].style.opacity = (0.65 + v * 0.35).toFixed(2);
+      }
+    }
+    apply(window.__cyreneMicLevels);
+    function onLevels(event) { apply(event && event.detail && event.detail.levels); }
+    window.addEventListener("cyrene:mic-levels", onLevels);
+    return function () { window.removeEventListener("cyrene:mic-levels", onLevels); };
+  }, [recognizing]);
+  var label = recognizing
+    ? wbcT("assistant.duplex.voiceRecognizing", "Recognizing…")
+    : wbcT("assistant.duplex.voiceListening", "Listening…");
+  return (
+    <span className="wbc-voice-live-bubble" role="status" aria-live="polite">
+      <span ref={barsRef} className={"wbc-voice-live-bars" + (recognizing ? " is-recognizing" : "")} aria-hidden="true">
+        <i /><i /><i /><i /><i />
+      </span>
+      <span className="wbc-voice-live-label">{label}</span>
+    </span>
+  );
+}
+
+function WbcUserMessageContent({ msg }) {
+  if (msg.content) return <p>{msg.content}</p>;
+  if (msg.voiceState) return <WbcVoiceListeningBubble voiceState={msg.voiceState} />;
+  return null;
+}
+
 function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessage }) {
   // Agent inputs keep their provenance; retry/edit must not turn them into human input.
   if (msg.agentOriginated) { canEdit = false; onRetryMessage = null; }
@@ -615,7 +664,7 @@ function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessag
         <time>{wbcFormatTime(msg.createdAt)}</time>
         <div className={bubbleClassName}>
           {msg.agentOriginated && msg.assistantTaskMessage ? <small>{wbcT("workbenchChat.assistantMessageSource", "From assistant Agent")}</small> : null}
-          {msg.content ? <p>{msg.content}</p> : null}
+          <WbcUserMessageContent msg={msg} />
           {attachments.length > 0 && (
             <div className={"wbc-msg-attachments" + (msg.content ? " after-copy" : "")}>
               {attachments.map(function (file, i) {
@@ -1441,8 +1490,10 @@ function WbcAssistantMessage({ msg, liveRuntime, onOpenFile, onRetryMessage, cha
     && !(Array.isArray(msg.attachments) && msg.attachments.length)
     && !referenceAttachments.length
   ) return null;
+  var speakerName = msg && msg.speakerAgent && msg.speakerAgent.displayName ? String(msg.speakerAgent.displayName) : "";
   return (
     <div className="wbc-msg assistant">
+      {speakerName ? <div className="wbc-msg-speaker">{speakerName}</div> : null}
       {!live && msg.trace && msg.trace.length > 0 && <WbcTraceCard trace={msg.trace} />}
       {msg.markdownParts ? <div className="wbc-msg-body" ref={bodyRef}>
         {msg.markdownParts.map((part, index) => part.format

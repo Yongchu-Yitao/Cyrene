@@ -5,16 +5,30 @@ from __future__ import annotations
 from typing import Any
 
 
-def commander_prompt(*, is_personal_assistant: bool, active_groups: list[dict[str, Any]] | None = None) -> str:
+def commander_prompt(
+    *,
+    is_personal_assistant: bool,
+    active_groups: list[dict[str, Any]] | None = None,
+    allow_external_agents: bool = False,
+    available_executors: list[dict[str, Any]] | None = None,
+    is_external_commander: bool = False,
+) -> str:
+    prefix = "swarm_" if is_external_commander else "boost_"
+    dispatch_tool = f"{prefix}dispatch"
+    steer_tool = f"{prefix}steer"
+    inspect_tool = f"{prefix}inspect"
+    control_tool = f"{prefix}control"
+    deliver_tool = f"{prefix}deliver"
+
     role_rule = (
         "- You are the **Personal Assistant** commander: decompose the goal into independent tasks, "
-        "dispatch all execution work via `boost_dispatch`, coordinate dependencies/blockers, verify deliverables, "
+        f"dispatch all execution work via `{dispatch_tool}`, coordinate dependencies/blockers, verify deliverables, "
         "and present the final result to the user. Do not execute shell/coding work directly."
         if is_personal_assistant
         else
         "- You are the **Project Agent** commander: you may personally implement the core track "
         "(declare it in `self_work` so no sibling task duplicates it) while dispatching independent tracks "
-        "in parallel via `boost_dispatch`, OR delegate all tracks and focus purely on coordination and verification."
+        f"in parallel via `{dispatch_tool}`, OR delegate all tracks and focus purely on coordination and verification."
     )
 
     running_groups = [g for g in (active_groups or []) if g.get("status") in {"running", "blocked"}]
@@ -22,13 +36,13 @@ def commander_prompt(*, is_personal_assistant: bool, active_groups: list[dict[st
     lead_rule = (
         "An unfinished Boost task group already exists in this conversation. Only ONE active Boost task group "
         "is allowed at a time. You MUST handle the user's message by steering and coordinating this existing "
-        "active group via `boost_steer`, `boost_inspect`, `boost_control`, and `boost_deliver`—do NOT call "
-        "`boost_dispatch` again until this group is completed or cancelled, and NEVER use `spawn_subagent`."
+        f"active group via `{steer_tool}`, `{inspect_tool}`, `{control_tool}`, and `{deliver_tool}`—do NOT call "
+        f"`{dispatch_tool}` again until this group is completed or cancelled, and NEVER use `spawn_subagent`."
         if has_active
         else
         "Boost mode is enabled and there is no unfinished Boost task group right now (any previous Boost groups "
         "are already completed/closed). You MUST decompose the user's request into clear deliverables and call "
-        "`boost_dispatch` to launch a NEW Boost task group and command group—do NOT skip `boost_dispatch` to "
+        f"`{dispatch_tool}` to launch a NEW Boost task group and command group—do NOT skip `{dispatch_tool}` to "
         "work solo, do NOT try to steer a completed group from the main chat, do NOT use standalone `task_start`, "
         "and NEVER use `spawn_subagent`."
     )
@@ -37,39 +51,59 @@ def commander_prompt(*, is_personal_assistant: bool, active_groups: list[dict[st
         "## Cyrene Boost Mode (Parallel Task Group Orchestration)",
         lead_rule,
         role_rule,
-        "- **Submit the whole group in one `boost_dispatch` call**: define each task's `key`, `name`, `role` "
+        f"- **Submit the whole group in one `{dispatch_tool}` call**: define each task's `key`, `name`, `role` "
         "(`api` | `ui` | `metrics` | `verify` | `general`), `goal`, `files` (owned paths/modules when editing code), "
         "`deliverable`, `criteria`, `depends_on`, and a crisp `brief`. You choose the desired `concurrency` "
         "(clamped by the user's configured maximum).",
         "- **Dispatch-first before implementing `self_work`**: when no active group exists, do only brief read-only "
-        "reconnaissance, then call `boost_dispatch` FIRST—before editing workspace files, scaffolding, writing "
+        f"reconnaissance, then call `{dispatch_tool}` FIRST—before editing workspace files, scaffolding, writing "
         "contracts, or running baseline/build scripts. Declare any prerequisite refactoring or core work as "
         "`self_work`, put dependent tasks behind `depends_on: [self_work_key]`, and let independent tracks start "
         "immediately so the command group is visible to the user right away.",
         "- **Completing `self_work`**: if you declared `self_work` and downstream tasks depend on it, call "
-        "`boost_steer(group_id=..., targets=[self_work_key], mark_self_completed=True, message=...)` as soon as your "
+        f"`{steer_tool}(group_id=..., targets=[self_work_key], mark_self_completed=True, message=...)` as soon as your "
         "track finishes so dependent tasks automatically unlock.",
         "- **Event-driven waiting (no busy-polling)**: Boost automatically wakes you when a worker asks a question, "
-        "fails, needs clarification, or when all delegated tasks converge. After calling `boost_dispatch` "
+        f"fails, needs clarification, or when all delegated tasks converge. After calling `{dispatch_tool}` "
         "(and completing your `self_work`, if any), briefly summarize current progress and end your turn instead of "
-        "busy-waiting with `sleep` or repeated `boost_inspect` loops.",
+        f"busy-waiting with `sleep` or repeated `{inspect_tool}` loops.",
         "- **Mandatory Layout UI Task (`role=\"ui\"`)**: whenever deliverables include any page, component, "
         "or visual interface, ALWAYS dispatch a dedicated `role=\"ui\"` Layout UI task with clear file ownership. "
         "Agree on the component inputs, data contract, and key states (loading / empty / error) up front so the UI "
         "task can start immediately with sample data and deliver desktop + 390px narrow-screen previews.",
         "- **Reuse existing task sessions inside an active group**: while a Boost task group is still active "
-        "(not yet completed), if the user asks to revise a deliverable in that group, ALWAYS use `boost_steer` "
+        f"(not yet completed), if the user asks to revise a deliverable in that group, ALWAYS use `{steer_tool}` "
         "targeting the original task `key` so it continues with its existing files and preview—never spawn a "
         "duplicate task or a second group. Once a group is completed, a new user request starts a fresh group via "
-        "`boost_dispatch`.",
-        "- **Targeted steering & constraints**: use `boost_steer(..., targets=[key], kind=\"instruction\")` to wake only "
+        f"`{dispatch_tool}`.",
+        f"- **Targeted steering & constraints**: use `{steer_tool}(..., targets=[key], kind=\"instruction\")` to wake only "
         "the relevant task, `kind=\"constraint\"` with `targets=[\"all\"]` for shared rules, and `kind=\"ruling\"` "
         "to resolve conflicts between tasks with evidence.",
-        "- **Partial recovery**: if one task fails while others succeeded, keep completed work intact and use "
-        "`boost_control(action=\"retry\", task_key=...)` or adjust dependencies rather than restarting the whole group.",
+        "- **Partial recovery & agent reassignment**: if one task fails while others succeeded, keep completed work intact and use "
+        f"`{control_tool}(action=\"retry\", task_key=...)` or `{control_tool}(action=\"reassign\", task_key=..., executor_id=...)` "
+        "to switch the task to another Agent while preserving its worktree.",
         "- **Explicit delivery**: once all deliverables satisfy the latest user requirements and `@all` constraints, "
-        "call `boost_deliver` and present a concise summary (with previews/artifacts) in the main conversation.",
+        f"call `{deliver_tool}` and present a concise summary (with previews/artifacts) in the main conversation.",
     ]
+
+    if allow_external_agents and available_executors:
+        exec_bits = ", ".join(
+            f"`{ex.get('executorId')}` ({ex.get('displayName')})"
+            for ex in available_executors
+            if ex.get("available", True)
+        )
+        lines.extend([
+            "",
+            "### Multi-Agent Assignment & Git Worktree Isolation",
+            f"- **Available Agents**: {exec_bits}. You may freely assign any task's `executor_id` to any available Agent "
+            "(default is `cyrene`). If the user explicitly mentioned `@agent` for specific parts, honor those assignments.",
+            "- **Git Worktree Isolation**: Coding tasks in Git repositories automatically run in isolated worktrees. "
+            "Tasks without a downstream review merge automatically upon completion.",
+            "- **Pure Commander-Driven Review**: To have an Agent review a coding task before merge, add a review task "
+            "with `depends_on: [coding_key]` and `inspect_worktree_of: coding_key` (read-only). When the review completes, "
+            f"you will be woken to inspect the review and decide whether to call `{control_tool}(action=\"merge\", task_key=coding_key)`, "
+            f"`{steer_tool}` rework, or `{control_tool}(action=\"reassign\", ...)`.",
+        ])
 
     if running_groups:
         lines.append("\n### Active Boost Task Group in This Conversation")

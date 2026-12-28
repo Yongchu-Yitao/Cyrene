@@ -258,6 +258,8 @@ class ChatReplyFinalizationApplicationService:
         attachments = self._deduplicate_files([*files, *request.projection.artifacts])
         if attachments:
             assistant["attachments"] = attachments
+        if request.projection.speaker_agent:
+            assistant["speakerAgent"] = dict(request.projection.speaker_agent)
         return assistant
 
     @staticmethod

@@ -2,6 +2,35 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.4.0] - 2026-12-28
+
+### Features and interface updates
+
+#### 1. Personal-assistant interaction and voice
+
+- Route messages received during active work according to their purpose: added context, side questions or changes of direction. Display side replies separately while the original task can continue, and apply steering before subsequent actions.
+- Add live voice interaction for the personal assistant, including continuous microphone input, transcription, response playback and connection/listening/processing states. Exit through the interface or by asking the assistant.
+- Improve guidance, stopping and new-instruction handoff, with explicit feedback when tools are skipped or blocked by updated directions.
+
+#### 2. External assistants and Boost collaboration
+
+- Add a dedicated External assistants settings page for installation, enablement, removal, login and connection checks, with terminal login commands and clear readiness or error states.
+- External assistants use their own accounts, models and native configuration; built-in Cyrene retains Cyrene model settings. Improve connections, session recovery, permission interactions and error feedback.
+- Enable external-assistant collaboration in Boost with per-chat and default choices. Switch task executors or the commander and follow collaborative progress.
+- Isolate coding changes in separate working copies and merge results while preserving existing uncommitted work. Add merge controls and status to command groups.
+
+#### 3. Input and task continuation
+
+- Refine model, effort, Boost and assistant controls, including external-assistant selection, keyboard handling and send-state transitions.
+- Improve guidance, pending-input and task-state synchronization and final conversation persistence to reduce misplaced, lost or repeated messages.
+- Update tool activity, file-resource and voice-playback presentation and feedback.
+
+#### 4. Workbench and settings interface
+
+- Refresh the personal-assistant chat, side replies, voice panel and composer layouts, distinguishing task output from immediate interaction.
+- Refine top-bar status, plugin entries, popovers and transitions when multiple states are active.
+- Reorganize external-assistant installation, details, login and collaboration settings, with updated navigation and bilingual guidance.
+
 ## [0.9.3.12] - 2026-12-26
 
 ### Features and interface updates

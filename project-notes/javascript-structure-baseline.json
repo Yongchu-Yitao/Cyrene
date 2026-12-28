@@ -377,12 +377,12 @@
     "lines": 129
   },
   "src/cyrene/workbench/webui/frontend/features/chat/composer.jsx": {
-    "module_lines": 1592
+    "module_lines": 1708
   },
   "src/cyrene/workbench/webui/frontend/features/chat/composer.jsx::WbcComposer": {
-    "lines": 1386,
-    "decisions": 525,
-    "hooks": 52
+    "lines": 1419,
+    "decisions": 559,
+    "hooks": 55
   },
   "src/cyrene/workbench/webui/frontend/features/chat/composer.jsx::WbcComposer.<anonymous>.<anonymous>#17": {
     "decisions": 24
@@ -663,7 +663,7 @@
     "decisions": 21
   },
   "src/cyrene/workbench/webui/frontend/features/chat/messages.jsx": {
-    "module_lines": 1869
+    "module_lines": 1920
   },
   "src/cyrene/workbench/webui/frontend/features/chat/messages.jsx::WbcActivityGroup": {
     "decisions": 44
@@ -672,8 +672,8 @@
     "decisions": 30
   },
   "src/cyrene/workbench/webui/frontend/features/chat/messages.jsx::WbcAssistantMessage": {
-    "lines": 144,
-    "decisions": 70
+    "lines": 146,
+    "decisions": 78
   },
   "src/cyrene/workbench/webui/frontend/features/chat/messages.jsx::WbcAssistantMessageFooter": {
     "decisions": 33
@@ -1207,10 +1207,11 @@
     "setter_targets": 12
   },
   "src/cyrene/workbench/webui/frontend/features/settings/plugin-center-agents.jsx::AgentCard": {
-    "decisions": 35
+    "decisions": 53
   },
   "src/cyrene/workbench/webui/frontend/features/settings/plugin-center-agents.jsx::AgentDetails": {
-    "decisions": 38
+    "decisions": 48,
+    "lines": 106
   },
   "src/cyrene/workbench/webui/frontend/features/settings/plugin-center-catalog.jsx::ExtensionCard": {
     "decisions": 30
@@ -1455,9 +1456,9 @@
     "decisions": 25
   },
   "src/cyrene/workbench/webui/frontend/settings-overlay.jsx::SettingsPage": {
-    "lines": 722,
-    "decisions": 29,
-    "hooks": 54
+    "lines": 737,
+    "decisions": 37,
+    "hooks": 55
   },
   "src/cyrene/workbench/webui/frontend/shared/browser/viewport.jsx": {
     "module_lines": 1463
@@ -1524,7 +1525,7 @@
     "module_lines": 4466
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/extension-translations.jsx": {
-    "module_lines": 1301
+    "module_lines": 1363
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/format.jsx::<anonymous>.formatLocalizedSpend": {
     "decisions": 22
@@ -1773,7 +1774,7 @@
     "hooks": 19
   },
   "src/cyrene/workbench/webui/frontend/workbench.jsx::WorkbenchApp": {
-    "lines": 472,
+    "lines": 479,
     "decisions": 42,
     "hooks": 45
   },
@@ -1885,10 +1886,10 @@
     "decisions": 30
   },
   "src/cyrene/workbench/webui/frontend/features/boost/boost-command-pane.jsx::BoostPaneHeader": {
-    "decisions": 28
+    "decisions": 36
   },
   "src/cyrene/workbench/webui/frontend/features/boost/boost-command-pane.jsx::BoostInlineDetail": {
-    "decisions": 24
+    "decisions": 38
   },
   "src/cyrene/workbench/webui/frontend/features/shell/topbar-left-cluster.jsx::WorkbenchLeftViewTab": {
     "decisions": 24
@@ -1932,5 +1933,29 @@
   },
   "electron/main.js::BrowserTabManager.handleTabPickerAction": {
     "decisions": 23
+  },
+  "src/cyrene/workbench/webui/frontend/features/boost/boost-command-pane.jsx": {
+    "module_lines": 1002
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/composer.jsx::wbcMentionAgentIcon": {
+    "decisions": 22
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/composer.jsx::WbcComposer.<anonymous>#39": {
+    "lines": 113,
+    "decisions": 22
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/composer.jsx::WbcComposer.<anonymous>.<anonymous>#19": {
+    "decisions": 24
+  },
+  "src/cyrene/workbench/webui/frontend/features/settings/external-agents.jsx::ExternalAgentsPanel": {
+    "lines": 355,
+    "decisions": 23
+  },
+  "src/cyrene/workbench/webui/frontend/features/settings/plugin-center-agents.jsx::useAgentDetails.action.<anonymous>": {
+    "decisions": 23
+  },
+  "src/cyrene/workbench/webui/frontend/features/settings/plugin-center-agents.jsx::AgentLoginDialog": {
+    "lines": 156,
+    "decisions": 49
   }
 }

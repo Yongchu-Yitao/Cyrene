@@ -442,7 +442,7 @@ async def _apply_agent_binding(chat: dict[str, Any], body: dict[str, Any], defau
                 "driver": installation.get("driver", ""),
                 "protocolVersion": installation.get("protocol_version", 1),
             },
-            dict(installation.get("model_access") or {"mode": "cyrene_managed", "profileId": "primary"}),
+            {"mode": "agent_managed"},
             capabilities_raw=dict(installation.get("capabilities") or {}),
         )
     chat.update(fields)
@@ -674,17 +674,9 @@ def _register_update_route(router: APIRouter, context: ChatRouteContext):
             else:
                 chat.pop("reasoningEffort", None)
         if "boostActive" in body:
-            from cyrene.agents.builtin import normalize_agent_binding
-
-            next_boost = bool(body.get("boostActive"))
-            if next_boost and not normalize_agent_binding(chat.get("agent")).is_builtin:
-                return localized_error_response(
-                    "Boost mode is only supported for Cyrene built-in Agents.",
-                    "Boost 模式仅支持 Cyrene 内置 Agent。",
-                    400,
-                    "boost_unsupported_agent",
-                )
-            chat["boostActive"] = next_boost
+            chat["boostActive"] = bool(body.get("boostActive"))
+        if "boostAllowExternalAgents" in body:
+            chat["boostAllowExternalAgents"] = bool(body.get("boostAllowExternalAgents"))
         if "soulActive" in body:
             chat["soulActive"] = bool(body.get("soulActive"))
         if "workspaceActive" in body:

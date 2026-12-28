@@ -404,10 +404,15 @@ class WorkbenchChatApplicationPort:
 
     async def guide(self, chat_id: str, command: Any) -> dict[str, Any]:
         values = _body(command)
+        raw_watermark = values.get("spokenWatermark") or values.get("spoken_watermark")
         result = await self._guidance.submit(
             chat_id=chat_id,
             message=str(values.get("message") or "").strip(),
             client_request_id=str(values.get("clientRequestId") or "").strip(),
+            attachments=values.get("attachments") if isinstance(values.get("attachments"), list) else None,
+            delivery_mode=str(values.get("deliveryMode") or values.get("delivery_mode") or "").strip(),
+            generation=int(values.get("generation") or 0),
+            spoken_watermark=dict(raw_watermark) if isinstance(raw_watermark, Mapping) else None,
         )
         if result.status_code != 200:
             raise ControlServiceError(

@@ -19,11 +19,19 @@ def read_append_base(database, chat_id):
         chat.update(id=chat_id, _messageProjection=summary, _appendRevision=row[2])
         # The previous user is sufficient for first-message detection. Retain the
         # current turn's tail for timeline reconciliation and idempotent retries.
-        last_user = db.execute("""SELECT ordinal FROM workbench_chat_messages WHERE chat_id=?
-            AND json_extract(payload_json,'$.role')='user' ORDER BY ordinal DESC LIMIT 1""", (chat_id,)).fetchone()
-        if last_user:
-            start = last_user[0]
-        else:
+        # Skip mid-turn guidance/interruption user rows so pre-guidance live
+        # checkpoints of the active run remain inside the append window.
+        user_rows = db.execute("""SELECT ordinal, payload_json FROM workbench_chat_messages WHERE chat_id=?
+            AND json_extract(payload_json,'$.role')='user' ORDER BY ordinal DESC LIMIT 16""", (chat_id,)).fetchall()
+        start = None
+        for ord_val, raw_user in user_rows:
+            parsed = json.loads(raw_user)
+            if isinstance(parsed, dict) and not parsed.get("guidance") and not parsed.get("interruption"):
+                start = ord_val
+                break
+        if start is None and user_rows:
+            start = user_rows[-1][0]
+        if start is None:
             last = db.execute("SELECT max(ordinal) FROM workbench_chat_messages WHERE chat_id=?", (chat_id,)).fetchone()[0]
             start = max(0, (last or 0) - 63)
         chat["_appendOrdinal"] = start
@@ -40,9 +48,14 @@ def _metadata(chat):
 def merge_tail(base, local, current):
     """A window owns only the tail. Preserve the unobserved prefix verbatim."""
     chat_id = base["id"]
-    base_ids = {m.get("id") for m in base["messages"] if m.get("id")}
+    window_ids = {
+        m.get("id")
+        for source in (base["messages"], local["messages"])
+        for m in source
+        if isinstance(m, dict) and m.get("id")
+    }
     messages = current["messages"]
-    start = next((i for i, m in enumerate(messages) if m.get("id") in base_ids), len(messages))
+    start = next((i for i, m in enumerate(messages) if m.get("id") in window_ids), len(messages))
     existing = messages[start:]
     # Remote ordering wins ties for concurrent or undated appends.
     tail = three_way_merge(base["messages"], local["messages"], existing, ("chats", chat_id, "messages"))

@@ -15,6 +15,7 @@ window.CyreneUI.settingsIndex = window.CyreneUI.register("settings-index", {
     { id: "models", labelKey: "settings.modelServices" },
     { id: "media", labelKey: "settings.mediaGeneration" },
     { id: "agents", labelKey: "settings.page.agents" },
+    { id: "external-agents", labelKey: "settings.page.externalAgents" },
     { id: "voice", labelKey: "settings.voiceTab" },
     { id: "channels", labelKey: "settings.channels" },
     { id: "remote", labelKey: "settings.page.remote" },
@@ -72,6 +73,10 @@ window.CyreneUI.settingsIndex = window.CyreneUI.register("settings-index", {
     })),
     { id: "setting-soul", tab: "agents", labelKey: "settings.soulMd", hintKey: "settings.soulMdHint", keywords: ["soul", "人格", "人设", "角色"] },
     { id: "setting-spawn-policy", tab: "agents", labelKey: "settings.spawnPolicy", hintKey: "settings.spawnPolicyHint", keywords: ["子代理", "spawn", "策略", "policy", "并发"] },
+    // ── External Agents ──
+    { id: "setting-external-agents", tab: "external-agents", labelKey: "settings.page.externalAgents", hintKey: "settings.externalAgentsSubtitle", keywords: ["外部助手", "外部 Agent", "external agent", "ACP", "codex", "opencode", "pi", "gemini", "agent"] },
+    { id: "setting-boost-allow-external-default", tab: "external-agents", labelKey: "settings.boostAllowExternalDefault", hintKey: "settings.boostAllowExternalDefaultHint", keywords: ["boost", "外部助手", "外部 Agent", "external agent", "默认", "协作"] },
+    { id: "setting-boost-worktree-isolation", tab: "external-agents", labelKey: "settings.boostWorktreeIsolation", hintKey: "settings.boostWorktreeIsolationHint", keywords: ["boost", "隔离", "修改", "并行", "worktree", "外部助手", "外部 Agent"] },
     // ── Appearance ──
     { id: "setting-theme", tab: "appearance", labelKey: "settings.theme", hintKey: "settings.themeHint", keywords: ["主题", "theme", "深色", "浅色", "dark", "light"] },
     { id: "setting-theme-color", tab: "appearance", labelKey: "settings.themeColor", keywords: ["主题色", "颜色", "color", "hue"] },

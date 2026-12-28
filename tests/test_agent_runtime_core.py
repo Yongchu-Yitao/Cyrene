@@ -234,7 +234,7 @@ def test_normalize_agent_fields_chat_storage_block():
     )
     assert set(fields) == {"agent", "modelAccess", "capabilities", "capabilitiesRevision"}
     assert fields["agent"]["installationId"] == "agent_opencode_default"
-    assert fields["modelAccess"]["profileId"] == "primary"
+    assert fields["modelAccess"]["mode"] == "agent_managed"
     assert fields["capabilities"] == {}
     assert fields["capabilitiesRevision"] == 1
 

@@ -84,6 +84,54 @@ export function answerBoostApproval(groupId, taskKey, questionId, answer) {
   );
 }
 
+export function fetchWorkbenchExecutors() {
+  return boostJsonFetch("/api/workbench/executors").then(function (data) {
+    return Array.isArray(data && data.executors) ? data.executors : [];
+  });
+}
+
+export function reassignBoostTask(groupId, taskKey, executorId) {
+  return boostJsonFetch(
+    "/api/workbench/boost/groups/" + encodeURIComponent(groupId) + "/tasks/" + encodeURIComponent(taskKey) + "/reassign",
+    { method: "POST", body: JSON.stringify({ executor_id: executorId }) },
+  );
+}
+
+export function mergeBoostTask(groupId, taskKey) {
+  return boostJsonFetch(
+    "/api/workbench/boost/groups/" + encodeURIComponent(groupId) + "/tasks/" + encodeURIComponent(taskKey) + "/merge",
+    { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
+export function switchBoostCommander(groupId, executorId) {
+  return boostJsonFetch(
+    "/api/workbench/boost/groups/" + encodeURIComponent(groupId) + "/commander",
+    { method: "POST", body: JSON.stringify({ executor_id: executorId }) },
+  );
+}
+
+export function useWorkbenchExecutors() {
+  var [executors, setExecutors] = useState(function () {
+    return [{ executorId: "cyrene", displayName: "Cyrene", isBuiltin: true, available: true }];
+  });
+  useEffect(function () {
+    var cancelled = false;
+    function load() {
+      fetchWorkbenchExecutors().then(function (list) {
+        if (!cancelled && list.length) setExecutors(list);
+      }).catch(function () {});
+    }
+    load();
+    window.addEventListener("cyrene:agents-changed", load);
+    return function () {
+      cancelled = true;
+      window.removeEventListener("cyrene:agents-changed", load);
+    };
+  }, []);
+  return executors;
+}
+
 function collectTaskSessionIds(groups) {
   var ids = new Set();
   (Array.isArray(groups) ? groups : []).forEach(function (g) {

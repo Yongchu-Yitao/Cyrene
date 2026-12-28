@@ -1581,6 +1581,41 @@ html[data-theme="dark"] .workbench-shell {
   cursor: default;
 }
 
+.wbc-boost-agent-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wbc-boost-agent-select {
+  height: 24px;
+  padding: 0 22px 0 8px;
+  border: 1px solid var(--wb-line);
+  border-radius: 7px;
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 500;
+  cursor: pointer;
+  max-width: 132px;
+  text-overflow: ellipsis;
+}
+
+.wbc-boost-agent-select.is-header {
+  height: 26px;
+  border-radius: 999px;
+  padding: 0 10px;
+}
+
+.wbc-boost-agent-select:hover:not(:disabled) {
+  border-color: var(--wb-accent);
+}
+
+.wbc-boost-agent-select:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wbc-composer-box.boost-flow::before,
   .wbc-boost-spinner,

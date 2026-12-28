@@ -29,7 +29,14 @@ function runtimeActivityState(runtime, completion) {
   return liveRuntimeState(runtime);
 }
 
-export function cyreneActivityState({ runtime, chat, failure, completion = false }) {
+function mergeDuplexActivity(base, duplexHint) {
+  if (!duplexHint) return base;
+  if (['error', 'waiting', 'reconnecting', 'replying', 'tool', 'thinking'].includes(base)) return base;
+  if (base === 'done') return duplexHint === 'waiting' ? 'waiting' : base;
+  return duplexHint;
+}
+
+function baseCyreneActivityState({ runtime, chat, failure, completion = false }) {
   if (runtime) return runtimeActivityState(runtime, completion);
   const status = runStatus(chat);
   if (failure || terminalState[status] === 'error') return 'error';
@@ -37,6 +44,22 @@ export function cyreneActivityState({ runtime, chat, failure, completion = false
   if (terminalState[status]) return terminalState[status];
   if (status === 'running') return 'thinking';
   return completion ? 'done' : 'idle';
+}
+
+export function cyreneActivityState({ runtime, chat, failure, completion = false, duplexHint = null }) {
+  return mergeDuplexActivity(baseCyreneActivityState({ runtime, chat, failure, completion }), duplexHint);
+}
+
+function subscribeDuplexActivity(target, sessionId, onHint) {
+  const cached = target?.__cyreneDuplexHints?.[sessionId] || null;
+  if (cached) onHint(cached);
+  function onDuplex(event) {
+    const detail = event.detail || {};
+    if (String(detail.sessionId || '') !== sessionId) return;
+    onHint(detail.hint || null);
+  }
+  target.addEventListener('cyrene:duplex-activity', onDuplex);
+  return () => target.removeEventListener('cyrene:duplex-activity', onDuplex);
 }
 
 // Dock and grip share one server reconciliation and runtime subscription.
@@ -65,7 +88,7 @@ export function observeCyreneActivity(options) {
 }
 
 function createActivityObserver({ sessionId, engine, model, onState, target }) {
-  let disposed = false, chat = null, terminal = '', completion = false;
+  let disposed = false, chat = null, terminal = '', completion = false, duplexHint = null;
   let lastState = '', generation = '', revision = 0, pending = false, refreshAgain = false;
   let pollTimer, completionTimer;
   const getRuntime = () => engine.get(sessionId);
@@ -84,7 +107,7 @@ function createActivityObserver({ sessionId, engine, model, onState, target }) {
       chat = { ...chat, status: terminal, runStatus: terminal, pendingQuestion: null };
     }
     emit(cyreneActivityState({ runtime: terminal ? null : runtime, chat: terminal ? { ...chat, status: terminal, runStatus: terminal, pendingQuestion: null } : chat,
-      failure: !runtime && engine.getFailure?.(sessionId), completion }));
+      failure: !runtime && engine.getFailure?.(sessionId), completion, duplexHint }));
   }
   function complete() {
     completion = true;
@@ -147,17 +170,14 @@ function createActivityObserver({ sessionId, engine, model, onState, target }) {
     render();
   }
   if (!sessionId) { emit('idle'); return () => { disposed = true; }; }
-  function visibilityChanged() {
-    target.clearTimeout(pollTimer);
-    if (!target.document.hidden) refresh();
-  }
+  const visibilityChanged = () => { target.clearTimeout(pollTimer); if (!target.document.hidden) refresh(); };
   target.document?.addEventListener('visibilitychange', visibilityChanged);
   const unsubscribe = engine.subscribe(render);
   target.addEventListener('cyrene:wbc-chat-lifecycle', onLifecycle);
-  render();
-  refresh();
+  const unsubscribeDuplex = subscribeDuplexActivity(target, sessionId, hint => { duplexHint = hint; render(); });
+  render(); refresh();
   return () => {
-    disposed = true; unsubscribe();
+    disposed = true; unsubscribe(); unsubscribeDuplex();
     target.clearTimeout(pollTimer); target.clearTimeout(completionTimer);
     target.removeEventListener('cyrene:wbc-chat-lifecycle', onLifecycle);
     target.document?.removeEventListener('visibilitychange', visibilityChanged);

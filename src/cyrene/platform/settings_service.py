@@ -13,7 +13,7 @@ Namespace = Literal["runtime", "desktop", "appearance", "profile", "shortcuts"]
 _NAMESPACES = frozenset({"runtime", "desktop", "appearance", "profile", "shortcuts"})
 
 NON_MODEL_SETTINGS_TABS = (
-    "general", "channels", "remote", "agents", "appearance", "voice",
+    "general", "channels", "remote", "agents", "external-agents", "appearance", "voice",
     "media", "plugin-registry", "integrations",
     "shortcuts", "search", "data", "budget", "about",
 )

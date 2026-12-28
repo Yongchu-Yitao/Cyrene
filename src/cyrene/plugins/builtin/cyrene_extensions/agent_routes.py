@@ -84,9 +84,20 @@ def register_agent_routes(router: APIRouter, _bot: Any, _db_path: str) -> None:
             )
 
     @router.post("/api/agents/{installation_id}/auth/start")
-    async def api_agent_auth_start(installation_id: str):
+    async def api_agent_auth_start(installation_id: str, request: Request):
+        method_id = ""
         try:
-            return await agent_runtime.auth_agent(installation_id, "authentication")
+            raw = await request.body()
+            if raw:
+                import json
+
+                body = json.loads(raw)
+                if isinstance(body, dict):
+                    method_id = str(body.get("methodId") or body.get("method_id") or "").strip()
+        except Exception:
+            method_id = ""
+        try:
+            return await agent_runtime.auth_agent(installation_id, "authentication", method_id=method_id)
         except KeyError as exc:
             return _not_found(exc)
         except Exception as exc:

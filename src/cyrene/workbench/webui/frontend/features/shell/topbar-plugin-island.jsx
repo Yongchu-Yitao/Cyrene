@@ -143,12 +143,12 @@ function WorkbenchPluginIslandSizer({ decl, state, onMeasure }) {
   );
 }
 
-function buildDropletClasses(tone, isDot, isSplit, isOpen, showIcon) {
+function buildDropletClasses(tone, isDot, visualPhase, isOpen, showIcon) {
   var widthCls = isDot ? " is-dot" : " is-full";
-  var splitCls = isSplit ? " is-split" : " is-merged";
+  var phaseCls = " is-" + (visualPhase || "merged");
   var iconCls = showIcon ? "" : " is-no-icon";
   return {
-    satCls: "workbench-plugin-island-sat tone-" + tone + widthCls + splitCls + iconCls + (isOpen ? " is-open" : ""),
+    satCls: "workbench-plugin-island-sat tone-" + tone + widthCls + phaseCls + iconCls + (isOpen ? " is-open" : ""),
     btnCls: "workbench-plugin-island-btn" + widthCls + iconCls + (isOpen ? " active" : ""),
   };
 }
@@ -163,16 +163,24 @@ function resolveDropletIconPlan(slot, copy, indicator, displayLabel, showBadge, 
   return { showIcon: requested || !hasContent, dotContent: null };
 }
 
-function buildDropletMeta(slot, isOpen, broadcast) {
+function resolveDropletGeoStyle(slot, geo, isSplit) {
+  if (geo) {
+    return { width: geo.width + "px", marginLeft: geo.marginLeft + "px", marginRight: geo.marginRight + "px" };
+  }
+  return { width: (isSplit ? slot.slotWidthPx : 36) + "px", marginLeft: "0px", marginRight: (isSplit ? 10 : -36) + "px" };
+}
+
+function buildDropletMeta(slot, geo, isOpen, broadcast) {
   var isDot = slot.resolvedWidth === "dot";
-  var isSplit = slot.phase === "split";
+  var visualPhase = (geo && geo.visualPhase) || (slot.phase === "split" ? "split" : "merged");
+  var isSplit = visualPhase === "split";
   var copy = resolveIslandText(slot.decl, slot.state);
   var state = slot.state || {};
   var indicator = String(state.indicator || "none");
   var displayLabel = broadcast || copy.label;
   var showBadge = Boolean(copy.badge && !broadcast);
   var plan = resolveDropletIconPlan(slot, copy, indicator, displayLabel, showBadge, isDot);
-  var cls = buildDropletClasses(resolveIslandTone(slot.decl, slot.state), isDot, isSplit, isOpen, plan.showIcon);
+  var cls = buildDropletClasses(resolveIslandTone(slot.decl, slot.state), isDot, visualPhase, isOpen, plan.showIcon);
   return {
     isDot: isDot,
     isSplit: isSplit,
@@ -184,7 +192,7 @@ function buildDropletMeta(slot, isOpen, broadcast) {
     displayLabel: displayLabel,
     showBadge: showBadge,
     badge: copy.badge,
-    satStyle: { width: (isSplit ? slot.slotWidthPx : 36) + "px", marginRight: (isSplit ? 10 : -36) + "px" },
+    satStyle: resolveDropletGeoStyle(slot, geo, isSplit),
     satCls: cls.satCls,
     btnCls: cls.btnCls,
   };
@@ -219,15 +227,15 @@ function WorkbenchPluginIslandGlyphSlot({ slot, m }) {
   );
 }
 
-function WorkbenchPluginIslandDroplet({ slot, isOpen, onToggle, onContextMenu, onKeyDown }) {
+function WorkbenchPluginIslandDroplet({ slot, geo, isOpen, onToggle, onContextMenu, onKeyDown }) {
   var broadcast = useIslandBroadcast(slot.state);
-  var m = buildDropletMeta(slot, isOpen, broadcast);
+  var m = buildDropletMeta(slot, geo, isOpen, broadcast);
   return (
     <div className={m.satCls} style={m.satStyle} aria-hidden={!m.isSplit}>
       <div className="workbench-plugin-island-body">
         <button
           type="button"
-          data-workbench-topbar-item={"plugin-island:" + slot.key}
+          data-workbench-topbar-item={m.isSplit ? ("plugin-island:" + slot.key) : undefined}
           data-cyrene-context-menu="true"
           className={m.btnCls}
           tabIndex={m.isSplit ? 0 : -1}

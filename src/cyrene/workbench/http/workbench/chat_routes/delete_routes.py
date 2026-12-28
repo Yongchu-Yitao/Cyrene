@@ -21,9 +21,6 @@ async def _cleanup_deleted_chat(
     removed_chat_id: str,
     memory_service=None,
 ) -> None:
-    from cyrene.agents.model_gateway import revoke_model_gateway_scope
-
-    revoke_model_gateway_scope(chat_id=removed_chat_id)
     try:
         await asyncio.to_thread(delete_chat_change_sets, service.db_path, removed_chat_id)
     except Exception:

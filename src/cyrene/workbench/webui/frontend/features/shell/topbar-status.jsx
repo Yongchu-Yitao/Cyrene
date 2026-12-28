@@ -52,10 +52,39 @@ function WorkbenchSensorSvg({ kind, size }) {
   );
 }
 
+function applyMicEqualizerLevels(el, levels) {
+  if (!el) return;
+  var bars = el.children;
+  if (!Array.isArray(levels) || !levels.length) {
+    el.classList.remove("is-live-meter");
+    for (var r = 0; r < bars.length; r += 1) {
+      bars[r].style.transform = "";
+      bars[r].style.opacity = "";
+    }
+    return;
+  }
+  el.classList.add("is-live-meter");
+  for (var i = 0; i < bars.length; i += 1) {
+    var v = Math.max(0, Math.min(1, Number(levels[i % levels.length]) || 0));
+    bars[i].style.transform = "scaleY(" + (0.24 + v * 0.76).toFixed(3) + ")";
+    bars[i].style.opacity = (0.58 + v * 0.42).toFixed(2);
+  }
+}
+
 function WorkbenchMicEqualizer() {
+  var eqRef = useWbRef(null);
+  useWbEffect(function () {
+    if (typeof window === "undefined") return undefined;
+    applyMicEqualizerLevels(eqRef.current, window.__cyreneMicLevels || null);
+    function onLevels(event) {
+      applyMicEqualizerLevels(eqRef.current, event && event.detail && event.detail.levels);
+    }
+    window.addEventListener("cyrene:mic-levels", onLevels);
+    return function () { window.removeEventListener("cyrene:mic-levels", onLevels); };
+  }, []);
   return (
-    <span className="workbench-status-mic-eq" aria-hidden="true">
-      <i /><i /><i />
+    <span ref={eqRef} className="workbench-status-mic-eq" aria-hidden="true">
+      <i /><i /><i /><i /><i />
     </span>
   );
 }
@@ -366,10 +395,6 @@ function WorkbenchStatusPopoverPortal({ menu, snap, onStopKind, onStopAll, onSet
         </div>
         <div className="workbench-status-pop-foot">
           <span>{t("liveStatus.localControlHint", "All sensitive access is controlled locally")}</span>
-          <button type="button" className="workbench-status-settings-link" onClick={onSettings}>
-            {t("liveStatus.privacySettings", "Privacy settings")}
-            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5" /></svg>
-          </button>
         </div>
       </div>
     </div>

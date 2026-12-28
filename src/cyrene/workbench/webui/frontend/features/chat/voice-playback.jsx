@@ -391,7 +391,12 @@ function wbcSetVoiceQueueClearer(clearer) {
     };
   }
 
+  function duplexVoiceOwnsAudio() {
+    return typeof window !== "undefined" && Boolean(window.__cyreneDuplexVoiceActive);
+  }
+
   function autoStream(text, key, finished, restart) {
+    if (duplexVoiceOwnsAudio()) return Promise.resolve(false);
     var targetKey = String(key || "auto-stream");
     if (restart || autoStreamStatusKey !== targetKey) {
       autoStreamStatusKey = targetKey;

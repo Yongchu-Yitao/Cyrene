@@ -10,7 +10,7 @@ import {
   readTweak, readCapability, readSettingsResponse, settingsFetch, showSettingsToast,
 } from "./features/settings/shared.jsx"
 import {
-  RemotePanel, GeneralPanel, SearchPanel, ChannelsPanel, AgentsPanel,
+  RemotePanel, GeneralPanel, SearchPanel, ChannelsPanel, AgentsPanel, ExternalAgentsPanel,
   AppearancePanel, CapabilitiesPanel, DataPanel, requestDataPanelStorage, AboutPanel,
   PluginRegistryPanel, HooksPanel, ShortcutsPanel, BudgetPanel, MediaPanel,
 } from "./features/settings/index.jsx"
@@ -26,6 +26,7 @@ var TABS = [
   { id: "models", labelKey: "settings.modelServices", icon: "box" },
   { id: "media", labelKey: "settings.mediaGeneration", icon: "photo-video" },
   { id: "agents", labelKey: "settings.page.agents", icon: "robot" },
+  { id: "external-agents", labelKey: "settings.page.externalAgents", icon: "code" },
   { id: "voice", labelKey: "settings.voiceTab", icon: "microphone" },
   { id: "channels", labelKey: "settings.channels", icon: "messages" },
   { id: "remote", labelKey: "settings.page.remote", icon: "device-desktop-up" },
@@ -44,7 +45,7 @@ var TABS = [
 
 var SETTINGS_TAB_GROUPS = [
   { labelKey: "settings.page.preferences", icon: "device-desktop", ids: ["general", "appearance", "shortcuts"] },
-  { labelKey: "settings.page.modelsGroup", icon: "sparkles", ids: ["models", "agents", "search", "voice", "media"] },
+  { labelKey: "settings.page.modelsGroup", icon: "sparkles", ids: ["models", "agents", "external-agents", "search", "voice", "media"] },
   { labelKey: "settings.page.connections", icon: "plug-connected", ids: ["channels", "remote", "network", "maps", "integrations"] },
   { labelKey: "settings.page.automation", icon: "puzzle", ids: ["plugin-registry", "hooks"] },
   { labelKey: "settings.page.maintenance", icon: "database", ids: ["data", "usage", "budget", "doctor", "about"] },
@@ -64,6 +65,7 @@ var SETTINGS_TAB_MODULES = {
   models: ["model"],
   media: ["media"],
   agents: ["response_style", "proactive", "soul", "skills", "subagent", "boost"],
+  "external-agents": ["agents", "extensions"],
   voice: ["voice"],
   channels: ["channels"],
   remote: ["remote"],
@@ -114,7 +116,11 @@ function SettingsPage({
     return TABS_BY_ID[target] && settingsTabAvailable(target) ? target : "general";
   }
   const [navigation, setNavigation] = useStateSt({ anchor: scrollToId, connection: "", revision: 0 });
-  const normalizedScrollToId = LEGACY_SETTINGS_ANCHORS[navigation.anchor] || navigation.anchor;
+  const rawAnchor = String(navigation.anchor || "");
+  const focusedAgentId = rawAnchor.indexOf("agent-detail:") === 0 ? rawAnchor.slice("agent-detail:".length) : "";
+  const normalizedScrollToId = focusedAgentId
+    ? "setting-external-agents"
+    : (LEGACY_SETTINGS_ANCHORS[rawAnchor] || rawAnchor);
   function navigate(next, anchor = "", connection = "") {
     if (next === "model-usage" && !anchor) anchor = "setting-model-primary-route";
     const indexed = anchor && workbenchServices.settingsIndex().items.find(item => item.id === anchor);
@@ -151,6 +157,16 @@ function SettingsPage({
     if (!initialTab) return; // plain "open settings" — keep the current tab
     navigate(initialTab, scrollToId);
   }, [initialTab, scrollToId]);
+
+  useEffectSt(function () {
+    function openAgentDetail(event) {
+      var detail = event && event.detail && typeof event.detail === "object" ? event.detail : {};
+      var targetId = String(detail.installationId || detail.agentId || "").trim();
+      navigate("external-agents", targetId ? "agent-detail:" + targetId : "setting-external-agents");
+    }
+    window.addEventListener("cyrene:open-agent-detail", openAgentDetail);
+    return function () { window.removeEventListener("cyrene:open-agent-detail", openAgentDetail); };
+  }, []);
 
   // Deep-link support: the search overlay can open a specific setting and ask
   // the panel to scroll to the anchor (id) after the tab has rendered. Some
@@ -787,6 +803,7 @@ function SettingsPage({
           tab === "channels" && ChannelsPanel({ t, telegramToken, setTelegramToken, telegramSaved, setTelegramSaved, notifyTelegram, setNotifyTelegram, notifyWechat, setNotifyWechat }),
           tab === "remote" && React.createElement(RemotePanel, { t }),
           tab === "agents" && AgentsPanel({ t, config, setConfig, configLoading, soulDraft, setSoulDraft, soulStatus, saveSoul, saveAgents, pluginModules }),
+          tab === "external-agents" && React.createElement(ExternalAgentsPanel, { t, config, setConfig, configLoading, pluginModules, initialAgentId: focusedAgentId, initialAgentRequest: navigation.revision }),
           tab === "appearance" && React.createElement(AppearancePanel, { t, tweaks, setTweak, actualTheme, theme: initialTheme }),
           tab === "voice" && React.createElement(CapabilitiesPanel, {
             t,

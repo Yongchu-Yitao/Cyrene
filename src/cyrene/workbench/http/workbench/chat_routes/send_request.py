@@ -30,7 +30,7 @@ class SendOrigin:
             agent_originated=body.get("agentOriginated") is True,
             origin_session_id=str(body.get("sourceSessionId") or "").strip(),
             agent_message_kind=(str(body.get("agentMessageKind")) if body.get("agentOriginated") is True
-                                and body.get("agentMessageKind") in {"task_notification", "welcome_refresh", "assistant_wakeup", "boost_group_event", "boost_worker_message"} else ""),
+                                and body.get("agentMessageKind") in {"task_notification", "welcome_refresh", "assistant_wakeup", "duplex_voice_wakeup", "boost_group_event", "boost_worker_message"} else ""),
         )
 
 
@@ -47,10 +47,13 @@ class SendOptions:
     voice_command: bool
     boost: bool = False
     boost_explicit: bool = False
+    boost_allow_external_agents: bool = False
+    boost_allow_external_explicit: bool = False
 
     @classmethod
     def parse(cls, body: dict[str, Any]) -> SendOptions:
         boost_explicit = "boost" in body and body.get("boost") is not None
+        allow_ext_explicit = "boostAllowExternalAgents" in body and body.get("boostAllowExternalAgents") is not None
         return cls(
             requested_context_activations=body.get("contextActivations") if "contextActivations" in body else None,
             wants_stream=bool(body.get("stream")),
@@ -63,6 +66,8 @@ class SendOptions:
             voice_command=body.get("voiceCommand") is True,
             boost=body.get("boost") is True,
             boost_explicit=boost_explicit,
+            boost_allow_external_agents=body.get("boostAllowExternalAgents") is True,
+            boost_allow_external_explicit=allow_ext_explicit,
         )
 
 

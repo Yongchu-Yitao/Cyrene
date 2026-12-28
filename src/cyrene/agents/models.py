@@ -1,8 +1,8 @@
 """Core Agent Runtime data models.
 
 Fields are snake_case internally with camelCase public aliases matching the
-Workbench API convention (handoff §6/§10/§14).  Use ``to_public_dict()`` for
-chat snapshots and API responses.
+Workbench API convention.  Use ``to_public_dict()`` for chat snapshots and
+API responses.
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ AgentAuthState = Literal[
     "unknown",
 ]
 
+# Built-in Cyrene uses Cyrene's model configuration (cyrene_managed).
+# External ACP agents always use their own native auth/model configuration (agent_managed).
 ModelAccessMode = Literal["cyrene_managed", "agent_managed"]
 
 
@@ -46,11 +48,11 @@ class _AgentRuntimeModel(BaseModel):
 
 
 class ModelAccess(_AgentRuntimeModel):
-    """Model source snapshot bound to a conversation (§10).
+    """Model source snapshot bound to a conversation.
 
-    ``cyrene_managed`` routes through the Cyrene Model Gateway; ``agent_managed``
-    means the Agent uses its own provider/account configuration.  No credentials
-    are ever stored here.
+    ``cyrene_managed`` applies to the built-in Cyrene Agent; ``agent_managed``
+    applies to external ACP Agents using their own provider/account config.
+    No credentials are ever stored here.
     """
 
     mode: ModelAccessMode = "cyrene_managed"
@@ -67,13 +69,7 @@ class ModelAccess(_AgentRuntimeModel):
 
 
 class AgentBinding(_AgentRuntimeModel):
-    """Persisted agent identity snapshot for one chat (§14).
-
-    The chat stores the creation-time identity so history stays readable after
-    an Agent is upgraded or uninstalled.  ``installation_id`` (never a bare
-    product name) is the binding key; ``external_session_id`` is the Agent-side
-    session id and does not replace the Cyrene chat id.
-    """
+    """Persisted agent identity snapshot for one chat."""
 
     installation_id: str
     agent_id: str = ""
@@ -90,11 +86,7 @@ class AgentBinding(_AgentRuntimeModel):
 
 
 class AgentDescriptor(_AgentRuntimeModel):
-    """Normalized Agent description served to the frontend (§6.1).
-
-    The frontend never reads the raw Manifest; it consumes this normalized
-    descriptor produced by inspect/probe/Profile/Manifest in priority order.
-    """
+    """Normalized Agent description served to the frontend."""
 
     installation_id: str
     agent_id: str = ""
@@ -104,15 +96,17 @@ class AgentDescriptor(_AgentRuntimeModel):
     protocol_version: int = 1
     state: AgentState = "unknown"
     auth_state: AgentAuthState = "unknown"
-    default_model_access: ModelAccessMode = "cyrene_managed"
+    default_model_access: ModelAccessMode = "agent_managed"
     capabilities: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("state", "auth_state", mode="before")
     @classmethod
     def _coerce_state(cls, value: Any) -> str:
         raw = str(value or "").strip().lower()
-        allowed = ("ready", "not_started", "starting", "stopped", "error", "disabled",
-                   "unknown", "not_configured", "authenticating", "connected", "failed", "expired")
+        allowed = (
+            "ready", "not_started", "starting", "stopped", "error", "disabled",
+            "unknown", "not_configured", "authenticating", "connected", "failed", "expired",
+        )
         return raw if raw in allowed else "unknown"
 
     @field_validator("default_model_access", mode="before")
@@ -120,7 +114,7 @@ class AgentDescriptor(_AgentRuntimeModel):
     def _coerce_default_model_access(cls, value: Any) -> str:
         if isinstance(value, str) and value.strip().lower() in {"cyrene_managed", "agent_managed"}:
             return value.strip().lower()
-        return "cyrene_managed"
+        return "agent_managed"
 
     @field_validator("protocol_version", mode="before")
     @classmethod

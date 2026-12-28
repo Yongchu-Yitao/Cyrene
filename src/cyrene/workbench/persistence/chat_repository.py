@@ -81,22 +81,77 @@ class ChatRepository:
             completed_turn_count = max(0, stored_turn_count)
         return {'rawTotalTokens': raw_total, 'firstUserMessage': first_message, 'messageCount': len(messages), 'preview': preview, 'firstMessage': first_message or first_fallback, 'completedTurnCount': completed_turn_count, 'usage': usage, 'latestUsage': latest_usage}
 
+    @staticmethod
+    def _dedupe_messages_by_id(raw_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        seen_indices: dict[str, int] = {}
+        for item in raw_messages:
+            if not isinstance(item, dict):
+                continue
+            msg_id = str(item.get('id') or '').strip()
+            if msg_id:
+                existing_idx = seen_indices.get(msg_id)
+                if existing_idx is not None:
+                    result[existing_idx] = {**result[existing_idx], **item}
+                    continue
+                seen_indices[msg_id] = len(result)
+            result.append(item)
+        return result
+
     def _write_chat_row(self, conn: sqlite3.Connection, chat: dict[str, Any], ordinal: int, *, write_messages: bool=True, previous_messages: list[dict[str, Any]] | None=None) -> None:
         chat_id = self._chat_id(chat)
         if not chat_id:
             raise ValueError('Workbench chat is missing id')
         payload = {str(key): _plain(value) for key, value in chat.items() if key != 'messages'}
         payload['id'] = chat_id
-        messages = [_plain(message) for message in chat.get('messages') or [] if isinstance(message, dict)] if write_messages else []
+        messages = (
+            self._dedupe_messages_by_id(
+                [_plain(message) for message in chat.get('messages') or [] if isinstance(message, dict)]
+            )
+            if write_messages
+            else []
+        )
+        summary_source = {**chat, 'messages': messages} if write_messages else chat
         now = datetime.now(timezone.utc).isoformat()
-        conn.execute('\n        INSERT INTO workbench_chats(\n            chat_id, ordinal, payload_json, summary_json, updated_at\n        ) VALUES (?, ?, ?, ?, ?)\n        ON CONFLICT(chat_id) DO UPDATE SET\n            ordinal = excluded.ordinal,\n            payload_json = excluded.payload_json,\n            summary_json = excluded.summary_json,\n            updated_at = excluded.updated_at\n        ', (chat_id, int(ordinal), json.dumps(payload, ensure_ascii=False), json.dumps(self._chat_message_summary(chat), ensure_ascii=False), now))
+        conn.execute('\n        INSERT INTO workbench_chats(\n            chat_id, ordinal, payload_json, summary_json, updated_at\n        ) VALUES (?, ?, ?, ?, ?)\n        ON CONFLICT(chat_id) DO UPDATE SET\n            ordinal = excluded.ordinal,\n            payload_json = excluded.payload_json,\n            summary_json = excluded.summary_json,\n            updated_at = excluded.updated_at\n        ', (chat_id, int(ordinal), json.dumps(payload, ensure_ascii=False), json.dumps(self._chat_message_summary(summary_source), ensure_ascii=False), now))
         if not write_messages:
             return
+        effective_previous = previous_messages
+        if effective_previous is not None:
+            stats = conn.execute(
+                'SELECT COUNT(*), MIN(ordinal), MAX(ordinal) FROM workbench_chat_messages WHERE chat_id = ?',
+                (chat_id,),
+            ).fetchone()
+            stored_count = int(stats[0] or 0) if stats is not None else 0
+            min_ord = stats[1] if stats is not None else None
+            max_ord = stats[2] if stats is not None else None
+            ordinals_contiguous = stored_count == 0 or (min_ord == 0 and max_ord == stored_count - 1)
+            if not ordinals_contiguous:
+                effective_previous = None
+            elif stored_count != len(effective_previous):
+                effective_previous = [
+                    message
+                    for (raw,) in conn.execute(
+                        'SELECT payload_json FROM workbench_chat_messages WHERE chat_id = ? ORDER BY ordinal',
+                        (chat_id,),
+                    ).fetchall()
+                    if isinstance((message := json.loads(str(raw))), dict)
+                ]
+                if len(effective_previous) != stored_count:
+                    effective_previous = None
         prefix = 0
-        if previous_messages is not None:
-            limit = min(len(previous_messages), len(messages))
-            while prefix < limit and previous_messages[prefix] == messages[prefix]:
+        if effective_previous is not None:
+            limit = min(len(effective_previous), len(messages))
+            while prefix < limit and effective_previous[prefix] == messages[prefix]:
                 prefix += 1
+            if prefix > 0:
+                anchor_row = conn.execute(
+                    'SELECT message_id FROM workbench_chat_messages WHERE chat_id = ? AND ordinal = ?',
+                    (chat_id, prefix - 1),
+                ).fetchone()
+                expected_id = str(messages[prefix - 1].get('id') or messages[prefix - 1].get('message_id') or '')
+                if anchor_row is None or str(anchor_row[0] or '') != expected_id:
+                    prefix = 0
         conn.execute('DELETE FROM workbench_chat_messages WHERE chat_id = ? AND ordinal >= ?', (chat_id, prefix))
         tail = messages[prefix:]
         if tail:
@@ -122,11 +177,15 @@ class ChatRepository:
                 continue
             normalized_id = str(chat_id)
             chat['id'] = normalized_id
-            chat['messages'] = messages.get(normalized_id, [])
+            chat['messages'] = self._dedupe_messages_by_id(messages.get(normalized_id, []))
             result[normalized_id] = chat
         return result
 
-    def _load_chat_row(self, conn: sqlite3.Connection, chat_id: str) -> dict[str, Any] | None:
+    def _load_chat_row_with_raw(
+        self,
+        conn: sqlite3.Connection,
+        chat_id: str,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
         row = conn.execute('SELECT payload_json FROM workbench_chats WHERE chat_id = ?', (chat_id,)).fetchone()
         if row is None:
             return None
@@ -134,8 +193,20 @@ class ChatRepository:
         if not isinstance(chat, dict):
             return None
         chat['id'] = chat_id
-        chat['messages'] = [message for payload_json, in conn.execute('\n            SELECT payload_json FROM workbench_chat_messages\n            WHERE chat_id = ? ORDER BY ordinal\n            ', (chat_id,)).fetchall() if isinstance((message := json.loads(str(payload_json))), dict)]
-        return chat
+        raw_messages: list[dict[str, Any]] = []
+        for (payload_json,) in conn.execute(
+            '\n            SELECT payload_json FROM workbench_chat_messages\n            WHERE chat_id = ? ORDER BY ordinal\n            ',
+            (chat_id,),
+        ).fetchall():
+            message = json.loads(str(payload_json))
+            if isinstance(message, dict):
+                raw_messages.append(message)
+        chat['messages'] = self._dedupe_messages_by_id([_plain(item) for item in raw_messages])
+        return chat, raw_messages
+
+    def _load_chat_row(self, conn: sqlite3.Connection, chat_id: str) -> dict[str, Any] | None:
+        loaded = self._load_chat_row_with_raw(conn, chat_id)
+        return loaded[0] if loaded is not None else None
 
     def _chat_versions(self, conn: sqlite3.Connection) -> dict[str, str]:
         return {str(chat_id): str(updated_at) for chat_id, updated_at in conn.execute('SELECT chat_id, updated_at FROM workbench_chats').fetchall()}
@@ -217,7 +288,7 @@ class ChatRepository:
                 message = json.loads(str(payload_json))
                 if isinstance(message, dict):
                     messages.append(message)
-            chat['messages'] = messages
+            chat['messages'] = self._dedupe_messages_by_id(messages)
             return chat
         finally:
             conn.close()
@@ -393,10 +464,11 @@ class ChatRepository:
                 if row is None:
                     conn.rollback()
                     return None
-                current = self._load_chat_row(conn, target)
-                if current is None:
+                loaded = self._load_chat_row_with_raw(conn, target)
+                if loaded is None:
                     conn.rollback()
                     return None
+                current, raw_before_messages = loaded
                 before_messages = [_plain(item) for item in current.get('messages') or [] if isinstance(item, dict)]
                 before_generation = current.get("messageGeneration", 0)
                 changed = mutation(current)
@@ -405,7 +477,18 @@ class ChatRepository:
                     return current
                 if self._chat_id(current) != target:
                     raise ValueError('Workbench chat mutation cannot change id')
-                self._write_chat_row(conn, current, int(row[0]), write_messages=before_messages != current.get('messages'), previous_messages=before_messages)
+                after_messages = self._dedupe_messages_by_id(
+                    [_plain(item) for item in current.get('messages') or [] if isinstance(item, dict)]
+                )
+                current['messages'] = after_messages
+                should_write_messages = (before_messages != after_messages) or (raw_before_messages != after_messages)
+                self._write_chat_row(
+                    conn,
+                    current,
+                    int(row[0]),
+                    write_messages=should_write_messages,
+                    previous_messages=raw_before_messages,
+                )
                 if current.get("messageGeneration", 0) != before_generation:
                     # Clearing a transcript also retires its recoverable inbox;
                     # otherwise startup reconstructs deleted peer/user guidance.

@@ -8,6 +8,12 @@ export function AgentsPanel(props) {
     <AgentSettings {...props}/>
   </React.Suspense>;
 }
+const ExternalAgentSettings = React.lazy(() => import("./external-agents.jsx"));
+export function ExternalAgentsPanel(props) {
+  return <React.Suspense fallback={<span className="wb-spinner small" role="status"/>}>
+    <ExternalAgentSettings {...props}/>
+  </React.Suspense>;
+}
 export { AppearancePanel } from "./appearance.jsx"
 const VoiceSettings = React.lazy(() => import("./capabilities.jsx"));
 export function CapabilitiesPanel(props) {

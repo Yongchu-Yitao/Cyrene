@@ -39,7 +39,8 @@ logger = logging.getLogger(__name__)
 INSTALLATIONS_KEY = "extension_agent_installations"
 PROPOSALS_KEY = "extension_agent_proposals"
 ALLOWED_DRIVERS = frozenset({"acp_stdio"})
-ALLOWED_MODEL_ACCESS = frozenset({"cyrene_managed", "agent_managed"})
+ALLOWED_MODEL_ACCESS = frozenset({"agent_managed"})
+ALLOWED_PERMISSION_POLICIES = frozenset({"ask_user", "auto_read_only", "auto_in_worktree", "auto_all"})
 ALLOWED_CAPABILITY_STATES = frozenset({"supported", "unsupported", "unknown", "degraded", "agent_defined"})
 ALLOWED_CAPABILITY_GROUPS = frozenset({"session", "input", "output", "interaction", "model"})
 _AUTH_ALLOWED_FIELDS = frozenset({"type", "method", "label", "description", "hint"})
@@ -214,10 +215,8 @@ def validate_agent_manifest(manifest: Any) -> dict[str, Any]:
         value = _clean_text(manifest.get(key), max_len=512)
         if value:
             _validate_https_url(value, f"agent_manifest_invalid: {key} must be an HTTPS URL")
-    model_access = manifest.get("modelAccess") if isinstance(manifest.get("modelAccess"), dict) else {}
-    mode = str(model_access.get("mode") or "").strip()
-    if mode not in ALLOWED_MODEL_ACCESS:
-        mode = "cyrene_managed"
+    # External ACP agents always run in native agent_managed mode using their own
+    # authentication and ACP config options.
     normalized = {
         "manifestApi": AGENT_MANIFEST_API,
         "agentId": agent_id,
@@ -231,15 +230,9 @@ def validate_agent_manifest(manifest: Any) -> dict[str, Any]:
         "repository": _clean_text(manifest.get("repository"), max_len=512),
         "homepage": _clean_text(manifest.get("homepage"), max_len=512),
         "capabilities": _sanitize_capabilities(manifest.get("capabilities")),
-        "modelAccess": {"mode": mode} if mode == "agent_managed" else {"mode": mode, "profileId": _clean_text(model_access.get("profileId"), max_len=64)},
+        "modelAccess": {"mode": "agent_managed"},
         "auth": _sanitize_auth(manifest.get("auth")),
     }
-    if normalized["modelAccess"].get("mode") == "cyrene_managed":
-        profile_id = str(normalized["modelAccess"].get("profileId") or "")
-        if profile_id and not re.fullmatch(_PROFILE_ID_PATTERN, profile_id):
-            normalized["modelAccess"] = {"mode": "cyrene_managed", "profileId": "primary"}
-        elif not profile_id:
-            normalized["modelAccess"] = {"mode": "cyrene_managed", "profileId": "primary"}
     return normalized
 
 
@@ -260,7 +253,7 @@ def recommended_manifest(agent_id: str) -> dict[str, Any]:
         "description": profile.get("description", ""),
         "repository": profile.get("repository", ""),
         "capabilities": profile.get("capabilities", {}),
-        "modelAccess": {"mode": profile.get("default_model_access", "cyrene_managed"), "profileId": "primary"},
+        "modelAccess": {"mode": "agent_managed"},
     })
 
 
@@ -460,6 +453,12 @@ def list_agent_installations() -> list[dict[str, Any]]:
         if record.get("runtime_state") in {None, "", "pending_transport"}:
             record["runtime_state"] = "not_started"
             changed = True
+        if not isinstance(record.get("model_access"), dict) or record["model_access"].get("mode") != "agent_managed":
+            record["model_access"] = {"mode": "agent_managed"}
+            changed = True
+        if str(record.get("default_permission_policy") or "") not in ALLOWED_PERMISSION_POLICIES:
+            record["default_permission_policy"] = "auto_in_worktree"
+            changed = True
         if "runtime_dependencies" not in record:
             profile = (
                 RECOMMENDED_AGENTS.get(str(record.get("agent_id") or ""))
@@ -540,7 +539,8 @@ def register_agent_installation(
             "runtime_dependencies": runtime_dependencies,
             "manifest": manifest,
             "capabilities": manifest.get("capabilities", {}),
-            "model_access": dict(manifest.get("modelAccess") or existing.get("model_access") or {"mode": "cyrene_managed", "profileId": "primary"}),
+            "model_access": {"mode": "agent_managed"},
+            "default_permission_policy": str(existing.get("default_permission_policy") or "auto_in_worktree"),
             "proposal_id": proposal_id or "",
             "updated_at": _now(),
             "install_state": "installed",
@@ -566,7 +566,8 @@ def register_agent_installation(
         "runtime_dependencies": runtime_dependencies,
         "manifest": manifest,
         "capabilities": manifest.get("capabilities", {}),
-        "model_access": dict(manifest.get("modelAccess") or {"mode": "cyrene_managed", "profileId": "primary"}),
+        "model_access": {"mode": "agent_managed"},
+        "default_permission_policy": "auto_in_worktree",
         "proposal_id": proposal_id or "",
         "installed_at": _now(),
         "updated_at": _now(),
@@ -630,7 +631,8 @@ def agent_card(record: dict[str, Any]) -> dict[str, Any]:
         "health": record.get("health", "unknown"),
         "driver": record.get("driver", "acp_stdio"),
         "protocolVersion": record.get("protocol_version", 1),
-        "modelAccess": dict(record.get("model_access") or {"mode": "cyrene_managed", "profileId": "primary"}),
+        "modelAccess": {"mode": "agent_managed"},
+        "defaultPermissionPolicy": str(record.get("default_permission_policy") or "auto_in_worktree"),
         "capabilities": dict(record.get("capabilities") or {}),
         "capabilitiesRevision": int(record.get("capabilities_revision") or 1),
         "negotiatedCapabilities": dict(record.get("negotiated_capabilities") or {}),
@@ -674,7 +676,7 @@ def recommended_agent_cards() -> list[dict[str, Any]]:
             "runtimeState": record.get("runtime_state", "") if record else "",
             "authState": record.get("auth_state", "not_configured") if record else "",
             "capabilities": spec.get("capabilities", {}),
-            "defaultModelAccess": spec.get("default_model_access", "cyrene_managed"),
+            "defaultModelAccess": "agent_managed",
             "checksums": {
                 "sha256": ((spec.get("distribution") or {}).get("platforms") or {}).get(
                     _agent_platform_key(), {}
@@ -683,6 +685,27 @@ def recommended_agent_cards() -> list[dict[str, Any]]:
             "verified": True,
         })
     return cards
+
+
+def _login_command_for(record: dict[str, Any]) -> str:
+    agent_id = str(record.get("agent_id") or "").strip()
+    spec = RECOMMENDED_AGENTS.get(agent_id) or {}
+    raw = str(
+        spec.get("login_command")
+        or (record.get("manifest") or {}).get("loginCommand")
+        or ""
+    ).strip()
+    if raw:
+        return raw
+    cmd = str(record.get("command") or "").strip()
+    return cmd
+
+
+def _auth_methods_for(record: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = record.get("auth_methods")
+    if not isinstance(raw, list):
+        return []
+    return [dict(item) for item in raw if isinstance(item, dict) and item.get("id")]
 
 
 def get_agent_detail(installation_id: str) -> dict[str, Any]:
@@ -694,12 +717,17 @@ def get_agent_detail(installation_id: str) -> dict[str, Any]:
         "state": record.get("install_state", "installed"),
         "installedAt": record.get("installed_at", ""),
         "command": record.get("command", ""),
+        "loginCommand": _login_command_for(record),
+        "authMethods": _auth_methods_for(record),
         "capabilities": record.get("capabilities", {}),
         "negotiatedCapabilities": record.get("negotiated_capabilities", {}),
-        "defaultModelAccess": dict(record.get("model_access") or {"mode": "cyrene_managed", "profileId": "primary"}),
+        "defaultModelAccess": {"mode": "agent_managed"},
+        "defaultPermissionPolicy": str(record.get("default_permission_policy") or "auto_in_worktree"),
         "auth": {
             "state": record.get("auth_state", "not_configured"),
             "method": (record.get("manifest") or {}).get("auth", {}),
+            "methods": _auth_methods_for(record),
+            "loginCommand": _login_command_for(record),
         },
         "runtime": {
             "transport": record.get("driver", "acp_stdio"),
@@ -730,22 +758,20 @@ def update_agent_settings(installation_id: str, changes: dict[str, Any], *, acto
         if not isinstance(model_access, dict):
             raise ValueError("agent_settings_invalid")
         mode = str(model_access.get("mode") or "").strip()
-        if mode not in ALLOWED_MODEL_ACCESS:
+        if mode != "agent_managed":
             raise ValueError("agent_settings_invalid")
-        if mode == "cyrene_managed":
-            profile_id = str(model_access.get("profileId") or "primary").strip()
-            if not re.fullmatch(_PROFILE_ID_PATTERN, profile_id):
-                raise ValueError("agent_settings_invalid")
-            if profile_id != "primary":
-                raise ValueError("agent_settings_invalid")
-            record["model_access"] = {"mode": mode, "profileId": profile_id}
-        else:
-            record["model_access"] = {"mode": mode}
+        record["model_access"] = {"mode": "agent_managed"}
+    if "defaultPermissionPolicy" in changes:
+        policy = str(changes["defaultPermissionPolicy"] or "").strip()
+        if policy not in ALLOWED_PERMISSION_POLICIES:
+            raise ValueError("agent_settings_invalid")
+        record["default_permission_policy"] = policy
     record["updated_at"] = _now()
     update_installation_record(record)
     audit(actor, "agent.settings", f"agent:{installation_id}", {
         "enabled": record.get("enabled"),
-        "model_access": {key: value for key, value in record.get("model_access", {}).items()},
+        "model_access": dict(record.get("model_access") or {"mode": "agent_managed"}),
+        "default_permission_policy": record.get("default_permission_policy", "auto_in_worktree"),
     })
     return get_agent_detail(installation_id)
 
@@ -762,53 +788,89 @@ def _require_installation(installation_id: str) -> dict[str, Any]:
     return record
 
 
-async def auth_agent(installation_id: str, action: str) -> dict[str, Any]:
+async def auth_agent(installation_id: str, action: str, *, method_id: str = "") -> dict[str, Any]:
     record = _require_installation(installation_id)
-    from cyrene.agents import AgentRuntimeError, AgentStartRequest, get_acp_runtime_service
+    from cyrene.agents import AgentStartRequest, get_acp_runtime_service
+    from cyrene.agents.errors import AgentRuntimeError
 
     recovery_record = dict(record)
-    # Authentication is the recovery path for expired/failed credentials, so
-    # it must be able to start the Agent even when normal prompts are gated.
     recovery_record["auth_state"] = "not_configured"
     connection = await get_acp_runtime_service().driver().connect(AgentStartRequest(
         installation_id=installation_id,
         settings={"installation": recovery_record},
-        model_access=record.get("model_access"),
+        model_access={"mode": "agent_managed"},
+        session_key=f"auth:{installation_id}",
+        keep_warm=False,
     ))
     try:
-        await connection._ensure_initialized()
         if action == "logout":
-            auth_caps = connection.transport.agent_capabilities.get("auth")
-            if not isinstance(auth_caps, dict) or "logout" not in auth_caps:
-                raise AgentRuntimeError(
-                    "capability_missing",
+            local_only = False
+            try:
+                await connection.logout()
+            except AgentRuntimeError as exc:
+                if exc.kind != "capability_missing":
+                    raise
+                local_only = True
+            record["auth_state"] = "not_configured"
+            record["updated_at"] = _now()
+            update_installation_record(record)
+            return {
+                "ok": True,
+                "agentId": record.get("agent_id", ""),
+                "installationId": installation_id,
+                "authState": "not_configured",
+                "localOnly": local_only,
+                "message": (
                     localized(
-                        "The agent does not support ACP logout.",
-                        "该智能体不支持 ACP 登出。",
+                        "Disconnected in Cyrene. Sign out in the assistant's terminal if you also want to clear local credentials.",
+                        "已在 Cyrene 中断开连接；如需同时清除本地凭据，请在助手终端中退出账号。",
+                    )
+                    if local_only
+                    else localized("Signed out.", "已退出登录。")
+                ),
+                "agent": get_agent_detail(installation_id),
+            }
+
+        auth_methods: list[dict[str, Any]] = []
+        if hasattr(connection, "ensure_initialized"):
+            handshake = await connection.ensure_initialized()
+            raw_methods = handshake.get("authMethods") if isinstance(handshake, dict) else []
+            if isinstance(raw_methods, list):
+                auth_methods = [dict(m) for m in raw_methods if isinstance(m, dict) and m.get("id")]
+                record["auth_methods"] = auth_methods
+        try:
+            await connection.authenticate({"methodId": method_id} if method_id else {})
+        except AgentRuntimeError as exc:
+            if exc.kind == "capability_missing":
+                record["updated_at"] = _now()
+                update_installation_record(record)
+                return {
+                    "ok": False,
+                    "requiresTerminalLogin": True,
+                    "code": "terminal_login_required",
+                    "loginCommand": _login_command_for(record),
+                    "authMethods": auth_methods,
+                    "agentId": record.get("agent_id", ""),
+                    "installationId": installation_id,
+                    "message": localized(
+                        "Complete sign-in in your terminal, then click Verify connection.",
+                        "请在终端完成登录，然后点击「验证连接」。",
                     ),
-                )
-            await connection.transport.request("logout", {})
-            state = "not_configured"
-        else:
-            method = next(
-                (item for item in connection.transport.auth_methods if str(item.get("type") or "agent") != "terminal"),
-                None,
-            )
-            method_id = str((method or {}).get("id") or "").strip()
-            if not method_id:
-                raise AgentRuntimeError(
-                    "capability_missing",
-                    localized(
-                        "The agent does not provide an in-protocol login method.",
-                        "该智能体未提供协议内登录方式。",
-                    ),
-                )
-            await connection.transport.request("authenticate", {"methodId": method_id})
-            state = "connected"
-        record["auth_state"] = state
+                    "agent": get_agent_detail(installation_id),
+                }
+            raise
+        record["auth_state"] = "connected"
         record["updated_at"] = _now()
         update_installation_record(record)
-        return {"ok": True, "agentId": record.get("agent_id", ""), "installationId": installation_id, "authState": state}
+        return {
+            "ok": True,
+            "agentId": record.get("agent_id", ""),
+            "installationId": installation_id,
+            "authState": "connected",
+            "authMethods": auth_methods,
+            "message": localized("Signed in successfully.", "登录成功。"),
+            "agent": get_agent_detail(installation_id),
+        }
     finally:
         await connection.close()
 
@@ -821,7 +883,9 @@ async def probe_agent(installation_id: str) -> dict[str, Any]:
         connection = await get_acp_runtime_service().driver().connect(AgentStartRequest(
             installation_id=installation_id,
             settings={"installation": record},
-            model_access=record.get("model_access"),
+            model_access={"mode": "agent_managed"},
+            session_key=f"probe:{installation_id}",
+            keep_warm=False,
         ))
         try:
             handshake = await connection.transport.initialize()
@@ -874,8 +938,13 @@ async def probe_agent(installation_id: str) -> dict[str, Any]:
             "image": "supported" if isinstance(prompt_capabilities, dict) and prompt_capabilities.get("image") is True else "unsupported",
         },
     }
+    raw_methods = handshake.get("authMethods") if isinstance(handshake, dict) else []
+    if isinstance(raw_methods, list):
+        record["auth_methods"] = [dict(m) for m in raw_methods if isinstance(m, dict) and m.get("id")]
     record["health"] = "healthy"
     record["runtime_state"] = "not_started"
+    if record.get("auth_state") in {"failed", "expired"}:
+        record["auth_state"] = "connected"
     record["negotiated_capabilities"] = raw_capabilities
     record["capabilities"] = merge_capabilities(record.get("capabilities"), raw_capabilities, probed_capabilities)
     record["capabilities_revision"] = int(record.get("capabilities_revision") or 0) + 1

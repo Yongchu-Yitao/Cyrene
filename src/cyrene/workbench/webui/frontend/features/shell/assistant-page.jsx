@@ -125,6 +125,26 @@ function useAssistantShellSync(assistant, personalAssistantId, selected, setSele
   }, [taskRequest, onTaskOpened]);
 }
 
+function selectIfPersonal(currentId, personalId, value) {
+  return currentId === personalId ? value : null;
+}
+
+function useDuplexSidePane() {
+  var [pane, setPane] = React.useState(null);
+  var openRef = React.useRef(false);
+  var onChange = React.useCallback(function (nextPane) {
+    var nextOpen = Boolean(nextPane && nextPane.content);
+    if (openRef.current !== nextOpen) {
+      openRef.current = nextOpen;
+      if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+        window.dispatchEvent(new CustomEvent("workbench:pane-layout-change"));
+      }
+    }
+    setPane(nextPane || null);
+  }, []);
+  return [pane, onChange];
+}
+
 function PersonalAssistantPage({ context, active = true }) {
   var loadingRef = React.useRef(null);
   var [snapshot, setSnapshot] = React.useState(null);
@@ -135,6 +155,7 @@ function PersonalAssistantPage({ context, active = true }) {
   var [query, setQuery] = React.useState("");
   var [homeRevision, setHomeRevision] = React.useState(0);
   var [attempt, setAttempt] = React.useState(0);
+  var [duplexSidePane, handleDuplexSideChange] = useDuplexSidePane();
   var [resourceCounts, receiveResourceCount] = useResourceCounts();
   var [filesByTask, receiveFiles] = useTaskFiles();
   var tasks = snapshot ? snapshot.sessions : [];
@@ -220,6 +241,7 @@ function PersonalAssistantPage({ context, active = true }) {
     assistantBrowserRequest: context.assistant.browserRequest,
     onAssistantBrowserOpened: context.assistant.browserOpened,
     railOverride: renderRail, requestedChatId: sessionId, requestedChatRevision: homeRevision, hideConversationPanel: true,
+    companionRightPane: selectIfPersonal(sessionId, personalAssistantId, duplexSidePane),
     navCollapsed: context.navigation.railCollapsed,
     onToggleNavCollapsed: context.navigation.toggleSidebar,
     onActiveChatIdChange: function (id) { if (id) setSelected(id); },
@@ -227,6 +249,7 @@ function PersonalAssistantPage({ context, active = true }) {
       var task = tasks.find(function (item) { return item.session_id === surface.sessionId; });
       return <AssistantChat key={surface.sessionId} sessionId={surface.sessionId} active={active} cache={surface.chatCache}
         personalAssistant={surface.sessionId === personalAssistantId}
+        onDuplexSideChange={selectIfPersonal(surface.sessionId, personalAssistantId, handleDuplexSideChange)}
         gripActions={surface.gripActions}
         project={project} title={task ? task.title : "Cyrene"} onOpenFile={surface.onOpenFile} onOpenResult={surface.onOpenResult} onOpenBoost={surface.onOpenBoost}
         permissionRequests={surface.sessionId === personalAssistantId ? snapshot.sessions.filter(function (item) {

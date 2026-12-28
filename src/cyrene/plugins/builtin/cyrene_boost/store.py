@@ -159,6 +159,25 @@ class BoostStore:
             cols = {row[1] for row in conn.execute("PRAGMA table_info(boost_groups)").fetchall()}
             if "ended_at" not in cols:
                 conn.execute("ALTER TABLE boost_groups ADD COLUMN ended_at TEXT NOT NULL DEFAULT ''")
+            if "allow_external_agents" not in cols:
+                conn.execute("ALTER TABLE boost_groups ADD COLUMN allow_external_agents INTEGER NOT NULL DEFAULT 0")
+            if "commander_executor_id" not in cols:
+                conn.execute("ALTER TABLE boost_groups ADD COLUMN commander_executor_id TEXT NOT NULL DEFAULT 'cyrene'")
+            task_cols = {row[1] for row in conn.execute("PRAGMA table_info(boost_tasks)").fetchall()}
+            for col_name, col_def in (
+                ("executor_id", "TEXT NOT NULL DEFAULT 'cyrene'"),
+                ("executor_name", "TEXT NOT NULL DEFAULT 'Cyrene'"),
+                ("agent_binding_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("worktree_path", "TEXT NOT NULL DEFAULT ''"),
+                ("branch_name", "TEXT NOT NULL DEFAULT ''"),
+                ("base_commit", "TEXT NOT NULL DEFAULT ''"),
+                ("inspect_worktree_of", "TEXT NOT NULL DEFAULT ''"),
+                ("permission_policy", "TEXT NOT NULL DEFAULT ''"),
+                ("merge_status", "TEXT NOT NULL DEFAULT ''"),
+                ("merge_commit", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in task_cols:
+                    conn.execute(f"ALTER TABLE boost_tasks ADD COLUMN {col_name} {col_def}")
 
     def replay_receipt(self, key: str, fingerprint: str) -> dict[str, Any] | None:
         with self._conn() as conn:
@@ -191,8 +210,9 @@ class BoostStore:
                     group_id, owner_session_id, trigger_run_id, owner_kind, project_id,
                     workspace_path, work_device_json, permission_mode, reasoning_effort,
                     title, contract, self_work_json, status, requested_concurrency,
-                    effective_concurrency, delivery_summary, created_at, updated_at, delivered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    effective_concurrency, delivery_summary, created_at, updated_at, delivered_at,
+                    allow_external_agents, commander_executor_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     group["group_id"],
@@ -214,6 +234,8 @@ class BoostStore:
                     now,
                     now,
                     "",
+                    1 if group.get("allow_external_agents") else 0,
+                    str(group.get("commander_executor_id") or "cyrene"),
                 ),
             )
             for idx, task in enumerate(tasks):
@@ -224,8 +246,11 @@ class BoostStore:
                         session_id, goal, files_json, deliverable, criteria, depends_on_json,
                         brief, status, latest_summary, preview_json, pending_question_json,
                         usage_json, error, retry_count, ask_count, constraint_version_applied,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        created_at, updated_at,
+                        executor_id, executor_name, agent_binding_json, worktree_path,
+                        branch_name, base_commit, inspect_worktree_of, permission_policy,
+                        merge_status, merge_commit
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task["task_id"],
@@ -253,6 +278,16 @@ class BoostStore:
                         int(task.get("constraint_version_applied", 0) or 0),
                         now,
                         now,
+                        str(task.get("executor_id") or "cyrene"),
+                        str(task.get("executor_name") or "Cyrene"),
+                        _json_dumps(task.get("agent_binding") or {}),
+                        str(task.get("worktree_path") or ""),
+                        str(task.get("branch_name") or ""),
+                        str(task.get("base_commit") or ""),
+                        str(task.get("inspect_worktree_of") or ""),
+                        str(task.get("permission_policy") or ""),
+                        str(task.get("merge_status") or ""),
+                        str(task.get("merge_commit") or ""),
                     ),
                 )
         return self.get_group_snapshot(group["group_id"]) or {}
@@ -272,8 +307,11 @@ class BoostStore:
                     session_id, goal, files_json, deliverable, criteria, depends_on_json,
                     brief, status, latest_summary, preview_json, pending_question_json,
                     usage_json, error, retry_count, ask_count, constraint_version_applied,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at,
+                    executor_id, executor_name, agent_binding_json, worktree_path,
+                    branch_name, base_commit, inspect_worktree_of, permission_policy,
+                    merge_status, merge_commit
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     task["task_id"],
@@ -301,6 +339,16 @@ class BoostStore:
                     int(task.get("constraint_version_applied", 0) or 0),
                     now,
                     now,
+                    str(task.get("executor_id") or "cyrene"),
+                    str(task.get("executor_name") or "Cyrene"),
+                    _json_dumps(task.get("agent_binding") or {}),
+                    str(task.get("worktree_path") or ""),
+                    str(task.get("branch_name") or ""),
+                    str(task.get("base_commit") or ""),
+                    str(task.get("inspect_worktree_of") or ""),
+                    str(task.get("permission_policy") or ""),
+                    str(task.get("merge_status") or ""),
+                    str(task.get("merge_commit") or ""),
                 ),
             )
             conn.execute("UPDATE boost_groups SET updated_at = ? WHERE group_id = ?", (now, group_id))
@@ -339,6 +387,7 @@ class BoostStore:
             "preview": "preview_json",
             "pending_question": "pending_question_json",
             "usage": "usage_json",
+            "agent_binding": "agent_binding_json",
         }
         cols: list[str] = []
         vals: list[Any] = []
@@ -607,10 +656,13 @@ class BoostStore:
             "updated_at": row["updated_at"],
             "delivered_at": row["delivered_at"],
             "ended_at": row["ended_at"] if "ended_at" in keys else "",
+            "allow_external_agents": bool(row["allow_external_agents"]) if "allow_external_agents" in keys else False,
+            "commander_executor_id": row["commander_executor_id"] if "commander_executor_id" in keys else "cyrene",
         }
 
     @staticmethod
     def _task_dict(row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
         return {
             "task_id": row["task_id"],
             "group_id": row["group_id"],
@@ -637,6 +689,16 @@ class BoostStore:
             "constraint_version_applied": int(row["constraint_version_applied"] or 0),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "executor_id": row["executor_id"] if "executor_id" in keys else "cyrene",
+            "executor_name": row["executor_name"] if "executor_name" in keys else "Cyrene",
+            "agent_binding": _json_loads(row["agent_binding_json"], {}) if "agent_binding_json" in keys else {},
+            "worktree_path": row["worktree_path"] if "worktree_path" in keys else "",
+            "branch_name": row["branch_name"] if "branch_name" in keys else "",
+            "base_commit": row["base_commit"] if "base_commit" in keys else "",
+            "inspect_worktree_of": row["inspect_worktree_of"] if "inspect_worktree_of" in keys else "",
+            "permission_policy": row["permission_policy"] if "permission_policy" in keys else "",
+            "merge_status": row["merge_status"] if "merge_status" in keys else "",
+            "merge_commit": row["merge_commit"] if "merge_commit" in keys else "",
         }
 
     @staticmethod

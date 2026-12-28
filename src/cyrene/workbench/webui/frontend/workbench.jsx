@@ -205,11 +205,22 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
     function openSettings(event) {
       var detail = event && event.detail && typeof event.detail === "object" ? event.detail : {};
       setSettingsTab(String(detail.tab || ""));
-      setSettingsScrollTo(null);
+      setSettingsScrollTo(detail.scrollTo ? String(detail.scrollTo) : null);
+      setFullPage("settings");
+    }
+    function openAgentDetail(event) {
+      var detail = event && event.detail && typeof event.detail === "object" ? event.detail : {};
+      var targetId = String(detail.installationId || detail.agentId || "").trim();
+      setSettingsTab("external-agents");
+      setSettingsScrollTo(targetId ? "agent-detail:" + targetId : "setting-external-agents");
       setFullPage("settings");
     }
     window.addEventListener("cyrene:open-settings", openSettings);
-    return function () { window.removeEventListener("cyrene:open-settings", openSettings); };
+    window.addEventListener("cyrene:open-agent-detail", openAgentDetail);
+    return function () {
+      window.removeEventListener("cyrene:open-settings", openSettings);
+      window.removeEventListener("cyrene:open-agent-detail", openAgentDetail);
+    };
   }, []);
 
   useWorkbenchLiveActivitySubscriptions(

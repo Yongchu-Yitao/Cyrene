@@ -49,6 +49,27 @@ export function harness(file, extras = {}) {
     vm.runInNewContext(transformSync(source, {loader:"jsx", format:"cjs"}).code, historyContext);
     dependencies.useHistoryWindow = historyContext.module.exports.useHistoryWindow;
   }
+  if (file.endsWith("assistant-chat.jsx") && !dependencies.useAssistantDuplex) {
+    if (!dependencies.WbcVoice) dependencies.WbcVoice = { subscribe: () => () => {}, stop: () => {} };
+    if (!dependencies.wbLiveStatus) dependencies.wbLiveStatus = { acquire: () => () => {} };
+    if (!dependencies.WBC_ICONS) dependencies.WBC_ICONS = { copy: null, check: null, x: null };
+    if (!dependencies.wbcFormatTime) dependencies.wbcFormatTime = () => "";
+    if (!dependencies.wbcRenderMarkdown) dependencies.wbcRenderMarkdown = (text) => String(text || "");
+    const stateContext = {...context, module:{exports:{}}};
+    const stateSrc = readFileSync(new URL("./assistant-duplex-state.mjs", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(stateSrc, {loader:"js", format:"cjs"}).code, stateContext);
+    Object.assign(dependencies, stateContext.module.exports);
+    const voiceContext = {...context, module:{exports:{}}};
+    const voiceSrc = readFileSync(new URL("./assistant-duplex-voice.jsx", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(voiceSrc, {loader:"jsx", format:"cjs"}).code, voiceContext);
+    Object.assign(dependencies, voiceContext.module.exports);
+    const duplexContext = {...context, module:{exports:{}}};
+    const duplexSrc = readFileSync(new URL("./assistant-duplex.jsx", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(duplexSrc, {loader:"jsx", format:"cjs"}).code, duplexContext);
+    dependencies.useAssistantDuplex = duplexContext.module.exports.useAssistantDuplex;
+    dependencies.AssistantDuplexSideReplies = duplexContext.module.exports.AssistantDuplexSideReplies;
+    dependencies.AssistantDuplexVoiceButton = duplexContext.module.exports.AssistantDuplexVoiceButton;
+  }
   vm.runInNewContext(transformSync(readFileSync(new URL(file, import.meta.url),'utf8'),{loader:'jsx',format:'cjs'}).code,context);
   function flush() {
     for(let turn=0;turn<30;turn++) {

@@ -216,7 +216,7 @@ def _register_create_route(router: APIRouter, context: ChatRouteContext):
                     "driver": installation.get("driver", ""),
                     "protocolVersion": installation.get("protocol_version", 1),
                 }
-                model_access_snapshot = dict(installation.get("model_access") or {"mode": "cyrene_managed", "profileId": "primary"})
+                model_access_snapshot = {"mode": "agent_managed"}
                 capabilities_snapshot = dict(installation.get("capabilities") or {})
 
         if (
