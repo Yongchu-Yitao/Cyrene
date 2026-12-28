@@ -73,6 +73,7 @@ async def call_duplex_fast_model(
     max_tokens: int | None = None,
     temperature: float | None = None,
     response_format: dict[str, Any] | None = None,
+    model_stream: Any = None,
 ) -> str:
     """Invoke a lightweight low-latency model completion via Cyrene's model gateway."""
     from cyrene.model.messages import assistant_text
@@ -92,6 +93,7 @@ async def call_duplex_fast_model(
         caller=caller,
         session_id=f"duplex:{session_id}",
         model_identity=candidate,
+        model_stream=model_stream,
     )
     return assistant_text(response).strip()
 
@@ -106,18 +108,41 @@ async def tier1_model_classifier(
         messages,
         session_id=unit.session_id,
         caller="cyrene_duplex_arbitrator",
-        max_tokens=1024,
+        max_tokens=512,
         temperature=0.0,
         response_format={"type": "json_object"},
     )
     return _extract_json_object(raw)
 
 
-async def side_model_responder(messages: list[dict[str, str]]) -> str:
+async def side_model_responder(
+    messages: list[dict[str, str]],
+    *,
+    on_delta: Callable[[str], Any] | None = None,
+    on_reset: Callable[[], Any] | None = None,
+) -> str:
+    async def _stream_sink(event: dict[str, Any]) -> None:
+        if not isinstance(event, Mapping):
+            return
+        etype = str(event.get("type") or "")
+        if etype == "reply_start" and event.get("reset") is True:
+            if callable(on_reset):
+                maybe = on_reset()
+                if asyncio.iscoroutine(maybe):
+                    await maybe
+            return
+        if etype == "reply_delta" and callable(on_delta):
+            delta = str(event.get("delta") or "")
+            if delta:
+                maybe = on_delta(delta)
+                if asyncio.iscoroutine(maybe):
+                    await maybe
+
     return await call_duplex_fast_model(
         messages,
         session_id=ASSISTANT_ID,
         caller="cyrene_duplex_side_responder",
+        model_stream=_stream_sink if (callable(on_delta) or callable(on_reset)) else None,
     )
 
 

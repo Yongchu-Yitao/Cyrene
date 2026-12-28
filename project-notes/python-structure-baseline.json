@@ -1594,7 +1594,7 @@
     "decisions": 21
   },
   "src/cyrene/workbench/chat/chat_runs.py": {
-    "module_lines": 2287
+    "module_lines": 2351
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRun": {
     "fields": 40
@@ -2331,24 +2331,25 @@
     "decisions": 27
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/arbitrator.py::ParallelArbitrator.classify_tier0": {
-    "lines": 145,
+    "lines": 146,
     "decisions": 31
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/arbitrator.py::ParallelArbitrator.classify_heuristic": {
-    "lines": 110
+    "lines": 186,
+    "decisions": 38
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py": {
-    "module_lines": 1635
+    "module_lines": 2029
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator": {
-    "methods": 47
+    "methods": 55
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator.admit_input": {
-    "lines": 106
+    "lines": 116
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator._apply_decision": {
-    "lines": 197,
-    "decisions": 37
+    "lines": 227,
+    "decisions": 38
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator.set_voice_mode": {
     "lines": 113
@@ -2382,8 +2383,8 @@
     "decisions": 45
   },
   "src/cyrene/workbench/chat/chat_runs.py::_notify_duplex_stream_observer": {
-    "decisions": 23,
-    "nesting": 7
+    "decisions": 32,
+    "nesting": 10
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRunManager": {
     "methods": 26
@@ -2393,5 +2394,17 @@
   },
   "src/cyrene/workbench/persistence/chat_repository.py::ChatRepository._write_chat_row": {
     "decisions": 34
+  },
+  "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator.on_main_stream_finished": {
+    "lines": 179,
+    "decisions": 62,
+    "nesting": 6
+  },
+  "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator._arbitrate_and_apply": {
+    "decisions": 23
+  },
+  "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator._execute_side_reply": {
+    "lines": 184,
+    "decisions": 21
   }
 }

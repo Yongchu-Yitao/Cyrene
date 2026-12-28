@@ -41,6 +41,7 @@ from .voice_ports import ApiVoiceEgressPort, ApiVoiceIngressPort, NullApiVoiceEg
 logger = logging.getLogger(__name__)
 
 _MAX_REPLAY_FRAMES = 400
+_NON_WORK_DIRECT_TOOLS = frozenset({"send_message", "exit_voice_mode"})
 
 
 class DuplexHostPort(Protocol):
@@ -117,6 +118,16 @@ class _SessionRuntime:
     active_utterance: UtteranceProjection | None = None
     latest_watermark: PlaybackWatermark | None = None
     pending_tool_summary: str = ""
+    active_run_id: str = ""
+    active_turn_generation: int = 0
+    current_work_request: str = ""
+    active_tools: list[str] = field(default_factory=list)
+    work_turn_used_tools: bool = False
+    side_conversation_active: bool = False
+    active_side_id: str = ""
+    side_replies_in_flight: int = 0
+    deferred_work_spoken_text: str = ""
+    user_muted_turn_tts: bool = False
     event_seq: int = 0
     recent_frames: list[dict[str, Any]] = field(default_factory=list)
     subscribers: dict[str, asyncio.Queue[dict[str, Any] | bytes]] = field(default_factory=dict)
@@ -183,6 +194,19 @@ class DuplexCoordinator:
         self._voice_wake_delay_ms = max(0, int(voice_wake_delay_ms))
         self._sessions: dict[str, _SessionRuntime] = {}
         self._trace_listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._observer_attacher: Callable[[], bool] | None = None
+
+    def set_observer_attacher(self, attacher: Callable[[], bool] | None) -> None:
+        self._observer_attacher = attacher
+
+    def ensure_observers_attached(self) -> bool:
+        if self._observer_attacher is None:
+            return False
+        try:
+            return bool(self._observer_attacher())
+        except Exception:
+            logger.debug("Duplex observer attach attempt failed", exc_info=True)
+            return False
 
     def now_ms(self) -> int:
         return int(self._now_ms_fn())
@@ -208,6 +232,58 @@ class DuplexCoordinator:
 
     def current_generation(self, session_id: str) -> int:
         return int(self.store.get_or_create_session(session_id)["session_generation"])
+
+    def active_turn_generation(self, session_id: str) -> int:
+        rt = self._runtime(session_id)
+        if rt.active_turn_generation <= 0:
+            rt.active_turn_generation = self.current_generation(session_id)
+        return rt.active_turn_generation
+
+    def on_turn_started(self, session_id: str) -> int:
+        self.ensure_observers_attached()
+        rt = self._runtime(session_id)
+        gen = self.current_generation(session_id)
+        rt.active_turn_generation = gen
+        self.barrier.acknowledge_generation(session_id, gen)
+        return gen
+
+    def on_guidance_applied(self, session_id: str, *, run_id: str = "") -> int:
+        rt = self._runtime(session_id)
+        if run_id:
+            rt.active_run_id = run_id
+        gen = self.current_generation(session_id)
+        rt.active_turn_generation = gen
+        self.barrier.acknowledge_generation(session_id, gen)
+        return gen
+
+    def on_main_tool_started(self, session_id: str, tool_name: str, *, run_id: str = "") -> None:
+        self.ensure_observers_attached()
+        rt = self._runtime(session_id)
+        if run_id:
+            rt.active_run_id = run_id
+        name = str(tool_name or "").strip()
+        if name:
+            rt.pending_tool_summary = name
+            if name not in _NON_WORK_DIRECT_TOOLS:
+                rt.work_turn_used_tools = True
+                if name not in rt.active_tools:
+                    rt.active_tools.append(name)
+
+    def on_main_tool_finished(self, session_id: str, tool_name: str, *, run_id: str = "") -> None:
+        rt = self._runtime(session_id)
+        if run_id:
+            rt.active_run_id = run_id
+        name = str(tool_name or "").strip()
+        if name and name in rt.active_tools:
+            rt.active_tools.remove(name)
+        if not rt.active_tools:
+            rt.pending_tool_summary = ""
+
+    def consume_unsynced_side_exchanges(self, session_id: str, *, limit: int = 8) -> list[dict[str, Any]]:
+        exchanges = self.store.list_unsynced_side_exchanges(session_id, limit=limit)
+        if exchanges:
+            self.store.mark_side_exchanges_synced([str(item["side_id"]) for item in exchanges if item.get("side_id")])
+        return exchanges
 
     def _emit(self, session_id: str, frame_type: str, payload: dict[str, Any], *, generation: int | None = None) -> dict[str, Any]:
         rt = self._runtime(session_id)
@@ -265,6 +341,7 @@ class DuplexCoordinator:
         return resolve_api_voice_capabilities()
 
     def hello_payload(self, session_id: str) -> dict[str, Any]:
+        self.ensure_observers_attached()
         snap = self.store.snapshot(session_id)
         rt = self._runtime(session_id)
         voice_caps = self.voice_capabilities()
@@ -377,13 +454,19 @@ class DuplexCoordinator:
         return True
 
     def on_main_stream_started(self, session_id: str, *, utterance_id: str, run_id: str = "") -> None:
+        self.ensure_observers_attached()
         rt = self._runtime(session_id)
         self._cancel_voice_wakeup(rt)
+        if run_id:
+            rt.active_run_id = run_id
         if rt.mute_current_turn_tts and (not rt.muted_turn_run_id or (run_id and run_id != rt.muted_turn_run_id)):
-            rt.mute_current_turn_tts = False
-            rt.muted_turn_run_id = ""
+            if not rt.side_conversation_active:
+                rt.mute_current_turn_tts = False
+                rt.muted_turn_run_id = ""
         gen = self.current_generation(session_id)
-        if rt.voice_mode and not self._is_tts_muted_for_turn(rt, run_id):
+        if rt.active_turn_generation <= 0:
+            rt.active_turn_generation = gen
+        if rt.voice_mode and not self._is_tts_muted_for_turn(rt, run_id) and not rt.side_conversation_active:
             self._supersede_tts_audio(
                 rt,
                 reason="new_agent_reply",
@@ -433,35 +516,31 @@ class DuplexCoordinator:
         *,
         run_id: str = "",
         final_text: str = "",
+        intermediate: bool = False,
+        run_terminal: bool = True,
+        cancelled: bool = False,
     ) -> None:
         rt = self._runtime(session_id)
         utterance = rt.active_utterance
         already_spoken = bool(run_id and rt.last_spoken_run_id == run_id)
-        effective_run_id = run_id or (utterance.run_id if utterance is not None else "")
-        tts_muted = self._is_tts_muted_for_turn(rt, effective_run_id)
-        if utterance is None and final_text and rt.voice_mode and not already_spoken and not tts_muted:
-            gen = self.current_generation(session_id)
-            utt_id = f"utt_{run_id or uuid4().hex[:8]}"
-            self._supersede_tts_audio(
-                rt,
-                reason="new_agent_reply",
-                new_utterance_id=utt_id,
-                min_generation=gen,
-                emit_flush=True,
-            )
-            utterance = UtteranceProjection(
-                utterance_id=utt_id,
-                generation=gen,
-                run_id=run_id,
-            )
-            rt.active_utterance = utterance
-            rt.sentence_buffer.reset()
-            rt.tts_segment_id = 0
-        if utterance is not None:
-            if rt.voice_mode and not tts_muted:
-                if final_text and not utterance.display_text and not already_spoken:
-                    utterance.append_display(final_text)
-                    for spoken_text, start_char, end_char in rt.sentence_buffer.push_delta(final_text):
+        effective_run_id = run_id or (utterance.run_id if utterance is not None else rt.active_run_id)
+        tts_muted = self._is_tts_muted_for_turn(rt, effective_run_id) or rt.user_muted_turn_tts
+        side_chat_was_active = bool(rt.side_conversation_active)
+        if intermediate or not run_terminal:
+            if utterance is not None:
+                if not cancelled and rt.voice_mode and not tts_muted and not side_chat_was_active:
+                    if not intermediate and final_text and not utterance.display_text and not already_spoken:
+                        utterance.append_display(final_text)
+                        for spoken_text, start_char, end_char in rt.sentence_buffer.push_delta(final_text):
+                            seg = SpokenSegment(
+                                segment_id=rt.tts_segment_id,
+                                spoken_text=spoken_text,
+                                display_start=start_char,
+                                display_end=end_char,
+                            )
+                            rt.tts_segment_id += 1
+                            self._enqueue_tts_segment(rt, utterance.generation, utterance.utterance_id, seg)
+                    for spoken_text, start_char, end_char in rt.sentence_buffer.flush():
                         seg = SpokenSegment(
                             segment_id=rt.tts_segment_id,
                             spoken_text=spoken_text,
@@ -470,32 +549,142 @@ class DuplexCoordinator:
                         )
                         rt.tts_segment_id += 1
                         self._enqueue_tts_segment(rt, utterance.generation, utterance.utterance_id, seg)
-                for spoken_text, start_char, end_char in rt.sentence_buffer.flush():
-                    seg = SpokenSegment(
-                        segment_id=rt.tts_segment_id,
-                        spoken_text=spoken_text,
-                        display_start=start_char,
-                        display_end=end_char,
-                    )
-                    rt.tts_segment_id += 1
-                    self._enqueue_tts_segment(rt, utterance.generation, utterance.utterance_id, seg)
+                    if not intermediate and effective_run_id:
+                        rt.last_spoken_run_id = effective_run_id
+                self._emit(
+                    session_id,
+                    "assistant.done",
+                    {
+                        "utterance_id": utterance.utterance_id,
+                        "run_id": effective_run_id,
+                        "total_chars": len(utterance.display_text),
+                        **({"intermediate": True} if intermediate else {}),
+                    },
+                    generation=utterance.generation,
+                )
+            elif (
+                not intermediate
+                and not cancelled
+                and final_text
+                and rt.voice_mode
+                and not already_spoken
+                and not tts_muted
+                and not side_chat_was_active
+            ):
+                gen = self.current_generation(session_id)
+                utt_id = f"utt_{effective_run_id or uuid4().hex[:8]}"
+                self._supersede_tts_audio(
+                    rt,
+                    reason="new_agent_reply",
+                    new_utterance_id=utt_id,
+                    min_generation=gen,
+                    emit_flush=True,
+                )
+                self._enqueue_tts_text(rt, gen, utt_id, final_text)
                 if effective_run_id:
                     rt.last_spoken_run_id = effective_run_id
-            self._emit(
-                session_id,
-                "assistant.done",
-                {
-                    "utterance_id": utterance.utterance_id,
-                    "run_id": run_id or utterance.run_id,
-                    "total_chars": len(utterance.display_text),
-                },
-                generation=utterance.generation,
-            )
+            rt.sentence_buffer.reset()
+            rt.active_utterance = None
+            return
+
+        if (
+            not cancelled
+            and rt.voice_mode
+            and side_chat_was_active
+            and not rt.user_muted_turn_tts
+            and not already_spoken
+            and (final_text or (utterance is not None and utterance.display_text))
+        ):
+            spoken_payload = (
+                final_text
+                if final_text
+                else (utterance.display_text if utterance is not None else "")
+            ).strip()
+            gen = self.current_generation(session_id)
+            utt_id = utterance.utterance_id if utterance is not None else f"utt_{effective_run_id or uuid4().hex[:8]}"
+            if spoken_payload:
+                if rt.side_replies_in_flight > 0:
+                    rt.deferred_work_spoken_text = spoken_payload
+                else:
+                    # Append cleanly behind the side conversation without cutting off active side TTS.
+                    self._enqueue_tts_text(rt, gen, utt_id, spoken_payload)
+                if effective_run_id:
+                    rt.last_spoken_run_id = effective_run_id
+            if utterance is not None:
+                self._emit(
+                    session_id,
+                    "assistant.done",
+                    {
+                        "utterance_id": utterance.utterance_id,
+                        "run_id": effective_run_id,
+                        "total_chars": len(utterance.display_text),
+                    },
+                    generation=utterance.generation,
+                )
+        elif not cancelled:
+            if utterance is None and final_text and rt.voice_mode and not already_spoken and not tts_muted:
+                gen = self.current_generation(session_id)
+                utt_id = f"utt_{run_id or uuid4().hex[:8]}"
+                self._supersede_tts_audio(
+                    rt,
+                    reason="new_agent_reply",
+                    new_utterance_id=utt_id,
+                    min_generation=gen,
+                    emit_flush=True,
+                )
+                utterance = UtteranceProjection(
+                    utterance_id=utt_id,
+                    generation=gen,
+                    run_id=run_id,
+                )
+                rt.active_utterance = utterance
+                rt.sentence_buffer.reset()
+                rt.tts_segment_id = 0
+            if utterance is not None:
+                if rt.voice_mode and not tts_muted:
+                    if final_text and not utterance.display_text and not already_spoken:
+                        utterance.append_display(final_text)
+                        for spoken_text, start_char, end_char in rt.sentence_buffer.push_delta(final_text):
+                            seg = SpokenSegment(
+                                segment_id=rt.tts_segment_id,
+                                spoken_text=spoken_text,
+                                display_start=start_char,
+                                display_end=end_char,
+                            )
+                            rt.tts_segment_id += 1
+                            self._enqueue_tts_segment(rt, utterance.generation, utterance.utterance_id, seg)
+                    for spoken_text, start_char, end_char in rt.sentence_buffer.flush():
+                        seg = SpokenSegment(
+                            segment_id=rt.tts_segment_id,
+                            spoken_text=spoken_text,
+                            display_start=start_char,
+                            display_end=end_char,
+                        )
+                        rt.tts_segment_id += 1
+                        self._enqueue_tts_segment(rt, utterance.generation, utterance.utterance_id, seg)
+                    if effective_run_id:
+                        rt.last_spoken_run_id = effective_run_id
+                self._emit(
+                    session_id,
+                    "assistant.done",
+                    {
+                        "utterance_id": utterance.utterance_id,
+                        "run_id": run_id or utterance.run_id,
+                        "total_chars": len(utterance.display_text),
+                    },
+                    generation=utterance.generation,
+                )
         rt.mute_current_turn_tts = False
+        rt.user_muted_turn_tts = False
         rt.muted_turn_run_id = ""
         rt.sentence_buffer.reset()
         rt.active_utterance = None
         rt.pending_tool_summary = ""
+        rt.active_tools.clear()
+        rt.work_turn_used_tools = False
+        rt.side_conversation_active = False
+        rt.current_work_request = ""
+        rt.active_run_id = ""
         rt.floor_state = "idle"
         rt.idle_since_ms = self.now_ms()
         self.store.set_floor_state(session_id, "idle", active_utterance_id="")
@@ -503,7 +692,12 @@ class DuplexCoordinator:
 
     def on_tool_preparing(self, session_id: str, tool_name: str, summary: str = "") -> None:
         rt = self._runtime(session_id)
-        rt.pending_tool_summary = f"{tool_name}: {summary}" if summary else str(tool_name)
+        name = str(tool_name or "").strip()
+        rt.pending_tool_summary = f"{name}: {summary}" if summary else name
+        if name and name not in _NON_WORK_DIRECT_TOOLS:
+            rt.work_turn_used_tools = True
+            if name not in rt.active_tools:
+                rt.active_tools.append(name)
 
     def on_client_watermark(self, session_id: str, watermark: PlaybackWatermark | None) -> None:
         if watermark is None:
@@ -553,6 +747,7 @@ class DuplexCoordinator:
 
     async def admit_input(self, item: DuplexInput) -> dict[str, Any]:
         """Single ingress for text, voice transcripts, and UI actions (zero 409 races)."""
+        self.ensure_observers_attached()
         session_id = item.session_id
         rt = self._runtime(session_id)
         request_id = item.client_request_id or f"duplex_{uuid4().hex[:12]}"
@@ -611,6 +806,13 @@ class DuplexCoordinator:
             ):
                 self._emit(session_id, "input.admitted", {"client_request_id": request_id, "state": "direct"})
                 self.store.update_input_decision(request_id, decision="DIRECT", status="applied")
+                rt.current_work_request = normalized_item.text
+                rt.active_tools.clear()
+                rt.work_turn_used_tools = False
+                rt.side_conversation_active = False
+                rt.deferred_work_spoken_text = ""
+                rt.active_turn_generation = gen
+                self.barrier.acknowledge_generation(session_id, gen)
                 dispatch = await self.host.start_main_turn(
                     session_id,
                     normalized_item.text,
@@ -638,25 +840,27 @@ class DuplexCoordinator:
                     "state": "arbitrating" if immediate_unit is not None else "listening",
                 },
             )
-            if immediate_unit is not None:
-                self.barrier.set_fragment_pending(session_id, rt.coalescer.has_pending)
-                decision = await self._arbitrate_and_apply(immediate_unit)
+            if immediate_unit is None:
+                if deadline_ms > 0:
+                    self._schedule_coalesce_flush(session_id, deadline_ms)
                 return {
                     "ok": True,
-                    "state": "arbitrated",
+                    "state": "listening",
                     "client_request_id": request_id,
-                    "generation": self.current_generation(session_id),
-                    "decision": decision.as_dict(),
+                    "generation": gen,
+                    "coalesce_deadline_ms": deadline_ms,
                 }
-            if deadline_ms > 0:
-                self._schedule_coalesce_flush(session_id, deadline_ms)
-            return {
-                "ok": True,
-                "state": "listening",
-                "client_request_id": request_id,
-                "generation": gen,
-                "coalesce_deadline_ms": deadline_ms,
-            }
+
+        # Run arbitration and side-reply execution outside admission_lock so subsequent
+        # user messages / barge-ins are never queued behind a slow LLM response.
+        decision = await self._arbitrate_and_apply(immediate_unit)
+        return {
+            "ok": True,
+            "state": "arbitrated",
+            "client_request_id": request_id,
+            "generation": self.current_generation(session_id),
+            "decision": decision.as_dict(),
+        }
 
     async def flush_coalescer_now(self, session_id: str) -> ArbitrationDecision | None:
         rt = self._runtime(session_id)
@@ -698,6 +902,7 @@ class DuplexCoordinator:
         session_id = unit.session_id
         rt = self._runtime(session_id)
         self.barrier.begin_arbitration(session_id)
+        barrier_released = False
         preempted = False
         new_gen: int | None = None
         try:
@@ -719,6 +924,15 @@ class DuplexCoordinator:
                 rt.barge_in_interrupted_at_ms > 0
                 and (self.now_ms() - rt.barge_in_interrupted_at_ms) <= 12000
             )
+            pending_tool_name = rt.pending_tool_summary.split(":", 1)[0].strip()
+            main_doing_work = bool(
+                status == "running"
+                and (
+                    rt.active_tools
+                    or rt.work_turn_used_tools
+                    or (pending_tool_name and pending_tool_name not in _NON_WORK_DIRECT_TOOLS)
+                )
+            )
             context = ArbitrationContext(
                 session_status=status,
                 active_utterance_tail=utterance.display_text[-300:] if utterance is not None else "",
@@ -729,6 +943,10 @@ class DuplexCoordinator:
                 pending_tool_summary=rt.pending_tool_summary,
                 active_tasks=active_tasks,
                 active_context_id=str(snap.get("active_context_id") or ""),
+                main_doing_work=main_doing_work,
+                active_tools=tuple(rt.active_tools),
+                current_work_request=rt.current_work_request,
+                side_conversation_active=rt.side_conversation_active,
             )
             decision = await self.arbitrator.arbitrate(unit, context)
             should_preempt_work = (
@@ -737,13 +955,20 @@ class DuplexCoordinator:
             )
             if decision.decision in {SteeringDecision.PREEMPT_PIVOT, SteeringDecision.PREEMPT_STOP} and should_preempt_work:
                 new_gen = self.store.bump_generation(session_id)
-                preempted = bool(decision.interrupt_main_turn or decision.cancel_target_tasks)
+                preempted = bool(
+                    (decision.interrupt_main_turn and status == "running")
+                    or decision.cancel_target_tasks
+                )
                 # Erect GenerationFence BEFORE releasing barrier or stopping tasks!
                 if decision.cancel_target_tasks:
                     for task_id in decision.target_task_ids:
                         updated = self.store.supersede_task(task_id, reason=decision.reason_code or "user_pivot")
                         if updated is not None:
                             self._emit(session_id, "task.ledger.patch", {"task": updated.as_dict()}, generation=new_gen)
+            # Release SideEffectBarrier immediately once arbitration & fence settle — never hold
+            # the barrier across slow side-reply LLM generation or host turn startup!
+            self.barrier.end_arbitration(session_id, preempted=preempted, new_generation=new_gen)
+            barrier_released = True
             return await self._apply_decision(
                 unit=unit,
                 decision=decision,
@@ -753,7 +978,8 @@ class DuplexCoordinator:
                 preempted=preempted,
             )
         finally:
-            self.barrier.end_arbitration(session_id, preempted=preempted, new_generation=new_gen)
+            if not barrier_released:
+                self.barrier.end_arbitration(session_id, preempted=preempted, new_generation=new_gen)
 
     async def _apply_decision(
         self,
@@ -839,6 +1065,12 @@ class DuplexCoordinator:
                     generation=effective_gen,
                 )
                 if res.get("promoted_to_next_turn") or res.get("status") == "chat_not_running":
+                    rt.current_work_request = unit.merged_text
+                    rt.active_tools.clear()
+                    rt.work_turn_used_tools = False
+                    rt.side_conversation_active = False
+                    rt.active_turn_generation = effective_gen
+                    self.barrier.acknowledge_generation(session_id, effective_gen)
                     await self.host.start_main_turn(
                         session_id,
                         unit.merged_text,
@@ -847,6 +1079,12 @@ class DuplexCoordinator:
                         generation=effective_gen,
                     )
             else:
+                rt.current_work_request = unit.merged_text
+                rt.active_tools.clear()
+                rt.work_turn_used_tools = False
+                rt.side_conversation_active = False
+                rt.active_turn_generation = effective_gen
+                self.barrier.acknowledge_generation(session_id, effective_gen)
                 await self.host.start_main_turn(
                     session_id,
                     unit.merged_text,
@@ -864,8 +1102,13 @@ class DuplexCoordinator:
             and not decision.interrupt_main_turn
             and not decision.cancel_target_tasks
         ):
-            rt.muted_turn_run_id = rt.active_utterance.run_id if rt.active_utterance is not None else ""
-            rt.mute_current_turn_tts = self.host.session_status(session_id) == "running"
+            rt.muted_turn_run_id = rt.active_run_id or (
+                rt.active_utterance.run_id if rt.active_utterance is not None else ""
+            )
+            running = self.host.session_status(session_id) == "running"
+            rt.mute_current_turn_tts = running
+            rt.user_muted_turn_tts = running
+            rt.deferred_work_spoken_text = ""
             self._supersede_tts_audio(
                 rt,
                 reason=decision.reason_code or "mute_speech_keep_working",
@@ -878,7 +1121,9 @@ class DuplexCoordinator:
 
         # PREEMPT_PIVOT / PREEMPT_STOP (cancelling or pivoting active work)
         rt.mute_current_turn_tts = False
+        rt.user_muted_turn_tts = False
         rt.muted_turn_run_id = ""
+        rt.active_side_id = ""
         watermark = unit.watermark or rt.latest_watermark
         delivered_prefix, kept_chars = reconcile_spoken_prefix(rt.active_utterance, watermark)
         truncated_id = (
@@ -920,6 +1165,9 @@ class DuplexCoordinator:
             return decision
 
         # PREEMPT_PIVOT: splice with exact delivered_prefix watermark
+        rt.current_work_request = unit.merged_text
+        rt.side_conversation_active = False
+        rt.deferred_work_spoken_text = ""
         watermark_payload = {
             "display_chars": kept_chars,
             "kept_text": delivered_prefix,
@@ -936,6 +1184,10 @@ class DuplexCoordinator:
                 spoken_watermark=watermark_payload,
             )
             if res.get("promoted_to_next_turn") or res.get("status") == "chat_not_running":
+                rt.active_tools.clear()
+                rt.work_turn_used_tools = False
+                rt.active_turn_generation = effective_gen
+                self.barrier.acknowledge_generation(session_id, effective_gen)
                 await self.host.start_main_turn(
                     session_id,
                     unit.merged_text,
@@ -944,6 +1196,10 @@ class DuplexCoordinator:
                     generation=effective_gen,
                 )
         else:
+            rt.active_tools.clear()
+            rt.work_turn_used_tools = False
+            rt.active_turn_generation = effective_gen
+            self.barrier.acknowledge_generation(session_id, effective_gen)
             await self.host.start_main_turn(
                 session_id,
                 unit.merged_text,
@@ -996,54 +1252,179 @@ class DuplexCoordinator:
     ) -> None:
         side_id = f"side_{uuid4().hex[:10]}"
         session_id = unit.session_id
+        rt = self._runtime(session_id)
+        if self.host.session_status(session_id) == "running":
+            # Isolate work-channel intermediate prose from hijacking TTS while the user
+            # converses on the parallel talk channel (even without background task_start).
+            rt.side_conversation_active = True
+            rt.mute_current_turn_tts = True
+            rt.muted_turn_run_id = rt.active_run_id or (
+                rt.active_utterance.run_id if rt.active_utterance is not None else ""
+            )
+        rt.active_side_id = side_id
+        rt.side_replies_in_flight += 1
         self._emit(
             session_id,
             "side.reply.start",
             {"side_id": side_id, "in_reply_to": unit.client_request_ids[0], "question": unit.merged_text},
             generation=generation,
         )
-        if self.side_responder is not None:
-            reply_text = await self.side_responder.respond(
-                question=unit.merged_text,
-                context_snapshot=context_snapshot,
-                active_tasks=active_tasks,
-                pending_question=pending_question,
-            )
-        else:
-            reply_text = localized(
-                "Side question noted: \"{question}\". Your main task is still running.",
-                "已收到你的旁路提问「{question}」，当前主任务仍在继续。",
-                question=unit.merged_text[:60],
-            )
-        self.store.record_side_exchange(
-            side_id=side_id,
-            session_id=session_id,
-            generation=generation,
-            request_text=unit.merged_text,
-            reply_text=reply_text,
-        )
-        self._emit(
-            session_id,
-            "side.reply.delta",
-            {"side_id": side_id, "delta": reply_text},
-            generation=generation,
-        )
-        self._emit(
-            session_id,
-            "side.reply.done",
-            {"side_id": side_id, "in_reply_to": unit.client_request_ids[0], "text": reply_text},
-            generation=generation,
-        )
-        rt = self._runtime(session_id)
-        if rt.voice_mode and reply_text:
-            self._supersede_tts_audio(
+        side_history = self.store.list_unsynced_side_exchanges(session_id, limit=12)
+        ongoing_work = {
+            "request": rt.current_work_request,
+            "active_tools": list(rt.active_tools),
+            "used_tools": bool(rt.work_turn_used_tools),
+            "output_tail": rt.active_utterance.display_text[-260:] if rt.active_utterance is not None else "",
+        }
+        streamed_chunks: list[str] = []
+        side_sentence_buf = VoiceSentenceBuffer()
+        side_seg_id = 0
+        tts_prepared = False
+        side_audio_epoch: int | None = None
+
+        def _is_still_current() -> bool:
+            return rt.active_side_id == side_id
+
+        def _prepare_side_tts(*, force_reset: bool = False) -> None:
+            nonlocal tts_prepared, side_audio_epoch
+            if not rt.voice_mode or not _is_still_current():
+                return
+            if tts_prepared and not force_reset:
+                return
+            tts_prepared = True
+            side_audio_epoch = self._supersede_tts_audio(
                 rt,
                 reason="new_side_reply",
                 new_utterance_id=side_id,
                 min_generation=generation,
                 emit_flush=True,
             )
-            self._enqueue_tts_text(rt, generation, side_id, reply_text)
+
+        def _on_side_reset() -> None:
+            nonlocal side_seg_id
+            streamed_chunks.clear()
+            side_sentence_buf.reset()
+            side_seg_id = 0
+            if tts_prepared:
+                _prepare_side_tts(force_reset=True)
+
+        def _on_side_delta(delta: str) -> None:
+            nonlocal side_seg_id
+            if not _is_still_current():
+                return
+            chunk = str(delta or "")
+            if not chunk:
+                return
+            streamed_chunks.append(chunk)
+            self._emit(
+                session_id,
+                "side.reply.delta",
+                {"side_id": side_id, "delta": chunk},
+                generation=generation,
+            )
+            if rt.voice_mode:
+                _prepare_side_tts()
+                for spoken_text, start_char, end_char in side_sentence_buf.push_delta(chunk):
+                    seg = SpokenSegment(
+                        segment_id=side_seg_id,
+                        spoken_text=spoken_text,
+                        display_start=start_char,
+                        display_end=end_char,
+                    )
+                    side_seg_id += 1
+                    self._enqueue_tts_segment(
+                        rt,
+                        generation,
+                        side_id,
+                        seg,
+                        audio_epoch=side_audio_epoch,
+                    )
+
+        try:
+            if self.side_responder is not None:
+                try:
+                    reply_text = await self.side_responder.respond(
+                        question=unit.merged_text,
+                        context_snapshot=context_snapshot,
+                        active_tasks=active_tasks,
+                        pending_question=pending_question,
+                        side_history=side_history,
+                        ongoing_work=ongoing_work,
+                        on_delta=_on_side_delta,
+                        on_reset=_on_side_reset,
+                        voice_mode=rt.voice_mode,
+                    )
+                except TypeError:
+                    reply_text = await self.side_responder.respond(
+                        question=unit.merged_text,
+                        context_snapshot=context_snapshot,
+                        active_tasks=active_tasks,
+                        pending_question=pending_question,
+                    )
+            else:
+                reply_text = localized(
+                    "Got it — we can talk about \"{question}\" while my current work keeps running.",
+                    "行，咱们先聊「{question}」，手头的活还在继续。",
+                    question=unit.merged_text[:60],
+                )
+            self.store.record_side_exchange(
+                side_id=side_id,
+                session_id=session_id,
+                generation=generation,
+                request_text=unit.merged_text,
+                reply_text=reply_text,
+            )
+            streamed_text = "".join(streamed_chunks).strip()
+            if streamed_text and streamed_text == reply_text.strip():
+                if rt.voice_mode and tts_prepared and _is_still_current():
+                    for spoken_text, start_char, end_char in side_sentence_buf.flush():
+                        seg = SpokenSegment(
+                            segment_id=side_seg_id,
+                            spoken_text=spoken_text,
+                            display_start=start_char,
+                            display_end=end_char,
+                        )
+                        side_seg_id += 1
+                        self._enqueue_tts_segment(
+                            rt,
+                            generation,
+                            side_id,
+                            seg,
+                            audio_epoch=side_audio_epoch,
+                        )
+            else:
+                # Non-streaming responder, or deterministic fallback after partial stream error.
+                if not streamed_text:
+                    self._emit(
+                        session_id,
+                        "side.reply.delta",
+                        {"side_id": side_id, "delta": reply_text},
+                        generation=generation,
+                    )
+                if rt.voice_mode and reply_text and _is_still_current():
+                    _prepare_side_tts(force_reset=bool(streamed_text))
+                    self._enqueue_tts_text(rt, generation, side_id, reply_text, audio_epoch=side_audio_epoch)
+            self._emit(
+                session_id,
+                "side.reply.done",
+                {"side_id": side_id, "in_reply_to": unit.client_request_ids[0], "text": reply_text},
+                generation=generation,
+            )
+        finally:
+            rt.side_replies_in_flight = max(0, rt.side_replies_in_flight - 1)
+            if rt.active_side_id == side_id:
+                rt.active_side_id = ""
+            if rt.side_replies_in_flight == 0:
+                deferred = rt.deferred_work_spoken_text
+                if deferred:
+                    rt.deferred_work_spoken_text = ""
+                    if rt.voice_mode and not rt.user_muted_turn_tts:
+                        self._enqueue_tts_text(
+                            rt,
+                            self.current_generation(session_id),
+                            f"utt_deferred_{uuid4().hex[:8]}",
+                            deferred,
+                        )
 
     # --- Full-Duplex API Voice Mode (M5) ---
 
@@ -1062,15 +1443,28 @@ class DuplexCoordinator:
         generation: int,
         utterance_id: str,
         segment: SpokenSegment,
+        *,
+        audio_epoch: int | None = None,
     ) -> None:
         if not rt.voice_mode or self.voice_egress.provider_id == "disabled":
+            return
+        effective_epoch = int(rt.audio_epoch) if audio_epoch is None else int(audio_epoch)
+        if effective_epoch < rt.audio_epoch:
             return
         if rt.active_tts_utterance_id != utterance_id:
             rt.active_tts_utterance_id = utterance_id
         self._ensure_tts_worker(rt)
-        rt.tts_queue.put_nowait((int(generation), int(rt.audio_epoch), utterance_id, segment))
+        rt.tts_queue.put_nowait((int(generation), effective_epoch, utterance_id, segment))
 
-    def _enqueue_tts_text(self, rt: _SessionRuntime, generation: int, utterance_id: str, text: str) -> None:
+    def _enqueue_tts_text(
+        self,
+        rt: _SessionRuntime,
+        generation: int,
+        utterance_id: str,
+        text: str,
+        *,
+        audio_epoch: int | None = None,
+    ) -> None:
         buf = VoiceSentenceBuffer()
         segments = buf.push_delta(text) + buf.flush()
         for idx, (spoken_text, start_char, end_char) in enumerate(segments):
@@ -1080,7 +1474,7 @@ class DuplexCoordinator:
                 display_start=start_char,
                 display_end=end_char,
             )
-            self._enqueue_tts_segment(rt, generation, utterance_id, seg)
+            self._enqueue_tts_segment(rt, generation, utterance_id, seg, audio_epoch=audio_epoch)
 
     async def _abort_tts_below(self, rt: _SessionRuntime, min_generation: int) -> None:
         rt.audio_epoch += 1

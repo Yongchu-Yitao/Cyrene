@@ -2,6 +2,28 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.4.2] - 2026-12-28
+
+### Features and interface updates
+
+#### 1. Conversation while work continues
+
+- Improve parallel conversation while the personal assistant searches or executes tools. Continue chatting across multiple turns without stopping the original work or requiring a separate background task.
+- Retain recent questions, replies and ongoing-work context for follow-ups, and carry these exchanges into the main conversation. Upgrades do not replay historical side conversations as new input.
+- Stream parallel replies as they arrive and handle new input without waiting behind a slow side reply.
+
+#### 2. Voice and task-result handoff
+
+- Improve speech ordering during parallel conversation, reducing interruptions from work progress and letting completed results follow the current side reply.
+- Improve repeated interruptions, overlapping replies and playback stopping to reduce stale reply tails, duplicate speech and partial output from cancelled work.
+- Distinguish muting speech from cancelling work, and better recognize requests to chat without looking up information.
+
+#### 3. Steering and task-state synchronization
+
+- Fix updated work being blocked by a previous stop state after a change of direction or added instructions. Superseded actions remain blocked while the updated task can proceed.
+- Improve task-state and result notifications when services start in different orders.
+- Distinguish intermediate tool steps from task completion to preserve active-work and conversation state. Brief acknowledgements do not approve permission requests.
+
 ## [0.9.4.1] - 2026-12-28
 
 ### Features and interface updates

@@ -107,12 +107,23 @@ class DuplexStore:
                     generation INTEGER NOT NULL,
                     request_text TEXT NOT NULL,
                     reply_text TEXT NOT NULL,
+                    synced_to_main INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_duplex_side_session
                     ON duplex_side_exchanges(session_id, created_at);
                 """
             )
+            cols = {
+                str(row[1])
+                for row in db.execute("PRAGMA table_info(duplex_side_exchanges)").fetchall()
+            }
+            if "synced_to_main" not in cols:
+                # Mark pre-existing historical rows as already synced (1) so upgrades never
+                # replay ancient side chats into the next main turn; new inserts write 0 explicitly.
+                db.execute(
+                    "ALTER TABLE duplex_side_exchanges ADD COLUMN synced_to_main INTEGER NOT NULL DEFAULT 1"
+                )
 
     def get_or_create_session(self, session_id: str) -> dict[str, Any]:
         now = _utc_now()
@@ -338,8 +349,9 @@ class DuplexStore:
         now = _utc_now()
         with self.connect() as db:
             db.execute(
-                "INSERT OR REPLACE INTO duplex_side_exchanges(side_id, session_id, generation, request_text, reply_text, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO duplex_side_exchanges("
+                "side_id, session_id, generation, request_text, reply_text, synced_to_main, created_at"
+                ") VALUES (?, ?, ?, ?, ?, 0, ?)",
                 (side_id, session_id, int(generation), request_text, reply_text, now),
             )
             row = db.execute("SELECT * FROM duplex_side_exchanges WHERE side_id=?", (side_id,)).fetchone()
@@ -352,6 +364,25 @@ class DuplexStore:
                 (session_id, max(1, int(limit))),
             ).fetchall()
         return [dict(row) for row in reversed(rows)]
+
+    def list_unsynced_side_exchanges(self, session_id: str, *, limit: int = 12) -> list[dict[str, Any]]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT * FROM duplex_side_exchanges WHERE session_id=? AND synced_to_main=0 "
+                "ORDER BY created_at DESC LIMIT ?",
+                (session_id, max(1, int(limit))),
+            ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def mark_side_exchanges_synced(self, side_ids: list[str]) -> None:
+        if not side_ids:
+            return
+        with self.connect() as db:
+            for side_id in side_ids:
+                db.execute(
+                    "UPDATE duplex_side_exchanges SET synced_to_main=1 WHERE side_id=?",
+                    (str(side_id),),
+                )
 
     def snapshot(self, session_id: str) -> dict[str, Any]:
         session = self.get_or_create_session(session_id)

@@ -155,13 +155,48 @@ def _ndjson_line(payload: dict[str, Any]) -> str:
     return _serialize_event_json(payload) + "\n"
 
 
+_DUPLEX_OBSERVED_EVENTS = frozenset({
+    "reply_start",
+    "reply_delta",
+    "reply_done",
+    "saved",
+    "error",
+    "interrupted",
+    "awaiting_user",
+    "guidance_applied",
+    "tool.started",
+    "tool_call_started",
+    "tool.completed",
+    "tool_call_finished",
+    "tool_call_result",
+})
+
+
+def _extract_duplex_tool_name(event: dict[str, Any]) -> str:
+    for key in ("tool", "tool_name", "toolName", "name"):
+        val = event.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        if isinstance(val, dict):
+            nested = val.get("name") or val.get("tool")
+            if isinstance(nested, str) and nested.strip():
+                return nested.strip()
+    payload = event.get("payload")
+    if isinstance(payload, dict):
+        for key in ("tool", "tool_name", "toolName", "name"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
 def _notify_duplex_stream_observer(
     chat_id: str,
     run_id: str,
     event_type: str,
     event: dict[str, Any],
 ) -> None:
-    """Mirror personal assistant stream deltas into cyrene_duplex when operational."""
+    """Mirror personal assistant stream, tool, and guidance events into cyrene_duplex."""
     if chat_id != "assistant_global":
         return
     try:
@@ -182,6 +217,18 @@ def _notify_duplex_stream_observer(
                     utterance_id=str(event.get("sourceId") or f"utt_{run_id}"),
                     run_id=run_id,
                 )
+        elif event_type in {"tool.started", "tool_call_started"}:
+            hook = getattr(duplex, "on_main_tool_started", None)
+            if callable(hook):
+                hook(chat_id, _extract_duplex_tool_name(event), run_id=run_id)
+        elif event_type in {"tool.completed", "tool_call_finished", "tool_call_result"}:
+            hook = getattr(duplex, "on_main_tool_finished", None)
+            if callable(hook):
+                hook(chat_id, _extract_duplex_tool_name(event), run_id=run_id)
+        elif event_type == "guidance_applied":
+            hook = getattr(duplex, "on_guidance_applied", None)
+            if callable(hook):
+                hook(chat_id, run_id=run_id)
         elif event_type in {"reply_done", "saved", "error", "interrupted", "awaiting_user"}:
             final_text = ""
             if event_type == "reply_done":
@@ -197,7 +244,24 @@ def _notify_duplex_stream_observer(
                         and str(item.get("content") or "").strip()
                         and not item.get("activityCard")
                     )
-            duplex.on_main_stream_finished(chat_id, run_id=run_id, final_text=final_text)
+            is_terminal = event_type in {"saved", "error", "interrupted", "awaiting_user"}
+            # Tool-only LLM responses emit reply_done with empty content and without intermediate=True;
+            # never let a mid-run reply_done tear down run-level work/side-conversation state.
+            is_intermediate = event_type == "reply_done" and (
+                bool(event.get("intermediate")) or not final_text.strip()
+            )
+            is_cancelled = event_type in {"error", "interrupted"}
+            try:
+                duplex.on_main_stream_finished(
+                    chat_id,
+                    run_id=run_id,
+                    final_text=final_text,
+                    intermediate=is_intermediate,
+                    run_terminal=is_terminal,
+                    cancelled=is_cancelled,
+                )
+            except TypeError:
+                duplex.on_main_stream_finished(chat_id, run_id=run_id, final_text=final_text)
     except Exception:
         logger.debug("Duplex stream observer skipped for %s", chat_id, exc_info=True)
 
@@ -1107,7 +1171,7 @@ class ChatRun:
         ``_publish_lock`` so SQLite contention cannot delay live delivery.
         """
         event_type = str(event.get("type") or "")
-        if event_type in {"reply_start", "reply_delta", "reply_done", "saved", "error", "interrupted", "awaiting_user"}:
+        if event_type in _DUPLEX_OBSERVED_EVENTS:
             _notify_duplex_stream_observer(self.chat_id, self.run_id, event_type, event)
         if _accepts_usage_event(event_type):
             try:

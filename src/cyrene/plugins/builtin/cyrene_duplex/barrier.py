@@ -81,8 +81,20 @@ class SideEffectBarrier:
 
     def sync_generation(self, session_id: str, generation: int) -> None:
         state = self._state(session_id)
-        if generation > state.generation:
-            state.generation = int(generation)
+        target = int(generation)
+        if target > state.generation:
+            state.generation = target
+        if state.preempted_for_generation > 0 and state.preempted_for_generation < target:
+            state.preempted_for_generation = 0
+
+    def acknowledge_generation(self, session_id: str, generation: int) -> None:
+        """Clear any stale preemption latch once a new generation or post-guidance step starts."""
+        state = self._state(session_id)
+        target = int(generation)
+        if target > state.generation:
+            state.generation = target
+        if state.preempted_for_generation > 0 and state.preempted_for_generation <= target:
+            state.preempted_for_generation = 0
 
     def set_fragment_pending(self, session_id: str, pending: bool) -> None:
         state = self._state(session_id)
@@ -102,10 +114,14 @@ class SideEffectBarrier:
         new_generation: int | None = None,
     ) -> None:
         state = self._state(session_id)
-        if new_generation is not None and new_generation > state.generation:
+        prev_generation = state.generation
+        bumped = new_generation is not None and int(new_generation) > prev_generation
+        if bumped:
             state.generation = int(new_generation)
         if preempted:
-            state.preempted_for_generation = state.generation
+            # Latch ONLY the superseded generation, never the newly bumped generation,
+            # so the newly started turn/step can execute its own mutating tools freely.
+            state.preempted_for_generation = prev_generation if bumped else state.generation
         state.pending_count = max(0, state.pending_count - 1)
         self._refresh_event(state)
 

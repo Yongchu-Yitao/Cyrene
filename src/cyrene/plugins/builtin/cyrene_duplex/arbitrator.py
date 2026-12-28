@@ -155,6 +155,51 @@ _AMEND_CUES = (
     "add a note",
 )
 
+_TALK_WHILE_WORKING_CUES = (
+    "一边",
+    "边查边",
+    "边搜边",
+    "边干活边",
+    "聊一聊",
+    "聊会儿",
+    "聊聊",
+    "先聊",
+    "陪我聊",
+    "聊别的",
+    "先不聊这个",
+    "不用查资料",
+    "不需要查资料",
+    "不用调用工具",
+    "不需要工具",
+    "不需要调用工具",
+    "chat while",
+    "talk while",
+    "let's talk",
+    "let's chat",
+    "while you search",
+    "while you work",
+)
+
+_CHAT_NO_TOOL_QUALIFIERS = (
+    "不用查资料",
+    "不需要查资料",
+    "不要查资料",
+    "不用搜资料",
+    "不需要搜资料",
+    "不用调用工具",
+    "不需要调用工具",
+    "不要调用工具",
+    "不用工具",
+    "不需要工具",
+)
+
+
+def _strip_chat_qualifiers(lowered: str) -> str:
+    cleaned = lowered
+    for qualifier in _CHAT_NO_TOOL_QUALIFIERS:
+        cleaned = cleaned.replace(qualifier, "")
+    return cleaned
+
 PREEMPT_CONFIDENCE_THRESHOLD = 0.75
 
 
@@ -171,6 +216,10 @@ class ArbitrationContext:
     pending_tool_summary: str = ""
     active_tasks: tuple[TaskLedgerEntry, ...] = ()
     active_context_id: str = ""
+    main_doing_work: bool = False
+    active_tools: tuple[str, ...] = ()
+    current_work_request: str = ""
+    side_conversation_active: bool = False
 
 
 Tier1Classifier = Callable[
@@ -464,8 +513,9 @@ class ParallelArbitrator:
             )
 
         lowered_text = unit.merged_text.strip().lower()
-        has_pivot = any(cue in lowered_text for cue in _PIVOT_CUES)
-        has_stop = any(cue in lowered_text for cue in _STOP_CUES)
+        pivot_probe = _strip_chat_qualifiers(lowered_text)
+        has_pivot = any(cue in pivot_probe for cue in _PIVOT_CUES)
+        has_stop = any(cue in pivot_probe for cue in _STOP_CUES)
         if has_pivot:
             targets = _match_target_tasks(unit.merged_text, context.active_tasks, context.active_context_id)
             return ArbitrationDecision(
@@ -511,8 +561,34 @@ class ParallelArbitrator:
         """Deterministic rule fallback when Tier-1 LLM is unconfigured or times out."""
         text = unit.merged_text.strip()
         lowered = text.lower()
+        normalized = _normalize(text)
+        compact = normalized.replace(" ", "")
 
-        if any(cue in lowered for cue in _PIVOT_CUES):
+        if normalized in _BACKCHANNEL_PHRASES or compact in _BACKCHANNEL_PHRASES:
+            if _has_pending_permission(context):
+                return ArbitrationDecision(
+                    decision=SteeringDecision.IGNORE,
+                    interrupt_main_turn=False,
+                    keep_pending_question=True,
+                    confidence=1.0,
+                    brief_ack=localized(
+                        "Permissions cannot be approved via short replies; please click the approval card.",
+                        "权限确认无法通过口头/简短回复自动放行，请点击审批卡片确认。",
+                    ),
+                    reason_code="implicit_permission_blocked",
+                    tier="fallback",
+                )
+            return ArbitrationDecision(
+                decision=SteeringDecision.IGNORE,
+                interrupt_main_turn=False,
+                keep_pending_question=True,
+                confidence=0.95,
+                reason_code="heuristic_backchannel",
+                tier="fallback",
+            )
+
+        pivot_probe = _strip_chat_qualifiers(lowered)
+        if any(cue in pivot_probe for cue in _PIVOT_CUES):
             targets = _match_target_tasks(text, context.active_tasks, context.active_context_id)
             return ArbitrationDecision(
                 decision=SteeringDecision.PREEMPT_PIVOT,
@@ -526,6 +602,73 @@ class ParallelArbitrator:
                     "明白，马上按你的新要求改道。",
                 ),
                 reason_code="heuristic_pivot",
+                tier="fallback",
+            )
+
+        if normalized in _HARD_STOP_PHRASES or compact in _HARD_STOP_PHRASES or any(cue in pivot_probe for cue in _STOP_CUES):
+            mute_only = any(cue in lowered for cue in ("别说了", "不用说了", "闭嘴", "安静"))
+            targets = () if mute_only else (
+                tuple(task.task_id for task in context.active_tasks)
+                if ("全" in compact or "all" in normalized or len(context.active_tasks) == 1)
+                else _match_target_tasks(text, context.active_tasks, context.active_context_id)
+            )
+            return ArbitrationDecision(
+                decision=SteeringDecision.PREEMPT_STOP,
+                interrupt_main_turn=not mute_only,
+                target_task_ids=targets,
+                cancel_target_tasks=bool(targets) and not mute_only,
+                keep_pending_question=mute_only,
+                confidence=0.92,
+                brief_ack="",
+                reason_code="mute_speech_keep_working" if mute_only else "heuristic_stop",
+                tier="fallback",
+            )
+
+        if any(cue in lowered for cue in _AMEND_CUES):
+            if context.active_tasks and context.session_status != "running":
+                targets = _match_target_tasks(text, context.active_tasks, context.active_context_id)
+                return ArbitrationDecision(
+                    decision=SteeringDecision.AMEND_TASK,
+                    interrupt_main_turn=False,
+                    target_task_ids=targets,
+                    cancel_target_tasks=False,
+                    keep_pending_question=True,
+                    confidence=0.86,
+                    brief_ack=localized(
+                        "Got it, synced this update to the background task.",
+                        "好的，已将这条补充要求同步给后台任务。",
+                    ),
+                    reason_code="heuristic_amend_task",
+                    tier="fallback",
+                )
+            if context.session_status == "running":
+                return ArbitrationDecision(
+                    decision=SteeringDecision.COALESCED_FOLLOWUP,
+                    interrupt_main_turn=False,
+                    keep_pending_question=True,
+                    confidence=0.85,
+                    brief_ack=localized(
+                        "Noted, I will include this right after the current step.",
+                        "收到，当前这一步完成后立刻把这条补上。",
+                    ),
+                    reason_code="heuristic_work_amend_followup",
+                    tier="fallback",
+                )
+
+        # Keep talking and working separated even when the main assistant is doing direct
+        # tool work (without task_start) or already chatting on the parallel talk channel.
+        wants_parallel_talk = any(cue in lowered for cue in _TALK_WHILE_WORKING_CUES)
+        if context.session_status == "running" and (
+            context.main_doing_work or context.side_conversation_active or wants_parallel_talk
+        ):
+            return ArbitrationDecision(
+                decision=SteeringDecision.SIDE_REPLY,
+                interrupt_main_turn=False,
+                cancel_target_tasks=False,
+                keep_pending_question=True,
+                confidence=0.88,
+                brief_ack="",
+                reason_code="heuristic_parallel_talk",
                 tier="fallback",
             )
 
@@ -563,23 +706,6 @@ class ParallelArbitrator:
                 keep_pending_question=False,
                 confidence=0.9,
                 reason_code="heuristic_clarification_answer",
-                tier="fallback",
-            )
-
-        if any(cue in lowered for cue in _AMEND_CUES) and context.active_tasks and context.session_status != "running":
-            targets = _match_target_tasks(text, context.active_tasks, context.active_context_id)
-            return ArbitrationDecision(
-                decision=SteeringDecision.AMEND_TASK,
-                interrupt_main_turn=False,
-                target_task_ids=targets,
-                cancel_target_tasks=False,
-                keep_pending_question=True,
-                confidence=0.86,
-                brief_ack=localized(
-                    "Got it, synced this update to the background task.",
-                    "好的，已将这条补充要求同步给后台任务。",
-                ),
-                reason_code="heuristic_amend_task",
                 tier="fallback",
             )
 
@@ -663,6 +789,10 @@ def build_tier1_arbitration_prompt(unit: ArbitrationUnit, context: ArbitrationCo
         }
     snapshot = {
         "session_status": context.session_status,
+        "main_doing_work": bool(context.main_doing_work),
+        "active_tools": list(context.active_tools[:6]),
+        "current_work_request": context.current_work_request[:200],
+        "side_conversation_active": bool(context.side_conversation_active),
         "assistant_speaking_audio": bool(context.assistant_speaking_audio),
         "speech_stopped_on_barge_in": bool(context.speech_stopped_on_barge_in),
         "active_context_id": context.active_context_id,
@@ -678,8 +808,8 @@ def build_tier1_arbitration_prompt(unit: ArbitrationUnit, context: ArbitrationCo
     }
     system = (
         "You are a fast real-time semantic steering arbitrator for a full-duplex personal AI assistant. "
-        "Decide how to handle an incoming user message while the assistant is generating, speaking audio aloud "
-        "(assistant_speaking_audio=true), or running background tasks. "
+        "Decide how to handle an incoming user message while the assistant is generating, executing tools "
+        "(main_doing_work=true), speaking audio aloud (assistant_speaking_audio=true), or running background tasks. "
         "Output ONLY one compact valid JSON object with keys: "
         "decision (IGNORE | COALESCED_FOLLOWUP | AMEND_TASK | SIDE_REPLY | ANSWER_PENDING | PREEMPT_PIVOT | PREEMPT_STOP), "
         "interrupt_main_turn (bool), target_task_ids (list[str]), cancel_target_tasks (bool), "
@@ -693,16 +823,21 @@ def build_tier1_arbitration_prompt(unit: ArbitrationUnit, context: ArbitrationCo
         "(b) Cancel / abort the work itself (the user tells the assistant to stop doing/searching/executing the task or cancel background work): "
         "set decision='PREEMPT_STOP', interrupt_main_turn=true, cancel_target_tasks=(true if cancelling background tasks else false), "
         "brief_ack='', reason_code='cancel_work'. "
-        "2) PREEMPT_PIVOT: Use when the user changes topic, corrects/contradicts the assistant, gives a new request, "
-        "OR asks the assistant to continue/resume/say more after speech_stopped_on_barge_in=true (IMPORTANT: when "
-        "speech_stopped_on_barge_in=true, audio playback was ALREADY stopped the instant the user spoke, so returning "
-        "IGNORE would leave the assistant completely silent and hide the user's message!). "
-        "3) IGNORE: Use ONLY for meaningless noise or passive acknowledgements while session_status='running' and "
+        "2) SIDE_REPLY (Parallel Talk Channel — separates talking from working): "
+        "Use whenever session_status='running' and (main_doing_work=true OR active_tasks is non-empty OR side_conversation_active=true) "
+        "and the user wants to chat, talk about another topic, ask a question, or keep conversing while the ongoing work continues "
+        "WITHOUT cancelling or replacing that ongoing work (e.g. 'while you search let's chat about Australia travel', "
+        "'talk to me while you work', follow-up chat turns, or unrelated questions). "
+        "Set decision='SIDE_REPLY', interrupt_main_turn=false, cancel_target_tasks=false, keep_pending_question=true. "
+        "Never use SIDE_REPLY when the user is telling the assistant to stop speaking or cancelling the work. "
+        "3) PREEMPT_PIVOT: Use ONLY when (a) the user explicitly cancels, replaces, or corrects the ongoing work itself "
+        "(e.g. 'don't search X, search Y instead'), OR (b) main_doing_work=false and side_conversation_active=false and the user "
+        "interrupts ordinary speech with a new request/topic, OR (c) the user asks to continue/resume after speech_stopped_on_barge_in=true "
+        "(when speech_stopped_on_barge_in=true and session_status='idle', returning IGNORE would leave the assistant silent). "
+        "4) IGNORE: Use ONLY for meaningless noise or passive acknowledgements while session_status='running' and "
         "speech_stopped_on_barge_in=false. NEVER return IGNORE when the user is asking the assistant to continue talking "
         "while speech_stopped_on_barge_in=true or session_status='idle'. "
-        "4) SIDE_REPLY: Use ONLY for a brief unrelated side question while a main turn or background task should keep running; "
-        "never use SIDE_REPLY when the user is telling the assistant to stop speaking or reacting to the assistant's speech. "
-        "5) COALESCED_FOLLOWUP / AMEND_TASK: Additive refinements without cancelling current work. "
+        "5) COALESCED_FOLLOWUP / AMEND_TASK: Additive refinements to the ongoing work without cancelling it. "
         "6) ANSWER_PENDING: Direct answer to a clarification pending_question; NEVER choose ANSWER_PENDING if pending_question.kind != 'clarification'."
     )
     return [

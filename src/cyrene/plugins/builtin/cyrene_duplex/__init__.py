@@ -86,8 +86,10 @@ def setup(context: PluginSetupContext) -> None:
     session_id = str(run_context_value(context, "session_id") or context.tree_id or "").strip()
     if session_id != ASSISTANT_ID:
         return
+    coordinator.ensure_observers_attached()
 
     async def gate_mutating_tool(event: HookEvent) -> Mapping[str, object]:
+        coordinator.ensure_observers_attached()
         payload = event.payload if isinstance(event.payload, Mapping) else {}
         tool = payload.get("tool") if isinstance(payload, Mapping) else {}
         tool = tool if isinstance(tool, Mapping) else {}
@@ -96,31 +98,52 @@ def setup(context: PluginSetupContext) -> None:
         return await coordinator.barrier.gate_tool(
             session_id,
             tool_name,
-            observed_generation=coordinator.current_generation(session_id),
+            observed_generation=coordinator.active_turn_generation(session_id),
         )
 
     async def mount_duplex_ledger(_event: HookEvent) -> dict[str, str]:
+        coordinator.ensure_observers_attached()
+        coordinator.on_turn_started(session_id)
         tasks = coordinator.store.list_tasks(session_id, active_only=True)
-        if not tasks:
+        side_exchanges = coordinator.consume_unsynced_side_exchanges(session_id, limit=8)
+        if not tasks and not side_exchanges:
             return {}
-        summary = [
-            {
-                "task_id": t.task_id,
-                "title": t.title,
-                "status": t.status,
-                "task_generation": t.task_generation,
-                "origin_context_id": t.origin_context_id,
-                "last_milestone": t.last_milestone,
-            }
-            for t in tasks[:8]
-        ]
-        return {
-            "context": (
+        sections: list[str] = []
+        if tasks:
+            summary = [
+                {
+                    "task_id": t.task_id,
+                    "title": t.title,
+                    "status": t.status,
+                    "task_generation": t.task_generation,
+                    "origin_context_id": t.origin_context_id,
+                    "last_milestone": t.last_milestone,
+                }
+                for t in tasks[:8]
+            ]
+            sections.append(
                 "[Duplex active task ledger]\n"
                 "Current live background tasks managed by the full-duplex harness "
                 "(read-only coordination snapshot; do not expose internal IDs to the user):\n"
                 + json.dumps(summary, ensure_ascii=False)
-            ),
+            )
+        if side_exchanges:
+            exchanges_summary = [
+                {
+                    "user": str(item.get("request_text") or "")[:300],
+                    "assistant": str(item.get("reply_text") or "")[:400],
+                }
+                for item in side_exchanges
+            ]
+            sections.append(
+                "[Recent parallel conversation while you were working]\n"
+                "You also had the following parallel side conversation with the user while your "
+                "previous work was running. Continue seamlessly from this shared context without "
+                "re-introducing internal channels:\n"
+                + json.dumps(exchanges_summary, ensure_ascii=False)
+            )
+        return {
+            "context": "\n\n".join(sections),
             "context_kind": "duplex_task_ledger",
             "context_source": "cyrene_duplex",
             "context_lifecycle": "turn",
@@ -164,6 +187,8 @@ def application_setup(context: PluginApplicationContext) -> None:
         voice_egress=CyreneApiVoiceEgress(),
     )
 
+    attached_sm: list[object] = []
+
     async def _on_task_event(owner, target, event, chat) -> bool:
         if str(owner or "") != ASSISTANT_ID:
             return False
@@ -177,23 +202,30 @@ def application_setup(context: PluginApplicationContext) -> None:
             return
         coordinator.on_task_lifecycle(operation, owner, target, details)
 
-    def _attach_observers() -> None:
+    def _attach_observers() -> bool:
         sm = application_plugin_service("session_management")
         if sm is None:
-            return
+            return False
+        if attached_sm and attached_sm[0] is sm:
+            return True
         if hasattr(sm, "add_task_event_observer"):
             sm.add_task_event_observer(_on_task_event)
         if hasattr(sm, "add_task_lifecycle_observer"):
             sm.add_task_lifecycle_observer(_on_task_lifecycle)
+        attached_sm[:] = [sm]
+        return True
 
     def _detach_observers() -> None:
-        sm = application_plugin_service("session_management")
+        sm = attached_sm[0] if attached_sm else application_plugin_service("session_management")
+        attached_sm.clear()
         if sm is None:
             return
         if hasattr(sm, "remove_task_event_observer"):
             sm.remove_task_event_observer(_on_task_event)
         if hasattr(sm, "remove_task_lifecycle_observer"):
             sm.remove_task_lifecycle_observer(_on_task_lifecycle)
+
+    coordinator.set_observer_attacher(_attach_observers)
 
     async def _on_startup() -> None:
         _attach_observers()
