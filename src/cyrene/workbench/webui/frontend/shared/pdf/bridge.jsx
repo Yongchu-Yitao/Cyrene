@@ -1,3 +1,5 @@
+import "../../platform/runtime.jsx"
+
 (function () {
   var pdfjsAnalysisPageTextCache = new WeakMap();
 

@@ -206,7 +206,6 @@ async function buildWorkbenchBundles(files) {
   const esmBuild = await esbuild.build({
     entryPoints: {
       app: resolve(WORKBENCH_DIR, 'entry/app.jsx'),
-      pdf: resolve(WORKBENCH_DIR, 'entry/pdf.jsx'),
     },
     outdir: OUT_DIR,
     bundle: true,
@@ -224,6 +223,13 @@ async function buildWorkbenchBundles(files) {
     supported: { 'template-literal': false },
     metafile: true,
     logLevel: 'silent',
+  })
+  // Keep the standalone PDF surface independent of workbench chunk evaluation order.
+  await esbuild.build({
+    entryPoints: [resolve(WORKBENCH_DIR, 'entry/pdf.jsx')],
+    outfile: resolve(OUT_DIR, 'pdf.js'),
+    bundle: true, format: 'esm', minify: true, platform: 'browser',
+    target: 'es2020', logLevel: 'silent',
   })
   const appOutput = Object.entries(esmBuild.metafile.outputs).find(([, output]) =>
     output.entryPoint

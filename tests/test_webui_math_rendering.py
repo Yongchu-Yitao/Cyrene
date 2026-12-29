@@ -7,7 +7,7 @@ APP_DIR = ROOT / "src" / "cyrene" / "workbench" / "webui" / "static" / "app"
 
 def test_math_assets_are_loaded_before_chat_renderers():
     html = (APP_DIR / "index.html").read_text(encoding="utf-8")
-    entry = (APP_DIR.parent.parent / "frontend" / "entry" / "app.jsx").read_text(
+    entry = (APP_DIR.parent.parent / "frontend" / "entry" / "workbench-app.jsx").read_text(
         encoding="utf-8"
     )
 
