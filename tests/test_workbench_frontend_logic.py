@@ -1663,7 +1663,7 @@ def test_workbench_split_grip_opens_a_centered_floating_conversation_panel():
     pane_card = source.split("  function renderPaneCard(", 1)[1].split(
         "  function renderPaneColumn(", 1
     )[0]
-    pane_layout = source.split('<div\n        className={"wbc-pane-layout"', 1)[1].split(
+    pane_layout = source.split('className={"wbc-pane-layout"', 1)[1].split(
         "      </div>", 1
     )[0]
     # The float must be owned by the active conversation card. Centering a
