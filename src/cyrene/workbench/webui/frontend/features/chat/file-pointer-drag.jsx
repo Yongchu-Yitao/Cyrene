@@ -1,4 +1,5 @@
 import { wbcStartFileDrag } from "./file-resources.jsx"
+import { wbcNotifyResourceShelfPointerDrag, wbcPointInsideResourceShelf, wbcSyncResourceShelfPointerDrag } from "./presentation.jsx"
 
 function wbcUsesFilePointerDrag() {
   return !!(window.cyrene
@@ -10,17 +11,52 @@ function wbcCopyFileDragAppearance(sourceNode, cloneNode) {
   var computed = window.getComputedStyle(sourceNode);
   for (var index = 0; index < computed.length; index += 1) {
     var property = computed[index];
+    if (property === "pointer-events" || property === "transition" || property === "animation") continue;
     cloneNode.style.setProperty(
       property,
       computed.getPropertyValue(property),
       computed.getPropertyPriority(property)
     );
   }
+  cloneNode.style.pointerEvents = "none";
   var sourceChildren = sourceNode.children || [];
   var cloneChildren = cloneNode.children || [];
   for (var childIndex = 0; childIndex < sourceChildren.length; childIndex += 1) {
     wbcCopyFileDragAppearance(sourceChildren[childIndex], cloneChildren[childIndex]);
   }
+}
+
+function wbcCreateFileDragGhost(source) {
+  var ghost = source.cloneNode(true);
+  var rect = source.getBoundingClientRect();
+  // Copy before dimming the source so the floating card stays visually
+  // identical to its resting state, including inherited typography, theme
+  // tokens and every nested action/icon style.
+  wbcCopyFileDragAppearance(source, ghost);
+  ghost.classList.add("wbc-file-pointer-drag-ghost");
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.inert = true;
+  ghost.style.position = "fixed";
+  ghost.style.zIndex = "2147483647";
+  ghost.style.margin = "0";
+  ghost.style.pointerEvents = "none";
+  ghost.style.left = rect.left + "px";
+  ghost.style.top = rect.top + "px";
+  ghost.style.right = "auto";
+  ghost.style.bottom = "auto";
+  ghost.style.width = rect.width + "px";
+  ghost.style.height = rect.height + "px";
+  ghost.style.transform = "none";
+  return ghost;
+}
+
+function wbcPointerDropTarget(point) {
+  var hit = document.elementFromPoint(point.clientX, point.clientY);
+  if (wbcPointInsideResourceShelf(point.clientX, point.clientY)) {
+    var shelf = document.querySelector(".workbench-resource-shelf");
+    if (shelf && (!hit || !shelf.contains(hit))) return shelf;
+  }
+  return hit;
 }
 
 function wbcFilePointerDropSession(source) {
@@ -33,7 +69,7 @@ function wbcFilePointerDropSession(source) {
     }));
   }
   function move(point) {
-    var next = document.elementFromPoint(point.clientX, point.clientY);
+    var next = wbcPointerDropTarget(point);
     if (target !== next) {
       if (target) send(target, "dragleave", point, next);
       if (next) send(next, "dragenter", point, target);
@@ -70,6 +106,7 @@ function wbcStartFilePointerDrag(event) {
   var dropSession = null;
   var finished = false;
   var ghost = null;
+  var shelfState = { overShelf: false, shelfDragAnnounced: false };
 
   function beginPointerDrag(moveEvent) {
     dropSession = wbcFilePointerDropSession(source);
@@ -79,26 +116,11 @@ function wbcStartFilePointerDrag(event) {
       try { source.setPointerCapture(pointerId); } catch (e) {}
       source.addEventListener("lostpointercapture", finishPointerDrag);
     }
-    ghost = source.cloneNode(true);
-    var rect = source.getBoundingClientRect();
-    // Copy before dimming the source so the floating card stays visually
-    // identical to its resting state, including inherited typography, theme
-    // tokens and every nested action/icon style.
-    wbcCopyFileDragAppearance(source, ghost);
-    ghost.classList.add("wbc-file-pointer-drag-ghost");
-    ghost.setAttribute("aria-hidden", "true");
-    ghost.inert = true;
-    ghost.style.position = "fixed";
-    ghost.style.zIndex = "2147483647";
-    ghost.style.margin = "0";
-    ghost.style.pointerEvents = "none";
-    ghost.style.left = rect.left + "px";
-    ghost.style.top = rect.top + "px";
-    ghost.style.width = rect.width + "px";
-    ghost.style.height = rect.height + "px";
+    ghost = wbcCreateFileDragGhost(source);
     source.classList.add("wbc-file-pointer-drag-source");
     document.body.appendChild(ghost);
     dropSession.start(moveEvent);
+    wbcSyncResourceShelfPointerDrag(shelfState, wbcPointInsideResourceShelf(moveEvent.clientX, moveEvent.clientY));
   }
 
   function movePointerDrag(moveEvent) {
@@ -109,6 +131,7 @@ function wbcStartFilePointerDrag(event) {
       if ((dx * dx) + (dy * dy) < 16) return;
       beginPointerDrag(moveEvent);
     }
+    wbcSyncResourceShelfPointerDrag(shelfState, wbcPointInsideResourceShelf(moveEvent.clientX, moveEvent.clientY));
     dropSession.move(moveEvent);
     if (ghost) ghost.style.transform = "translate3d(" + dx + "px," + dy + "px,0)";
   }
@@ -133,7 +156,14 @@ function wbcStartFilePointerDrag(event) {
     if (finished) return;
     if (finishEvent && finishEvent.pointerId != null && finishEvent.pointerId !== pointerId) return;
     clearPointerDrag();
-    if (dropSession) dropSession.finish(finishEvent);
+    try {
+      if (dropSession) dropSession.finish(finishEvent);
+    } finally {
+      if (shelfState.shelfDragAnnounced) {
+        shelfState.shelfDragAnnounced = false;
+        wbcNotifyResourceShelfPointerDrag(false, false);
+      }
+    }
   }
 
   function cancelOnEscape(keyEvent) {

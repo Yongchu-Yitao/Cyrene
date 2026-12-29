@@ -89,6 +89,7 @@ function wbcAgentToolPayload(event) {
     output: payload.outputSummary != null ? payload.outputSummary : payload.output_summary,
     progress: wbcAgentToolProgress(payload),
     presentation: payload.presentation && typeof payload.presentation === "object" ? payload.presentation : {},
+    ...(payload.imageObservation && typeof payload.imageObservation === "object" ? { imageObservation: payload.imageObservation } : {}),
   };
 }
 

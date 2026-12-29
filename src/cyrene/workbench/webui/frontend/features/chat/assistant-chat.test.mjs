@@ -609,3 +609,56 @@ test('existing messages and live runs keep the personal assistant logo docked', 
     h.unmount(); await settle();
   }
 });
+
+test('assistant chat enables delete, multi-select, and in-place edit without allowing branch forks', async () => {
+  const deletedCalls = [];
+  const editedCalls = [];
+  const initialChat = {
+    id: 'assistant_global',
+    messages: [
+      {id: 'u1', role: 'user', content: 'first'},
+      {id: 'a1', role: 'assistant', content: 'reply'},
+    ],
+  };
+  const {h, sends, service} = mount({AssistantHomeTranscript: 'home'}, {
+    sessionId: 'assistant_global',
+    personalAssistant: true,
+    cache: {details: {assistant_global: initialChat}},
+  });
+  service.Model.getChat = async () => initialChat;
+  service.Model.deleteChatMessages = async (id, ids, mode) => {
+    deletedCalls.push([id, ids, mode]);
+    return {chat: {id, messages: [initialChat.messages[0]]}};
+  };
+  service.Model.editChatMessage = async (id, msgId, content) => {
+    editedCalls.push([id, msgId, content]);
+    return {chat: {id, messages: [{id: msgId, role: 'user', content}]}};
+  };
+  await settle(); h.flush();
+
+  const provider = find(h.value, 'MessageActionsProvider');
+  assert.ok(provider, 'wraps transcript in WbcMessageActionsContext.Provider');
+  assert.equal(provider.props.value.canDelete, true);
+  assert.equal(provider.props.value.canFork, false);
+
+  // Enter multi-select mode and confirm batch delete bar renders & scroll-to-bottom hides
+  provider.props.value.enterSelectMode('a1');
+  h.flush();
+  assert.equal(find(h.value, 'MessageActionsProvider').props.value.selecting, true);
+  assert.equal(find(h.value, 'MessageActionsProvider').props.value.selectedSet.has('a1'), true);
+  assert.equal(find(h.value, 'composer').props.topOverlay, null);
+
+  // Trigger single delete via modal confirm
+  find(h.value, 'MessageActionsProvider').props.value.requestDelete('single', initialChat.messages[1]);
+  h.flush();
+  const deleteModal = find(h.value, 'div');
+  assert.ok(deleteModal);
+  await find(h.value, 'home').props.onEditMessage('u1', 'first edited');
+  await settle(); h.flush();
+  assert.deepEqual(editedCalls, [['assistant_global', 'u1', 'first edited']]);
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0][0], 'assistant_global');
+  assert.equal(sends[0][1].forkReplay, true);
+  assert.equal(sends[0][1].retry, true);
+  h.unmount();
+});

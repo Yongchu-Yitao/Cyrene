@@ -1,4 +1,5 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { openFileContextMenu, openUrlContextMenu } from "../../shared/file-context-menu/index.jsx"
 import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
 import { WbcHoverMarquee } from "../chat/rail.jsx"
 import { readTopbarMenuTop, readTopbarPortalTheme } from "./topbar-presentation.jsx"
@@ -123,7 +124,39 @@ function WorkbenchPinnedPopover({ menu, resources, t, onClose, onOpenPinnedResou
             {resources.map(function (resource) {
               var label = wbResourceLabel(resource, t);
               return (
-                <div key={resource.id} className="workbench-pinned-popover-row">
+                <div
+                  key={resource.id}
+                  className="workbench-pinned-popover-row"
+                  data-cyrene-context-menu={resource.kind === "file" || (resource.kind === "browser" && resource.url) ? "true" : undefined}
+                  onContextMenu={resource.kind === "file" ? function (event) {
+                    onClose();
+                    openFileContextMenu(event, resource.file && Object.keys(resource.file).length ? resource.file : resource, {
+                      chatId: resource.ownerSessionId,
+                      projectId: resource.ownerProjectId,
+                      onPreview: onOpenPinnedResource ? function () { onOpenPinnedResource(resource); } : null,
+                      trailingItems: onUnpinResource ? [{
+                        id: "unpin-popover-file",
+                        label: t("workbench.resourceShelf.remove", "Remove from topbar"),
+                        icon: "x",
+                        danger: true,
+                        onSelect: function () { onUnpinResource(resource); },
+                      }] : [],
+                    });
+                  } : (resource.kind === "browser" && resource.url ? function (event) {
+                    onClose();
+                    openUrlContextMenu(event, { url: resource.url, title: label, chatId: resource.ownerSessionId, tabId: resource.tabId }, {
+                      chatId: resource.ownerSessionId,
+                      onOpenBuiltIn: onOpenPinnedResource ? function () { onOpenPinnedResource(resource); } : null,
+                      trailingItems: onUnpinResource ? [{
+                        id: "unpin-popover-browser",
+                        label: t("workbench.resourceShelf.remove", "Remove from topbar"),
+                        icon: "x",
+                        danger: true,
+                        onSelect: function () { onUnpinResource(resource); },
+                      }] : [],
+                    });
+                  } : undefined)}
+                >
                   <button type="button" className="workbench-pinned-popover-open" onClick={function () { onClose(); onOpenPinnedResource && onOpenPinnedResource(resource); }}>
                     <span className={"workbench-island-pin-chip-icon " + String(resource.kind || "")} aria-hidden="true"><WorkbenchResourceIcon resource={resource} /></span>
                     <span className="workbench-pinned-popover-copy"><b>{label}</b>{resource.url || resource.path ? <small>{resource.url || resource.path}</small> : null}</span>
@@ -271,12 +304,12 @@ function useResourceDragInFlight() {
       var d = event && event.detail || {};
       setInFlight(!!(d.inFlight || d.active));
     }
-    document.addEventListener("dragstart", onStart, true);
+    document.addEventListener("dragstart", onStart, false);
     document.addEventListener("dragend", onEnd, true);
     document.addEventListener("drop", onEnd, true);
     window.addEventListener("cyrene:resource-shelf-drag-state", onPointerDrag);
     return function () {
-      document.removeEventListener("dragstart", onStart, true);
+      document.removeEventListener("dragstart", onStart, false);
       document.removeEventListener("dragend", onEnd, true);
       document.removeEventListener("drop", onEnd, true);
       window.removeEventListener("cyrene:resource-shelf-drag-state", onPointerDrag);

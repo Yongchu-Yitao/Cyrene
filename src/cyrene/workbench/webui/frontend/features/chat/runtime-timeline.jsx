@@ -763,14 +763,9 @@ function wbcToolExitCodeFields(tool) {
   return Number.isInteger(tool.exitCode) ? { exitCode: tool.exitCode } : {};
 }
 
+function wbcImageObsFields(incoming, current) { var obs = incoming?.imageObservation ?? current?.imageObservation; return obs && typeof obs === "object" ? { imageObservation: obs } : {}; }
 function wbcDetachedToolDetails(tool) {
-  return {
-    preview: String(tool.outputSummary || tool.inputSummary || ""),
-    ...wbcToolExitCodeFields(tool),
-    input: tool.input,
-    output: tool.output,
-    presentation: tool.presentation && typeof tool.presentation === "object" ? tool.presentation : {},
-  };
+  return { preview: String(tool.outputSummary || tool.inputSummary || ""), ...wbcToolExitCodeFields(tool), input: tool.input, output: tool.output, presentation: tool.presentation && typeof tool.presentation === "object" ? tool.presentation : {}, ...wbcImageObsFields(tool, null) };
 }
 
 function wbcDetachedToolEntry(value) {
@@ -872,11 +867,12 @@ function wbcPreserveBashInput(current, incoming) {
 
 function wbcMergeToolLifecycleEntry(current, incoming, terminalOnly) {
   var keepBashInput = wbcPreserveBashInput(current, incoming);
+  var nextInput = keepBashInput || incoming.input == null ? current.input : incoming.input;
   if (!terminalOnly) return {
     ...current,
     ...incoming,
     text: incoming.text || current.text,
-    ...(keepBashInput ? { input: current.input } : {}),
+    input: nextInput,
   };
   // The concrete executor may already have replaced a progressive package name
   // with the resolved capability. A gateway terminal event owns lifecycle only;
@@ -887,9 +883,10 @@ function wbcMergeToolLifecycleEntry(current, incoming, terminalOnly) {
     failed: incoming.failed,
     ...wbcToolExitCodeFields(incoming),
     preview: current.preview || incoming.preview,
-    input: keepBashInput || incoming.input == null ? current.input : incoming.input,
+    input: nextInput,
     output: incoming.output != null ? incoming.output : current.output,
     presentation: incoming.presentation && Object.keys(incoming.presentation).length ? incoming.presentation : current.presentation,
+    ...wbcImageObsFields(incoming, current),
   };
 }
 
@@ -930,7 +927,7 @@ function wbcMergeToolOccurrence(items, incoming, incomingTerminal) {
 var WBC_DURABLE_TRACE_FIELDS = [
   "kind", "toolCallId", "text", "tool", "preview", "status", "failed",
   "progress", "progressCurrent", "progressTotal", "startedAt", "reasoningOffset",
-  "detailKey", "detailParams", "presentation",
+  "detailKey", "detailParams", "presentation", "imageObservation",
 ];
 
 function wbcCleanDurableTraceEntry(entry) {

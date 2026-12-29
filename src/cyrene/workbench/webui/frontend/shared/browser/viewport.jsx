@@ -1,4 +1,5 @@
 import { workbenchServices } from "../runtime/services.jsx"
+import { BrowserTabUrlMenuItems } from "../file-context-menu/surface-helpers.jsx"
 
 // Cyrene UI — live browser viewport (M2 screencast + S3 user control)
 // Renders the agent's browser screencast (via the /ws/browser WebSocket) plus a
@@ -963,6 +964,7 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
             <button type="button" role="menuitem" onClick={function () { var tab = tabContextMenu.tab; runForTab(tab, function () { return bridge.setMuted({ sessionId: electronSessionId, muted: !tab.muted }); }); }}>
               <BrowserIcon name={tabContextMenu.tab.muted ? "volume" : "muted"} size={15} />{tabContextMenu.tab.muted ? browserLabel("browser.context.unmute", "Unmute") : browserLabel("browser.context.mute", "Mute")}
             </button>
+            <BrowserTabUrlMenuItems tab={tabContextMenu.tab} closeMenu={closeTabContextMenu} label={browserLabel} />
             <div className="wb-item-context-separator" />
             <button type="button" role="menuitem" className="danger" onClick={function () { var tab = tabContextMenu.tab; closeTabContextMenu(); run(function () { return bridge.closeTab({ sessionId: electronSessionId, tabId: tab.id }); }); }}>
               <BrowserIcon name="close" size={15} />{browserLabel("browser.context.close", "Close tab")}

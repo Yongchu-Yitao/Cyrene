@@ -81,17 +81,47 @@ function isPluginToolActive(tool, candidates) {
   });
 }
 
+function isCollectionPluginTool(tool) {
+  return String(tool && tool.presentation || "") === "collection";
+}
+
+function resolveRuntimeActionPage(detail, activePage) {
+  if (activePage === "cyrene" && detail && detail.type === "open-plugin" && !isCollectionPluginTool(detail.tool)) {
+    return "cyrene";
+  }
+  return "chat";
+}
+
+function resolveDockDragPage(kind, activePage) {
+  if (kind === "plugin" && activePage === "cyrene") return "cyrene";
+  return "chat";
+}
+
+function readAssistantPluginViews() {
+  var list = typeof window !== "undefined" ? window.__cyreneAssistantPluginViews : null;
+  return Array.isArray(list) ? list : [];
+}
+
+function mergeDockCandidates(candidates, assistantPluginViews) {
+  var base = Array.isArray(candidates) ? candidates : [];
+  if (!Array.isArray(assistantPluginViews) || !assistantPluginViews.length) return base;
+  return base.concat(assistantPluginViews);
+}
+
 function dispatchRuntimeAction(detail, activePage, onOpenPage) {
-  if (activePage !== "chat" && onOpenPage) onOpenPage("chat");
-  var evt = new CustomEvent("workbench:runtime-dock-action", { detail: detail, cancelable: true });
+  var targetPage = resolveRuntimeActionPage(detail, activePage);
+  var payload = Object.assign({}, detail, { targetPage: targetPage });
+  if (activePage !== targetPage && onOpenPage) onOpenPage(targetPage);
+  var evt = new CustomEvent("workbench:runtime-dock-action", { detail: payload, cancelable: true });
   window.dispatchEvent(evt);
   if (!evt.defaultPrevented) {
-    window.__cyrenePendingRuntimeAction = detail;
+    window.__cyrenePendingRuntimeAction = payload;
   }
 }
 
 function useRuntimeDockData(projectId, popoverOpen) {
   var [terminals, setTerminals] = useDockState([]);
+  var [assistantPluginViews, setAssistantPluginViews] = useDockState(readAssistantPluginViews);
   var [pluginSnapshot, setPluginSnapshot] = useDockState(function () {
     return workbenchServices.plugins().snapshot();
   });
@@ -146,8 +176,20 @@ function useRuntimeDockData(projectId, popoverOpen) {
     return workbenchServices.plugins().subscribe(setPluginSnapshot);
   }, []);
 
+  useDockEffect(function () {
+    function onAssistantPluginsSync(event) {
+      var items = event && event.detail && event.detail.items;
+      setAssistantPluginViews(Array.isArray(items) ? items : []);
+    }
+    window.addEventListener("workbench:assistant-plugins-sync", onAssistantPluginsSync);
+    return function () {
+      window.removeEventListener("workbench:assistant-plugins-sync", onAssistantPluginsSync);
+    };
+  }, []);
+
   return {
     terminals: terminals,
+    assistantPluginViews: assistantPluginViews,
     pluginTools: readVisiblePluginTools(pluginSnapshot),
     topbarIslands: Array.isArray(pluginSnapshot && pluginSnapshot.topbarIslands) ? pluginSnapshot.topbarIslands : [],
     topbarIslandStates: pluginSnapshot && pluginSnapshot.topbarIslandStates && typeof pluginSnapshot.topbarIslandStates === "object" ? pluginSnapshot.topbarIslandStates : {},
@@ -394,7 +436,12 @@ function WorkbenchPluginIconStack({ compact, asSizer, hidden, pluginTools, overf
   );
 }
 
-function buildDockPluginDragPayload(tool, projectId) {
+function resolveDockPluginOwnerScope(tool, activePage) {
+  if (activePage === "cyrene") return "chat";
+  return String(tool && tool.pane_owner_scope || "chat");
+}
+
+function buildDockPluginDragPayload(tool, projectId, activePage) {
   var packId = String(tool && tool.pack_id || "");
   var viewId = String(tool && tool.view || "");
   return {
@@ -402,7 +449,7 @@ function buildDockPluginDragPayload(tool, projectId) {
     viewId: viewId,
     instanceId: String(tool && (tool.instance_id || tool.instanceId) || "default"),
     projectId: String(projectId || ""),
-    paneOwnerScope: String(tool && tool.pane_owner_scope || "chat"),
+    paneOwnerScope: resolveDockPluginOwnerScope(tool, activePage),
     title: pluginLocalizedField(tool, "title") || tool.id || packId,
     subtitle: pluginLocalizedField(tool, "subtitle") || packId,
     state: !tool || tool.state == null ? null : tool.state,
@@ -423,7 +470,7 @@ function WorkbenchRuntimeTerminalRow({ terminal, onOpenTerminal, onDeleteTermina
           return;
         }
         wbcSetResourceDrag(event, { kind: "terminal", terminalId: String(terminal.id || ""), title: title });
-        onStartDrag();
+        onStartDrag("terminal");
       }}
       onDragEnd={onEndDrag}
     >
@@ -516,12 +563,12 @@ function buildPluginRowMeta(tool, active, liveIsland, t) {
   };
 }
 
-function WorkbenchRuntimePluginRow({ tool, index, projectId, active, liveIsland, onOpenPlugin, onStartDrag, onEndDrag, t }) {
+function WorkbenchRuntimePluginRow({ tool, index, projectId, activePage, active, liveIsland, onOpenPlugin, onStartDrag, onEndDrag, t }) {
   var m = buildPluginRowMeta(tool, active, liveIsland, t);
   function handleDragStart(event) {
     if (!m.canDrag) return;
-    wbcSetPluginViewDrag(event, buildDockPluginDragPayload(tool, projectId));
-    onStartDrag();
+    wbcSetPluginViewDrag(event, buildDockPluginDragPayload(tool, projectId, activePage));
+    onStartDrag("plugin");
   }
   return (
     <div
@@ -582,7 +629,7 @@ function WorkbenchRuntimeIslandRow({ item, onSelectIsland, t }) {
   );
 }
 
-function WorkbenchRuntimePluginList({ pluginTools, overflowIslands, allLiveIslands, projectId, candidates, onOpenPlugin, onSelectIsland, onStartDrag, onEndDrag, onSettings, t }) {
+function WorkbenchRuntimePluginList({ pluginTools, overflowIslands, allLiveIslands, projectId, activePage, candidates, onOpenPlugin, onSelectIsland, onStartDrag, onEndDrag, onSettings, t }) {
   var menuIslands = Array.isArray(overflowIslands) ? overflowIslands : [];
   var liveList = Array.isArray(allLiveIslands) ? allLiveIslands : [];
   if (!pluginTools.length && !menuIslands.length) {
@@ -617,6 +664,7 @@ function WorkbenchRuntimePluginList({ pluginTools, overflowIslands, allLiveIslan
             tool={tool}
             index={index}
             projectId={projectId}
+            activePage={activePage}
             active={isPluginToolActive(tool, candidates)}
             liveIsland={liveIsland}
             onOpenPlugin={onOpenPlugin}
@@ -655,7 +703,7 @@ function WorkbenchRuntimePopoverHeader({ tab, setTab, terminalCount, pluginCount
   );
 }
 
-function WorkbenchRuntimePopover({ menu, tab, setTab, dragging, projectId, terminals, pluginTools, overflowIslands, allLiveIslands, candidates, onClose, onCreateTerminal, onOpenTerminal, onDeleteTerminal, onOpenPlugin, onSelectIsland, onStartDrag, onEndDrag, onSettings, t }) {
+function WorkbenchRuntimePopover({ menu, tab, setTab, dragging, projectId, activePage, terminals, pluginTools, overflowIslands, allLiveIslands, candidates, onClose, onCreateTerminal, onOpenTerminal, onDeleteTerminal, onOpenPlugin, onSelectIsland, onStartDrag, onEndDrag, onSettings, t }) {
   useDockEffect(function () {
     if (!menu) return undefined;
     wbSetBrowserOverlayObscured(1);
@@ -701,6 +749,7 @@ function WorkbenchRuntimePopover({ menu, tab, setTab, dragging, projectId, termi
             overflowIslands={overflowIslands}
             allLiveIslands={allLiveIslands}
             projectId={projectId}
+            activePage={activePage}
             candidates={candidates}
             onOpenPlugin={onOpenPlugin}
             onSelectIsland={onSelectIsland}
@@ -808,17 +857,27 @@ function createRuntimeDockActions({ activePage, onOpenPage, pop, islandPop, setD
     var viewId = String(decl && decl.popover && decl.popover.view || "");
     if (!viewId) return;
     var tool = { pack_id: decl.pack_id, id: decl.id, view: viewId, title: decl.title, subtitle: decl.subtitle, i18n: decl.i18n, state: state && state.state != null ? state.state : null };
-    dispatchRuntimeAction({ type: "open-plugin", tool: tool, openOptions: { replaceWorkspace: false, side: "right", ownerScope: "chat" } }, activePage, onOpenPage);
+    dispatchRuntimeAction({ type: "open-plugin", tool: tool, openOptions: { replaceWorkspace: false, restore: false, side: "right", ownerScope: "chat" } }, activePage, onOpenPage);
+  }
+  function startDrag(kind) {
+    var target = resolveDockDragPage(kind, activePage);
+    if (activePage !== target && onOpenPage) onOpenPage(target);
+    window.requestAnimationFrame(function () { setDragging(true); });
+  }
+  function startIslandDrag() {
+    var target = resolveDockDragPage("plugin", activePage);
+    if (activePage !== target && onOpenPage) onOpenPage(target);
+    window.requestAnimationFrame(function () { islandPop.setDragging(true); });
   }
   return {
-    startDrag: function () { if (activePage !== "chat" && onOpenPage) onOpenPage("chat"); window.requestAnimationFrame(function () { setDragging(true); }); },
+    startDrag: startDrag,
     endDrag: function () { setDragging(false); pop.close(); },
-    startIslandDrag: function () { if (activePage !== "chat" && onOpenPage) onOpenPage("chat"); window.requestAnimationFrame(function () { islandPop.setDragging(true); }); },
+    startIslandDrag: startIslandDrag,
     endIslandDrag: function () { islandPop.setDragging(false); islandPop.close(); },
     openTerminal: function (terminal) { pop.close(); dispatchRuntimeAction({ type: "open-terminal", terminalId: String(terminal.id || ""), side: "right" }, activePage, onOpenPage); },
     createTerminal: function () { pop.close(); dispatchRuntimeAction({ type: "create-terminal", side: "right" }, activePage, onOpenPage); },
     deleteTerminal: deleteTerminal,
-    openPlugin: function (tool) { pop.close(); dispatchRuntimeAction({ type: "open-plugin", tool: tool, openOptions: { replaceWorkspace: false, side: "right", ownerScope: "chat" } }, activePage, onOpenPage); },
+    openPlugin: function (tool) { pop.close(); dispatchRuntimeAction({ type: "open-plugin", tool: tool, openOptions: { replaceWorkspace: false, restore: false, side: "right", ownerScope: "chat" } }, activePage, onOpenPage); },
     openIslandSplitView: openIslandSplitView,
     selectOverflowIsland: function (event, item) { pop.close(); islandPop.openOrToggle(event, item); },
   };
@@ -900,18 +959,19 @@ function WorkbenchTopbarRuntimeDock({ renderCompact, activeProject, activePage, 
   var layout = computeRightClusterLayout(animatedSlots, motherPresence, renderedMotherW);
   var dockedKeys = new Set(allocation.docked.map(function (item) { return item.key; }));
   var menuOverflowIslands = islandSet.allLive.filter(function (item) { return !dockedKeys.has(item.key); });
+  var dockCandidates = mergeDockCandidates(candidates, data.assistantPluginViews);
   var actions = createRuntimeDockActions({ activePage: activePage, onOpenPage: onOpenPage, pop: pop, islandPop: islandPop, setDragging: setDragging, refreshTerminals: data.refreshTerminals });
   var gooReady = !compact && (layout.mother ? renderedMotherW > 0 : animatedSlots.length > 0);
-  var mother = <WorkbenchRightMotherCapsule compact={compact} gooReady={gooReady} motherGeo={layout.mother} showTerminal={motherPresence.showTerminal} showPlugins={motherPresence.showPlugins} slotWidths={slotWidths} runningTerminals={runningTerminals} pluginTools={data.pluginTools} overflowCount={menuOverflowIslands.length} candidates={candidates} pop={pop} onOpenContextMenu={openTopbarContextMenu} onKeyDown={onKeyDown} t={t} />;
-  var motherSizer = <WorkbenchRightMotherSizer termSizerRef={termSizerRef} pluginSizerRef={pluginSizerRef} runningTerminals={runningTerminals} pluginTools={data.pluginTools} overflowCount={menuOverflowIslands.length} candidates={candidates} t={t} />;
+  var mother = <WorkbenchRightMotherCapsule compact={compact} gooReady={gooReady} motherGeo={layout.mother} showTerminal={motherPresence.showTerminal} showPlugins={motherPresence.showPlugins} slotWidths={slotWidths} runningTerminals={runningTerminals} pluginTools={data.pluginTools} overflowCount={menuOverflowIslands.length} candidates={dockCandidates} pop={pop} onOpenContextMenu={openTopbarContextMenu} onKeyDown={onKeyDown} t={t} />;
+  var motherSizer = <WorkbenchRightMotherSizer termSizerRef={termSizerRef} pluginSizerRef={pluginSizerRef} runningTerminals={runningTerminals} pluginTools={data.pluginTools} overflowCount={menuOverflowIslands.length} candidates={dockCandidates} t={t} />;
 
   return (
     <>
       {compact ? renderCompact(mother) : <WorkbenchRightDesktopCluster clusterRef={clusterRef} gooReady={gooReady} layout={layout} animatedSlots={animatedSlots} eligibleIslands={islandSet.eligible} mother={mother} motherSizer={motherSizer} islandPop={islandPop} pop={pop} onMeasureIsland={handleMeasureIsland} onKeyDown={onKeyDown} />}
-      <WorkbenchRuntimePopover menu={pop.menu} tab={pop.tab} setTab={pop.setTab} dragging={dragging} projectId={projectId} terminals={data.terminals} pluginTools={data.pluginTools} overflowIslands={menuOverflowIslands} allLiveIslands={islandSet.allLive} candidates={candidates} onClose={pop.close} onCreateTerminal={actions.createTerminal} onOpenTerminal={actions.openTerminal} onDeleteTerminal={actions.deleteTerminal} onOpenPlugin={actions.openPlugin} onSelectIsland={actions.selectOverflowIsland} onStartDrag={actions.startDrag} onEndDrag={actions.endDrag} onSettings={function () { pop.close(); if (onSettings) onSettings("plugins"); }} t={t} />
+      <WorkbenchRuntimePopover menu={pop.menu} tab={pop.tab} setTab={pop.setTab} dragging={dragging} projectId={projectId} activePage={activePage} terminals={data.terminals} pluginTools={data.pluginTools} overflowIslands={menuOverflowIslands} allLiveIslands={islandSet.allLive} candidates={dockCandidates} onClose={pop.close} onCreateTerminal={actions.createTerminal} onOpenTerminal={actions.openTerminal} onDeleteTerminal={actions.deleteTerminal} onOpenPlugin={actions.openPlugin} onSelectIsland={actions.selectOverflowIsland} onStartDrag={actions.startDrag} onEndDrag={actions.endDrag} onSettings={function () { pop.close(); if (onSettings) onSettings("plugins"); }} t={t} />
       <WorkbenchPluginIslandPopover popover={islandPop.popover} projectId={projectId} onClose={islandPop.close} onOpenSplitView={actions.openIslandSplitView} onStartDrag={actions.startIslandDrag} onEndDrag={actions.endIslandDrag} t={t} />
     </>
   );
 }
 
-export { WorkbenchTopbarRuntimeDock, sortDockTerminals, isPluginToolActive };
+export { WorkbenchTopbarRuntimeDock, sortDockTerminals, isPluginToolActive, resolveRuntimeActionPage, resolveDockDragPage, dispatchRuntimeAction, createRuntimeDockActions };

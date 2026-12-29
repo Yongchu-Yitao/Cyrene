@@ -16,9 +16,27 @@ from cyrene.workbench.http.workbench.chat_routes.context import ChatRouteContext
 logger = logging.getLogger(__name__)
 
 
-def _build_fork_chat(service, chat: dict[str, Any], message_id: str, new_content: str):
+def _build_fork_chat(
+    service,
+    chat: dict[str, Any],
+    message_id: str,
+    new_content: str,
+    *,
+    preserve_message: bool = False,
+):
     from cyrene.agents.builtin import normalize_agent_binding
+    from cyrene.workbench.projects.assistant import ASSISTANT_ID, ASSISTANT_SCOPE_ID
 
+    if (
+        str(chat.get("id") or "") == ASSISTANT_ID
+        or str(chat.get("projectId") or "") == ASSISTANT_SCOPE_ID
+    ):
+        return localized_error_response(
+            "Personal Assistant conversations cannot be forked into branches.",
+            "个人助理对话不支持创建分支。",
+            400,
+            "fork_not_supported",
+        )
     if not normalize_agent_binding(chat.get("agent") if isinstance(chat.get("agent"), dict) else None).is_builtin:
         return localized_error_response(
             "This Agent does not support conversation forks.",
@@ -43,8 +61,10 @@ def _build_fork_chat(service, chat: dict[str, Any], message_id: str, new_content
         return localized_error_response(
             "Message not found.", "未找到消息。", 404, "message_not_found"
         )
-    if (str(messages[edit_index].get("role") or "") != "user"
-            or messages[edit_index].get("agentOriginated")):
+    target = messages[edit_index]
+    if not preserve_message and (
+        str(target.get("role") or "") != "user" or target.get("agentOriginated")
+    ):
         return localized_error_response(
             "Only user messages can be edited when forking a chat.",
             "分叉对话时只能编辑用户消息。",
@@ -53,6 +73,7 @@ def _build_fork_chat(service, chat: dict[str, Any], message_id: str, new_content
         )
 
     user_ordinal = sum(1 for entry in messages[: edit_index + 1] if str(entry.get("role") or "") == "user")
+    has_later_user = any(str(entry.get("role") or "") == "user" for entry in messages[edit_index + 1 :])
     project_id = str(chat.get("projectId") or "")
     now = service.utc_now_iso()
     new_chat = service.create_chat(
@@ -77,28 +98,46 @@ def _build_fork_chat(service, chat: dict[str, Any], message_id: str, new_content
         new_chat["reasoningEffort"] = str(chat["reasoningEffort"])
     if chat.get("boostActive"):
         new_chat["boostActive"] = True
-    new_chat["forkMessage"] = new_content.replace("\n", " ").strip()[:80]
 
+    if preserve_message:
+        copied_messages = []
+        for entry in messages[: edit_index + 1]:
+            copied = dict(entry)
+            copied.pop("usage", None)
+            copied_messages.append(copied)
+        summary_source = str(target.get("content") or new_content or "")
+        new_chat["forkMessage"] = summary_source.replace("\n", " ").strip()[:80]
+        new_chat["messages"] = copied_messages
+        new_chat["completedTurnCount"] = service.completed_turn_count({"messages": copied_messages})
+        new_chat["updatedAt"] = now
+        if str(target.get("role") or "") == "user":
+            fork_kwargs = {"user_ordinal": user_ordinal, "include_user_node": True}
+        elif has_later_user:
+            fork_kwargs = {"user_ordinal": user_ordinal + 1}
+        else:
+            fork_kwargs = {"copy_all": True}
+        return new_chat, fork_kwargs
+
+    new_chat["forkMessage"] = new_content.replace("\n", " ").strip()[:80]
     prefix = []
     for entry in messages[:edit_index]:
         copied = dict(entry)
         copied.pop("usage", None)
         prefix.append(copied)
-    orig = messages[edit_index]
     edited_entry: dict[str, Any] = {
         "id": service.short_id("msg"),
         "role": "user",
         "content": new_content,
         "createdAt": now,
     }
-    if isinstance(orig.get("attachments"), list) and orig["attachments"]:
-        edited_entry["attachments"] = orig["attachments"]
-        if orig.get("agentAttachments"):
-            edited_entry["agentAttachments"] = orig["agentAttachments"]
+    if isinstance(target.get("attachments"), list) and target["attachments"]:
+        edited_entry["attachments"] = target["attachments"]
+        if target.get("agentAttachments"):
+            edited_entry["agentAttachments"] = target["agentAttachments"]
     new_chat["messages"] = prefix + [edited_entry]
     new_chat["completedTurnCount"] = service.completed_turn_count({"messages": prefix})
     new_chat["updatedAt"] = now
-    return new_chat, user_ordinal
+    return new_chat, {"user_ordinal": user_ordinal}
 
 
 def register_fork_routes(router: APIRouter, context: ChatRouteContext) -> None:
@@ -123,6 +162,7 @@ def register_fork_routes(router: APIRouter, context: ChatRouteContext) -> None:
         body = api_models.body_dict(body_model)
         message_id = str(body.get("messageId") or "").strip()
         new_content = str(body.get("content") or "").strip()
+        preserve_message = bool(body.get("preserveMessage"))
         if not message_id:
             return localized_error_response(
                 "A message ID is required.",
@@ -130,7 +170,7 @@ def register_fork_routes(router: APIRouter, context: ChatRouteContext) -> None:
                 400,
                 "message_id_required",
             )
-        if not new_content:
+        if not preserve_message and not new_content:
             return localized_error_response(
                 "Message content is required.",
                 "请输入消息内容。",
@@ -144,10 +184,12 @@ def register_fork_routes(router: APIRouter, context: ChatRouteContext) -> None:
                 "Chat not found.", "未找到对话。", 404, "chat_not_found"
             )
         project_id = str(chat.get("projectId") or "")
-        fork_result = _build_fork_chat(service, chat, message_id, new_content)
+        fork_result = _build_fork_chat(
+            service, chat, message_id, new_content, preserve_message=preserve_message
+        )
         if isinstance(fork_result, JSONResponse):
             return fork_result
-        new_chat, user_ordinal = fork_result
+        new_chat, fork_kwargs = fork_result
 
         new_chat_id = str(new_chat.get("id") or "")
         try:
@@ -155,7 +197,7 @@ def register_fork_routes(router: APIRouter, context: ChatRouteContext) -> None:
                 service.run_manager.conversation_runtime.fork_context,
                 chat_id,
                 new_chat_id,
-                user_ordinal=user_ordinal,
+                **fork_kwargs,
             )
         except Exception:
             logger.exception(

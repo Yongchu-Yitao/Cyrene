@@ -150,23 +150,93 @@ function wbcHandleRetryMessage(context, messageId) {
   context.retryClearCommitRef.current = startRetryAfterClear;
 }
 
-function wbcHandleEditMessage(context, messageId, newContent) {
+function wbcSyncUpdatedChat(context, updatedChat) {
+  if (!updatedChat || !updatedChat.id) return;
+  if (context.chatCache && context.chatCache.details) {
+    context.chatCache.details[updatedChat.id] = updatedChat;
+  }
+  context.setActiveChat(function (previous) {
+    return previous && previous.id === updatedChat.id ? updatedChat : previous;
+  });
+  context.setChats(function (previous) {
+    return (Array.isArray(previous) ? previous : []).map(function (item) {
+      if (!item || item.id !== updatedChat.id) return item;
+      return {
+        ...item,
+        updatedAt: updatedChat.updatedAt || item.updatedAt,
+        messageCount: Array.isArray(updatedChat.messages) ? updatedChat.messages.length : item.messageCount,
+      };
+    });
+  });
+}
+
+function wbcHandleEditMessage(context, messageId, newContent, options) {
   var chat = context.activeChat;
   if (!chat || context.runtimeEngine.isRunning(chat.id) || !messageId || !newContent) return;
   context.setError("");
   var replayMode = wbcNormalizePermissionMode(chat.permissionMode, "auto");
-  context.model.forkChat(chat.id, messageId, newContent).then(function (newChat) {
-    newChat = { ...newChat, permissionMode: replayMode };
+  var useFork = options && options.mode === "fork";
+  if (useFork) {
+    context.model.forkChat(chat.id, messageId, newContent).then(function (newChat) {
+      newChat = { ...newChat, permissionMode: replayMode };
+      context.setChats(function (previous) { return [newChat].concat(previous); });
+      context.skipNextHydrationChatIdRef.current = newChat.id;
+      context.selectChat(newChat.id);
+      context.setActiveChat(newChat);
+      return context.runtimeEngine.start(
+        newChat.id,
+        Object.assign({ retry: true, forkReplay: true, mode: replayMode }, typeof newChat.boostActive === "boolean" ? { boost: newChat.boostActive } : {}),
+        context.model
+      );
+    }).catch(function (error) { context.setError(wbcErrorText(error)); });
+    return;
+  }
+  context.model.editChatMessage(chat.id, messageId, newContent).then(function (result) {
+    var updated = result && result.chat ? { ...result.chat, permissionMode: replayMode } : null;
+    if (!updated) return null;
+    context.skipNextHydrationChatIdRef.current = updated.id;
+    wbcSyncUpdatedChat(context, updated);
+    return context.runtimeEngine.start(
+      updated.id,
+      Object.assign({ retry: true, forkReplay: true, mode: replayMode }, typeof updated.boostActive === "boolean" ? { boost: updated.boostActive } : {}),
+      context.model
+    );
+  }).catch(function (error) { context.setError(wbcErrorText(error)); });
+}
+
+function wbcHandleForkFromMessage(context, messageId) {
+  var chat = context.activeChat;
+  if (!chat || context.runtimeEngine.isRunning(chat.id) || !messageId) return Promise.resolve(null);
+  context.setError("");
+  return context.model.forkChat(chat.id, messageId, "", { preserveMessage: true }).then(function (newChat) {
     context.setChats(function (previous) { return [newChat].concat(previous); });
     context.skipNextHydrationChatIdRef.current = newChat.id;
     context.selectChat(newChat.id);
     context.setActiveChat(newChat);
-    return context.runtimeEngine.start(
-      newChat.id,
-      Object.assign({ retry: true, forkReplay: true, mode: replayMode }, typeof newChat.boostActive === "boolean" ? { boost: newChat.boostActive } : {}),
-      context.model
-    );
-  }).catch(function (error) { context.setError(wbcErrorText(error)); });
+    workbenchServices.feedback().showToast(wbcT("workbenchChat.msg.forkedToast", "Created a new branch"), "info");
+    return newChat;
+  }).catch(function (error) { context.setError(wbcErrorText(error)); return null; });
+}
+
+function wbcHandleDeleteMessages(context, messageIds, mode) {
+  var chat = context.activeChat;
+  if (!chat) return Promise.resolve(null);
+  if (context.runtimeEngine.isRunning(chat.id)) {
+    workbenchServices.feedback().showToast(wbcT("workbenchChat.msg.deleteRunning", "Wait for the run to finish before deleting messages."), "info");
+    return Promise.resolve(null);
+  }
+  var ids = Array.isArray(messageIds) ? messageIds.filter(Boolean) : [];
+  if (!ids.length) return Promise.resolve(null);
+  context.setError("");
+  return context.model.deleteChatMessages(chat.id, ids, mode || "single").then(function (result) {
+    if (result && result.chat) wbcSyncUpdatedChat(context, result.chat);
+    var count = ids.length;
+    var label = mode === "single" && count === 1
+      ? wbcT("workbenchChat.msg.deletedSingleToast", "Message deleted")
+      : wbcT("workbenchChat.msg.deletedToast", "Deleted {count} messages", { count: count });
+    workbenchServices.feedback().showToast(label, "info");
+    return result;
+  }).catch(function (error) { context.setError(wbcErrorText(error)); return null; });
 }
 
 function wbcHandleCreateChat(context) {
@@ -204,7 +274,8 @@ function wbcOpenQuickRename(context) {
 }
 
 export {
-  wbcAnswerQuestionForChat, wbcHandleCreateChat, wbcHandleEditMessage,
-  wbcHandleGuidance, wbcHandleRename, wbcHandleRenameChat, wbcHandleRetryMessage,
+  wbcAnswerQuestionForChat, wbcHandleCreateChat, wbcHandleDeleteMessages,
+  wbcHandleEditMessage, wbcHandleForkFromMessage, wbcHandleGuidance,
+  wbcHandleRename, wbcHandleRenameChat, wbcHandleRetryMessage,
   wbcOpenQuickRename,
 }

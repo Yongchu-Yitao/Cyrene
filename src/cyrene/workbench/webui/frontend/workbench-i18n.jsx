@@ -81,36 +81,91 @@ function workbenchInterpolate(text, params) {
   return text;
 }
 
+var __workbenchNormalizedToolKeyCache = { en: null, zh: null };
+
+function normalizeWorkbenchToolKey(name) {
+  return String(name || "")
+    .trim()
+    .replace(/\.r[23]$/, "")
+    .replace(/[\s.\-]+/g, "_")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase();
+}
+
+function getNormalizedWorkbenchToolKeyIndex(lang, dict) {
+  var version = typeof workbenchI18nVersion === "number" ? workbenchI18nVersion : 0;
+  var cached = __workbenchNormalizedToolKeyCache[lang];
+  if (cached && cached.dict === dict && cached.version === version) return cached.map;
+  var map = Object.create(null);
+  Object.keys(dict || {}).forEach(function (entryKey) {
+    if (entryKey.indexOf("toolName.") !== 0) return;
+    var norm = normalizeWorkbenchToolKey(entryKey.slice("toolName.".length));
+    if (norm && !map[norm]) map[norm] = entryKey;
+  });
+  Object.keys(WORKBENCH_TOOL_NAME_ALIASES || {}).forEach(function (aliasFrom) {
+    var targetKey = "toolName." + WORKBENCH_TOOL_NAME_ALIASES[aliasFrom];
+    if (!dict || dict[targetKey] === undefined) return;
+    var norm = normalizeWorkbenchToolKey(aliasFrom);
+    if (norm && !map[norm]) map[norm] = targetKey;
+  });
+  __workbenchNormalizedToolKeyCache[lang] = { dict: dict, version: version, map: map };
+  return map;
+}
+
+function resolveNormalizedWorkbenchToolKey(toolName, lang, dict) {
+  var norm = normalizeWorkbenchToolKey(toolName);
+  if (!norm) return "";
+  var map = getNormalizedWorkbenchToolKeyIndex(lang, dict);
+  if (map[norm]) return map[norm];
+  if (norm.indexOf("toolbox_") === 0) {
+    var delegatedNorm = norm.slice("toolbox_".length);
+    if (map[delegatedNorm]) return map[delegatedNorm];
+  }
+  return "";
+}
+
+function resolveWorkbenchToolKey(key, lang, dict) {
+  var originalToolName = String(key).slice("toolName.".length);
+  var toolName = originalToolName;
+  toolName = toolName.replace(/\.r[23]$/, "");
+  var alias = WORKBENCH_TOOL_NAME_ALIASES[toolName];
+  var resolvedKey = alias ? "toolName." + alias : (toolName !== originalToolName ? "toolName." + toolName : key);
+  if (dict[resolvedKey] !== undefined) return resolvedKey;
+  // Durable traces name deferred discovery calls as `toolbox.<operation>`.
+  // Resolve the operation through the same built-in alias catalog so both
+  // valid calls and rejected historical calls keep raw protocol IDs out of
+  // the user-facing activity timeline.
+  if (toolName.indexOf("toolbox.") === 0) {
+    var delegatedName = toolName.slice("toolbox.".length);
+    var delegatedKey = "toolName." + (WORKBENCH_TOOL_NAME_ALIASES[delegatedName] || delegatedName);
+    if (dict[delegatedKey] !== undefined) return delegatedKey;
+  }
+  // Usage stats normalize tool IDs to snake_case (e.g. `card.update` ->
+  // `card_update`, `Glob` -> `glob`), so fall back to normalized matching.
+  return resolveNormalizedWorkbenchToolKey(toolName, lang, dict) || resolvedKey;
+}
+
 function workbenchTranslateForLang(key, lang, params, fallback) {
   lang = lang === "zh" ? "zh" : "en";
   var dict = WORKBENCH_TRANSLATIONS[lang] || WORKBENCH_TRANSLATIONS.en;
   var text = dict[key];
   var resolvedKey = key;
-  if (text === undefined && String(key).indexOf("toolName.") === 0) {
-    var originalToolName = String(key).slice("toolName.".length);
-    var toolName = originalToolName;
-    toolName = toolName.replace(/\.r[23]$/, "");
-    var alias = WORKBENCH_TOOL_NAME_ALIASES[toolName];
-    if (alias) {
-      resolvedKey = "toolName." + alias;
-      text = dict[resolvedKey];
-    } else if (toolName !== originalToolName) {
-      resolvedKey = "toolName." + toolName;
-      text = dict[resolvedKey];
-    }
-    // Durable traces name deferred discovery calls as `toolbox.<operation>`.
-    // Resolve the operation through the same built-in alias catalog so both
-    // valid calls and rejected historical calls keep raw protocol IDs out of
-    // the user-facing activity timeline.
-    if (text === undefined && toolName.indexOf("toolbox.") === 0) {
-      var delegatedName = toolName.slice("toolbox.".length);
-      var delegatedAlias = WORKBENCH_TOOL_NAME_ALIASES[delegatedName] || delegatedName;
-      resolvedKey = "toolName." + delegatedAlias;
-      text = dict[resolvedKey];
-    }
+  var isToolKey = String(key).indexOf("toolName.") === 0;
+  if (text === undefined && isToolKey) {
+    resolvedKey = resolveWorkbenchToolKey(key, lang, dict);
+    text = dict[resolvedKey];
   }
   var localeMissing = !workbenchUsableTranslation(text);
-  if (localeMissing) text = (WORKBENCH_TRANSLATIONS.en || {})[resolvedKey];
+  if (localeMissing) {
+    var enDict = WORKBENCH_TRANSLATIONS.en || {};
+    text = enDict[resolvedKey];
+    if (text === undefined && isToolKey) {
+      text = enDict[resolveWorkbenchToolKey(key, "en", enDict)];
+    }
+  }
   if (!workbenchUsableTranslation(text)) {
     text = fallback !== undefined ? fallback : key;
   }

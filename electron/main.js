@@ -63,6 +63,7 @@ const {
 } = require('./browser/browser-popup-policy');
 const { BROWSER_FIND_TARGET_SCRIPT } = require('./browser/browser-target');
 const { HostControl } = require('./desktop/host-control');
+const { createFileActionHandlers, registerExtraFileActionIpc } = require('./desktop/file-actions');
 const { createLocalPreview } = require('./browser/browser-local-preview');
 const { runTerminalLifecycleSoak } = require('./scripts/terminal-lifecycle-soak');
 const { BackendProcess } = require('./backend/backend-process');
@@ -6747,12 +6748,11 @@ if (!gotSingleInstanceLock) {
       const target = String(info && info.path || '').trim();
       if (!target) return { ok: false, error: desktopT('filePathRequired', settings) };
       const resolved = path.resolve(target);
-      if (!fs.existsSync(resolved)) {
-        return { ok: false, error: desktopT('fileNoLongerExists', settings) };
-      }
+      if (!fs.existsSync(resolved)) return { ok: false, error: desktopT('fileNoLongerExists', settings) };
       shell.showItemInFolder(resolved);
       return { ok: true };
     });
+    registerExtraFileActionIpc(ipcMain, createFileActionHandlers({ shell, dialog, app, readDesktopSettings, desktopT, getOwnerWindow: (e) => BrowserWindow.fromWebContents(e.sender) || mainWindow }));
     ipcMain.handle('dialog:pick-directory', async (event) => {
       const settings = readDesktopSettings();
       const owner = BrowserWindow.fromWebContents(event.sender);

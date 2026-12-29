@@ -305,7 +305,7 @@ def register_routes(parent: APIRouter, service: KnowledgeService) -> None:
         return value or _not_found()
 
     @router.get("/api/workbench/library/items/{item_id}/raw")
-    async def raw(item_id: str, workspace: str = ""):
+    async def raw(item_id: str, workspace: str = "", download: bool = False):
         value = await _call(service.raw(workspace, item_id))
         if isinstance(value, JSONResponse):
             return value
@@ -315,7 +315,7 @@ def register_routes(parent: APIRouter, service: KnowledgeService) -> None:
             str(value["path"]),
             media_type=str(value["media_type"]),
             filename=str(value["filename"]),
-            content_disposition_type="inline",
+            content_disposition_type="attachment" if download else "inline",
         )
 
     @router.get("/api/workbench/library/items/{item_id}/attachments/{attachment_id}/raw")
@@ -323,6 +323,7 @@ def register_routes(parent: APIRouter, service: KnowledgeService) -> None:
         item_id: str,
         attachment_id: str,
         workspace: str = "",
+        download: bool = False,
     ):
         value = await _call(service.raw(workspace, item_id, attachment_id))
         if isinstance(value, JSONResponse):
@@ -333,7 +334,7 @@ def register_routes(parent: APIRouter, service: KnowledgeService) -> None:
             str(value["path"]),
             media_type=str(value["media_type"]),
             filename=str(value["filename"]),
-            content_disposition_type="inline",
+            content_disposition_type="attachment" if download else "inline",
         )
 
     @router.get("/api/workbench/library/embedding/status")

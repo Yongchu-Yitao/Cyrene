@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import vm from 'node:vm';
 import { protectTranscriptResize, protectMarkdownResize } from './transcript-resize.mjs';
 
 function surface() {
@@ -256,6 +258,59 @@ test('nested disclosure animations defer navigation until both finish, without h
   f.cleanup();
 });
 
+
+test('collapsing details at a stationary bottom hides the button without pulling a reader down', () => {
+  const f = fixture();
+  const {thread, doc} = f;
+  const ref = current => ({current});
+  const stickRef = ref(true);
+  let visible = false, resize;
+  const source = readFileSync(new URL('./conversation.jsx', import.meta.url), 'utf8');
+  const end = source.indexOf('  }, [scheduleBrowserAvoidance, scheduleStickyViewportRestore, project');
+  const start = source.lastIndexOf('  useWbcEffect(function () {', end);
+  const cleanup = vm.runInNewContext(source.slice(start, end) + '  });', {
+    useWbcEffect: effect => effect(), window: doc.defaultView, document: {body: {classList: {contains: () => false}}},
+    requestAnimationFrame: doc.defaultView.requestAnimationFrame, cancelAnimationFrame: doc.defaultView.cancelAnimationFrame,
+    ResizeObserver: class { constructor(fn) { resize = fn; } observe() {} disconnect() {} },
+    stageRef: ref(f.page), scrollRef: ref(thread), stickRef, lastObservedScrollTopRef: ref(thread.scrollTop),
+    avoidanceRafRef: ref(0), avoidanceApplyingRafRef: ref(0), avoidanceApplyingRef: ref(false),
+    avoidanceScrollTimerRef: ref(null), avoidanceScrollingRef: ref(false),
+    stickyRestoreRafRef: ref(0), traceDisclosureRafRef: ref(0),
+    scheduleBrowserAvoidance() {}, scheduleStickyViewportRestore() {},
+    setShowScrollToBottom(show) { visible = show; },
+  });
+  const collapse = {};
+  const anchor = {isConnected: true, parentElement: {querySelector: () => collapse}, getBoundingClientRect: () => ({top: 100})};
+  function toggle(expanding, height) {
+    thread.emit('workbench:trace-disclosure', {detail: {anchor, expanding}});
+    thread.scrollHeight = height;
+    f.flushFrames();
+    resize();
+    assert.equal(stickRef.current, false);
+    assert.equal(visible, true);
+    thread.emit('transitionend', {target: collapse, propertyName: 'grid-template-rows'});
+  }
+  thread.clientHeight = 1500;
+  toggle(true, 3250);
+  assert.equal(visible, true);
+  toggle(false, 3000);
+  assert.equal(visible, false);
+  assert.equal(stickRef.current, true);
+
+  toggle(true, 3250);
+  thread.scrollTop -= 60;
+  toggle(false, 3000);
+  assert.equal(visible, true);
+  assert.equal(stickRef.current, false);
+  assert.equal(thread.scrollTop, 1440);
+  thread.clientHeight += 60;
+  resize();
+  assert.equal(visible, false);
+  assert.equal(stickRef.current, true);
+  cleanup();
+  f.cleanup();
+  assert.equal(thread.listeners, 0);
+});
 
 test('document drag freezes distant blocks and preserves the reading anchor after resize', () => {
   const f = fixture(80, "", true);

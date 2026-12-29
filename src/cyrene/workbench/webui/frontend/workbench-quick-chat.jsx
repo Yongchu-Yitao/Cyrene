@@ -1,5 +1,6 @@
 import { WBC_ICONS } from "./features/chat/icons.jsx"
 import { workbenchServices } from "./shared/runtime/services.jsx"
+import { pickReadableTextColor } from "./shared/theme/contrast.mjs"
 // Quick Chat surface. The Electron main process owns the global shortcut,
 // screenshot and window lifecycle; this renderer reuses the workbench data layer
 // (WorkbenchChatModel), the shared composer and the shared run-manager +
@@ -56,7 +57,7 @@ function quickChatApplyAccent() {
   root.setProperty("--accent", a);
   root.setProperty("--accent-faint", "rgba(" + r + "," + g + "," + b + ",0.08)");
   root.setProperty("--accent-dim", "rgba(" + r + "," + g + "," + b + ",0.35)");
-  root.setProperty("--accent-text", (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 ? "#0d1612" : "#ffffff");
+  root.setProperty("--accent-text", pickReadableTextColor({ r: r, g: g, b: b }));
 }
 
 // Same story for light/dark: this window never mounts MainApp, so the theme

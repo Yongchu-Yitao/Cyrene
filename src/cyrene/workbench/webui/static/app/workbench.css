@@ -2878,22 +2878,98 @@ html.wbc-tab-center-external-drag .workbench-session-overflow-menu {
   color: var(--wb-text);
 }
 
+.workbench-island.workbench-voice-island {
+  position: relative;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  padding: 3px;
+  justify-content: center;
+  flex: 0 0 auto;
+  margin-right: 4px;
+  border-radius: 999px;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.workbench-island.workbench-voice-island:hover,
+.workbench-island.workbench-voice-island:focus-within {
+  border-color: color-mix(in srgb, var(--wb-text) 17%, var(--wb-line));
+}
+
+.workbench-island.workbench-voice-island.is-active {
+  border-color: color-mix(in srgb, var(--wb-accent) 46%, var(--wb-line));
+  background: color-mix(in srgb, var(--wb-accent) 8%, var(--wb-card-bg));
+  box-shadow: var(--wb-topbar-tab-shadow), 0 0 0 2px color-mix(in srgb, var(--wb-accent) 12%, transparent);
+}
+
+.workbench-island.workbench-voice-island.is-active:hover,
+.workbench-island.workbench-voice-island.is-active:focus-within {
+  border-color: color-mix(in srgb, var(--wb-accent) 62%, var(--wb-line));
+}
+
+.workbench-voice-command-btn {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--wb-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, transform 110ms ease;
+}
+
+.workbench-voice-command-btn svg {
+  display: block;
+}
+
+.workbench-voice-command-btn:hover:not(:disabled) {
+  background: var(--wb-control-hover-bg);
+  color: var(--wb-text);
+}
+
+.workbench-voice-command-btn:focus-visible {
+  outline: 2px solid var(--wb-accent);
+  outline-offset: 1px;
+}
+
 .workbench-voice-command-btn:disabled {
   cursor: default;
   opacity: 1;
 }
 
-.workbench-voice-command-btn.recording {
-  color: var(--wb-red);
-  background: color-mix(in srgb, var(--wb-red) 12%, transparent);
-  animation: wb-voice-command-pulse 1.4s ease-in-out infinite;
-}
-
-.workbench-voice-command-btn.starting,
-.workbench-voice-command-btn.recognizing {
+.workbench-voice-command-btn.is-busy {
   color: var(--wb-accent);
   background: color-mix(in srgb, var(--wb-accent) 10%, transparent);
 }
+
+.workbench-voice-command-btn.is-active {
+  color: var(--wb-accent);
+  background: color-mix(in srgb, var(--wb-accent) 14%, transparent);
+}
+
+.workbench-voice-command-btn.is-active:hover:not(:disabled) {
+  color: var(--wb-accent);
+  background: color-mix(in srgb, var(--wb-accent) 22%, transparent);
+}
+
+.workbench-voice-command-btn.is-active .wbc-duplex-bar {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wbc-duplex-wave 1.05s ease-in-out infinite;
+}
+
+.workbench-voice-command-btn.is-speaking .wbc-duplex-bar {
+  animation-duration: 0.62s;
+}
+
+.workbench-voice-command-btn.is-active .wbc-duplex-bar.b2 { animation-delay: 0.14s; }
+.workbench-voice-command-btn.is-active .wbc-duplex-bar.b3 { animation-delay: 0.28s; }
+.workbench-voice-command-btn.is-active .wbc-duplex-bar.b4 { animation-delay: 0.42s; }
 
 @keyframes wb-voice-command-pulse {
   0%, 100% { transform: scale(1); }
@@ -2901,7 +2977,7 @@ html.wbc-tab-center-external-drag .workbench-session-overflow-menu {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .workbench-voice-command-btn.recording { animation: none; }
+  .workbench-voice-command-btn.is-active .wbc-duplex-bar { animation: none; }
 }
 
 .workbench-notif-btn {

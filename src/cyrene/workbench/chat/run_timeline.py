@@ -11,6 +11,9 @@ from datetime import datetime, timezone
 import json
 from typing import Any
 
+from cyrene.core.context.images import strip_tool_image_observation
+from cyrene.workbench.core_adapter.tool_activity_projection import public_image_observation
+
 
 class SerializedEventDict(dict):
     """Dict that caches its JSON wire encoding until mutated."""
@@ -117,6 +120,7 @@ _TRACE_PREVIEW_LIMIT = 800
 def _bound_preview(value: Any, limit: int = _TRACE_PREVIEW_LIMIT) -> str:
     if value is None:
         return ""
+    value = strip_tool_image_observation(value)
     if isinstance(value, str):
         return value[:limit]
     if isinstance(value, dict):
@@ -314,6 +318,15 @@ class RunTimeline:
                     if candidate in payload:
                         entry[key] = _clone_value(payload[candidate])
                         break
+            image_obs = payload.get("imageObservation")
+            if not isinstance(image_obs, dict):
+                image_obs = (
+                    public_image_observation(payload.get("outputSummary"))
+                    or public_image_observation(payload.get("output"))
+                    or public_image_observation(payload.get("result"))
+                )
+            if isinstance(image_obs, dict) and image_obs.get("url"):
+                entry["imageObservation"] = _clone_value(image_obs)
             if status != "running":
                 entry["endedAt"] = at
             self._settle_activity(record, at)

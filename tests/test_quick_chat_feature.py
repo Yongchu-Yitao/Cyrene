@@ -70,10 +70,10 @@ def test_quick_chat_surface_is_loaded_without_uploading_the_screenshot():
 
     assert 'get("surface")' in app
     assert 'var surface = readWorkbenchSurface();' in app
-    assert 'return surface === "quick-chat"' in app
+    assert 'var required = surface === "quick-chat"' in app
     assert 'var QuickChatApp = window.CyreneUI.require("quickChat").App;' in app
     assert "<QuickChatApp />" in app
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.3">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.5">' in index
     # The picker pulls writable targets from the dedicated endpoint.
     assert "/api/workbench/quick-chat/targets" in quick_chat
     assert "getLaunchContext" in quick_chat

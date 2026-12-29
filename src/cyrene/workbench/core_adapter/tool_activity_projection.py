@@ -1,8 +1,13 @@
 """Reconstruct durable activity cards from ContextTree records."""
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 import json
 
+from cyrene.core.context.images import (
+    extract_tool_image_observation,
+    strip_tool_image_observation,
+)
 from cyrene.core.plugin.result_codec import decoded_plugin_value
 from cyrene.workbench.projects.assistant import ASSISTANT_SCOPE_ID
 
@@ -11,6 +16,42 @@ _TRACE_SKIP_TOOLS = {
     "send_message",
     "update_plan_progress",
 }
+
+_SNAPSHOT_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+
+
+def public_image_observation(value: Any) -> dict[str, Any] | None:
+    """Return a public, path-safe image descriptor for trace thumbnails."""
+    obs = extract_tool_image_observation(value)
+    if not isinstance(obs, Mapping):
+        return None
+    raw_snapshot_path = str(obs.get("path") or "").strip()
+    snapshot_name = Path(raw_snapshot_path).name if raw_snapshot_path else ""
+    if (
+        not snapshot_name
+        or "/" in snapshot_name
+        or "\\" in snapshot_name
+        or Path(snapshot_name).suffix.lower() not in _SNAPSHOT_IMAGE_SUFFIXES
+    ):
+        return None
+    source_path = str(obs.get("source_path") or "").strip()
+    name = Path(source_path).name if source_path else snapshot_name
+    width = obs.get("original_width") if isinstance(obs.get("original_width"), int) else obs.get("width")
+    height = obs.get("original_height") if isinstance(obs.get("original_height"), int) else obs.get("height")
+    payload: dict[str, Any] = {
+        "snapshotId": snapshot_name,
+        "url": f"/api/workbench/tool-snapshots/{snapshot_name}",
+        "name": name or snapshot_name,
+        "mimeType": str(obs.get("mime_type") or "image/png"),
+        "format": str(obs.get("format") or Path(name).suffix.lstrip(".") or "PNG").upper(),
+    }
+    if source_path:
+        payload["path"] = source_path
+    if isinstance(width, int) and width > 0:
+        payload["width"] = width
+    if isinstance(height, int) and height > 0:
+        payload["height"] = height
+    return payload
 
 
 
@@ -96,15 +137,21 @@ def bash_exit_code(name: str, value: Any) -> int | None:
 
 def tool_completed_payload(data, value, status):
     name = str(data.get("name") or "")
+    raw_summary = data.get("value")
+    image_obs = public_image_observation(value) or public_image_observation(raw_summary)
+    if image_obs is not None:
+        raw_summary = strip_tool_image_observation(raw_summary)
     payload = {
         "toolCallId": str(data.get("call_id") or ""),
         "name": name,
         "status": status,
         "failed": not bool(data.get("success")),
-        "outputSummary": data.get("value"),
+        "outputSummary": raw_summary,
         "error": str(data.get("error") or ""),
         "presentation": result_presentation(data, value),
     }
+    if image_obs is not None:
+        payload["imageObservation"] = image_obs
     if (exit_code := bash_exit_code(name, value)) is not None:
         payload["exitCode"] = exit_code
     return payload
@@ -135,6 +182,7 @@ def _trace_preview(value: Any, *, limit: int = 400) -> str:
 
     if value is None:
         return ""
+    value = strip_tool_image_observation(value)
     if isinstance(value, Mapping):
         for key in ("result", "message", "error", "output"):
             preferred = value.get(key)
@@ -146,6 +194,46 @@ def _trace_preview(value: Any, *, limit: int = 400) -> str:
         return json.dumps(value, ensure_ascii=False, default=str)[:limit]
     except (TypeError, ValueError):
         return str(value)[:limit]
+
+
+def _trace_input_summary(arguments: Any) -> dict[str, Any] | None:
+    """Keep concise display-relevant arguments for reconstructed trace cards."""
+    if not isinstance(arguments, Mapping):
+        return None
+    kept: dict[str, Any] = {}
+    scalar_keys = (
+        "path", "start_line", "end_line", "command", "query", "url",
+        "pattern", "glob", "operation", "name", "title", "scope", "action",
+        "task_id", "task_key", "to", "agent_id", "city", "card_id", "context_id",
+        "selector", "text", "reason",
+    )
+    for key in scalar_keys:
+        if key not in arguments:
+            continue
+        val = arguments.get(key)
+        if isinstance(val, str):
+            kept[key] = val[:500] if key == "command" else val[:260]
+        elif isinstance(val, (int, float, bool)):
+            kept[key] = val
+    for list_key in ("targets", "names"):
+        val = arguments.get(list_key)
+        if isinstance(val, list) and val:
+            kept[list_key] = [str(item)[:80] for item in val[:6]]
+    nested_args = arguments.get("arguments")
+    if isinstance(nested_args, Mapping):
+        inner = _trace_input_summary(nested_args)
+        if inner:
+            kept["arguments"] = inner
+    for obj_key in ("spec", "changes"):
+        obj = arguments.get(obj_key)
+        if isinstance(obj, Mapping):
+            sub = {}
+            for sub_key in ("title", "subtitle"):
+                if isinstance(obj.get(sub_key), str) and obj.get(sub_key).strip():
+                    sub[sub_key] = obj[sub_key][:200]
+            if sub:
+                kept[obj_key] = sub
+    return kept or None
 
 
 def _trace_display_name(name: str, arguments: Any) -> str:
@@ -264,9 +352,15 @@ def _tool_trace_entry(item, index, call, results_by_call_id):
     preview = _trace_preview(preview_source)
     if preview:
         entry["preview"] = preview
+    input_summary = _trace_input_summary(arguments)
+    if input_summary is not None:
+        entry["input"] = input_summary
     if raw_name == "Bash":
         _apply_bash_result(entry, arguments, result)
     if result is not None and success:
+        image_obs = public_image_observation(result.get("value"))
+        if image_obs is not None:
+            entry["imageObservation"] = image_obs
         presentation = result_presentation(result, result.get("value"))
         if presentation:
             entry["presentation"] = presentation

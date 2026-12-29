@@ -1,12 +1,14 @@
 import { AssistantHomeTranscript } from "../chat/assistant-home-transcript.jsx"
 import { AssistantDuplexSideReplies, AssistantDuplexVoiceButton, useAssistantDuplex } from "../chat/assistant-duplex.jsx"
 import { useHistoryWindow } from "../chat/history-window.jsx"
+import { WbcMessageActionsContext, useWbcMessageActionsController } from "../chat/message-actions.jsx"
 import { useMainTranscriptResize } from "../chat/transcript-resize-hooks.jsx"
 import { WbcErrorNotice } from "../chat/messages.jsx"
 import { WbcScrollToBottomButton, useWbcComposerReserveHeight, wbcScrollThreadToBottom, wbcShouldStickToConversationBottom } from "../chat/conversation.jsx"
 import { wbcMergeChatSummary } from "../chat/runtime-page-hooks.jsx"
-import { wbcMergeSavedAssistantMessages, wbcReconcileLiveUserMessages, wbcTruncateMessagesAfterUser } from "../chat/runtime-timeline.jsx"
+import { wbcClearModelOutputForRetry, wbcMergeSavedAssistantMessages, wbcReconcileLiveUserMessages, wbcRetryTurnSelection, wbcTruncateMessagesAfterUser } from "../chat/runtime-timeline.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { wbcT } from "../../workbench-chat.jsx"
 import { CyreneIcon } from "./cyrene-icon.jsx"
 import { AssistantGripLogo } from "./assistant-grip-logo.jsx"
 
@@ -205,18 +207,104 @@ function useDuplexSideSync(personalAssistant, onDuplexSideChange, duplex) {
   return external;
 }
 
-function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, onOpenBoost, permissionRequests = EMPTY_PERMISSION_REQUESTS, active = true, personalAssistant = false, cache, gripActions, onDuplexSideChange }) {
-  var chatService = workbenchServices.chat();
-  var model = chatService.Model;
-  var engine = chatService.Runtimes;
-  var [error, setError] = React.useState("");
-  var [answering, setAnswering] = React.useState(false);
-  var [sending, setSending] = React.useState(false);
+function notifyAssistantToast(label) {
+  if (typeof workbenchServices.feedback === "function") {
+    workbenchServices.feedback().showToast(label, "info");
+  }
+}
+
+function useAssistantMessageMutationActions({
+  sessionId, chat, visible, running, model, engine, cache, history, setChat, setError, setSending, setShowScrollToBottom, live, fail,
+}) {
+  function syncChat(updated) {
+    if (!updated) return;
+    if (cache && cache.details) cache.details[sessionId] = updated;
+    setChat(updated);
+  }
+  async function deleteMessages(ids, mode) {
+    if (running || !chat || !model || typeof model.deleteChatMessages !== "function") return null;
+    var list = Array.isArray(ids) ? ids.filter(Boolean) : [];
+    if (!list.length) return null;
+    setError("");
+    try {
+      var result = await model.deleteChatMessages(sessionId, list, mode || "single");
+      if (result && result.chat) syncChat(result.chat);
+      var count = list.length;
+      var label = mode === "single" && count === 1
+        ? wbcT("workbenchChat.msg.deletedSingleToast", "Message deleted")
+        : wbcT("workbenchChat.msg.deletedToast", "Deleted {count} messages", { count: count });
+      notifyAssistantToast(label);
+      return result;
+    } catch (err) {
+      fail(err);
+      return null;
+    }
+  }
+  async function editMessage(messageId, newContent) {
+    if (running || !chat || !messageId || !newContent || !model || typeof model.editChatMessage !== "function") return;
+    setError("");
+    setSending(true);
+    try {
+      var result = await model.editChatMessage(sessionId, messageId, newContent);
+      var updated = result && result.chat ? result.chat : null;
+      if (!updated) return;
+      syncChat(updated);
+      history.followLatest();
+      setShowScrollToBottom(false);
+      await engine.start(sessionId, {
+        retry: true,
+        forkReplay: true,
+        mode: updated.permissionMode || chat.permissionMode || "default",
+      }, model);
+    } catch (err) {
+      fail(err);
+    } finally {
+      if (live.current) setSending(false);
+    }
+  }
+  async function retryMessage(targetMessageId) {
+    if (running || !chat || !targetMessageId) return;
+    var selection = wbcRetryTurnSelection(chat, targetMessageId);
+    if (selection.userIndex < 0) return;
+    var cleared = wbcClearModelOutputForRetry(chat, targetMessageId);
+    syncChat(cleared);
+    history.followLatest();
+    setShowScrollToBottom(false);
+    setError("");
+    setSending(true);
+    try {
+      await engine.start(sessionId, {
+        retry: true,
+        mode: chat.permissionMode || "default",
+        retryTruncateAfterMessageId: selection.truncateAfterMessageId,
+      }, model);
+    } catch (err) {
+      fail(err);
+    } finally {
+      if (live.current) setSending(false);
+    }
+  }
+  var canDelete = Boolean(chat && model && typeof model.deleteChatMessages === "function");
+  var canEdit = !running && Boolean(chat && model && typeof model.editChatMessage === "function");
+  var controller = useWbcMessageActionsController({
+    chatId: sessionId,
+    displayMessages: visible,
+    running: running,
+    canFork: false,
+    onDeleteMessages: canDelete ? deleteMessages : null,
+    onForkFromMessage: null,
+    onAskSelection: null,
+  });
+  return {
+    controller: controller,
+    canEdit: canEdit,
+    onEditMessage: canEdit ? editMessage : null,
+    onRetryMessage: !running && chat ? retryMessage : null,
+  };
+}
+
+function useAssistantThreadScroll(mainRef, sessionId) {
   var [showScrollToBottom, setShowScrollToBottom] = React.useState(false);
-  var answeredIds = React.useRef(new Set());
-  var answerInFlight = React.useRef(false);
-  var mainRef = React.useRef(null);
-  var welcomeRef = React.useRef(null);
   var scrollRef = React.useRef(null);
   var stick = React.useRef(true);
   var lastScrollTop = React.useRef(null);
@@ -224,6 +312,72 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
   resizeRestored.current = function () {
     if (scrollRef.current) lastScrollTop.current = scrollRef.current.scrollTop;
   };
+  function onScroll(event) {
+    var thread = event.currentTarget;
+    // Frozen history temporarily changes scroll geometry. Preserve the reader's
+    // intent until the shared resize owner has restored the viewport.
+    if (thread.wbcResizeActive) return;
+    stick.current = wbcShouldStickToConversationBottom(
+      stick.current, lastScrollTop.current, thread.scrollTop, thread.scrollHeight, thread.clientHeight
+    );
+    lastScrollTop.current = thread.scrollTop;
+    setShowScrollToBottom(!stick.current);
+  }
+  function scrollToBottom() {
+    var thread = scrollRef.current;
+    if (!thread) return;
+    stick.current = true;
+    lastScrollTop.current = thread.scrollTop;
+    setShowScrollToBottom(false);
+    wbcScrollThreadToBottom(thread);
+  }
+  return { scrollRef, stick, lastScrollTop, showScrollToBottom, setShowScrollToBottom, onScroll, scrollToBottom };
+}
+
+function buildAssistantTranscriptNode(opts) {
+  if (opts.personalAssistant && opts.chat) {
+    return (
+      <AssistantHomeTranscript
+        key={opts.sessionId}
+        Transcript={opts.Transcript}
+        messages={opts.visible}
+        runtime={opts.runtime}
+        sessionId={opts.sessionId}
+        active={opts.active}
+        deferDisplay={opts.running || !!opts.pending}
+        onOpenResult={opts.onOpenResult}
+        onOpenFile={opts.onOpenFile}
+        onOpenBoost={opts.onOpenBoost}
+        onEditMessage={opts.msgMutations.onEditMessage}
+        canEdit={opts.msgMutations.canEdit}
+        onRetryMessage={opts.msgMutations.onRetryMessage}
+      />
+    );
+  }
+  return React.createElement(opts.Transcript, {
+    messages: opts.visible,
+    runtime: opts.runtime,
+    chatId: opts.sessionId,
+    onOpenFile: opts.onOpenFile,
+    onOpenBoost: opts.onOpenBoost,
+    onEditMessage: opts.msgMutations.onEditMessage,
+    canEdit: opts.msgMutations.canEdit,
+    onRetryMessage: opts.msgMutations.onRetryMessage,
+  });
+}
+
+function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, onOpenBoost, permissionRequests = EMPTY_PERMISSION_REQUESTS, active = true, personalAssistant = false, cache, gripActions, onDuplexSideChange }) {
+  var chatService = workbenchServices.chat();
+  var model = chatService.Model;
+  var engine = chatService.Runtimes;
+  var [error, setError] = React.useState("");
+  var [answering, setAnswering] = React.useState(false);
+  var [sending, setSending] = React.useState(false);
+  var answeredIds = React.useRef(new Set());
+  var answerInFlight = React.useRef(false);
+  var mainRef = React.useRef(null);
+  var welcomeRef = React.useRef(null);
+  var { scrollRef, stick, lastScrollTop, showScrollToBottom, setShowScrollToBottom, onScroll, scrollToBottom } = useAssistantThreadScroll(mainRef, sessionId);
   var { chat, setChat, runtime, refreshError, refreshRef, live, duplex, hasExternalDuplexHost } = useAssistantChatSync({ sessionId, model, engine, active, personalAssistant, cache, answeredIds, stick, onDuplexSideChange });
   useWbcComposerReserveHeight(mainRef, chat?.id, true);
   const history = useHistoryWindow(chat, scrollRef, stick, runtime?.retryTruncateAfterMessageId);
@@ -237,27 +391,6 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
       setShowScrollToBottom(false);
     }
   }, [chat, runtime, pending, permissionRequests]);
-
-  function onScroll(event) {
-    var thread = event.currentTarget;
-    // Frozen history temporarily changes scroll geometry. Preserve the reader's
-    // intent until the shared resize owner has restored the viewport.
-    if (thread.wbcResizeActive) return;
-    stick.current = wbcShouldStickToConversationBottom(
-      stick.current, lastScrollTop.current, thread.scrollTop, thread.scrollHeight, thread.clientHeight
-    );
-    lastScrollTop.current = thread.scrollTop;
-    setShowScrollToBottom(!stick.current);
-  }
-
-  function scrollToBottom() {
-    var thread = scrollRef.current;
-    if (!thread) return;
-    stick.current = true;
-    lastScrollTop.current = thread.scrollTop;
-    setShowScrollToBottom(false);
-    wbcScrollThreadToBottom(thread);
-  }
 
   function fail(err) { if (live.current) setError(err && err.message || "操作失败，请重试。"); }
   async function send(input) {
@@ -310,6 +443,13 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
   var displayError = error || (failure && failure.message) || "";
   var showGrip = assistantGripVisible(personalAssistant, chat);
   var showWelcome = !!chat && !visible.length && !running && !pending;
+  var msgMutations = useAssistantMessageMutationActions({
+    sessionId, chat, visible, running, model, engine, cache, history, setChat, setError, setSending, setShowScrollToBottom, live, fail,
+  });
+  var transcriptNode = buildAssistantTranscriptNode({
+    personalAssistant, chat, sessionId, Transcript: chatService.Transcript, visible, runtime, active, running, pending,
+    onOpenResult, onOpenFile, onOpenBoost, msgMutations,
+  });
   return <section ref={mainRef} className={"wbc-main assistant-chat" + (personalAssistant && !hasExternalDuplexHost && duplex.state.sideReplies.length ? " has-duplex-side-pane" : "")} data-cyrene-personal-composer={personalAssistant && active ? "true" : undefined} aria-label={title || "Cyrene 个人助理"} aria-busy={!chat}>
     {showGrip ? <AssistantGripLogo shared={personalAssistant} loading={!chat} welcome={personalAssistant && showWelcome} welcomeRef={welcomeRef} surfaceRef={mainRef} sessionId={sessionId} gripActions={gripActions} /> : null}
     {refreshError && <p className="wbc-card-notice" role="status">{refreshError}</p>}
@@ -317,23 +457,24 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
     <div className="wbc-thread-stage">
       <div className={"wbc-thread" + (visible.length || runtime ? " wbc-thread-messages" : "")} ref={scrollRef} tabIndex={0} onScroll={onScroll}>
         {showWelcome && <AssistantWelcome personalAssistant={personalAssistant} welcomeRef={welcomeRef} />}
-        {personalAssistant && chat
-          ? <AssistantHomeTranscript key={sessionId} Transcript={chatService.Transcript} messages={visible} runtime={runtime}
-              sessionId={sessionId} active={active} deferDisplay={running || !!pending} onOpenResult={onOpenResult} onOpenFile={onOpenFile} onOpenBoost={onOpenBoost} />
-          : React.createElement(chatService.Transcript, { messages: visible, runtime, chatId: sessionId, onOpenFile: onOpenFile, onOpenBoost: onOpenBoost })}
+        <WbcMessageActionsContext.Provider value={msgMutations.controller.value}>
+          {transcriptNode}
+        </WbcMessageActionsContext.Provider>
         {permissionRequests.map(function (task) {
           return <AssistantTaskPermission key={task.session_id + ":" + task.pending_question.id} task={task} />;
         })}
         {pending && React.createElement(chatService.QuestionPrompt, { pending: pending, onAnswer: answer, busy: answering })}
       </div>
     </div>
+    {msgMutations.controller.batchBar}
+    {msgMutations.controller.deleteModal}
     {personalAssistant && !hasExternalDuplexHost && <AssistantDuplexSideReplies sideReplies={duplex.state.sideReplies} onDismissSideReply={duplex.dismissSideReply} onClearSideReplies={duplex.clearSideReplies} />}
     {chat && React.createElement(chatService.Composer, {
       chat: { ...chat, pendingQuestion: pending }, project, runtime, running,
       onSend: send, onAnswer: answer, onGuidance: guidance, onInterrupt: interrupt,
       draftNamespace: "personal-assistant:", hideToolsButton: true, error: displayError, errorKind: "message",
       duplexVoiceButton: personalAssistant && duplex.voice.ready ? <AssistantDuplexVoiceButton voice={duplex.voice} disabled={Boolean(pending)} /> : null,
-      topOverlay: showScrollToBottom ? <WbcScrollToBottomButton onClick={scrollToBottom} /> : null,
+      topOverlay: showScrollToBottom && !msgMutations.controller.value.selecting ? <WbcScrollToBottomButton onClick={scrollToBottom} /> : null,
     })}
   </section>;
 }

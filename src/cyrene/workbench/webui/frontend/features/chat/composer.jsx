@@ -1468,7 +1468,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
                   </div>
                   {capReasoningEffort && supportedReasoningEfforts.length > 0 ? (
                     <WbcReasoningEffortSlider
-                      efforts={supportedReasoningEfforts}
+                      efforts={supportedReasoningEfforts} chat={chat}
                       value={effectiveReasoningEffort}
                       boostEnabled={boostSupported}
                       boostActive={effectiveBoostActive}

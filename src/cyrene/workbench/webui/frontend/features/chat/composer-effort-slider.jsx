@@ -324,6 +324,14 @@ function WbcBoostExternalDisclosure(props) {
   );
 }
 
+function sliderAssistantHint(props, isBoost) {
+  var assistantSubtaskOnly = Boolean(props.assistantSubtaskOnly || (props.chat && props.chat.kind === "personal-assistant"));
+  if (!assistantSubtaskOnly) return "";
+  return isBoost
+    ? wbcT("workbenchChat.reasoningEffortAssistantBoostHint", "Boost uses highest for assistant and subtasks")
+    : wbcT("workbenchChat.reasoningEffortAssistantHint", "Assistant uses lowest; applies to new subtasks");
+}
+
 function WbcReasoningEffortSlider(props) {
   function handleSelect(nextId) {
     if (nextId === "boost") {
@@ -343,6 +351,7 @@ function WbcReasoningEffortSlider(props) {
   var view = computeSliderBoostView(props, drag.dragState);
   if (!view) return null;
   var { efforts, m, dragging, isBoost, extToggleOpen, fillWidth, thumbLeft, notchLeft, labelText } = view;
+  var hintText = sliderAssistantHint(props, isBoost);
 
   return (
     <div className={effortBlockClass(m) + (isBoost ? " is-boost" : "") + (dragging ? " is-dragging" : "")} style={effortBlockStyle(m)}>
@@ -390,6 +399,7 @@ function WbcReasoningEffortSlider(props) {
         />
       </div>
       <WbcEffortSliderLabels efforts={efforts} idx={m.idx} maxIdx={m.maxIdx} onChange={handleSelect} />
+      {hintText ? <div className="wbc-model-block-hint">{hintText}</div> : null}
       <WbcBoostExternalDisclosure
         open={extToggleOpen}
         allowExternal={props.boostAllowExternal}

@@ -4,6 +4,7 @@ import { WBC_CHAT_MODEL_CHANGED_EVENT, WBC_ICONS, WORKBENCH_BUDGET_CODES, Workbe
 import { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcBrowserSplit, WbcChangeSplit, WbcChatSplit, WbcMapPaneContent, WbcSubagentsTab, wbcChatArtifactFiles, wbcMapItemLabel, wbcProjectFileDraftKey } from "./split-pane.jsx"
 import { WbcSideChatPane } from "../side-chat/side-chat-pane.jsx"
 import { wbcStartFileDrag } from "./file-resources.jsx"
+import { openFileContextMenu } from "../../shared/file-context-menu/index.jsx"
 import { WbcResourceListRow } from "./resource-list.jsx"
 import { contextBlockColorIndex } from "./behavior.mjs"
 import { WbcSurfaceHost } from "./dynamic-surfaces.jsx"
@@ -1239,9 +1240,17 @@ function WbcArtifactsTab({ chat, files: providedFiles, emptyKey, emptyFallback, 
           return (
             <WbcResourceListRow
               key={(file.id || file.url || i) + "_" + i}
+              contextMenu={true}
               draggable={true}
               onDragStart={function (event) { wbcStartFileDrag(event, file); }}
               onClick={function () { if (onSelectArtifact) onSelectArtifact(file); }}
+              onContextMenu={function (event) {
+                openFileContextMenu(event, file, {
+                  chatId: chat && chat.id,
+                  projectId: chat && chat.projectId,
+                  onPreview: onSelectArtifact ? function () { onSelectArtifact(file); } : null,
+                });
+              }}
               buttonTitle={wbcT("workbenchChat.openFilePreview", "Open file preview")}
               icon={WBC_ICONS.file}
               label={file.name || "file"}

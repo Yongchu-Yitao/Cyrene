@@ -118,6 +118,7 @@ def test_workbench_cross_script_globals_are_registered():
         globals_used.update(re.findall(r"(?<![\w./-])window\.([A-Za-z_$][A-Za-z0-9_$]*)", source))
 
     owned_globals = {
+        "__cyreneAssistantPluginViews": WORKBENCH_ROOT / "features/chat/rail-topbar-bridge.jsx",
         "__cyreneDuplexHints": WORKBENCH_ROOT / "features/chat/assistant-duplex.jsx",
         "__cyreneDuplexVoiceActive": WORKBENCH_ROOT / "features/chat/assistant-duplex-voice.jsx",
         "__cyreneMicLevels": WORKBENCH_ROOT / "features/chat/assistant-duplex-voice.jsx",
@@ -162,7 +163,7 @@ def test_workbench_uses_one_module_entry_after_ordered_vendor_scripts():
         "katex/katex.min.js",
         "purify.min.js",
         "highlight.min.js",
-        "compiled/app.js?v=0.9.4.3",
+        "compiled/app.js?v=0.9.4.5",
     ]
 
     positions = [scripts.index(next(value for value in scripts if value.split("?", 1)[0] == script.split("?", 1)[0])) for script in required_in_order]
@@ -171,8 +172,8 @@ def test_workbench_uses_one_module_entry_after_ordered_vendor_scripts():
         assert optional_vendor not in index
         assert optional_vendor in lazy_assets
     compiled_scripts = [script for script in scripts if script.startswith("compiled/")]
-    assert compiled_scripts == ["compiled/app.js?v=0.9.4.3"]
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.3"></script>' in index
+    assert compiled_scripts == ["compiled/app.js?v=0.9.4.5"]
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.5"></script>' in index
 
 
 def test_single_webui_source_build_and_entrypoint_shape():

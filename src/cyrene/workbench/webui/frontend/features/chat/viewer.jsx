@@ -6,6 +6,7 @@ import { PluginFrontendService } from "../../platform/plugins.jsx"
 import { WBC_ICONS, WBC_OFFICE_MAX_FILE_BYTES, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcFileViewKind, wbcHardenOfficeLinks, wbcLoadOfficeRenderer, wbcRenderMapMarkdown, wbcRenderMarkdown, wbcT, wbcValidateOfficeArchive } from "../../workbench-chat.jsx"
 import { WBC_PROJECT_FILE_DRAFTS, useWbcMapData, wbcCanEditProjectTextFile, wbcMapItemKey, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcZoomAnchorRestorer } from "./split-pane.jsx"
 import { WbcFileVisual, wbcCanOpenExternally, wbcDownloadLink, wbcHtmlPreviewDocument } from "./file-resources.jsx"
+import { fileSurfaceContextProps } from "../../shared/file-context-menu/surface-helpers.jsx"
 
 // Workbench chat feature module with explicit ESM dependencies.
 function WbcPdfJsViewer({ file, url, onViewed }) {
@@ -261,7 +262,7 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
   }
 
   var head = (
-    <div className="wbc-viewer-head">
+    <div className="wbc-viewer-head" {...fileSurfaceContextProps(file)}>
       <span className="wbc-viewer-name" title={file && file.name}>{(file && file.name) || "PDF"}</span>
       {!loading && !failed && (
         <span className="wbc-viewer-switch wbc-viewer-zoom">
@@ -1027,7 +1028,7 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
   }
 
   var head = (
-    <div className="wbc-viewer-head">
+    <div className="wbc-viewer-head" {...fileSurfaceContextProps(file)}>
       <span className="wbc-viewer-name" title={file.name}>{file.name || "file"}</span>
       {kind === "html" && (
         <span className="wbc-viewer-switch">

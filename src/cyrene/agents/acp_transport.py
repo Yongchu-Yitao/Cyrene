@@ -677,7 +677,7 @@ class AcpStdioTransport:
                 retryable=not self._closed,
             ) from None
         except AcpRequestError as exc:
-            rpc_error = JsonRpcError(int(exc.code), str(exc.message or exc), data=exc.data)
+            rpc_error = JsonRpcError(int(exc.code), str(getattr(exc, "message", "") or exc), data=exc.data)
             raise AcpTransportError(
                 "protocol_mismatch",
                 f"ACP method {method_label!r} failed: {rpc_error}",

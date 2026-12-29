@@ -155,9 +155,9 @@ def test_workspace_review_uses_one_source_picker_and_opens_the_diff_directly() -
     assert 'className="wbc-workspace-review-source"' in source
     assert 'className="wbc-workspace-review-file"' in source
     assert '<header className="wbc-workspace-review-overview">' in source
-    assert '<footer className="wbc-workspace-review-file">' in source
+    assert '<footer className="wbc-workspace-review-file"' in source
     assert source.index('<header className="wbc-workspace-review-overview">') < source.index('className="wbc-workspace-review-body"')
-    assert source.index('<WorkspaceDiff diff={diff}') < source.index('<footer className="wbc-workspace-review-file">')
+    assert source.index('<WorkspaceDiff diff={diff}') < source.index('<footer className="wbc-workspace-review-file"')
     assert "wbc-workspace-review-switch" not in source
     assert "WorkspaceGitSummary" not in source
     assert "openSnapshot" not in source

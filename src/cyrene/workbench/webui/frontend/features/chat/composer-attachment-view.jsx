@@ -1,5 +1,6 @@
 import { WBC_ICONS, wbcT, wbcAttachmentTypeLabel } from "../../workbench-chat.jsx"
 import { WbcFileVisual } from "./file-resources.jsx"
+import { openFileContextMenu } from "../../shared/file-context-menu/index.jsx"
 
 export function WbcComposerTopOverlay({ children }) { return children ? <div className="wbc-composer-overlay">{children}</div> : null; }
 
@@ -13,7 +14,22 @@ export function WbcComposerAttachmentView({ attachments, failedImagePreviews, se
               var attachmentKey = String(file.id || file.url || i);
               var showImagePreview = isImg && file.url && !failedImagePreviews[attachmentKey];
               return (
-                <div className={"wbc-attach-card" + (showImagePreview ? " image" : " file")} key={attachmentKey}>
+                <div
+                  className={"wbc-attach-card" + (showImagePreview ? " image" : " file")}
+                  key={attachmentKey}
+                  data-cyrene-context-menu="true"
+                  onContextMenu={function (event) {
+                    openFileContextMenu(event, file, {
+                      trailingItems: awaitingAnswer ? [] : [{
+                        id: "remove-attachment",
+                        label: wbcT("workbenchChat.removeAttachment", "Remove attachment"),
+                        icon: "x",
+                        danger: true,
+                        onSelect: function () { setAttachments(attachments.filter(function (_f, idx) { return idx !== i; })); },
+                      }],
+                    });
+                  }}
+                >
                   {showImagePreview
                     ? <img src={file.url} alt="" onError={function () {
                         setFailedImagePreviews(function (prev) {

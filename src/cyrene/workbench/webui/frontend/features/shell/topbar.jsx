@@ -7,7 +7,7 @@ import { useTopbarBrowserSubscription } from "./topbar-browser-subscription.jsx"
 import { wbSessionStatusLabel, wbSessionActivityCopy, WorkbenchSessionStatusIcon, WorkbenchAssetIcon, WorkbenchSessionActivityPreview } from "./topbar-session-view.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
-import { WbVoiceCommand, wbcSetPluginViewDrag } from "../../workbench-chat.jsx"
+import { AssistantDuplexVoice, DuplexWaveIcon, wbcSetPluginViewDrag } from "../../workbench-chat.jsx"
 import {
   wbCopyBrowserToChat,
   wbDeliverResourceToChat,
@@ -20,6 +20,7 @@ import { WorkbenchAvatarMenu } from "./topbar-account-menu.jsx"
 import { WorkbenchTopbarLeftCluster } from "./topbar-left-cluster.jsx"
 import { WorkbenchTopbarRuntimeDock } from "./topbar-runtime-dock.jsx"
 import { WorkbenchTopbarContextHost } from "./topbar-context-menu.jsx"
+import { openTopbarFileTabMenu, openTopbarPinnedMenu, topbarManagerPageProps, topbarSessionBrowserProps, topbarSessionFileProps } from "../../shared/file-context-menu/surface-helpers.jsx"
 var {
   useEffect: useWorkbenchEffect,
   useRef: useWorkbenchRef,
@@ -92,12 +93,118 @@ function WorkbenchSessionMenuFileName({ name }) {
     </span>
   );
 }
+var INACTIVE_TOPBAR_VOICE = { ready: false, active: false, busy: false, speaking: false };
+
+function readTopbarVoiceSnapshot(duplexAvailable) {
+  if (!duplexAvailable || !AssistantDuplexVoice || typeof AssistantDuplexVoice.snapshot !== "function") {
+    return INACTIVE_TOPBAR_VOICE;
+  }
+  return AssistantDuplexVoice.snapshot();
+}
+
+function topbarVoiceIslandMeta(voice, t) {
+  var active = Boolean(voice && voice.active);
+  var busy = Boolean(voice && voice.busy);
+  var speaking = Boolean(voice && voice.speaking);
+  var label = active
+    ? t("topbar.assistantVoiceStop", "End assistant voice conversation")
+    : busy
+      ? t("topbar.assistantVoiceStarting", "Starting assistant voice conversation…")
+      : t("topbar.assistantVoiceStart", "Start assistant voice conversation");
+  var stateCls = (active ? " is-active" : "") + (speaking ? " is-speaking" : "") + (busy ? " is-busy" : "");
+  return { active: active, busy: busy, label: label, stateCls: stateCls };
+}
+
+function WorkbenchTopbarVoiceIsland({ duplexAvailable, t }) {
+  var [voice, setVoice] = useWorkbenchState(function () { return readTopbarVoiceSnapshot(duplexAvailable); });
+
+  useWorkbenchEffect(function () {
+    if (!duplexAvailable || !AssistantDuplexVoice || typeof AssistantDuplexVoice.subscribe !== "function") {
+      setVoice(INACTIVE_TOPBAR_VOICE);
+      return undefined;
+    }
+    return AssistantDuplexVoice.subscribe(setVoice);
+  }, [duplexAvailable]);
+
+  if (!duplexAvailable || (!voice.ready && !voice.active && !voice.busy)) return null;
+  var meta = topbarVoiceIslandMeta(voice, t);
+
+  return (
+    <div className={"workbench-island workbench-voice-island" + meta.stateCls}>
+      <button
+        type="button"
+        className={"workbench-island-inner workbench-voice-command-btn" + meta.stateCls}
+        onClick={function () { AssistantDuplexVoice.toggle(); }}
+        title={meta.label}
+        aria-label={meta.label}
+        aria-pressed={meta.active}
+        aria-busy={meta.busy}
+        disabled={meta.busy}
+      >
+        {meta.busy ? <span className="wb-spinner small" /> : <DuplexWaveIcon />}
+      </button>
+    </div>
+  );
+}
+
+function WorkbenchTopbarProjectActionsMenu({ anchor, isCyrene, memoryAvailable, onClose, onEdit, onEditMemory, onDelete, t }) {
+  return (
+    <ProjectActionPopover anchor={anchor} theme={readTopbarPortalTheme()} onClose={onClose}>
+      <button type="button" role="menuitem" onClick={onEdit}>
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span>{t("rail.editProject")}</span>
+      </button>
+      {memoryAvailable ? <button type="button" role="menuitem" onClick={onEditMemory}>
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3 13.7 9.3 20 11l-6.3 1.7L12 19l-1.7-6.3L4 11l6.3-1.7Z"/><path d="M18.5 16.5 19 19l2.5.5L19 20l-.5 2.5L18 20l-2.5-.5L18 19Z"/></svg>
+        <span>{t("rail.editMemory")}</span>
+      </button> : null}
+      {!isCyrene ? <button type="button" role="menuitem" className="danger" onClick={onDelete}>
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+        <span>{t("rail.deleteProject")}</span>
+      </button> : null}
+    </ProjectActionPopover>
+  );
+}
+
+function WorkbenchTopbarProjectRow({ project, selected, actionsOpen, projectActionAnchor, memoryAvailable, onSelect, onToggleActions, onCloseActions, onEdit, onEditMemory, onDelete, t }) {
+  var isCyrene = project.dataKey === "default" || project.name === "Cyrene";
+  var nodeId = "project_" + String(project.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100);
+  var badgeStyle = isCyrene ? undefined : { background: project.color || WorkbenchModel.projectGradient(project.id || project.name) };
+  return (
+    <div className={"workbench-top-project-row" + (selected ? " active" : "") + (actionsOpen ? " menu-open" : "")}>
+      <button type="button" data-cyrene-node-id={nodeId} className="workbench-top-project-select" role="menuitemradio" aria-checked={selected} onClick={onSelect}>
+        <span className={"workbench-top-project-icon" + (isCyrene ? " logo" : "")} style={badgeStyle} aria-hidden="true">
+          {isCyrene ? <span className="brand-mark" /> : WorkbenchModel.initials(project.name)}
+        </span>
+        <span className="workbench-top-project-copy"><b>{project.name}</b><small>{WorkbenchModel.pathLabel(project.workspacePath, project.name)}</small></span>
+      </button>
+      <span className="workbench-top-project-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+      <button type="button" className="workbench-top-project-more" aria-label={t("rail.projectActions")} onClick={onToggleActions}>
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+      </button>
+      {actionsOpen && (
+        <WorkbenchTopbarProjectActionsMenu
+          anchor={projectActionAnchor}
+          isCyrene={isCyrene}
+          memoryAvailable={memoryAvailable}
+          onClose={onCloseActions}
+          onEdit={onEdit}
+          onEditMemory={onEditMemory}
+          onDelete={onDelete}
+          t={t}
+        />
+      )}
+    </div>
+  );
+}
+
 function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeChatId, activeTabKey, sessionCandidates, recentSessions, overflowSessions, browserOwners, pinnedResources, keyboardEnabled, onPinResource, onUnpinResource, onOpenPinnedResource, onOpenSession, onOpenBrowserPage, onStopSession, onTogglePinnedSession, onReorderPinnedSession, onMovePinnedSession, onRemoveSessionTab, onLoadSessionResources, onLoadSessionBrowserPreview, onOpenSessionResource, notifications, onReloadNotifications, onOpenNotification, onSearch, onSettings, onNewProject, onSelectProject, onEditProject, onEditMemory, onDeleteProject, onOpenPage, theme, actualTheme, onToggleTheme }) {
   var { t } = workbenchServices.i18n().use();
   var dataState = workbenchServices.data().state;
   var pluginModules = Array.isArray(dataState.pluginModules) ? dataState.pluginModules : [];
   var browserAvailable = pluginModules.indexOf("browser") >= 0;
   var memoryAvailable = pluginModules.indexOf("memory") >= 0;
+  var duplexAvailable = pluginModules.indexOf("duplex") >= 0;
   var { candidates, selectedTabKey } = topbarCandidates(recentSessions, overflowSessions, sessionCandidates, activeTabKey, activePage, activeChatId);
   var tabs = candidates;
   var overflowTabs = candidates;
@@ -117,7 +224,6 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
   var [projectActionAnchor, setProjectActionAnchor] = useWorkbenchState(null);
   var [projectActionId, setProjectActionId] = useWorkbenchState("");
   var [helpOpen, setHelpOpen] = useWorkbenchState(false);
-  var [voiceCommand, setVoiceCommand] = useWorkbenchState(function () { return WbVoiceCommand.snapshot(); });
   var [browserManagerState, setBrowserManagerState] = useWorkbenchState({ ok: true, pageCount: 0, downloadCount: 0, pages: [], downloads: [] });
   var [browserManagerMenu, setBrowserManagerMenu] = useWorkbenchState(null);
   var topbarRef = useWorkbenchRef(null);
@@ -181,10 +287,6 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
       if (projectMenuCloseTimerRef.current) clearTimeout(projectMenuCloseTimerRef.current);
       if (browserMenuCloseTimerRef.current) clearTimeout(browserMenuCloseTimerRef.current);
     };
-  }, []);
-
-  useWorkbenchEffect(function () {
-    return WbVoiceCommand.subscribe(setVoiceCommand);
   }, []);
 
   useTopbarBrowserSubscription(browserAvailable, browserManagerMenu, browserManagerState, setBrowserManagerState, setBrowserManagerMenu, closeBrowserManagerMenu);
@@ -545,7 +647,7 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
           commitPinnedTabReorder(event, item);
         }}
         onContextMenu={function (event) {
-          openSessionMenu(event, item, item.activity || { phase: "idle" }, false);
+          handleOpenSessionMenu(event, item, item.activity || { phase: "idle" }, false);
         }}
         onClick={function () {
           closeOverflowMenu();
@@ -689,6 +791,17 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
     };
   }, []);
 
+  function handleOpenSessionMenu(event, item, activity, anchored) {
+    var handled = openTopbarFileTabMenu(event, item, {
+      t: t,
+      closeMenus: function () { closeOverflowMenu(); closeSessionMenu(); },
+      onOpenSession: onOpenSession,
+      onTogglePinnedSession: onTogglePinnedSession,
+      onRemoveSessionTab: onRemoveSessionTab,
+    });
+    if (!handled) openSessionMenu(event, item, activity, anchored);
+  }
+
   function copySessionTitle(item) {
     var title = String((item && item.title) || "");
     var copy = navigator.clipboard && navigator.clipboard.writeText
@@ -765,7 +878,7 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
             </div>
           ) : null}
           {sessionMenu.resources.browser ? (
-            <button type="button" role="menuitem" className="workbench-session-browser-preview" onClick={function () {
+            <button type="button" role="menuitem" className="workbench-session-browser-preview" {...topbarSessionBrowserProps(sessionMenu.resources.browser, sessionMenuCurrentItem, closeSessionMenu, onOpenSessionResource)} onClick={function () {
               var item = sessionMenuCurrentItem;
               runSessionMenuAction(function () {
                 if (onOpenSessionResource) onOpenSessionResource(item, { type: "browser" });
@@ -796,7 +909,7 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
               {sessionMenu.resources.files.map(function (file, index) {
                 var fileKey = String(file.id || file.url || file.name || index);
                 return (
-                  <button key={fileKey} type="button" role="menuitem" className="workbench-session-menu-file" onClick={function () {
+                  <button key={fileKey} type="button" role="menuitem" className="workbench-session-menu-file" {...topbarSessionFileProps(file, sessionMenuCurrentItem, closeSessionMenu, onOpenSessionResource)} onClick={function () {
                     var item = sessionMenuCurrentItem;
                     runSessionMenuAction(function () {
                       if (onOpenSessionResource) onOpenSessionResource(item, { type: "file", file: file });
@@ -1055,7 +1168,7 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
                     return (
                       <div key={page.key || page.sessionId + ":" + page.tabId} className={"workbench-browser-manager-page" + (page.sessionActive && page.active ? " active" : "") + (page.closed ? " closed" : "")}>
                         <div className="workbench-browser-manager-page-main">
-                          <button type="button" className="workbench-browser-manager-page-select" disabled={!!page.closed} onClick={function () { openManagedBrowserPage(page); }}>
+                          <button type="button" className="workbench-browser-manager-page-select" disabled={!!page.closed} {...topbarManagerPageProps(page, pageTitle, closeBrowserManagerMenu, openManagedBrowserPage)} onClick={function () { openManagedBrowserPage(page); }}>
                             <span className="workbench-browser-manager-favicon" aria-hidden="true">
                               {page.favicon ? <img key={page.favicon} src={page.favicon} alt="" draggable="false" onLoad={function (event) { event.currentTarget.dataset.loaded = "true"; }} onError={function (event) { event.currentTarget.hidden = true; }} /> : null}
                               <WorkbenchAssetIcon name="browser" />
@@ -1195,47 +1308,24 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
       </div>
       <div className="workbench-top-project-menu-list">
         {(Array.isArray(projects) ? projects : []).map(function (project) {
-          var selected = activeProject && String(activeProject.id || "") === String(project.id || "");
-          var isCyrene = project.dataKey === "default" || project.name === "Cyrene";
+          var selected = Boolean(activeProject && String(activeProject.id || "") === String(project.id || ""));
           var actionsOpen = projectActionId === project.id;
           return (
-            <div key={project.id} className={"workbench-top-project-row" + (selected ? " active" : "") + (actionsOpen ? " menu-open" : "")}>
-              <button type="button" data-cyrene-node-id={"project_" + String(project.id || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100)} className="workbench-top-project-select" role="menuitemradio" aria-checked={selected} onClick={function () {
-                closeProjectMenuAnimated();
-                if (onSelectProject) onSelectProject(project.id);
-              }}>
-                <span
-                  className={"workbench-top-project-icon" + (isCyrene ? " logo" : "")}
-                  style={isCyrene ? undefined : { background: project.color || WorkbenchModel.projectGradient(project.id || project.name) }}
-                  aria-hidden="true"
-                >{isCyrene ? <span className="brand-mark" /> : WorkbenchModel.initials(project.name)}</span>
-                <span className="workbench-top-project-copy"><b>{project.name}</b><small>{WorkbenchModel.pathLabel(project.workspacePath, project.name)}</small></span>
-              </button>
-              <span className="workbench-top-project-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
-              <button type="button" className="workbench-top-project-more" aria-label={t("rail.projectActions")} onClick={function (event) {
-                event.stopPropagation();
-                setProjectActionAnchor(event.currentTarget);
-                setProjectActionId(actionsOpen ? "" : project.id);
-              }}>
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
-              </button>
-              {actionsOpen && (
-                <ProjectActionPopover anchor={projectActionAnchor} theme={readTopbarPortalTheme()} onClose={() => setProjectActionId("")}>
-                  <button type="button" role="menuitem" onClick={function () { closeProjectMenuAnimated(); if (onEditProject) onEditProject(project); }}>
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-                    <span>{t("rail.editProject")}</span>
-                  </button>
-                  {memoryAvailable ? <button type="button" role="menuitem" onClick={function () { closeProjectMenuAnimated(); if (onEditMemory) onEditMemory(project); }}>
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3 13.7 9.3 20 11l-6.3 1.7L12 19l-1.7-6.3L4 11l6.3-1.7Z"/><path d="M18.5 16.5 19 19l2.5.5L19 20l-.5 2.5L18 20l-2.5-.5L18 19Z"/></svg>
-                    <span>{t("rail.editMemory")}</span>
-                  </button> : null}
-                  {!isCyrene ? <button type="button" role="menuitem" className="danger" onClick={function () { closeProjectMenuAnimated(); if (onDeleteProject) onDeleteProject(project); }}>
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-                    <span>{t("rail.deleteProject")}</span>
-                  </button> : null}
-                </ProjectActionPopover>
-              )}
-            </div>
+            <WorkbenchTopbarProjectRow
+              key={project.id}
+              project={project}
+              selected={selected}
+              actionsOpen={actionsOpen}
+              projectActionAnchor={projectActionAnchor}
+              memoryAvailable={memoryAvailable}
+              onSelect={function () { closeProjectMenuAnimated(); if (onSelectProject) onSelectProject(project.id); }}
+              onToggleActions={function (event) { event.stopPropagation(); setProjectActionAnchor(event.currentTarget); setProjectActionId(actionsOpen ? "" : project.id); }}
+              onCloseActions={function () { setProjectActionId(""); }}
+              onEdit={function () { closeProjectMenuAnimated(); if (onEditProject) onEditProject(project); }}
+              onEditMemory={function () { closeProjectMenuAnimated(); if (onEditMemory) onEditMemory(project); }}
+              onDelete={function () { closeProjectMenuAnimated(); if (onDeleteProject) onDeleteProject(project); }}
+              t={t}
+            />
           );
         })}
       </div>
@@ -1354,14 +1444,22 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
             if (overflowMenu) closeOverflowMenu();
             else openOverflowMenu(event);
           }}
-          onOpenSessionMenu={openSessionMenu}
+          onOpenSessionMenu={handleOpenSessionMenu}
           onSchedulePreview={scheduleSessionPreview}
           onClosePreview={closeSessionPreview}
           onStartTabDrag={startTopbarTabDrag}
           onFinishTabDrag={finishTopbarTabDrag}
           onOpenPinnedResource={onOpenPinnedResource}
           onUnpinResource={onUnpinResource}
-          onOpenResourceMenu={openResourceMenu}
+          onOpenResourceMenu={function (event, resource) {
+            var handled = openTopbarPinnedMenu(event, resource, {
+              t: t,
+              closeMenus: function () { closeSessionMenu(); closeOverflowMenu(); },
+              onOpenPinnedResource: onOpenPinnedResource,
+              onUnpinResource: onUnpinResource,
+            });
+            if (!handled) openResourceMenu(event, resource);
+          }}
           onCopyResourceReference={copyResourceReference}
           onSearch={onSearch}
           showExpandChatSide={activePage !== "cyrene" && showExpandChatSide}
@@ -1373,23 +1471,7 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
       </nav>
       <div className="workbench-top-actions">
         {!compact && runtimeDock}
-        {voiceCommand.ready ? (
-          <button
-            type="button"
-            className={"workbench-icon-btn workbench-voice-command-btn" + (voiceCommand.phase ? " " + voiceCommand.phase : "")}
-            onClick={function () { WbVoiceCommand.start(); }}
-            title={voiceCommand.phase === "recording"
-              ? t("topbar.voiceCommandRecording", "Listening…")
-              : voiceCommand.phase === "recognizing"
-                ? t("topbar.voiceCommandRecognizing", "Recognizing…")
-                : t("topbar.voiceCommand", "Voice command")}
-            aria-label={t("topbar.voiceCommand", "Voice command")}
-            aria-pressed={voiceCommand.phase === "recording"}
-            disabled={!!voiceCommand.phase}
-          >
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg>
-          </button>
-        ) : null}
+        <WorkbenchTopbarVoiceIsland duplexAvailable={duplexAvailable} t={t} />
         <WorkbenchHelpCenter
           onNewProject={onNewProject}
           onOpenPage={onOpenPage}

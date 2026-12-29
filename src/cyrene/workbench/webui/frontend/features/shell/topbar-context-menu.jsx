@@ -206,6 +206,9 @@ function WorkbenchCtxTopbarSettingsItems({ visibility, topbarIslands, onClose, t
             var visible = !hiddenMap[key];
             var title = pluginLocalizedField(decl, "title") || String(decl.id || key);
             var mode = String(widthMap[key] || decl.width || "full");
+            var modeLabel = mode === "dot"
+              ? t("workbench.topbarMenu.widthDot", "Dot")
+              : t("workbench.topbarMenu.widthFull", "Pill");
             return (
               <button
                 key={key}
@@ -216,7 +219,7 @@ function WorkbenchCtxTopbarSettingsItems({ visibility, topbarIslands, onClose, t
               >
                 <WorkbenchCtxCheckIcon checked={visible} />
                 <span className="workbench-topbar-ctx-label">{title}</span>
-                <span className="workbench-topbar-ctx-tag">{mode}</span>
+                <span className="workbench-topbar-ctx-tag">{modeLabel}</span>
               </button>
             );
           })}

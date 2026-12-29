@@ -620,3 +620,253 @@ test("adaptive speech-band VAD discriminates human voice band from rumble/hiss a
     globalThis.Audio = prevAudio;
   }
 });
+
+test("shared assistant duplex manager opens voice mode in background, syncs with AssistantChat, and cleans up on stop", async () => {
+  const voiceListeners = new Set();
+  let voiceStatus = { asr_provider: "local", asr_ready: true, tts_provider: "local", tts_ready: true };
+  let wbcVoiceStops = 0;
+  const fakeVoiceService = {
+    subscribe(fn) {
+      voiceListeners.add(fn);
+      fn({ status: voiceStatus });
+      return () => voiceListeners.delete(fn);
+    },
+    stop() { wbcVoiceStops += 1; },
+    refresh: async () => voiceStatus,
+  };
+  const emitVoiceStatus = (next) => {
+    voiceStatus = next;
+    voiceListeners.forEach((fn) => fn({ status: voiceStatus }));
+  };
+
+  const sockets = [];
+  const createSocket = (sessionId, onFrame, onConnectionChange, onBinary) => {
+    const sock = {
+      sessionId,
+      closed: false,
+      sentJson: [],
+      sentBinary: [],
+      sendJson(payload) { this.sentJson.push(payload); return !this.closed; },
+      sendBinary(bytes) { this.sentBinary.push(bytes); return !this.closed; },
+      close() { this.closed = true; },
+      emitFrame: onFrame,
+      emitConnected: onConnectionChange,
+      emitBinary: onBinary,
+    };
+    sockets.push(sock);
+    queueMicrotask(() => {
+      if (sock.closed) return;
+      onConnectionChange(true);
+      onFrame({
+        type: "session.hello",
+        session_generation: 3,
+        floor_state: "idle",
+        voice_mode: false,
+        capabilities: { text_duplex: true, voice_duplex: true, voice_policy: "api_only" },
+        tasks: [],
+      });
+    });
+    return sock;
+  };
+
+  const engines = [];
+  const startVoiceEngine = async (opts) => {
+    const eng = {
+      opts,
+      stopped: false,
+      stop() { this.stopped = true; },
+      onAudioMeta() {},
+      onBinaryAudio() {},
+      flushBelow() {},
+      setDucked() {},
+      onRecognitionSettled() {},
+    };
+    engines.push(eng);
+    return eng;
+  };
+
+  const h = harness("./assistant-duplex.jsx", {
+    WbcVoice: fakeVoiceService,
+    WBC_ICONS: {},
+    wbcFormatTime: () => "",
+    wbcRenderMarkdown: (t) => String(t || ""),
+    AssistantDuplexVoiceButton: () => null,
+    DuplexWaveIcon: () => null,
+    startDuplexVoiceEngine: startVoiceEngine,
+    workbenchServices: {},
+    buildDuplexWsUrl,
+    deriveDuplexActivityHint,
+    dropOptimisticGuidanceMessages,
+    initialDuplexState,
+    isApiVoiceDuplexReady,
+    mergeOptimisticGuidanceMessage,
+    optimisticRequestIdsToDropForFrame,
+    reduceDuplexFrame,
+  });
+  h.context.setTimeout = setTimeout;
+  h.context.clearTimeout = clearTimeout;
+  const duplexMod = h.run((m) => m);
+
+  let pluginEnabled = true;
+  const errors = [];
+  const mgr = duplexMod.createAssistantDuplexManager({
+    createSocket,
+    startVoiceEngine,
+    voiceService: fakeVoiceService,
+    isPluginEnabled: () => pluginEnabled,
+    onError: (err) => errors.push(err),
+    bgCloseDelayMs: 25,
+  });
+
+  const voiceViews = [];
+  const unsubVoice = mgr.subscribeVoice((v) => voiceViews.push(v));
+
+  // Local voice models -> assistant cannot open voice mode, no WS opened.
+  assert.equal(mgr.voiceSnapshot().ready, false);
+  assert.equal(mgr.hasSocket(), false);
+  assert.equal(await mgr.toggleVoiceMode(), false);
+  assert.equal(sockets.length, 0);
+
+  // Switch to API ASR + API TTS -> ready flips true, still no idle WS.
+  emitVoiceStatus({ asr_provider: "deepseek", asr_ready: true, tts_provider: "minimax", tts_ready: true });
+  assert.equal(mgr.voiceSnapshot().ready, true);
+  assert.equal(mgr.hasSocket(), false);
+
+  // Background toggle opens WS, waits for session.hello, starts voice engine, enables voice_mode.
+  const started = await mgr.toggleVoiceMode();
+  assert.equal(started, true);
+  assert.equal(wbcVoiceStops, 1);
+  assert.equal(sockets.length, 1);
+  assert.equal(engines.length, 1);
+  assert.equal(mgr.voiceSnapshot().active, true);
+  assert.equal(mgr.voiceSnapshot().busy, false);
+  assert.deepEqual({ ...sockets[0].sentJson[0] }, { type: "client.voice_mode", enabled: true, wake_agent: true });
+
+  // Speaking state updates propagate to voice subscribers.
+  engines[0].opts.onSpeakingChange(true);
+  assert.equal(mgr.voiceSnapshot().speaking, true);
+
+  // Mounting AssistantChat shares the exact same socket & voice state, and unmounting preserves background voice.
+  const surfaceToken = {};
+  const detach = mgr.attachSurface(surfaceToken, { engine: null, setChat: null });
+  assert.equal(sockets.length, 1);
+  assert.equal(mgr.snapshot().voice.active, true);
+  assert.equal(mgr.snapshot().voice.speaking, true);
+  detach();
+  assert.equal(sockets[0].closed, false);
+  assert.equal(engines[0].stopped, false);
+  assert.equal(mgr.voiceSnapshot().active, true);
+
+  // Stopping voice mode stops engine, notifies server, and closes background WS when server confirms.
+  await mgr.toggleVoiceMode();
+  assert.equal(engines[0].stopped, true);
+  assert.equal(mgr.voiceSnapshot().active, false);
+  assert.deepEqual({ ...sockets[0].sentJson[1] }, { type: "client.voice_mode", enabled: false, wake_agent: false });
+  sockets[0].emitFrame({ type: "voice.mode.changed", enabled: false, state: "idle" });
+  assert.equal(sockets[0].closed, true);
+  assert.equal(mgr.hasSocket(), false);
+
+  // Disabling duplex plugin hides readiness and prevents starting.
+  pluginEnabled = false;
+  assert.equal(mgr.voiceSnapshot().ready, false);
+  assert.equal(mgr.canToggleVoice(), false);
+  assert.equal(await mgr.toggleVoiceMode(), false);
+  assert.equal(sockets.length, 1);
+  assert.equal(errors.length, 0);
+  unsubVoice();
+});
+
+test("shared assistant duplex manager stops mic engine when backend reports voice_duplex=false or settings revert to local", async () => {
+  const voiceListeners = new Set();
+  let voiceStatus = { asr_provider: "deepseek", asr_ready: true, tts_provider: "minimax", tts_ready: true };
+  const fakeVoiceService = {
+    subscribe(fn) {
+      voiceListeners.add(fn);
+      fn({ status: voiceStatus });
+      return () => voiceListeners.delete(fn);
+    },
+    stop() {},
+    refresh: async () => voiceStatus,
+  };
+  let serverVoiceDuplex = false;
+  const sockets = [];
+  const createSocket = (sessionId, onFrame, onConnectionChange) => {
+    const sock = {
+      closed: false,
+      sentJson: [],
+      sendJson(payload) { this.sentJson.push(payload); return !this.closed; },
+      sendBinary() { return !this.closed; },
+      close() { this.closed = true; },
+      emitFrame: onFrame,
+    };
+    sockets.push(sock);
+    queueMicrotask(() => {
+      if (sock.closed) return;
+      onConnectionChange(true);
+      onFrame({
+        type: "session.hello",
+        session_generation: 1,
+        voice_mode: false,
+        capabilities: { text_duplex: true, voice_duplex: serverVoiceDuplex, voice_policy: "api_only" },
+      });
+    });
+    return sock;
+  };
+  const engines = [];
+  const startVoiceEngine = async () => {
+    const eng = { stopped: false, stop() { this.stopped = true; }, onRecognitionSettled() {} };
+    engines.push(eng);
+    return eng;
+  };
+
+  const h = harness("./assistant-duplex.jsx", {
+    WbcVoice: fakeVoiceService,
+    WBC_ICONS: {},
+    wbcFormatTime: () => "",
+    wbcRenderMarkdown: (t) => String(t || ""),
+    AssistantDuplexVoiceButton: () => null,
+    DuplexWaveIcon: () => null,
+    startDuplexVoiceEngine: startVoiceEngine,
+    workbenchServices: {},
+    buildDuplexWsUrl,
+    deriveDuplexActivityHint,
+    dropOptimisticGuidanceMessages,
+    initialDuplexState,
+    isApiVoiceDuplexReady,
+    mergeOptimisticGuidanceMessage,
+    optimisticRequestIdsToDropForFrame,
+    reduceDuplexFrame,
+  });
+  h.context.setTimeout = setTimeout;
+  h.context.clearTimeout = clearTimeout;
+  const duplexMod = h.run((m) => m);
+
+  const errors = [];
+  const mgr = duplexMod.createAssistantDuplexManager({
+    createSocket,
+    startVoiceEngine,
+    voiceService: fakeVoiceService,
+    isPluginEnabled: () => true,
+    onError: (err) => errors.push(err),
+    bgCloseDelayMs: 0,
+  });
+
+  // 1. Server session.hello reports voice_duplex=false -> newly started engine must be stopped immediately.
+  const ok1 = await mgr.startVoiceMode();
+  assert.equal(ok1, false);
+  assert.equal(engines.length, 1);
+  assert.equal(engines[0].stopped, true);
+  assert.equal(mgr.hasSocket(), false);
+  assert.equal(errors.length, 1);
+
+  // 2. When active and voice settings switch back to local TTS, active voice stops automatically.
+  serverVoiceDuplex = true;
+  const ok2 = await mgr.startVoiceMode();
+  assert.equal(ok2, true);
+  assert.equal(mgr.voiceSnapshot().active, true);
+  voiceStatus = { asr_provider: "deepseek", asr_ready: true, tts_provider: "local", tts_ready: true };
+  voiceListeners.forEach((fn) => fn({ status: voiceStatus }));
+  assert.equal(engines[1].stopped, true);
+  assert.equal(mgr.voiceSnapshot().ready, false);
+  assert.equal(mgr.voiceSnapshot().active, false);
+});

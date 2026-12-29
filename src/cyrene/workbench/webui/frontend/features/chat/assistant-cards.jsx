@@ -6,6 +6,7 @@ import { observeCardVisibility } from './card-background-work.mjs';
 import { AssistantHomeLayout, homeDisplayTitle } from './assistant-home-layout.jsx';
 import { CardWeather } from './card-weather.jsx';
 import { WBC_ICONS } from './icons.jsx';
+import { openFileContextMenu } from '../../shared/file-context-menu/index.jsx';
 import { useWorkbenchI18n } from '../../workbench-i18n.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { wbcRenderMarkdown } from './runtime-timeline.jsx';
@@ -56,11 +57,21 @@ function CardActionList({ block, card, disabled, onEvent, values, onOpenResult }
         onOpenResult({ label: item.label, action, sessionId: card.origin.session_id });
       } else onEvent(action.kind, values, action);
     }
+    const resultFilePath = openAction && openAction.result_target && openAction.result_target.file_path;
     return <li key={item.item_id}>
       <div className="wbc-card-action-copy">
         {results && <span className="wbc-home-file-icon" aria-hidden="true">{WBC_ICONS.fileText}</span>}
         <div>{openAction
           ? <button className="wbc-result-file-link" type="button" disabled={disabled && !onOpenResult} title={openAction.label}
+              data-cyrene-context-menu={resultFilePath ? 'true' : undefined}
+              onContextMenu={resultFilePath ? (event) => openFileContextMenu(event, {
+                path: resultFilePath,
+                name: item.label || String(resultFilePath).split(/[\\/]/).pop(),
+                chatId: card.origin && card.origin.session_id,
+              }, {
+                chatId: card.origin && card.origin.session_id,
+                onPreview: onOpenResult ? () => activate(openAction) : null,
+              }) : undefined}
               onClick={() => activate(openAction)}>{item.label}<span aria-hidden="true"> ↗</span></button>
           : <strong>{item.label}</strong>}
           {item.detail && <small>{item.detail}</small>}

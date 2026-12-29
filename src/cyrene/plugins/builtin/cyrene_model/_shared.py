@@ -745,7 +745,8 @@ async def _complete_stream_endpoint(
     has_fallback: bool,
     retry_state: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    from cyrene.model.protocol_adapters import ModelStreamError, handle_stream
+    from cyrene.model.protocol_adapters import handle_stream
+    from cyrene.model.stream_diagnostics import is_transient_stream_error
 
     status_state = retry_state if retry_state is not None else {}
 
@@ -814,16 +815,7 @@ async def _complete_stream_endpoint(
                     })
                 except Exception:
                     pass
-            transient = isinstance(
-                exc,
-                (httpx.TransportError, TimeoutError, OSError),
-            ) or (
-                isinstance(exc, ModelStreamError)
-                and exc.kind == "transport_interrupted"
-            ) or (
-                isinstance(exc, httpx.HTTPStatusError)
-                and exc.response.status_code in {500, 502, 503, 504}
-            )
+            transient = is_transient_stream_error(exc, diagnostics)
             retry_count = int(status_state.get("count") or 0)
             retry_endpoint = transient and retry_count < MODEL_CONNECT_RETRY_LIMIT
             if attempt_streamed and stream_callback is not None and (retry_endpoint or has_fallback):
@@ -1025,7 +1017,7 @@ async def _complete_model_wire(
     from cyrene.model.error_details import (
         ModelCallError,
         ModelErrorDetails,
-        classify_model_error,
+        classify_endpoint_failure,
         preferred_model_error,
     )
 
@@ -1053,7 +1045,7 @@ async def _complete_model_wire(
                 # retry policy instead of reclassifying their public prose.
                 raise
             except Exception as exc:
-                public_failures.append(classify_model_error(exc))
+                public_failures.append(classify_endpoint_failure(exc, retry_count=retry_state.get("count", 0), retry_limit=MODEL_CONNECT_RETRY_LIMIT))
                 diagnostics = getattr(exc, "diagnostics", None)
                 failure_diagnostics.append(
                     dict(diagnostics) if isinstance(diagnostics, Mapping) else None

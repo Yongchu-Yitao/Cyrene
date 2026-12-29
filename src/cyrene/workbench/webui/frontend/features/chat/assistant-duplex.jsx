@@ -13,7 +13,19 @@ import {
   optimisticRequestIdsToDropForFrame,
   reduceDuplexFrame,
 } from "./assistant-duplex-state.mjs"
-import { AssistantDuplexVoiceButton, startDuplexVoiceEngine } from "./assistant-duplex-voice.jsx"
+import { AssistantDuplexVoiceButton, DuplexWaveIcon, startDuplexVoiceEngine } from "./assistant-duplex-voice.jsx"
+
+var ASSISTANT_DUPLEX_SESSION_ID = "assistant_global";
+var DUPLEX_CONNECT_TIMEOUT_MS = 5000;
+var DUPLEX_BG_CLOSE_DELAY_MS = 320;
+var INACTIVE_DUPLEX_VOICE = {
+  ready: false,
+  active: false,
+  busy: false,
+  speaking: false,
+  toggle: function () { return Promise.resolve(false); },
+  teardownLocalVoice: function () {},
+};
 
 function publishDuplexActivityHint(sessionId, hint) {
   if (typeof window === "undefined" || !sessionId) return;
@@ -290,7 +302,7 @@ function handleDuplexVoiceFrame(voiceEngine, frame, target, sessionId, activeReq
     handleSavedUserMessageFrame(frame, target, sessionId, activeReqs);
     return;
   }
-  if (frame.type === "voice.mode.changed" && frame.enabled === false) {
+  if ((frame.type === "voice.mode.changed" && frame.enabled === false) || frame.type === "voice.unavailable") {
     if (typeof onServerVoiceStop === "function") onServerVoiceStop();
     return;
   }
@@ -312,162 +324,493 @@ function handleDuplexVoiceFrame(voiceEngine, frame, target, sessionId, activeReq
   }
 }
 
-function useAssistantDuplexVoice({ enabled, sessionId, state, setState, controllerRef, voiceEngineRef, targetRef, activeLiveVoiceReqsRef }) {
-  var [voiceStatus, setVoiceStatus] = React.useState(null);
-  var [busy, setBusy] = React.useState(false);
-  var [speaking, setSpeaking] = React.useState(false);
-  var genRef = React.useRef(state.generation);
-  genRef.current = state.generation;
-
-  React.useEffect(function () {
-    if (!enabled || !WbcVoice || typeof WbcVoice.subscribe !== "function") return;
-    return WbcVoice.subscribe(function (snap) { setVoiceStatus((snap && snap.status) || null); });
-  }, [enabled]);
-
-  function teardownLocalVoice() {
-    var active = voiceEngineRef.current;
-    voiceEngineRef.current = null;
-    if (active) active.stop();
-    if (activeLiveVoiceReqsRef.current && activeLiveVoiceReqsRef.current.size) {
-      removeOptimisticGuidance(targetRef.current.engine, targetRef.current.setChat, sessionId, Array.from(activeLiveVoiceReqsRef.current));
-      activeLiveVoiceReqsRef.current.clear();
-    }
-    setSpeaking(false);
-    setBusy(false);
-    setState(function (prev) { return prev.voiceMode ? Object.assign({}, prev, { voiceMode: false, voiceState: "idle" }) : prev; });
+function isDuplexPluginAvailable() {
+  try {
+    var dataSvc = workbenchServices && typeof workbenchServices.data === "function" ? workbenchServices.data() : null;
+    var mods = dataSvc && dataSvc.state && Array.isArray(dataSvc.state.pluginModules) ? dataSvc.state.pluginModules : null;
+    return mods ? mods.indexOf("duplex") >= 0 : true;
+  } catch (_) {
+    return true;
   }
-
-  function stopVoiceMode() {
-    teardownLocalVoice();
-    postVoiceModeControl(controllerRef.current, false, false).catch(function () {});
-  }
-
-  React.useEffect(function () {
-    if (!enabled && voiceEngineRef.current) stopVoiceMode();
-    return function () {
-      if (voiceEngineRef.current) { voiceEngineRef.current.stop(); voiceEngineRef.current = null; }
-    };
-  }, [enabled]);
-
-  async function toggle() {
-    if (busy) return;
-    if (voiceEngineRef.current || state.voiceMode) { stopVoiceMode(); return; }
-    setBusy(true);
-    if (WbcVoice && typeof WbcVoice.stop === "function") WbcVoice.stop();
-    try {
-      var engine = await startDuplexVoiceEngine({
-        sendBinary: function (bytes) { return controllerRef.current ? controllerRef.current.sendBinary(bytes) : false; },
-        sendJson: function (payload) { return controllerRef.current ? controllerRef.current.sendJson(payload) : false; },
-        getGeneration: function () { return genRef.current || 1; },
-        onSpeakingChange: function (next) {
-          setSpeaking(next);
-          setState(function (prev) { return prev.voiceMode ? Object.assign({}, prev, { voiceState: next ? "speaking" : "listening" }) : prev; });
-        },
-        onUtteranceState: function (evt) {
-          if (!evt || !evt.requestId) return;
-          if (activeLiveVoiceReqsRef.current) activeLiveVoiceReqsRef.current.add(evt.requestId);
-          upsertLiveVoiceUserBubble(targetRef.current.engine, targetRef.current.setChat, sessionId, evt.requestId, { voiceState: evt.phase });
-        },
-        onExternalStop: stopVoiceMode,
-      });
-      voiceEngineRef.current = engine;
-      setState(function (prev) { return Object.assign({}, prev, { voiceMode: true, voiceState: "listening" }); });
-      var result = await postVoiceModeControl(controllerRef.current, true, true);
-      if (result && result.ok === false) stopVoiceMode();
-    } catch (err) {
-      stopVoiceMode();
-      var msg = (err && err.message) || String(err || "");
-      try {
-        workbenchServices.feedback().showToast(
-          wbcT("assistant.duplex.voiceStartFailed", "Could not start voice conversation: {error}", { error: msg }),
-          "error",
-          5000
-        );
-      } catch (_) {}
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  var ready = Boolean(enabled && isApiVoiceDuplexReady(voiceStatus, state.capabilities));
-  return { ready: ready, active: Boolean(state.voiceMode || voiceEngineRef.current), busy: busy, speaking: speaking, toggle: toggle, teardownLocalVoice: teardownLocalVoice };
 }
 
-function useDuplexSocketLifecycle({ sessionId, enabled, setState, controllerRef, voiceEngineRef, targetRef, activeLiveVoiceReqsRef, onServerVoiceStopRef }) {
-  React.useEffect(function () {
-    if (!enabled || sessionId !== "assistant_global" || typeof WebSocket !== "function") {
-      setState(initialDuplexState);
+function showDuplexVoiceStartError(err) {
+  var msg = (err && err.message) || String(err || "");
+  try {
+    workbenchServices.feedback().showToast(
+      wbcT("assistant.duplex.voiceStartFailed", "Could not start voice conversation: {error}", { error: msg }),
+      "error",
+      5000
+    );
+  } catch (_) {}
+}
+
+function createDuplexOpenWaiters() {
+  var waiters = new Set();
+  function settleAll(kind, value) {
+    var list = Array.from(waiters);
+    waiters.clear();
+    list.forEach(function (entry) {
+      clearTimeout(entry.timer);
+      entry[kind](value);
+    });
+  }
+  function wait(timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var entry = { resolve: resolve, reject: reject, timer: 0 };
+      entry.timer = setTimeout(function () {
+        if (!waiters.delete(entry)) return;
+        reject(new Error("Voice service connection timed out"));
+      }, Math.max(500, Number(timeoutMs) || DUPLEX_CONNECT_TIMEOUT_MS));
+      waiters.add(entry);
+    });
+  }
+  return {
+    wait: wait,
+    resolveAll: function () { settleAll("resolve", true); },
+    rejectAll: function (err) { settleAll("reject", err || new Error("Voice connection closed")); },
+  };
+}
+
+function createDuplexManagerState(options) {
+  var opts = options && typeof options === "object" ? options : {};
+  return {
+    sessionId: String(opts.sessionId || ASSISTANT_DUPLEX_SESSION_ID),
+    createSocket: opts.createSocket || createDuplexSocketController,
+    startEngine: opts.startVoiceEngine || startDuplexVoiceEngine,
+    postVoiceMode: opts.postVoiceMode || postVoiceModeControl,
+    voiceService: opts.voiceService !== undefined ? opts.voiceService : WbcVoice,
+    isPluginEnabled: opts.isPluginEnabled || isDuplexPluginAvailable,
+    onError: opts.onError || showDuplexVoiceStartError,
+    connectTimeoutMs: opts.connectTimeoutMs || DUPLEX_CONNECT_TIMEOUT_MS,
+    bgCloseDelayMs: opts.bgCloseDelayMs != null ? opts.bgCloseDelayMs : DUPLEX_BG_CLOSE_DELAY_MS,
+    state: initialDuplexState(),
+    voiceStatus: null,
+    busy: false,
+    speaking: false,
+    controller: null,
+    helloReceived: false,
+    voiceEngine: null,
+    voiceHeld: false,
+    serverVoiceRequested: false,
+    startEpoch: 0,
+    bgCloseTimer: 0,
+    surfaceHolders: new Set(),
+    targetOwner: null,
+    target: { engine: null, setChat: null },
+    activeLiveVoiceReqs: new Set(),
+    listeners: new Set(),
+    voiceListeners: new Set(),
+    lastVoiceView: null,
+    voiceUnsub: null,
+    waiters: createDuplexOpenWaiters(),
+  };
+}
+
+function isDuplexVoiceReady(mgr) {
+  if (!mgr.isPluginEnabled()) return false;
+  return Boolean(isApiVoiceDuplexReady(mgr.voiceStatus, mgr.state.capabilities));
+}
+
+function buildDuplexVoiceView(mgr) {
+  return {
+    ready: isDuplexVoiceReady(mgr),
+    active: Boolean(mgr.state.voiceMode || mgr.voiceEngine),
+    busy: Boolean(mgr.busy),
+    speaking: Boolean(mgr.speaking),
+  };
+}
+
+function sameDuplexVoiceView(a, b) {
+  return Boolean(a && b && a.ready === b.ready && a.active === b.active && a.busy === b.busy && a.speaking === b.speaking);
+}
+
+function buildDuplexSnapshot(mgr) {
+  var view = buildDuplexVoiceView(mgr);
+  return {
+    state: mgr.state,
+    voice: Object.assign(view, {
+      toggle: mgr.toggleVoiceMode,
+      teardownLocalVoice: mgr.teardownLocalVoice,
+    }),
+  };
+}
+
+function emitDuplexManager(mgr) {
+  var snap = buildDuplexSnapshot(mgr);
+  mgr.listeners.forEach(function (listener) {
+    try { listener(snap); } catch (_) {}
+  });
+  var nextVoice = buildDuplexVoiceView(mgr);
+  if (!sameDuplexVoiceView(mgr.lastVoiceView, nextVoice)) {
+    mgr.lastVoiceView = nextVoice;
+    mgr.voiceListeners.forEach(function (listener) {
+      try { listener(nextVoice); } catch (_) {}
+    });
+  }
+}
+
+function ensureDuplexVoiceSubscription(mgr) {
+  if (mgr.voiceUnsub || !mgr.voiceService || typeof mgr.voiceService.subscribe !== "function") return;
+  mgr.voiceUnsub = mgr.voiceService.subscribe(function (snap) {
+    mgr.voiceStatus = (snap && snap.status) || null;
+    if (!isApiVoiceDuplexReady(mgr.voiceStatus, mgr.state.capabilities) && (mgr.voiceEngine || mgr.state.voiceMode)) {
+      stopDuplexVoiceMode(mgr);
       return;
     }
-    var ctrl = createDuplexSocketController(
-      sessionId,
-      function (frame) {
-        setState(function (prev) { return reduceDuplexFrame(prev, frame); });
-        handleDuplexVoiceFrame(voiceEngineRef.current, frame, targetRef.current, sessionId, activeLiveVoiceReqsRef.current, onServerVoiceStopRef && onServerVoiceStopRef.current);
-        var toDrop = optimisticRequestIdsToDropForFrame(frame);
-        if (toDrop.length) {
-          toDrop.forEach(function (id) { activeLiveVoiceReqsRef.current.delete(id); });
-          removeOptimisticGuidance(targetRef.current.engine, targetRef.current.setChat, sessionId, toDrop);
-        }
-      },
-      function (connected) {
-        if (!connected) notifyRecognitionSettled(voiceEngineRef.current, "");
-        setState(function (prev) { return prev.connected === connected ? prev : Object.assign({}, prev, { connected: connected }); });
-      },
-      function (buffer) { if (voiceEngineRef.current) voiceEngineRef.current.onBinaryAudio(buffer); }
-    );
-    controllerRef.current = ctrl;
-    return function () { controllerRef.current = null; ctrl.close(); publishDuplexActivityHint(sessionId, null); };
-  }, [sessionId, enabled]);
+    emitDuplexManager(mgr);
+  });
+}
+
+function teardownDuplexLocalVoice(mgr) {
+  var active = mgr.voiceEngine;
+  mgr.voiceEngine = null;
+  if (active) active.stop();
+  if (mgr.activeLiveVoiceReqs.size) {
+    removeOptimisticGuidance(mgr.target.engine, mgr.target.setChat, mgr.sessionId, Array.from(mgr.activeLiveVoiceReqs));
+    mgr.activeLiveVoiceReqs.clear();
+  }
+  mgr.speaking = false;
+  mgr.busy = false;
+  mgr.serverVoiceRequested = false;
+  if (mgr.state.voiceMode || mgr.state.voiceState !== "idle") {
+    mgr.state = Object.assign({}, mgr.state, { voiceMode: false, voiceState: "idle" });
+  }
+  publishDuplexActivityHint(mgr.sessionId, mgr.controller ? deriveDuplexActivityHint(mgr.state) : null);
+  emitDuplexManager(mgr);
+}
+
+function releaseDuplexSocketIfIdle(mgr, immediate) {
+  if (mgr.surfaceHolders.size > 0 || mgr.voiceHeld || !mgr.controller) return;
+  if (!immediate && mgr.bgCloseDelayMs > 0) {
+    if (mgr.bgCloseTimer) clearTimeout(mgr.bgCloseTimer);
+    mgr.bgCloseTimer = setTimeout(function () {
+      mgr.bgCloseTimer = 0;
+      releaseDuplexSocketIfIdle(mgr, true);
+    }, mgr.bgCloseDelayMs);
+    return;
+  }
+  if (mgr.bgCloseTimer) { clearTimeout(mgr.bgCloseTimer); mgr.bgCloseTimer = 0; }
+  var ctrl = mgr.controller;
+  mgr.controller = null;
+  mgr.helloReceived = false;
+  ctrl.close();
+  mgr.waiters.rejectAll(new Error("Voice connection closed"));
+  mgr.state = initialDuplexState();
+  publishDuplexActivityHint(mgr.sessionId, null);
+  emitDuplexManager(mgr);
+}
+
+function handleDuplexServerVoiceStop(mgr) {
+  mgr.startEpoch += 1;
+  mgr.voiceHeld = false;
+  teardownDuplexLocalVoice(mgr);
+  releaseDuplexSocketIfIdle(mgr, true);
+}
+
+function handleDuplexSocketFrame(mgr, frame) {
+  mgr.state = reduceDuplexFrame(mgr.state, frame);
+  if (frame && frame.type === "session.hello") {
+    mgr.helloReceived = true;
+    mgr.waiters.resolveAll();
+  }
+  handleDuplexVoiceFrame(mgr.voiceEngine, frame, mgr.target, mgr.sessionId, mgr.activeLiveVoiceReqs, function () {
+    handleDuplexServerVoiceStop(mgr);
+  });
+  var toDrop = optimisticRequestIdsToDropForFrame(frame);
+  if (toDrop.length) {
+    toDrop.forEach(function (id) { mgr.activeLiveVoiceReqs.delete(id); });
+    removeOptimisticGuidance(mgr.target.engine, mgr.target.setChat, mgr.sessionId, toDrop);
+  }
+  publishDuplexActivityHint(mgr.sessionId, deriveDuplexActivityHint(mgr.state));
+  emitDuplexManager(mgr);
+  if (!mgr.voiceHeld && !mgr.surfaceHolders.size && frame && frame.type === "voice.mode.changed" && frame.enabled === false) {
+    releaseDuplexSocketIfIdle(mgr, true);
+  }
+}
+
+function ensureDuplexSocket(mgr) {
+  if (mgr.bgCloseTimer) { clearTimeout(mgr.bgCloseTimer); mgr.bgCloseTimer = 0; }
+  if (mgr.controller) return mgr.controller;
+  if (mgr.createSocket === createDuplexSocketController && typeof WebSocket !== "function") return null;
+  mgr.helloReceived = false;
+  mgr.controller = mgr.createSocket(
+    mgr.sessionId,
+    function (frame) { handleDuplexSocketFrame(mgr, frame); },
+    function (connected) {
+      if (!connected) {
+        mgr.helloReceived = false;
+        notifyRecognitionSettled(mgr.voiceEngine, "");
+      }
+      if (mgr.state.connected !== connected) {
+        mgr.state = Object.assign({}, mgr.state, { connected: connected });
+        emitDuplexManager(mgr);
+      }
+    },
+    function (buffer) { if (mgr.voiceEngine) mgr.voiceEngine.onBinaryAudio(buffer); }
+  );
+  return mgr.controller;
+}
+
+function waitForDuplexSocketReady(mgr) {
+  var ctrl = ensureDuplexSocket(mgr);
+  if (!ctrl) return Promise.reject(new Error("WebSocket is unavailable"));
+  if (mgr.state.connected && mgr.helloReceived) return Promise.resolve(true);
+  return mgr.waiters.wait(mgr.connectTimeoutMs);
+}
+
+function stopDuplexVoiceMode(mgr) {
+  mgr.startEpoch += 1;
+  var activeCtrl = mgr.controller;
+  var shouldNotifyServer = Boolean(mgr.serverVoiceRequested || mgr.state.voiceMode);
+  mgr.voiceHeld = false;
+  teardownDuplexLocalVoice(mgr);
+  if (shouldNotifyServer) {
+    mgr.postVoiceMode(activeCtrl, false, false).catch(function () {});
+  }
+  releaseDuplexSocketIfIdle(mgr, !shouldNotifyServer);
+}
+
+function buildDuplexVoiceEngineOptions(mgr) {
+  return {
+    sendBinary: function (bytes) { return mgr.controller ? mgr.controller.sendBinary(bytes) : false; },
+    sendJson: function (payload) { return mgr.controller ? mgr.controller.sendJson(payload) : false; },
+    getGeneration: function () { return mgr.state.generation || 1; },
+    onSpeakingChange: function (next) {
+      mgr.speaking = Boolean(next);
+      if (mgr.state.voiceMode) {
+        mgr.state = Object.assign({}, mgr.state, { voiceState: mgr.speaking ? "speaking" : "listening" });
+        publishDuplexActivityHint(mgr.sessionId, deriveDuplexActivityHint(mgr.state));
+      }
+      emitDuplexManager(mgr);
+    },
+    onUtteranceState: function (evt) {
+      if (!evt || !evt.requestId) return;
+      mgr.activeLiveVoiceReqs.add(evt.requestId);
+      upsertLiveVoiceUserBubble(mgr.target.engine, mgr.target.setChat, mgr.sessionId, evt.requestId, { voiceState: evt.phase });
+    },
+    onExternalStop: function () { stopDuplexVoiceMode(mgr); },
+  };
+}
+
+async function ensureDuplexVoiceReadyForStart(mgr) {
+  ensureDuplexVoiceSubscription(mgr);
+  if (!isDuplexVoiceReady(mgr) && mgr.voiceService && typeof mgr.voiceService.refresh === "function") {
+    var refreshed = await mgr.voiceService.refresh(false).catch(function () { return null; });
+    if (refreshed) mgr.voiceStatus = refreshed;
+  }
+  return isDuplexVoiceReady(mgr);
+}
+
+async function activateDuplexVoiceEngine(mgr, myEpoch, createdEngine) {
+  if (myEpoch !== mgr.startEpoch || !mgr.voiceHeld) {
+    if (createdEngine) createdEngine.stop();
+    return false;
+  }
+  if (mgr.state.capabilities && mgr.state.capabilities.voice_duplex === false) {
+    throw new Error(wbcT("topbar.voiceModelsNotReady", "Configure speech recognition and playback first"));
+  }
+  mgr.voiceEngine = createdEngine;
+  mgr.serverVoiceRequested = true;
+  mgr.state = Object.assign({}, mgr.state, { voiceMode: true, voiceState: "listening" });
+  publishDuplexActivityHint(mgr.sessionId, deriveDuplexActivityHint(mgr.state));
+  emitDuplexManager(mgr);
+  var result = await mgr.postVoiceMode(mgr.controller, true, true);
+  if (myEpoch !== mgr.startEpoch || !mgr.voiceHeld) return false;
+  if (result && result.ok === false) {
+    stopDuplexVoiceMode(mgr);
+    return false;
+  }
+  return true;
+}
+
+async function startDuplexVoiceMode(mgr) {
+  if (mgr.busy) return false;
+  if (mgr.voiceEngine || mgr.state.voiceMode) return true;
+  if (!(await ensureDuplexVoiceReadyForStart(mgr))) return false;
+  var myEpoch = (mgr.startEpoch += 1);
+  mgr.busy = true;
+  mgr.voiceHeld = true;
+  emitDuplexManager(mgr);
+  if (mgr.voiceService && typeof mgr.voiceService.stop === "function") mgr.voiceService.stop();
+  var createdEngine = null;
+  try {
+    var settled = await Promise.allSettled([
+      waitForDuplexSocketReady(mgr),
+      mgr.startEngine(buildDuplexVoiceEngineOptions(mgr)),
+    ]);
+    if (settled[1].status === "fulfilled") createdEngine = settled[1].value;
+    if (settled[0].status === "rejected") throw settled[0].reason;
+    if (settled[1].status === "rejected") throw settled[1].reason;
+    return await activateDuplexVoiceEngine(mgr, myEpoch, createdEngine);
+  } catch (err) {
+    if (createdEngine && createdEngine !== mgr.voiceEngine) createdEngine.stop();
+    stopDuplexVoiceMode(mgr);
+    mgr.onError(err);
+    return false;
+  } finally {
+    if (myEpoch === mgr.startEpoch) {
+      mgr.busy = false;
+      emitDuplexManager(mgr);
+    }
+  }
+}
+
+function toggleDuplexVoiceMode(mgr) {
+  if (mgr.busy) return Promise.resolve(false);
+  if (mgr.voiceEngine || mgr.state.voiceMode) {
+    stopDuplexVoiceMode(mgr);
+    return Promise.resolve(false);
+  }
+  return startDuplexVoiceMode(mgr);
+}
+
+function createAssistantDuplexManager(options) {
+  var mgr = createDuplexManagerState(options);
+  mgr.toggleVoiceMode = function () { return toggleDuplexVoiceMode(mgr); };
+  mgr.teardownLocalVoice = function () { teardownDuplexLocalVoice(mgr); };
+
+  function attachSurface(token, targetObj) {
+    mgr.surfaceHolders.add(token);
+    mgr.targetOwner = token;
+    mgr.target = targetObj || { engine: null, setChat: null };
+    ensureDuplexVoiceSubscription(mgr);
+    ensureDuplexSocket(mgr);
+    publishDuplexActivityHint(mgr.sessionId, deriveDuplexActivityHint(mgr.state));
+    emitDuplexManager(mgr);
+    return function () {
+      mgr.surfaceHolders.delete(token);
+      if (mgr.targetOwner === token) {
+        mgr.targetOwner = null;
+        mgr.target = { engine: null, setChat: null };
+      }
+      releaseDuplexSocketIfIdle(mgr, true);
+    };
+  }
+
+  return {
+    snapshot: function () { return buildDuplexSnapshot(mgr); },
+    voiceSnapshot: function () { return buildDuplexVoiceView(mgr); },
+    subscribe: function (listener) {
+      ensureDuplexVoiceSubscription(mgr);
+      mgr.listeners.add(listener);
+      listener(buildDuplexSnapshot(mgr));
+      return function () { mgr.listeners.delete(listener); };
+    },
+    subscribeVoice: function (listener) {
+      ensureDuplexVoiceSubscription(mgr);
+      mgr.voiceListeners.add(listener);
+      var current = buildDuplexVoiceView(mgr);
+      mgr.lastVoiceView = current;
+      listener(current);
+      return function () { mgr.voiceListeners.delete(listener); };
+    },
+    attachSurface: attachSurface,
+    updateTarget: function (token, targetObj) {
+      if (mgr.targetOwner === token) mgr.target = targetObj || { engine: null, setChat: null };
+    },
+    canToggleVoice: function () {
+      ensureDuplexVoiceSubscription(mgr);
+      return Boolean(isDuplexVoiceReady(mgr) || mgr.voiceEngine || mgr.state.voiceMode);
+    },
+    startVoiceMode: function () { return startDuplexVoiceMode(mgr); },
+    stopVoiceMode: function () { stopDuplexVoiceMode(mgr); },
+    toggleVoiceMode: mgr.toggleVoiceMode,
+    sendWatermark: function (payload) {
+      return mgr.controller ? mgr.controller.sendJson(payload) : false;
+    },
+    sendDuplexInput: function (text, attachments, requestId, runtime) {
+      return postDuplexInputPayload(
+        mgr.controller,
+        buildDuplexInputPayload(text, attachments, requestId, runtime, mgr.state.generation)
+      );
+    },
+    dismissSideReply: function (sideId) {
+      mgr.state = Object.assign({}, mgr.state, {
+        sideReplies: mgr.state.sideReplies.filter(function (item) { return item.sideId !== sideId; }),
+      });
+      emitDuplexManager(mgr);
+    },
+    clearSideReplies: function () {
+      if (!mgr.state.sideReplies.length) return;
+      mgr.state = Object.assign({}, mgr.state, { sideReplies: [] });
+      emitDuplexManager(mgr);
+    },
+    hasSocket: function () { return Boolean(mgr.controller); },
+  };
+}
+
+var assistantDuplexManager = createAssistantDuplexManager();
+
+var AssistantDuplexVoice = {
+  snapshot: function () { return assistantDuplexManager.voiceSnapshot(); },
+  subscribe: function (listener) { return assistantDuplexManager.subscribeVoice(listener); },
+  canToggle: function () { return assistantDuplexManager.canToggleVoice(); },
+  toggle: function () { return assistantDuplexManager.toggleVoiceMode(); },
+  start: function () { return assistantDuplexManager.startVoiceMode(); },
+  stop: function () { return assistantDuplexManager.stopVoiceMode(); },
+};
+
+function inactiveDuplexSnapshot() {
+  return { state: initialDuplexState(), voice: INACTIVE_DUPLEX_VOICE };
 }
 
 function useAssistantDuplex({ sessionId, enabled, runtime, engine, setChat }) {
-  var [state, setState] = React.useState(initialDuplexState);
-  var controllerRef = React.useRef(null);
-  var voiceEngineRef = React.useRef(null);
-  var activeLiveVoiceReqsRef = React.useRef(new Set());
+  var activeSession = Boolean(enabled && sessionId === ASSISTANT_DUPLEX_SESSION_ID);
+  var [snap, setSnap] = React.useState(function () {
+    return activeSession ? assistantDuplexManager.snapshot() : inactiveDuplexSnapshot();
+  });
+  var tokenRef = React.useRef(null);
+  if (!tokenRef.current) tokenRef.current = {};
   var lastWatermarkCharsRef = React.useRef(-1);
   var targetRef = React.useRef({ engine: engine, setChat: setChat });
   targetRef.current = { engine: engine, setChat: setChat };
-  var voice = useAssistantDuplexVoice({
-    enabled: enabled, sessionId: sessionId, state: state, setState: setState,
-    controllerRef: controllerRef, voiceEngineRef: voiceEngineRef, targetRef: targetRef, activeLiveVoiceReqsRef: activeLiveVoiceReqsRef,
-  });
-  var onServerVoiceStopRef = React.useRef(voice.teardownLocalVoice);
-  onServerVoiceStopRef.current = voice.teardownLocalVoice;
-  useDuplexSocketLifecycle({ sessionId: sessionId, enabled: enabled, setState: setState, controllerRef: controllerRef, voiceEngineRef: voiceEngineRef, targetRef: targetRef, activeLiveVoiceReqsRef: activeLiveVoiceReqsRef, onServerVoiceStopRef: onServerVoiceStopRef });
+  if (activeSession) assistantDuplexManager.updateTarget(tokenRef.current, targetRef.current);
 
   React.useEffect(function () {
-    publishDuplexActivityHint(sessionId, enabled ? deriveDuplexActivityHint(state) : null);
-  }, [sessionId, enabled, state]);
+    if (!activeSession) {
+      setSnap(inactiveDuplexSnapshot());
+      return undefined;
+    }
+    var unsub = assistantDuplexManager.subscribe(setSnap);
+    var detach = assistantDuplexManager.attachSurface(tokenRef.current, targetRef.current);
+    return function () {
+      detach();
+      unsub();
+    };
+  }, [activeSession]);
 
   React.useEffect(function () {
-    if (!enabled || !state.connected || !runtime) return;
+    if (!activeSession || !snap.state.connected || !runtime) return;
     var text = String(runtime.text || runtime.reply || "");
     if (!text || text.length === lastWatermarkCharsRef.current) return;
     lastWatermarkCharsRef.current = text.length;
-    if (controllerRef.current) {
-      controllerRef.current.sendJson({ type: "client.watermark", utterance_id: String(runtime.runId || ""), generation: state.generation, rendered_chars: text.length });
-    }
-  }, [enabled, state.connected, state.generation, runtime]);
+    assistantDuplexManager.sendWatermark({
+      type: "client.watermark",
+      utterance_id: String(runtime.runId || ""),
+      generation: snap.state.generation,
+      rendered_chars: text.length,
+    });
+  }, [activeSession, snap.state.connected, snap.state.generation, runtime]);
 
   function sendDuplexInput(text, attachments, requestId) {
-    return postDuplexInputPayload(controllerRef.current, buildDuplexInputPayload(text, attachments, requestId, runtime, state.generation));
-  }
-  function dismissSideReply(sideId) {
-    setState(function (prev) { return Object.assign({}, prev, { sideReplies: prev.sideReplies.filter(function (item) { return item.sideId !== sideId; }) }); });
-  }
-  function clearSideReplies() {
-    setState(function (prev) { return prev.sideReplies.length ? Object.assign({}, prev, { sideReplies: [] }) : prev; });
+    return assistantDuplexManager.sendDuplexInput(text, attachments, requestId, runtime);
   }
   function submitGuidance(text, attachments, fallback) {
     return submitOptimisticGuidance({
-      sessionId: sessionId, text: text, attachments: attachments, connected: state.connected,
+      sessionId: sessionId, text: text, attachments: attachments, connected: snap.state.connected,
       sendDuplexInput: sendDuplexInput, fallback: fallback, engine: targetRef.current.engine, setChat: targetRef.current.setChat,
     });
   }
 
-  return { state: state, voice: voice, sendDuplexInput: sendDuplexInput, submitGuidance: submitGuidance, dismissSideReply: dismissSideReply, clearSideReplies: clearSideReplies };
+  return {
+    state: snap.state,
+    voice: snap.voice,
+    sendDuplexInput: sendDuplexInput,
+    submitGuidance: submitGuidance,
+    dismissSideReply: assistantDuplexManager.dismissSideReply,
+    clearSideReplies: assistantDuplexManager.clearSideReplies,
+  };
 }
 
 function copySideReplyText(text) {
@@ -604,4 +947,11 @@ function AssistantDuplexSideReplies({ sideReplies, onDismissSideReply }) {
   </section>;
 }
 
-export { AssistantDuplexSideReplies, AssistantDuplexVoiceButton, useAssistantDuplex };
+export {
+  AssistantDuplexSideReplies,
+  AssistantDuplexVoice,
+  AssistantDuplexVoiceButton,
+  DuplexWaveIcon,
+  createAssistantDuplexManager,
+  useAssistantDuplex,
+};

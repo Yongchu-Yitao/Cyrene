@@ -848,7 +848,7 @@
     "nesting": 7
   },
   "src/cyrene/plugins/builtin/cyrene_knowledge/routes.py::register_routes": {
-    "lines": 264
+    "lines": 265
   },
   "src/cyrene/plugins/builtin/cyrene_knowledge/search_library.py::handler": {
     "decisions": 26
@@ -1468,8 +1468,8 @@
     "decisions": 28
   },
   "src/cyrene/plugins/model_router.py::route_model_call": {
-    "lines": 233,
-    "decisions": 41
+    "lines": 245,
+    "decisions": 45
   },
   "src/cyrene/plugins/native_runtime.py::guard_shell_command_workspace_write": {
     "decisions": 24
@@ -1674,7 +1674,7 @@
     "decisions": 60
   },
   "src/cyrene/workbench/chat/run_timeline.py::RunTimeline._apply_tool": {
-    "decisions": 37
+    "decisions": 41
   },
   "src/cyrene/workbench/chat/run_timeline.py::RunTimeline.apply": {
     "lines": 141,
@@ -1700,11 +1700,11 @@
     "decisions": 21
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py": {
-    "module_lines": 1649
+    "module_lines": 1665
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge": {
-    "lines": 383,
-    "decisions": 85
+    "lines": 391,
+    "decisions": 92
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._own_bridge": {
     "decisions": 66,
@@ -1712,8 +1712,8 @@
     "lines": 215
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime.fork_context": {
-    "lines": 126,
-    "decisions": 34
+    "lines": 129,
+    "decisions": 38
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime.send.operate": {
     "decisions": 28
@@ -1765,10 +1765,11 @@
     "decisions": 49
   },
   "src/cyrene/workbench/http/workbench/chat_routes/files.py::register_file_routes": {
-    "lines": 107
+    "lines": 115
   },
   "src/cyrene/workbench/http/workbench/chat_routes/fork_routes.py::_build_fork_chat": {
-    "decisions": 30
+    "decisions": 44,
+    "lines": 122
   },
   "src/cyrene/workbench/http/workbench/chat_routes/run_action_routes.py::_prepare_action_send": {
     "decisions": 22
@@ -2044,7 +2045,7 @@
     "decisions": 26
   },
   "src/cyrene/plugins/model_router.py": {
-    "module_lines": 1124
+    "module_lines": 1165
   },
   "src/cyrene/plugins/model_router.py::supported_reasoning_efforts_for": {
     "decisions": 35
@@ -2069,8 +2070,8 @@
     "decisions": 41
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge._rebind_for_turn": {
-    "decisions": 31,
-    "lines": 101
+    "decisions": 38,
+    "lines": 112
   },
   "src/cyrene/workbench/core_adapter/tool_activity_projection.py::project_tool_activity_messages": {
     "decisions": 26
@@ -2415,5 +2416,24 @@
   },
   "src/cyrene/plugins/builtin/cyrene_boost/scheduling.py::_launch_one_task": {
     "lines": 106
+  },
+  "src/cyrene/workbench/http/workbench/chat_routes/message_routes.py::expand_delete_indices": {
+    "decisions": 39
+  },
+  "src/cyrene/workbench/http/workbench/chat_routes/message_routes.py::register_message_routes": {
+    "lines": 167
+  },
+  "src/cyrene/workbench/http/workbench/chat_routes/message_routes.py::register_message_routes.api_workbench_delete_chat_messages": {
+    "decisions": 21
+  },
+  "src/cyrene/workbench/http/workbench/file_actions.py::WorkbenchFileResolver._resolve_by_url": {
+    "decisions": 31
+  },
+  "src/cyrene/workbench/http/workbench/file_actions.py::WorkbenchFileResolver.resolve": {
+    "lines": 114,
+    "decisions": 56
+  },
+  "src/cyrene/workbench/http/workbench/file_actions.py::register_file_action_routes": {
+    "lines": 216
   }
 }

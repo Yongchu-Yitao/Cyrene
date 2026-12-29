@@ -285,7 +285,7 @@ function wbLocalizedSessionActivity(activity) {
   var label = String(localized.label || "");
   if (localized.labelKey) {
     localized.label = wbT(localized.labelKey, label, localized.labelParams || {});
-  } else if (localized.kind === "tool" && label) {
+  } else if ((localized.kind === "tool" || localized.isTool) && label) {
     localized.label = wbT("toolName." + label, label);
   }
   return localized;
@@ -309,7 +309,7 @@ function wbSessionActivitySnapshot(item, runtime, live, browserState) {
   if (state.phase === "running" && browserTab && browserTab.url && activity && /browser|browse|web|navigate|click/i.test(String(activity.label || ""))) {
     var domain = "";
     try { domain = new URL(browserTab.url).hostname.replace(/^www\./, ""); } catch (e) {}
-    activity = { kind: "browser", label: domain || String(browserTab.title || browserTab.url), detail: "Browsing" };
+    activity = { kind: "browser", label: domain || String(browserTab.title || browserTab.url), detail: wbT("workbench.activity.browsing", "Browsing") };
   }
   activity = wbLocalizedSessionActivity(activity);
   var agentsById = live && live.agents || {};
@@ -563,7 +563,7 @@ function wbReduceSessionActivity(prior, data) {
     var toolId = String(data.tool_call_id || data.toolCallId || (data.caller || "agent") + ":" + toolName);
     var toolActivity = {
       kind: /browser|browse|web|navigate|click/i.test(toolName) ? "browser" : "tool",
-      label: toolName,
+      label: toolName, isTool: true,
       detail: data.failed && data.error && data.error.message ? String(data.error.message) : wbArgsPreview(data.args),
       failed: !!data.failed,
     };
@@ -643,7 +643,7 @@ function wbLiveEventFromSse(data) {
       tool: toolName,
       actor: actor,
       argsPreview: wbArgsPreview(data.args),
-      body: wbT("workbench.activity.toolCall", "{actor} called tool {tool}", { actor: actor, tool: toolName }),
+      body: wbT("workbench.activity.toolCall", "{actor} called tool {tool}", { actor: actor, tool: wbT("toolName." + toolName, toolName) }),
       live: true,
     };
   }

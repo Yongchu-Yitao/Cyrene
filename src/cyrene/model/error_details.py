@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal, TypeAlias
@@ -398,6 +398,28 @@ def classify_model_error(error: BaseException | str) -> ModelErrorDetails:
     return _details("model_call_failed", True, status)
 
 
+def classify_endpoint_failure(
+    exc: BaseException,
+    *,
+    retry_count: int = 0,
+    retry_limit: int = 0,
+) -> ModelErrorDetails:
+    """Classify an endpoint failure, avoiding stacked session retries when exhausted."""
+
+    details = classify_model_error(exc)
+    diagnostics = getattr(exc, "diagnostics", None)
+    retries_exhausted = retry_limit > 0 and int(retry_count or 0) >= retry_limit
+    if (
+        retries_exhausted
+        and details.code == "model_response_incomplete"
+        and details.retry_scope == "immediate"
+        and isinstance(diagnostics, Mapping)
+        and diagnostics.get("termination_reason") == "eof_without_terminal_event"
+    ):
+        return replace(details, retry_scope="new_run")
+    return details
+
+
 def error_details_from_exception(exc: BaseException) -> dict[str, Any]:
     exporter = getattr(exc, "as_error_details", None)
     if callable(exporter):
@@ -445,11 +467,33 @@ def details_from_mapping(value: Any) -> ModelErrorDetails | None:
     )
 
 
-def preferred_model_error(values: list[ModelErrorDetails]) -> ModelErrorDetails:
+_PRIMARY_RESPONSE_ERROR_CODES = frozenset({
+    "model_output_truncated",
+    "model_response_incomplete",
+    "model_response_invalid",
+})
+_FALLBACK_UNAVAILABLE_CODES = frozenset({
+    "model_connection_failed",
+    "model_timeout",
+    "model_service_unavailable",
+})
+
+
+def preferred_model_error(
+    values: list[ModelErrorDetails],
+    *,
+    prefer_primary_response_error: bool = False,
+) -> ModelErrorDetails:
     """Choose the most actionable failure after endpoint/model fallbacks."""
 
     if not values:
         return classify_model_error("")
+    if (
+        prefer_primary_response_error
+        and values[0].code in _PRIMARY_RESPONSE_ERROR_CODES
+        and all(item.code in _FALLBACK_UNAVAILABLE_CODES for item in values[1:])
+    ):
+        return values[0]
     priority = {
         "model_not_configured": 0,
         "model_credentials_missing": 0,
@@ -460,11 +504,13 @@ def preferred_model_error(values: list[ModelErrorDetails]) -> ModelErrorDetails:
         "model_unavailable": 4,
         "model_rate_limited": 5,
         "model_tls_failed": 6,
-        "model_connection_failed": 7,
-        "model_timeout": 8,
-        "model_service_unavailable": 9,
-        "model_response_invalid": 10,
-        "model_call_failed": 11,
+        "model_output_truncated": 7,
+        "model_response_incomplete": 8,
+        "model_connection_failed": 9,
+        "model_timeout": 10,
+        "model_service_unavailable": 11,
+        "model_response_invalid": 12,
+        "model_call_failed": 13,
     }
     return min(values, key=lambda item: priority.get(item.code, 99))
 
@@ -473,6 +519,7 @@ __all__ = [
     "ModelCallError",
     "ModelErrorDetails",
     "ModelRetryScope",
+    "classify_endpoint_failure",
     "classify_model_error",
     "details_from_mapping",
     "error_details_from_exception",

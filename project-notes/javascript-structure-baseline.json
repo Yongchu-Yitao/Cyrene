@@ -1957,5 +1957,8 @@
   "src/cyrene/workbench/webui/frontend/features/settings/plugin-center-agents.jsx::AgentLoginDialog": {
     "lines": 156,
     "decisions": 49
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain.<anonymous>#10": {
+    "lines": 100
   }
 }

@@ -179,9 +179,11 @@ def test_existing_item_action_menus_are_available_from_right_click():
         'className={"workbench-top-project-row"', 1
     )[1].split("</div>", 1)[0]
     assert 'className="workbench-top-project-more"' in project_entry
-    assert "event.stopPropagation();" in project_entry
-    assert "setProjectActionId(actionsOpen ? \"\" : project.id);" in project_entry
-    assert "<ProjectActionPopover" in project_entry
+    assert "onClick={onToggleActions}" in project_entry
+    assert "event.stopPropagation(); setProjectActionAnchor(event.currentTarget);" in shell
+    assert "setProjectActionId(actionsOpen ? \"\" : project.id);" in shell
+    assert "<WorkbenchTopbarProjectActionsMenu" in project_entry
+    assert "<ProjectActionPopover" in shell
     popover = frontend_module_source("features/shell/project-action-popover.jsx")
     assert 'role="menu"' in popover
     assert "createPortal" in popover

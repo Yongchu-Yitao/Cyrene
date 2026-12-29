@@ -501,8 +501,11 @@ def test_voice_controls_follow_existing_chat_layout():
     assert model_index < microphone_index < send_index
 
     assistant = chat.split("function WbcAssistantMessage", 1)[1].split("var WBC_HEARTBEAT_STALL_MS", 1)[0]
-    assert assistant.index("voicePlayback") < assistant.index("workbenchChat.copy")
-    assert "voiceSnapshot.status.tts_ready" in assistant
+    actions = frontend_module_source("features/chat/message-actions.jsx")
+    controls = actions.split("function WbcAssistantActionControls", 1)[1]
+    assert controls.index("<WbcAssistantVoiceButton") < controls.index("onClick={onCopy}")
+    assert "voiceSnapshot.status.tts_ready" in actions
+    assert "WbcAssistantActionControls" in assistant
 
     capabilities = settings.split("function CapabilitiesPanel", 1)[1]
     assert "settings.voiceAutoRead" in capabilities

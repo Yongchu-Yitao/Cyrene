@@ -227,6 +227,16 @@ class ChatActionBody(APIBody):
 class ChatForkBody(APIBody):
     messageId: str | None = Field(default=None, max_length=200)
     content: str | None = Field(default=None, max_length=200_000)
+    preserveMessage: bool = False
+
+
+class ChatMessagesDeleteBody(APIBody):
+    messageIds: list[str] = Field(default_factory=list, max_length=500)
+    mode: Literal["single", "from_here", "batch"] = "single"
+
+
+class ChatMessageEditBody(APIBody):
+    content: str = Field(min_length=1, max_length=200_000)
 
 
 class ProjectTextFileUpdateBody(APIBody):

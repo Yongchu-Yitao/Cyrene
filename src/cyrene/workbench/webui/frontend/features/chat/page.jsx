@@ -3,6 +3,7 @@ import { HomeResultPane } from "./home-result-pane.jsx"
 import { renderBoostOrHomePaneCard } from "../boost/boost-command-pane.jsx"
 import { PinnedAssistantCard, unpinConversationCards, usePinnedAssistantCards } from "./pinned-assistant-cards.jsx"
 import { restoreConversationPaneLayout } from "./pane-layout-transforms.jsx"
+import { useWbcPaneSplitContinuity } from "./pane-split-continuity.jsx"
 import { acceptsAssistantScope } from "./assistant-scope.mjs"
 import { graphActivationListener } from "./context-graph-activation.jsx";
 import { beginFloatingPanelSplit as beginFloatingPaneHandoff, restoreFloatingPanelSplit as restoreFloatingPaneHandoff, abandonFloatingPaneHandoff } from "./floating-pane-handoff.jsx"
@@ -22,6 +23,7 @@ import { WorkbenchChatRuntimes, wbcRuntimePresenceSnapshot, wbcSameRuntimePresen
 
 import { WorkbenchFileDropOverlay, useWorkbenchFileDrop } from "../../shared/file-drop.jsx"
 import { WbcRail, WbcRenameDialog } from "./rail.jsx"
+import { WbcAssistantRuntimeDockBridge } from "./rail-topbar-bridge.jsx"
 import { WbcMain, wbcBrowserPictureInPictureAvailable, wbcBrowserPresentationMode } from "./conversation.jsx"
 import { wbcBrowserStateForChat } from "./composer.jsx"
 import { WbcChatPageContextMenu, wbcClearPendingPageContextMenu, wbcClosePageContextMenu, wbcOpenPageContextMenu, wbcSetOpenPageContextMenu } from "./page-context-menu.jsx"
@@ -39,7 +41,7 @@ import { useWbcRuntimePageHooks, wbcMergeChatSummary } from "./runtime-page-hook
 import { wbcCloseDeletedChatSplits, wbcClosePaneCard, wbcCreatePaneConversation, wbcMovePaneCard, wbcMovePaneCardOtherSide, wbcOpenPaneContent, wbcPaneContentCard, wbcPaneLayoutFor, wbcPaneOwnerKey, wbcProjectPaneOwnerKey, wbcResizePaneRow, wbcRestoreTerminalReplacement, wbcSwapPaneCards, wbcUpdatePaneCard, wbcUpdatePaneLayout } from "./pane-layout-controller.jsx"
 import { wbcClosePaneCardsWithConfirmation } from "./pane-close-controller.jsx"
 import { wbcCloseActiveSplit, wbcCloseMainConversationSplit, wbcCloseNamedSplit, wbcCloseResourceSplit, wbcRestoreSplitState, wbcSelectArtifact, wbcSelectChange, wbcSelectResourceSplit, wbcSplitStateSnapshot } from "./split-selection-controller.jsx"
-import { wbcAnswerQuestionForChat, wbcHandleCreateChat, wbcHandleEditMessage, wbcHandleGuidance, wbcHandleRename, wbcHandleRenameChat, wbcHandleRetryMessage, wbcOpenQuickRename } from "./chat-action-controller.jsx"
+import { wbcAnswerQuestionForChat, wbcHandleCreateChat, wbcHandleDeleteMessages, wbcHandleEditMessage, wbcHandleForkFromMessage, wbcHandleGuidance, wbcHandleRename, wbcHandleRenameChat, wbcHandleRetryMessage, wbcOpenQuickRename } from "./chat-action-controller.jsx"
 import { useWbcLiveEventController } from "./live-event-controller.jsx"
 import { WbcSurfaceHost } from "./dynamic-surfaces.jsx"
 import { WbcGoalConfirmationDialog } from "../goal/goal-ui.jsx"
@@ -1738,7 +1740,9 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   // Edit a user message → fork the conversation at that point, switch to the
   // forked chat, and replay the edited turn through the streaming engine. The
   // original conversation is preserved untouched.
-  function handleEditMessage(messageId, content) { return wbcHandleEditMessage(chatActionContext(), messageId, content); }
+  function handleEditMessage(messageId, content, options) { return wbcHandleEditMessage(chatActionContext(), messageId, content, options); }
+  function handleDeleteMessages(messageIds, mode) { return wbcHandleDeleteMessages(chatActionContext(), messageIds, mode); }
+  function handleForkFromMessage(messageId) { return wbcHandleForkFromMessage(chatActionContext(), messageId); }
   function handleCreateChat() { return wbcHandleCreateChat(chatActionContext()); }
   // The shell-level menu/shortcut owns navigation, while this page owns chat
   // persistence. A monotonically increasing request id bridges those layers and
@@ -2094,6 +2098,9 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   var showNewConversationWorkspace = panePresentation.showNewConversationWorkspace;
   var singleColumnWorkspaceOpen = panePresentation.singleColumnWorkspaceOpen;
 
+  var paneLayoutRef = useWbcRef(null);
+  useWbcPaneSplitContinuity(pageRef, paneLayoutRef, paneHasTwoColumns);
+
   useWbcEffect(function () {
     if (!splitDetailOpen) setFloatingConversationPanelOpen(false);
   }, [splitDetailOpen]);
@@ -2285,6 +2292,8 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onRetryClearAnimationEnd={handleRetryClearAnimationEnd}
         retryClearingMessageIds={retryClearingMessageIds}
         onEditMessage={handleEditMessage}
+        onDeleteMessages={handleDeleteMessages}
+        onForkFromMessage={handleForkFromMessage}
         onAskSelection={askSelectionHandler}
         onClientCommand={handleClientCommand}
         onConversationContextMenu={openPageContextMenu}
@@ -2426,6 +2435,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     } else if (card.kind === "chat") {
       content = <WbcChatSplit
         chatId={String(card.payload || "")}
+        initialChat={isActiveConversation ? visibleChat : (chatCache.details[String(card.payload || "")] || null)}
         runtimeEngine={runtimeEngine}
         project={project}
         onOpenContent={function (type, payload) { openContentFromPaneCard(card, type, payload); }}
@@ -2719,6 +2729,25 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     );
   }
 
+  function pluginViewActionContext() {
+    return {
+      projectId: projectId,
+      activeChatId: activeChatId,
+      paneLayoutsByChat: paneLayoutsByChat,
+      projectPaneOwnerKey: projectPaneOwnerKey,
+      paneLayoutFor: paneLayoutFor,
+      setPaneLayoutsByChat: setPaneLayoutsByChat,
+      activateWorkspace: activateWorkspace,
+      activateProjectPaneWorkspace: activateProjectPaneWorkspace,
+      openPaneContent: openPaneContent,
+      setSelectedWorkspaceTabKey: setSelectedWorkspaceTabKey,
+      pluginFrontendService: PluginFrontendService,
+    };
+  }
+  function openPluginViewCard(payload, options) {
+    return wbcOpenPluginViewCard(pluginViewActionContext(), payload, options);
+  }
+
   return (
     <div
       ref={pageRef}
@@ -2858,19 +2887,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onDeleteTerminal={deleteTerminal}
         onUpdateTerminalLayout={updateTerminalLayout}
         onOpenPluginView={function (payload, options) {
-          return wbcOpenPluginViewCard({
-            projectId: projectId,
-            activeChatId: activeChatId,
-            paneLayoutsByChat: paneLayoutsByChat,
-            projectPaneOwnerKey: projectPaneOwnerKey,
-            paneLayoutFor: paneLayoutFor,
-            setPaneLayoutsByChat: setPaneLayoutsByChat,
-            activateWorkspace: activateWorkspace,
-            activateProjectPaneWorkspace: activateProjectPaneWorkspace,
-            openPaneContent: openPaneContent,
-            setSelectedWorkspaceTabKey: setSelectedWorkspaceTabKey,
-            pluginFrontendService: PluginFrontendService,
-          }, payload, options);
+          return wbcOpenPluginViewCard(pluginViewActionContext(), payload, options);
         }}
         onOpenSplit={function (chatId, options) {
           activateWorkspace();
@@ -2883,6 +2900,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       />}
       {workspaceContent ? <div className="wbc-external-workspace-host">{workspaceContent}</div> : null}
       <div
+        ref={paneLayoutRef}
         className={"wbc-pane-layout" + (paneHasTwoColumns ? " split" : " single")}
         style={paneHasTwoColumns ? { "--wbc-pane-right-width": paneColumnWidth + "px" } : undefined}
       >
@@ -3036,6 +3054,18 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onSplitDragStart={handleSplitDragStart}
         onSplitDragEnd={handleSplitDragEnd}
       /></> : null}
+      <WbcAssistantRuntimeDockBridge
+        enabled={isolated}
+        active={isActive}
+        loading={loading}
+        activeChatId={activeChatId}
+        protectedChatId={protectedChatId}
+        projectId={projectId}
+        paneLayout={paneLayout}
+        paneLayoutsByChat={paneLayoutsByChat}
+        onOpenPluginView={openPluginViewCard}
+        onUpdatePaneCard={updatePaneCard}
+      />
     </div>
   );
 }

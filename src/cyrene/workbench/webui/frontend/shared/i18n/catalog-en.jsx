@@ -1,9 +1,10 @@
 import { WORKBENCH_GOAL_EN } from "./goal-translations.jsx"
 import { WORKBENCH_GRAPH_EN } from "./graph-translations.jsx"
 import { WORKBENCH_DOCTOR_EN } from "./doctor-translations.jsx"
+import { WORKBENCH_PACKS_EN } from "./pack-translations.jsx"
 export const WORKBENCH_TRANSLATIONS_EN = {
   ...WORKBENCH_GOAL_EN,
-  ...WORKBENCH_GRAPH_EN, ...WORKBENCH_DOCTOR_EN,
+  ...WORKBENCH_GRAPH_EN, ...WORKBENCH_DOCTOR_EN, ...WORKBENCH_PACKS_EN,
     "settings.page.preferences": "Preferences",
     "settings.page.modelsGroup": "Models and assistant",
     "settings.page.connections": "Connections and services",
@@ -1676,6 +1677,9 @@ export const WORKBENCH_TRANSLATIONS_EN = {
     "topbar.voiceCommandRecognizingNotice": "Recognizing speech…",
     "topbar.voiceCommandComplete": "Recognized and sent to a new chat",
     "topbar.voiceCommandNoSpeech": "No speech recognized; no chat was created",
+    "topbar.assistantVoiceStart": "Start assistant voice conversation",
+    "topbar.assistantVoiceStarting": "Starting assistant voice conversation…",
+    "topbar.assistantVoiceStop": "End assistant voice conversation",
     "shortcut.action.composerSend": "Send message",
     "shortcut.action.composerSendDesc": "Send the current composer input",
     "shortcut.action.composerNewline": "New line in composer",
@@ -2997,6 +3001,8 @@ export const WORKBENCH_TRANSLATIONS_EN = {
     "workbenchChat.notification.copied": "Notification details copied",
     "workbenchChat.liveArtifacts": "Agent output",
     "workbenchChat.mediaReferences": "References",
+    "workbenchChat.showMoreImages": "Show {count} more images",
+    "workbenchChat.collapseImages": "Collapse",
     "workbenchChat.agentEvent": "Agent event",
     "workbenchChat.toolPresentation.terminal": "Terminal",
     "workbenchChat.toolPresentation.file": "File",
@@ -4422,6 +4428,7 @@ export const WORKBENCH_TRANSLATIONS_EN = {
     "workbench.activity.thinking": "{actor} is thinking…",
     "workbench.activity.thoughtComplete": "{actor} completed a reasoning turn",
     "workbench.activity.toolCall": "{actor} called tool {tool}",
+    "workbench.activity.browsing": "Browsing",
     "workbench.topbar.viewSwitcher": "Switch conversations and files",
     "workbench.topbar.viewChats": "Conversations",
     "workbench.topbar.viewFiles": "Files",
@@ -4448,6 +4455,8 @@ export const WORKBENCH_TRANSLATIONS_EN = {
     "workbench.topbarMenu.hidePluginMenu": "Hide Plugin Menu",
     "workbench.topbarMenu.switchToDot": "Switch to compact dot",
     "workbench.topbarMenu.switchToFull": "Switch to full pill",
+    "workbench.topbarMenu.widthDot": "Dot",
+    "workbench.topbarMenu.widthFull": "Pill",
     "workbench.topbarMenu.hidePluginIsland": "Hide this plugin island",
     "workbench.topbarMenu.displaySettings": "Topbar display settings…",
     "workbench.topbarMenu.displaySettingsTitle": "Topbar display",

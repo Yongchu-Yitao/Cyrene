@@ -1,5 +1,5 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
-import { WbVoiceCommand } from "../../workbench-chat.jsx"
+import { AssistantDuplexVoice, WbVoiceCommand } from "../../workbench-chat.jsx"
 import { wbResetBrowserOverlayObscured, wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
 import { dispatchWorkbenchGlobalShortcut } from "./global-shortcuts.mjs"
 
@@ -236,7 +236,12 @@ function useWorkbenchGlobalShortcuts(
       }, {
         openSearch: function () { setSearchOpen(true); },
         createChat: createChat,
-        startVoice: WbVoiceCommand.start,
+        startVoice: function () {
+          if (AssistantDuplexVoice && typeof AssistantDuplexVoice.canToggle === "function" && AssistantDuplexVoice.canToggle()) {
+            return AssistantDuplexVoice.toggle();
+          }
+          return WbVoiceCommand.start();
+        },
         openShortcutSettings: function () {
           setSettingsTab("shortcuts");
           setSettingsScrollTo(null);

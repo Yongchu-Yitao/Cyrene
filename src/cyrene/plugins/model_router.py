@@ -458,6 +458,9 @@ def _provider_arguments(
     model_call_kind: str = "",
     caller: str = "",
     provider_metadata: Mapping[str, Any] | None = None,
+    personal_assistant: bool = False,
+    boost_active: bool = False,
+    reasoning_effort_override: str = "",
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
         "operation": "complete",
@@ -473,16 +476,48 @@ def _provider_arguments(
     ):
         if arguments.get(key) is not None:
             result[key] = arguments[key]
-    effort = str(candidate.get("reasoning_effort") or "").strip()
-    if effort and (
-        model_call_kind in _LOWEST_EFFORT_CALL_KINDS
-        or caller in _LOWEST_EFFORT_CALL_KINDS
-    ):
-        effort = downgrade_reasoning_effort_to_lowest(
-            effort,
+    effort = str(candidate.get("reasoning_effort") or "").strip().lower()
+    override = str(reasoning_effort_override or "").strip().lower()
+    if override:
+        supported = supported_reasoning_efforts_for(
             candidate,
             provider_metadata=provider_metadata,
         )
+        if not supported or override in supported:
+            effort = override
+    is_lowest_aux = (
+        model_call_kind in _LOWEST_EFFORT_CALL_KINDS
+        or caller in _LOWEST_EFFORT_CALL_KINDS
+    )
+    if is_lowest_aux:
+        if effort:
+            effort = downgrade_reasoning_effort_to_lowest(
+                effort,
+                candidate,
+                provider_metadata=provider_metadata,
+            )
+        elif personal_assistant and not boost_active:
+            lowest = lowest_selectable_reasoning_effort(
+                candidate,
+                provider_metadata=provider_metadata,
+            )
+            if lowest:
+                effort = lowest
+    elif personal_assistant:
+        if boost_active:
+            highest = highest_selectable_reasoning_effort(
+                candidate,
+                provider_metadata=provider_metadata,
+            )
+            if highest:
+                effort = highest
+        else:
+            lowest = lowest_selectable_reasoning_effort(
+                candidate,
+                provider_metadata=provider_metadata,
+            )
+            if lowest:
+                effort = lowest
     if effort:
         result["reasoning_effort"] = effort
     return result
@@ -900,32 +935,44 @@ async def route_model_call(
             )
             await _publish_next_fallback(context, candidate, eligible, index)
             continue
-        provider_context = replace(
-            context,
-            hooks=None,
-            data={
-                **dict(context.data),
-                "model_candidate": _safe_provider_context(candidate),
-                "model_profile_id": str(candidate.get("profile_id") or candidate.get("id") or ""),
-            },
-        )
-        started = time.perf_counter()
         provider_meta = (
             provider.metadata.get("provider")
             if isinstance(provider.metadata, Mapping)
             and isinstance(provider.metadata.get("provider"), Mapping)
             else None
         )
+        provider_args = _provider_arguments(
+            arguments,
+            candidate,
+            model_messages,
+            model_call_kind=str(context.data.get("model_call_kind") or ""),
+            caller=str(context.data.get("caller") or ""),
+            provider_metadata=provider_meta,
+            personal_assistant=context.data.get("personal_assistant") is True,
+            boost_active=context.data.get("boost_active") is True,
+            reasoning_effort_override=str(
+                context.data.get("reasoning_effort_override") or ""
+            ),
+        )
+        effective_effort = str(provider_args.get("reasoning_effort") or "").strip().lower()
+        effective_candidate = (
+            {**candidate, "reasoning_effort": effective_effort}
+            if effective_effort != str(candidate.get("reasoning_effort") or "").strip().lower()
+            else candidate
+        )
+        provider_context = replace(
+            context,
+            hooks=None,
+            data={
+                **dict(context.data),
+                "model_candidate": _safe_provider_context(effective_candidate),
+                "model_profile_id": str(candidate.get("profile_id") or candidate.get("id") or ""),
+            },
+        )
+        started = time.perf_counter()
         result = await execution.runtime.call(
             provider.name,
-            _provider_arguments(
-                arguments,
-                candidate,
-                model_messages,
-                model_call_kind=str(context.data.get("model_call_kind") or ""),
-                caller=str(context.data.get("caller") or ""),
-                provider_metadata=provider_meta,
-            ),
+            provider_args,
             provider_context,
             call_id=f"{execution.call.id}.provider.{index}",
             arguments_normalized=True,
@@ -958,7 +1005,7 @@ async def route_model_call(
                 context,
                 messages=model_messages,
                 tools=tools if isinstance(tools, list) else None,
-                candidate=candidate,
+                candidate=effective_candidate,
                 provider_plugin=provider.name,
                 response=failed_response,
                 duration_ms=elapsed_ms,
@@ -984,7 +1031,7 @@ async def route_model_call(
         try:
             output = await _normalized_provider_result(
                 result.value,
-                candidate,
+                effective_candidate,
                 provider,
                 tools,
             )
@@ -994,7 +1041,7 @@ async def route_model_call(
                 context,
                 messages=model_messages,
                 tools=tools if isinstance(tools, list) else None,
-                candidate=candidate,
+                candidate=effective_candidate,
                 provider_plugin=provider.name,
                 response=_failed_provider_response(result.value),
                 duration_ms=elapsed_ms,
@@ -1029,7 +1076,7 @@ async def route_model_call(
             context,
             messages=model_messages,
             tools=tools if isinstance(tools, list) else None,
-            candidate=candidate,
+            candidate=effective_candidate,
             provider_plugin=provider.name,
             response=output,
             duration_ms=output.get("latency_ms") or elapsed_ms,
@@ -1063,7 +1110,7 @@ async def route_model_call(
         "All configured model Provider Plugins failed: %s",
         "; ".join(failures),
     )
-    preferred = preferred_model_error(public_failures)
+    preferred = preferred_model_error(public_failures, prefer_primary_response_error=True)
     diagnostics = next(
         (
             failure_diagnostics[index]

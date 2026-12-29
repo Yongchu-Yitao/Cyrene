@@ -6,6 +6,7 @@ import { WBC_ICONS, WBC_SIDE_TAB_ICONS, WbcSplitPickerMenu, WorkbenchChatModel, 
 import { wbcBrowserStateForChat } from "./composer.jsx"
 import { wbcProjectFileResource } from "./rail.jsx"
 import { wbcCanOpenExternally, wbcChatUsedMap, wbcDownloadLink, wbcStartFileDrag } from "./file-resources.jsx"
+import { changeSplitItemProps, changeSplitPickerProps, fileSurfaceContextProps, urlSurfaceContextProps } from "../../shared/file-context-menu/surface-helpers.jsx"
 import { WbcMapTab, WbcViewerTab } from "./viewer.jsx"
 
 function wbcChatArtifactFiles(chat, { preservePaths = false } = {}) {
@@ -191,13 +192,7 @@ function WbcArtifactSplit({ file, items, label, onSelect, onClose, onViewed }) {
   return (
     <aside className="wbc-side-agent-split wbc-artifact-split" aria-label={splitLabel}>
       <header className="wbc-side-agent-split-head" ref={headerRef}>
-        <button
-          type="button"
-          className="wbc-side-agent-split-picker"
-          onClick={function () { setPickerOpen(function (open) { return !open; }); }}
-          aria-expanded={pickerOpen}
-          aria-haspopup="listbox"
-        >
+        <button type="button" className="wbc-side-agent-split-picker" {...fileSurfaceContextProps(file)} onClick={function () { setPickerOpen(function (open) { return !open; }); }} aria-expanded={pickerOpen} aria-haspopup="listbox">
           <span className="wbc-side-agent-split-title">
             <span>{splitLabel}</span>
             <b title={file && file.name}>{file && file.name || "file"}</b>
@@ -234,15 +229,7 @@ function WbcArtifactSplit({ file, items, label, onSelect, onClose, onViewed }) {
               var itemFile = item && item.file;
               var selected = wbcArtifactFileKey(itemFile) === currentKey;
               return (
-                <button
-                  type="button"
-                  key={wbcArtifactFileKey(itemFile) + ":" + index}
-                  className={selected ? "active" : ""}
-                  role="option"
-                  aria-selected={selected}
-                  draggable="true"
-                  onDragStart={function (event) { wbcStartFileDrag(event, itemFile); }}
-                  onClick={function () {
+                <button type="button" key={wbcArtifactFileKey(itemFile) + ":" + index} className={selected ? "active" : ""} role="option" aria-selected={selected} draggable="true" onDragStart={function (event) { wbcStartFileDrag(event, itemFile); }} {...fileSurfaceContextProps(itemFile, { onPreview: onSelect ? function () { afterDiscard(function () { setPickerOpen(false); onSelect(itemFile); }); } : null })} onClick={function () {
                     if (selected) {
                       setPickerOpen(false);
                       return;
@@ -317,13 +304,7 @@ function WbcChangeSplit({ change, onSelect, onClose }) {
   return (
     <aside className="wbc-side-agent-split wbc-change-split" aria-label={wbcT("workbenchChat.changePreview", "Change preview")}>
       <header className="wbc-side-agent-split-head" ref={headerRef}>
-        <button
-          type="button"
-          className="wbc-side-agent-split-picker"
-          onClick={function () { setPickerOpen(function (open) { return !open; }); }}
-          aria-expanded={pickerOpen}
-          aria-haspopup="listbox"
-        >
+        <button type="button" className="wbc-side-agent-split-picker" {...changeSplitPickerProps(change)} onClick={function () { setPickerOpen(function (open) { return !open; }); }} aria-expanded={pickerOpen} aria-haspopup="listbox">
           <span className="wbc-side-agent-split-title">
             <span>{wbcT("workbenchChat.changes", "Changes")}</span>
             <b title={change && change.path}>{change && change.path || "file"}</b>
@@ -335,13 +316,7 @@ function WbcChangeSplit({ change, onSelect, onClose }) {
             {files.map(function (item) {
               var selected = item.path === change.path;
               return (
-                <button
-                  type="button"
-                  key={item.id || item.path}
-                  className={selected ? "active" : ""}
-                  role="option"
-                  aria-selected={selected}
-                  onClick={function () {
+                <button type="button" key={item.id || item.path} className={selected ? "active" : ""} role="option" aria-selected={selected} {...changeSplitItemProps(change, item, setPickerOpen, onSelect)} onClick={function () {
                     setPickerOpen(false);
                     if (onSelect) onSelect(Object.assign({}, change, { path: item.path, file: item }));
                   }}
@@ -379,7 +354,7 @@ function WbcViewerList({ files, selectedFile, onSelect }) {
         var file = item && item.file;
         var active = wbcArtifactFileKey(file) === selectedKey;
         return (
-          <button type="button" className={"wbc-resource-list-row" + (active ? " current" : "")} key={wbcArtifactFileKey(file) + ":" + index} draggable="true" onDragStart={function (event) { wbcStartFileDrag(event, file); }} onClick={function () { if (onSelect) onSelect(file); }}>
+          <button type="button" className={"wbc-resource-list-row" + (active ? " current" : "")} key={wbcArtifactFileKey(file) + ":" + index} draggable="true" onDragStart={function (event) { wbcStartFileDrag(event, file); }} {...fileSurfaceContextProps(file, { onPreview: onSelect ? function () { onSelect(file); } : null })} onClick={function () { if (onSelect) onSelect(file); }}>
             <span className="wbc-resource-list-icon" aria-hidden="true">{WBC_SIDE_TAB_ICONS.viewer}</span>
             <span className="wbc-resource-list-copy"><b>{file && file.name || "file"}</b><small>{wbcAttachmentTypeLabel(file)}</small></span>
             <span className="wbc-resource-list-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
@@ -401,7 +376,7 @@ function WbcBrowserList({ browserState, onSelect }) {
         var host = "";
         try { host = new URL(item.url).host; } catch (e) { host = String(item.url || ""); }
         return (
-          <button type="button" className={"wbc-resource-list-row" + (String(item.id || "") === activeId ? " current" : "")} key={item.id || index} onClick={function () { if (onSelect) onSelect(item.id); }}>
+          <button type="button" className={"wbc-resource-list-row" + (String(item.id || "") === activeId ? " current" : "")} key={item.id || index} {...urlSurfaceContextProps(item.url, { title: title, tabId: item.id, onOpenBuiltIn: onSelect ? function () { onSelect(item.id); } : null })} onClick={function () { if (onSelect) onSelect(item.id); }}>
             <span className="wbc-resource-list-icon" aria-hidden="true">{WBC_SIDE_TAB_ICONS.browser}</span>
             <span className="wbc-resource-list-copy"><b>{title}</b><small>{host || wbcT("chat.side.browser", "Browser")}</small></span>
             <span className="wbc-resource-list-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>

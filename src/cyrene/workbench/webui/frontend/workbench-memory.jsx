@@ -2,6 +2,7 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
 import { openDoctor } from "./features/doctor/doctor.jsx"
 import { createPendingMemorySelection } from "./shared/runtime/pending-module-selection.jsx"
 import { MemoryMetaSelects, MemoryModalHeader } from "./features/memory/memory-modal.jsx"
+import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-helpers.jsx"
 // Workbench Memory page.
 //
 // This page owns its model, components and styles, and talks to the
@@ -731,11 +732,11 @@ import { MemoryMetaSelects, MemoryModalHeader } from "./features/memory/memory-m
               return h("div", { className: "wb-replay-section" },
                 h("h3", null, t("memory.learning.generatedScript", "Generated script")),
                 h("div", { className: "wb-detail-files" },
-                  h("button", { type: "button", className: "wb-detail-file-row wb-mem-script-file", title: scriptPath, "aria-label": t("memory.learning.copyScriptPath", "Copy script path") + ": " + scriptName, onClick: function () {
+                  h("button", Object.assign({ type: "button", className: "wb-detail-file-row wb-mem-script-file", title: scriptPath, "aria-label": t("memory.learning.copyScriptPath", "Copy script path") + ": " + scriptName, onClick: function () {
                     navigator.clipboard.writeText(scriptPath).then(function () {
                       workbenchServices.feedback().showToast(t("memory.learning.scriptPathCopied", "Script path copied to clipboard"), "info", { duration: 2000 });
                     }).catch(function () {});
-                  } },
+                  } }, pathSurfaceContextProps(scriptPath, { name: scriptName })),
                     h("span", null, toolIcon({ tool: "file" })),
                     h("div", null,
                       h("b", null, scriptName),
@@ -834,7 +835,7 @@ import { MemoryMetaSelects, MemoryModalHeader } from "./features/memory/memory-m
           : files.length ? h("div", { className: "wb-detail-files" },
             h("h3", null, t("memory.learning.relatedFiles", "Related files")),
             files.map(function (file, index) {
-              return h("div", { key: file.path || index, className: "wb-detail-file-row" },
+              return h("div", Object.assign({ key: file.path || index, className: "wb-detail-file-row" }, pathSurfaceContextProps(file && file.path, { name: file && file.name })),
                 h("span", null, toolIcon({ tool: file.tool || "file" })),
                 h("div", null,
                   h("b", null, file.name || file.path),

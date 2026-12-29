@@ -1116,6 +1116,15 @@
   pointer-events: none;
 }
 
+.wbc-file-pointer-drag-ghost * {
+  pointer-events: none !important;
+}
+
+.wbc-file-pointer-drag-ghost > .wbc-inline-image-actions,
+.wbc-file-pointer-drag-ghost > .wbc-inline-image-caption {
+  display: none !important;
+}
+
 .wbc-agent-file .wbc-file-meta { flex: 1; }
 
 .wbc-agent-file-actions {

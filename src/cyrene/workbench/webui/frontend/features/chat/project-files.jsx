@@ -1,5 +1,6 @@
 import { WBC_ICONS, useWbcEffect, useWbcState, wbcT } from "../../workbench-chat.jsx"
 import { wbcStartFileDrag } from "./file-resources.jsx"
+import { openFileContextMenu } from "../../shared/file-context-menu/index.jsx"
 import { wbcProjectFileResource, wbcProjectFileVisual } from "./rail-model.jsx"
 
 function useWbcProjectFiles({ enabled, path, projectId }) {
@@ -93,11 +94,26 @@ function WbcProjectFileHeader({ collapseControls, onBack, onCollapse, onContextM
 function WbcProjectFileRow({ direction, entry, onOpen, projectId }) {
   var visual = wbcProjectFileVisual(entry)
   var projectFile = wbcProjectFileResource(projectId, entry)
+  var fileTarget = projectFile || {
+    name: entry.name,
+    path: entry.path,
+    projectId: projectId,
+    source: "project",
+    isDirectory: entry.kind === "directory",
+  }
   return <button
     type="button"
     className={"workbench-project-file-row is-" + visual.kind + (direction ? " enter-" + direction : "")}
+    data-cyrene-context-menu="true"
     draggable={projectFile ? "true" : undefined}
     onDragStart={projectFile ? function (event) { wbcStartFileDrag(event, projectFile) } : undefined}
+    onContextMenu={function (event) {
+      openFileContextMenu(event, fileTarget, {
+        projectId: projectId,
+        isDirectory: entry.kind === "directory",
+        onPreview: onOpen ? function () { onOpen(entry) } : null,
+      })
+    }}
     onClick={function () { if (onOpen) onOpen(entry) }}
   >
     <span className="workbench-project-file-icon" aria-hidden="true">{visual.icon}</span>

@@ -3384,6 +3384,14 @@ html[data-theme="dark"] .wbc-bubble {
   background: color-mix(in srgb, var(--wb-accent) 20%, var(--wb-panel));
   border-color: color-mix(in srgb, var(--wb-accent) 30%, transparent);
 }
+html[data-theme="dark"] .wbc-inline-image,
+html[data-theme="dark"] .wbc-user-media-grid {
+  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+html[data-theme="dark"] .wbc-user-file-list .wbc-attach-file,
+html[data-theme="dark"] .wbc-user-file-list .wbc-inline-media {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24), 0 1px 2px rgba(0, 0, 0, 0.18);
+}
 /* Edit bubble reads as a neutral editor panel even in dark mode (not accent-tinted
    like a normal user bubble), so it wins over the generic dark bubble rule above. */
 html[data-theme="dark"] .wbc-edit-bubble {

@@ -519,12 +519,36 @@ function unpackChatWindow(chat) {
   // Fork a conversation at an edited user message. Creates a new chat with the
   // prefix transcript + the edited user entry, and seeds the agent state. The
   // caller then replays the edit via sendMessage({ retry: true, forkReplay: true }).
-  function forkChat(chatId, messageId, content) {
+  function forkChat(chatId, messageId, content, options) {
+    var payload = { messageId: messageId || "", content: content || "" };
+    if (options && options.preserveMessage) payload.preserveMessage = true;
     return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "/fork", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messageId: messageId || "", content: content || "" }),
-    }).then(function (payload) { return payload.chat; });
+      body: JSON.stringify(payload),
+    }).then(function (data) { return data.chat; });
+  }
+
+  function deleteChatMessages(chatId, messageIds, mode) {
+    return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "/messages/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messageIds: Array.isArray(messageIds) ? messageIds : [],
+        mode: mode || "single",
+      }),
+    });
+  }
+
+  function editChatMessage(chatId, messageId, content) {
+    return apiJson(
+      "/api/workbench/chats/" + encodeURIComponent(chatId) + "/messages/" + encodeURIComponent(messageId) + "/edit",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: content || "" }),
+      },
+    );
   }
 
   var WorkbenchChatModel = {
@@ -562,6 +586,8 @@ function unpackChatWindow(chat) {
     answerChat: answerChat,
     answerAgentRequest: answerAgentRequest,
     forkChat: forkChat,
+    deleteChatMessages: deleteChatMessages,
+    editChatMessage: editChatMessage,
   };
 
 // ---------------------------------------------------------------------------

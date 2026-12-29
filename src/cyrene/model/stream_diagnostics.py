@@ -1,7 +1,29 @@
 """Outcome-only stream diagnostics; observational failures never mask errors."""
+from collections.abc import Mapping
 from contextlib import contextmanager
+from typing import Any
+
+import httpx
 
 from .stream_encoding import ModelStreamError
+
+
+def is_transient_stream_error(
+    exc: Exception,
+    diagnostics: Mapping[str, Any],
+) -> bool:
+    """Return True when a stream failure warrants same-endpoint retry."""
+
+    if isinstance(exc, (httpx.TransportError, TimeoutError, OSError)):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in {500, 502, 503, 504}
+    if not isinstance(exc, ModelStreamError):
+        return False
+    return exc.kind == "transport_interrupted" or (
+        exc.kind == "upstream_incomplete"
+        and diagnostics.get("termination_reason") == "eof_without_terminal_event"
+    )
 
 
 def new_stream_diagnostics(adapter: str) -> dict:

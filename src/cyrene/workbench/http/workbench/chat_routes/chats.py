@@ -13,6 +13,7 @@ from cyrene.workbench.http.workbench.chat_routes.delete_routes import register_d
 from cyrene.workbench.http.workbench.chat_routes.detail_routes import register_detail_routes
 from cyrene.workbench.http.workbench.chat_routes.fork_routes import register_fork_routes
 from cyrene.workbench.http.workbench.chat_routes.groups_routes import register_groups_routes
+from cyrene.workbench.http.workbench.chat_routes.message_routes import register_message_routes
 from cyrene.workbench.http.workbench.chat_routes.pinned_routes import register_pinned_routes
 
 
@@ -35,6 +36,7 @@ def register_chat_routes(
     register_groups_routes(router, context)
     handlers.update(register_delete_routes(router, context) or {})
     register_fork_routes(router, context)
+    register_message_routes(router, context)
     from .context_graph_routes import register_context_graph_routes
     register_context_graph_routes(router, context)
     return handlers

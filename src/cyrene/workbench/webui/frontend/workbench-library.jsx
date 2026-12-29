@@ -8,6 +8,7 @@ import {
 } from "./features/knowledge/library-columns.jsx"
 import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-selection.jsx"
 import { LibraryModalHeader, ManualItemFields } from "./features/knowledge/library-modals.jsx"
+import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/file-context-menu/surface-helpers.jsx"
 // Project-scoped literature library for the Workbench.
 //
 // The page intentionally owns no sample data. Every count, collection, tag and
@@ -589,7 +590,7 @@ import { LibraryModalHeader, ManualItemFields } from "./features/knowledge/libra
       h("div", { className: "wb-lib-paper-summary", role: "region", tabIndex: 0, "aria-label": L("library.itemInfo", "Item information") },
         h("div", { className: "wb-lib-paper-heading" }, h(PdfMark, { item: item, large: true }), h("div", null, h("h3", null, itemTitle(item)), h("div", { className: "wb-lib-paper-sub" }, authorText(item, true)))),
         h("div", { className: "wb-lib-paper-actions" },
-          hasAttachment(item) ? h("a", { className: "wb-lib-secondary", href: props.rawUrl, target: "_blank", rel: "noreferrer" }, L("library.openFile", "Open file"), icon("chevron", 13)) : h("button", { type: "button", className: "wb-lib-secondary", disabled: true }, L("library.noAttachment", "No attachment")),
+          hasAttachment(item) ? h("a", Object.assign({ className: "wb-lib-secondary", href: props.rawUrl, target: "_blank", rel: "noreferrer" }, libraryInfoFileMenuProps(item, attachment, props.rawUrl, itemTitle(item))), L("library.openFile", "Open file"), icon("chevron", 13)) : h("button", { type: "button", className: "wb-lib-secondary", disabled: true }, L("library.noAttachment", "No attachment")),
           h("select", { value: item.reading_status || "unread", onChange: function (event) { props.onUpdate({ reading_status: event.target.value }); }, "aria-label": L("library.readingStatus", "Reading status") }, statusOptions.map(function (option) { return h("option", { key: option.id, value: option.id }, option.label); }))),
         editing ? h("form", { className: "wb-lib-paper-editor", onSubmit: saveMetadata },
           h("label", null, h("span", null, L("library.itemType", "Item type")), h("select", { value: form.item_type, onChange: function (event) { field("item_type", event.target.value); } }, itemTypes.map(function (type) { return h("option", { key: type, value: type }, itemTypeLabel(type)); }))),
@@ -1556,16 +1557,10 @@ import { LibraryModalHeader, ManualItemFields } from "./features/knowledge/libra
       }
     }
     function openItemContextMenu(item, event) {
-      var menuWidth = 220;
-      var menuHeight = scope.type === "trash" ? 128 : 250;
-      setMenu("");
-      columns.close();
-      setContextMenu({
-        item: item,
-        left: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)),
-        top: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)),
-        portalTheme: libraryContextMenuTheme(),
-      });
+      setMenu(""); columns.close();
+      if (openLibraryItemResourceMenu(event, { item: item, title: itemTitle(item), rawUrl: client ? client.rawUrl(item.id) : "", workspace: workspace, isTrash: scope.type === "trash", L: L, select: select, toggleStar: toggleStar, restore: restore, permanentlyDeleteItem: permanentlyDeleteItem, removeItem: removeItem })) { setContextMenu(null); return; }
+      var menuWidth = 220; var menuHeight = scope.type === "trash" ? 128 : 250;
+      setContextMenu({ item: item, left: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)), top: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)), portalTheme: libraryContextMenuTheme() });
     }
     function showLibraryItemInFolder(item) {
       setContextMenu(null);

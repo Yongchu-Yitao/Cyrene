@@ -1,5 +1,6 @@
 import { wbcChatArtifactFiles } from "../chat/resource-splits.jsx"
 import { WbcFileVisual } from "../chat/file-resources.jsx"
+import { openFileContextMenu, openUrlContextMenu } from "../../shared/file-context-menu/index.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WbcHoverMarquee } from "../chat/rail-model.jsx"
 import { WBC_ICONS, wbcSetResourceDrag, wbcFileDragPayload, wbcFormatTime } from "../../workbench-chat.jsx"
@@ -173,10 +174,27 @@ export function AssistantTaskResources({ task, onOpen, onFiles, onCount, fileOwn
     if (onCount) onCount(task.session_id, visibleItems.length);
   }, [task.session_id, visibleItems.length, onCount]);
   return <>
-    {visibleItems.map(function (item) { return <div key={item.kind + ":" + item.key}
+    {visibleItems.map(function (item) {
+      var hasMenu = item.kind === "file" || (item.kind === "browser" && item.detail);
+      return <div key={item.kind + ":" + item.key}
       role="button" tabIndex={0} draggable="true" className="wbc-chat-card wbc-chat-group-child assistant-resource-row"
+      data-cyrene-context-menu={hasMenu ? "true" : undefined}
       aria-label={item.title} title={task.title + " · " + (item.detail || item.title)}
       onClick={function () { onOpen(task.session_id, item.kind, item.payload); }}
+      onContextMenu={hasMenu ? function (event) {
+        if (item.kind === "file") {
+          openFileContextMenu(event, item.payload, {
+            chatId: task.session_id,
+            projectId: task.project_id,
+            onPreview: function () { onOpen(task.session_id, "file", item.payload); },
+          });
+        } else if (item.kind === "browser" && item.detail) {
+          openUrlContextMenu(event, { url: item.detail, title: item.title, chatId: task.session_id, tabId: item.payload }, {
+            chatId: task.session_id,
+            onOpenBuiltIn: function () { onOpen(task.session_id, "browser", item.payload); },
+          });
+        }
+      } : undefined}
       onKeyDown={function (event) { if (event.key === "Enter" || event.key === " ") {
         event.preventDefault(); onOpen(task.session_id, item.kind, item.payload);
       } }}

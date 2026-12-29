@@ -13,6 +13,7 @@ import { WorkbenchChatRuntimes, wbcCanOpenExternally, wbcChatUsedMap, wbcDownloa
 import { WbcMapTab, WbcViewerTab } from "./viewer.jsx"
 import { WbcThreadItem, wbcIsLiveAgentRequest } from "./conversation.jsx"
 import { WbcResourceListRow } from "./resource-list.jsx"
+import { openFileContextMenu } from "../../shared/file-context-menu/index.jsx"
 import { useWbcConversationChanges } from "./conversation-changes.jsx"
 import { WbcActivityGroup, WbcAgentNotification, WbcAssistantMessage, WbcModelStatusMessage, WbcQuestionPrompt, WbcRuntimeTranscript, WbcUserMessage, wbcGroupConsecutiveActivityMessages } from "./messages.jsx"
 import { WbcArtifactsTab, WbcContextTab, WbcOverviewTab, useWbcLiveChatMetrics, useWbcLiveContextBlocks, useWbcLiveInbox } from "./context-panel.jsx"
@@ -139,9 +140,20 @@ function wbcRefreshSplitChat(options) {
     });
 }
 
-function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserActiveByChat, onClose, onDeleted, onOpenInMain, splitSide, onToggleSide, onSplitPointerDown, onSplitDragStart, onSplitDragEnd, menuDisabled }) {
+// A split that takes over an already-loaded conversation (for example the main
+// conversation becoming the left card when a resource opens beside it) starts
+// from that transcript instead of flashing an empty loading state while the
+// pane-open animation runs. The fresh fetch still follows in the background.
+function wbcSplitChatSeed(initialChat, chatId) {
+  return initialChat && chatId && String(initialChat.id || "") === String(chatId) ? initialChat : null;
+}
+
+function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenContent, browserActiveByChat, onClose, onDeleted, onOpenInMain, splitSide, onToggleSide, onSplitPointerDown, onSplitDragStart, onSplitDragEnd, menuDisabled }) {
   runtimeEngine = runtimeEngine || WorkbenchChatRuntimes;
-  var [chat, setChat] = useWbcState(null); var [loading, setLoading] = useWbcState(true);
+  var [chat, setChat] = useWbcState(function () { return wbcSplitChatSeed(initialChat, chatId); });
+  var [loading, setLoading] = useWbcState(function () { return !wbcSplitChatSeed(initialChat, chatId); });
+  var initialChatRef = useWbcRef(initialChat);
+  initialChatRef.current = initialChat;
   var [error, setError] = useWbcState(""); var [streamText, setStreamText] = useWbcState("");
   var [streamNotifications, setStreamNotifications] = useWbcState([]); var [streamRuntime, setStreamRuntime] = useWbcState(null);
   var [running, setRunning] = useWbcState(false);
@@ -175,11 +187,12 @@ function WbcChatSplit({ chatId, project, runtimeEngine, onOpenContent, browserAc
     disposedRef.current = false;
     refreshSequenceRef.current += 1;
     previousRuntimeRef.current = null;
-    setChat(null);
+    var seed = wbcSplitChatSeed(initialChatRef.current, requestedId);
+    setChat(seed);
     setError("");
     setStreamNotifications([]);
     setStreamRuntime(null);
-    setLoading(true);
+    setLoading(!seed);
     setSplitPanelOpen(false);
     setSplitPanelTab("");
     refresh(true).then(function (fresh) {
@@ -1580,7 +1593,7 @@ function WbcSide({
       {activeTab === "context" && <WbcContextTab chat={chat} contextBlocks={contextBlocks} inboxView={inboxView} />}
       {activeTab === "files" && <WbcArtifactsTab chat={chat} onSelectArtifact={onSelectArtifact} />}
       {activeTab === "artifacts" && <WbcArtifactsTab chat={chat} files={artifactItems} emptyKey="workbenchChat.noArtifacts" emptyFallback="This chat has not delivered any artifacts yet." onSelectArtifact={onSelectArtifact} />}
-      {activeTab === "changes" && <WbcChangesTab chatId={activeChatId} changesState={conversationChanges} onSelectChange={onSelectChange} />}
+      {activeTab === "changes" && <WbcChangesTab chatId={activeChatId} projectId={project && project.id || chat && chat.projectId || ""} changesState={conversationChanges} onSelectChange={onSelectChange} />}
       {activeTab === "branches" && <WbcBranchTab chats={chats} activeChatId={activeChatId} onSelectChat={onSelectChat} />}
       {activeTab === "viewer" && <WbcViewerList files={viewerItems} selectedFile={chatViewerFile} onSelect={onSelectViewer} />}
       {activeTab === "map" && mapAvailable !== false && <WbcMapList chatId={chat ? chat.id : ""} onSelect={onSelectMap} available={mapAvailable} />}
@@ -1668,7 +1681,7 @@ function wbcChangeTypeLabel(changeType) {
   return wbcT("workbenchChat.changes.modified", "Modified");
 }
 
-function WbcChangesTab({ chatId, changesState, onSelectChange }) {
+function WbcChangesTab({ chatId, projectId, changesState, onSelectChange }) {
   var payload = changesState && changesState.payload
     ? changesState.payload
     : { changeSets: [], fileCount: 0, additions: 0, deletions: 0 };
@@ -1720,6 +1733,23 @@ function WbcChangesTab({ chatId, changesState, onSelectChange }) {
                   type="button"
                   key={item.id || item.path}
                   className={"wbc-resource-list-row wbc-change-file " + item.changeType}
+                  data-cyrene-context-menu="true"
+                  onContextMenu={function (event) {
+                    openFileContextMenu(event, {
+                      path: item.path,
+                      name: String(item.path || "").split(/[\\/]/).pop() || "file",
+                      chatId: chatId,
+                      projectId: projectId,
+                      source: "change",
+                      deleted: item.changeType === "deleted",
+                    }, {
+                      chatId: chatId,
+                      projectId: projectId,
+                      onPreview: onSelectChange ? function () {
+                        onSelectChange({ chatId: chatId, setId: selectedSet.id, path: item.path, file: item, files: files });
+                      } : null,
+                    });
+                  }}
                   onClick={function () {
                     if (onSelectChange) onSelectChange({ chatId: chatId, setId: selectedSet.id, path: item.path, file: item, files: files });
                   }}

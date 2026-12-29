@@ -452,7 +452,7 @@ def test_tab_center_supports_grid_cards_context_actions_and_dragging():
     assert "WORKBENCH_TOPBAR_TAB_DRAG_MIME" in shell
     assert "onReorderPinnedSession" in shell
     assert "onMovePinnedSession" in shell
-    assert "openSessionMenu(event, item, item.activity" in shell
+    assert "handleOpenSessionMenu(event, item, item.activity" in shell
     overflow_card = shell.split("function renderOverflowSession", 1)[1].split(
         "function activeSessionIndex", 1
     )[0]

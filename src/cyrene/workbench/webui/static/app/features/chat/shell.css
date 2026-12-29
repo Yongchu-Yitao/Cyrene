@@ -989,7 +989,7 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
   border-radius: 999px;
   background: color-mix(in srgb, var(--wb-line-2) 42%, transparent);
   transition:
-    opacity 180ms ease,
+    opacity 120ms ease,
     transform var(--wb-sidebar-motion-duration) var(--wb-sidebar-motion-ease);
 }
 
@@ -1028,11 +1028,12 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
   pointer-events: none;
 }
 
-.wbc-rail.is-status-expanding .wbc-conversation-status-anchor {
-  transition:
-    left var(--wb-sidebar-motion-duration) var(--wb-sidebar-motion-ease),
-    transform var(--wb-sidebar-motion-duration) var(--wb-sidebar-motion-ease),
-    opacity 120ms ease;
+/* Keep the collapsed anchor in place while expanding so status dots fade out
+   where they sit instead of sliding over the revealed list content. */
+.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-status-expanding .wbc-conversation-status-anchor {
+  left: var(--wbc-track-collapsed-x);
+  transform: translate(-50%, -50%) translateY(var(--wbc-track-collapse-y, 0px));
+  transition: none;
 }
 
 .wbc-rail.is-status-collapsing .wbc-conversation-status-anchor {
@@ -1063,7 +1064,6 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
 }
 
 .workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-collapsed .wbc-conversation-status-marker,
-.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-status-expanding .wbc-conversation-status-marker,
 .workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-status-collapsing .wbc-conversation-status-marker {
   opacity: 1;
 }
@@ -1118,12 +1118,14 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
   cursor: pointer;
 }
 
-.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-collapsed .wbc-conversation-status-glyph {
+.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-collapsed .wbc-conversation-status-glyph,
+.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-status-expanding .wbc-conversation-status-glyph {
   opacity: 0;
   transform: translate(-50%, -50%) scale(.58) rotate(-8deg);
 }
 
-.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-collapsed .wbc-conversation-status-dot {
+.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-collapsed .wbc-conversation-status-dot,
+.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-status-expanding .wbc-conversation-status-dot {
   opacity: 1;
   transform: translate(-50%, -50%) scale(1);
   transition:
@@ -1132,13 +1134,6 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
     height 150ms ease,
     transform 150ms ease,
     box-shadow 150ms ease;
-}
-
-.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-status-expanding .wbc-conversation-status-glyph,
-.workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-status-expanding .wbc-conversation-status-dot {
-  transition:
-    opacity 180ms ease 420ms,
-    transform 180ms ease 420ms;
 }
 
 .workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-status-collapsing .wbc-conversation-status-glyph,
@@ -1152,11 +1147,10 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
   opacity: 1;
 }
 
-/* During the rail width transition the overlay owns the shared icon motion.
-   Once the transition ends the row icon takes over and scrolls in the same
-   compositor layer as its title/status text. */
+/* During collapse the overlay carries the row icon into the collapsed dot.
+   During expansion the collapsed dots fade out in place, so the real row
+   icons reveal immediately with the list body. */
 .wbc-rail.is-collapsed .wbc-chat-card.track-marker-ready .wbc-chat-row-icon,
-.wbc-rail.is-status-expanding .wbc-chat-card.track-marker-ready .wbc-chat-row-icon,
 .wbc-rail.is-status-collapsing .wbc-chat-card.track-marker-ready .wbc-chat-row-icon {
   opacity: 0;
 }
@@ -1592,6 +1586,7 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
   .workbench-grid.integrated-sidebars .workbench-integrated-rail-body,
   .wbc-conversation-status-track::before,
   .wbc-conversation-status-anchor,
+  .wbc-conversation-status-marker,
   .wbc-conversation-status-glyph,
   .wbc-conversation-status-dot,
   .wbc-conversation-status-preview,

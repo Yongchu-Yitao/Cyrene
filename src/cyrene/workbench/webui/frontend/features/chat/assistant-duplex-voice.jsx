@@ -574,6 +574,7 @@ function AssistantDuplexVoiceButton({ voice, disabled }) {
 
 export {
   AssistantDuplexVoiceButton,
+  DuplexWaveIcon,
   computeAudioWaveformBars,
   createDownlinkAudioPlayer,
   createUplinkVadProcessor,

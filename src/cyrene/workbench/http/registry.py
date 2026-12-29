@@ -41,6 +41,7 @@ from cyrene.workbench.http.system.updates import register_update_routes
 from cyrene.workbench.http.system.shutdown import register_shutdown_route
 from cyrene.workbench.http.usage import register_usage_routes
 from cyrene.workbench.http.workbench.chat import register_workbench_chat_routes
+from cyrene.workbench.http.workbench.file_actions import register_file_action_routes
 from cyrene.workbench.http.workbench.chat_routes.context import ChatRouteContext
 from cyrene.workbench.http.workbench.chat_routes.run_answer_routes import ChatAnswerController
 from cyrene.workbench.http.workbench.chat_routes.run_send_routes import ChatSendController
@@ -106,6 +107,7 @@ def _register_workbench_routes(
         file_service=files,
         project_service=projects,
     )
+    register_file_action_routes(router, chat_context, files)
     return (
         chat,
         WorkbenchProjectApplicationPort(projects),

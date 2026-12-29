@@ -243,3 +243,29 @@ test('wbcPersistBoostChoice and wbcPersistEffortChoice drop stale responses and 
   assert.deepEqual(JSON.parse(JSON.stringify(prefsCalls.at(-1))), { chatId: 'c2', patch: { boostActive: false } })
   assert.deepEqual(JSON.parse(JSON.stringify(agentCalls.at(-1))), { chatId: 'c2', values: { thought: 'max' } })
 })
+
+test('WbcReasoningEffortSlider renders subtask-only hint only for personal assistant and switches copy in Boost', () => {
+  const projectSlider = createSliderHarness({
+    efforts: ['low', 'high', 'max'],
+    value: 'max',
+    boostEnabled: true,
+    boostActive: false,
+    assistantSubtaskOnly: false,
+  })
+  assert.equal(findNode(projectSlider.render(), n => n.props && n.props.className === 'wbc-model-block-hint'), null)
+
+  const assistantSlider = createSliderHarness({
+    efforts: ['low', 'high', 'max'],
+    value: 'max',
+    boostEnabled: true,
+    boostActive: false,
+    chat: { id: 'assistant_global', kind: 'personal-assistant' },
+  })
+  const normalHint = findNode(assistantSlider.render(), n => n.props && n.props.className === 'wbc-model-block-hint')
+  assert.ok(normalHint)
+  assert.match(String(normalHint.children[0]), /Assistant uses lowest/i)
+
+  const boostHint = findNode(assistantSlider.render({ boostActive: true }), n => n.props && n.props.className === 'wbc-model-block-hint')
+  assert.ok(boostHint)
+  assert.match(String(boostHint.children[0]), /Boost uses highest/i)
+})

@@ -476,3 +476,11 @@ test('inline home cards reuse the .wbc-home-grid visual shell without .in-prose 
   assert.match(css, /html\[data-theme="light"\]\s+\.wbc-assistant-home\s*\{\s*color-scheme:\s*light\s*\}/);
   assert.match(css, /\.wbc-assistant-home\.wbc-home-inline\s*\{[^}]*width:\s*100%/);
 });
+
+test('borderless assistant card shells clear inherited rim box-shadow', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('./assistant-cards.css', import.meta.url), 'utf8');
+  assert.match(css, /\.wbc-msg-body\s+\.wbc-assistant-card\.in-prose\s*\{[^}]*box-shadow:\s*none/);
+  assert.match(css, /\.wbc-assistant-card\.in-prose\s*\{[^}]*box-shadow:\s*none/);
+  assert.match(css, /\.wbc-folio-page\s*>\s*\.wbc-assistant-card\s*\{[^}]*box-shadow:\s*none/);
+});

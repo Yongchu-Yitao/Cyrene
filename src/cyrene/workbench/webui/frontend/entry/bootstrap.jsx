@@ -1,3 +1,6 @@
+import { WorkbenchFileContextMenuHost } from "../shared/file-context-menu/index.jsx"
+import { pickReadableTextColor } from "../shared/theme/contrast.mjs"
+
 // Workbench-only browser bootstrap. Quick Chat remains an independent surface
 // backed by the same platform data, event, and API services.
 var { useState: useStateBootstrap, useEffect: useEffectBootstrap } = React;
@@ -93,12 +96,7 @@ function applyWorkbenchAccent(accent) {
   rootStyle.setProperty("--accent", value);
   rootStyle.setProperty("--accent-faint", "rgba(" + red + "," + green + "," + blue + ",0.08)");
   rootStyle.setProperty("--accent-dim", "rgba(" + red + "," + green + "," + blue + ",0.35)");
-  rootStyle.setProperty(
-    "--accent-text",
-    (0.299 * red + 0.587 * green + 0.114 * blue) / 255 > 0.55
-      ? "#0d1612"
-      : "#ffffff",
-  );
+  rootStyle.setProperty("--accent-text", pickReadableTextColor({ r: red, g: green, b: blue }));
 }
 
 function applyWorkbenchBackgrounds(lightBackground, darkBackground) {
@@ -342,11 +340,16 @@ function workbenchServicesReady(surface) {
 
 function WorkbenchBootstrap() {
   var surface = readWorkbenchSurface();
-  return surface === "quick-chat"
-    ? <QuickChatRoot />
-    : surface === "detached-pane"
-      ? <DetachedPaneRoot />
-    : <WorkbenchRoot />;
+  return (
+    <>
+      {surface === "quick-chat"
+        ? <QuickChatRoot />
+        : surface === "detached-pane"
+          ? <DetachedPaneRoot />
+        : <WorkbenchRoot />}
+      <WorkbenchFileContextMenuHost />
+    </>
+  );
 }
 
 var WorkbenchBootstrapService = {

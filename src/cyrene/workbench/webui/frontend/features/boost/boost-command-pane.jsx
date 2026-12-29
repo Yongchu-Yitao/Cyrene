@@ -1,6 +1,6 @@
 /** Simplified Boost Command Group pane (strictly aligned with approved cyrene-boost-design-mockup.html). */
-
 import { wbcRenderMarkdown, wbcT } from "../../workbench-chat.jsx"
+import { pathSurfaceContextProps } from "../../shared/file-context-menu/surface-helpers.jsx"
 import {
   answerBoostApproval,
   boostSlotUsage,
@@ -470,7 +470,7 @@ function BoostPreviewStreamItem({ msg, preview, sender, onOpenFile, onSteerUi })
       </div>
       <div className="wbc-boost-surface-bubble">
         {msg.content ? <BoostRichBody text={msg.content} /> : null}
-        <div className="wbc-boost-preview-foot">
+        <div className="wbc-boost-preview-foot" {...pathSurfaceContextProps(targetPath, { name: fileName, onPreview: onOpenFile ? function () { onOpenFile(targetPath); } : null })}>
           <span className="wbc-boost-preview-path mono">{fileName}</span>
           <div className="wbc-boost-preview-links">
             {targetPath && onOpenFile ? (

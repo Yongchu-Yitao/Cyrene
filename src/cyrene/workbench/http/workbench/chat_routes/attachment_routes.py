@@ -34,6 +34,11 @@ def _attachment_error(exc: ChatAttachmentError) -> JSONResponse:
             "未找到导出的文件。",
             "export_not_found",
         ),
+        "snapshot not found": (
+            "The image snapshot was not found.",
+            "未找到图片快照。",
+            "snapshot_not_found",
+        ),
     }
     en, zh, code = messages.get(
         str(exc),
@@ -57,16 +62,62 @@ def register_attachment_routes(router: APIRouter) -> None:
             return _attachment_error(exc)
 
     @router.get("/api/workbench/uploads/{attachment_id}")
-    async def api_workbench_upload(attachment_id: str):
+    async def api_workbench_upload(
+        attachment_id: str,
+        download: bool = False,
+        name: str = "",
+    ):
         try:
-            return FileResponse(service.resolve_upload(attachment_id))
+            target = service.resolve_upload(attachment_id)
+            if download:
+                from pathlib import Path
+                filename = Path(str(name or "").strip()).name or target.name
+                return FileResponse(
+                    target,
+                    filename=filename,
+                    content_disposition_type="attachment",
+                )
+            return FileResponse(target)
         except ChatAttachmentError as exc:
             return _attachment_error(exc)
 
     @router.get("/api/workbench/exports/{attachment_id}")
-    async def api_workbench_export(attachment_id: str):
+    async def api_workbench_export(
+        attachment_id: str,
+        download: bool = False,
+        name: str = "",
+    ):
         try:
-            return FileResponse(service.resolve_export(attachment_id))
+            target = service.resolve_export(attachment_id)
+            if download:
+                from pathlib import Path
+                filename = Path(str(name or "").strip()).name or target.name
+                return FileResponse(
+                    target,
+                    filename=filename,
+                    content_disposition_type="attachment",
+                )
+            return FileResponse(target)
+        except ChatAttachmentError as exc:
+            return _attachment_error(exc)
+
+    @router.get("/api/workbench/tool-snapshots/{snapshot_id}")
+    async def api_workbench_tool_snapshot(
+        snapshot_id: str,
+        download: bool = False,
+        name: str = "",
+    ):
+        try:
+            target = service.resolve_tool_snapshot(snapshot_id)
+            if download:
+                from pathlib import Path
+                filename = Path(str(name or "").strip()).name or target.name
+                return FileResponse(
+                    target,
+                    filename=filename,
+                    content_disposition_type="attachment",
+                )
+            return FileResponse(target)
         except ChatAttachmentError as exc:
             return _attachment_error(exc)
 

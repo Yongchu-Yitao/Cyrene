@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from cyrene.platform.attachments import (
+    ANALYSIS_CACHE_DIR,
     EXPORTS_DIR,
     UPLOADS_DIR,
     image_dimensions,
@@ -16,6 +17,8 @@ from cyrene.platform.attachments import (
     build_public_attachment_payload,
     safe_attachment_filename,
 )
+
+_SNAPSHOT_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
 
 
 class UploadSource(Protocol):
@@ -41,9 +44,15 @@ class ChatAttachmentService:
         *,
         uploads_dir: Path = UPLOADS_DIR,
         exports_dir: Path = EXPORTS_DIR,
+        snapshots_dir: Path | None = None,
     ) -> None:
         self.uploads_dir = Path(uploads_dir)
         self.exports_dir = Path(exports_dir)
+        self.snapshots_dir = Path(
+            snapshots_dir
+            if snapshots_dir is not None
+            else (ANALYSIS_CACHE_DIR / "snapshots")
+        )
 
     async def upload(self, files: Sequence[UploadSource]) -> dict[str, Any]:
         if not files:
@@ -60,6 +69,14 @@ class ChatAttachmentService:
     def resolve_export(self, attachment_id: str) -> Path:
         return self._resolve_managed_file(
             self.exports_dir, attachment_id, kind="export"
+        )
+
+    def resolve_tool_snapshot(self, snapshot_id: str) -> Path:
+        value = self._validate_attachment_id(snapshot_id)
+        if Path(value).suffix.lower() not in _SNAPSHOT_IMAGE_SUFFIXES:
+            raise ChatAttachmentError("invalid attachment path", status_code=400)
+        return self._resolve_managed_file(
+            self.snapshots_dir, value, kind="snapshot"
         )
 
     async def _store_upload(self, source: UploadSource) -> dict[str, Any]:

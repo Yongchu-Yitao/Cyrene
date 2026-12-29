@@ -1,5 +1,8 @@
 import { ConversationCardGroup } from "./conversation-card-group.jsx"
 import { wbcTraceTimelineItems } from "./trace-timeline.mjs"
+import { buildActivityGroupRunningSummary, buildTraceCollapsedSummary } from "./trace-presentation.mjs"
+import { WbcTraceDetailsList, WbcTraceSummaryButton } from "./trace-cards.jsx"
+import { WbcAssistantActionControls, WbcMessageCheckSlot, WbcUserMessageFooter, WbcUserMessageInlineEditor, useWbcMessageActions, wbcMessageRowInteractionProps } from "./message-actions.jsx"
 import { homeInsertionIndex } from "./home-timeline.mjs"
 import { WbcInlinePluginView } from "./inline-plugin-view.jsx"
 import { legacyCardReply } from "./markdown-card-references.mjs"
@@ -11,9 +14,11 @@ import { presentConversationMessages } from "./message-presentation.mjs"
 import { WbcBoostInlineCard, useBoostTimeline } from "../boost/boost-deck.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_QUESTION_CHEVRON, wbcQuestionHeaderMeta } from "./question-meta.jsx"
-import { WBC_ICONS, WbcVoice, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAgentErrorPresentation, wbcAttachmentTypeLabel, wbcCompactNumber, wbcErrorText, wbcFileViewKind, wbcFormatProcessingDuration, wbcFormatTime, wbcRandomThinkingPhrase, wbcRenderMarkdown, wbcRuntimeTimelineMessages, wbcT, wbcToolPresentationKind, wbcToolPresentationText, wbcToolPreviewText } from "../../workbench-chat.jsx"
+import { WBC_ICONS, WbcVoice, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAgentErrorPresentation, wbcCompactNumber, wbcErrorText, wbcFileViewKind, wbcFormatProcessingDuration, wbcFormatTime, wbcRandomThinkingPhrase, wbcRenderMarkdown, wbcRuntimeTimelineMessages, wbcT, wbcToolPresentationKind, wbcToolPresentationText, wbcToolPreviewText } from "../../workbench-chat.jsx"
 import { WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionLabel, wbcQuestionOptionValue, wbcValidateElicitationForm } from "./conversation.jsx"
-import { WbcFileVisual, wbcCanOpenExternally, wbcDownloadLink, wbcStartFileDrag } from "./file-resources.jsx"
+import { wbcCanOpenExternally, wbcDownloadLink } from "./file-resources.jsx"
+import { WbcMessageAttachment, WbcUserAttachments } from "./message-attachments.jsx"
+import { openFileContextMenu } from "../../shared/file-context-menu/index.jsx"
 import { wbcFileDragHandlers } from "./file-pointer-drag.jsx"
 import { useWorkbenchI18n } from "../../workbench-i18n.jsx"
 import { wbcClearStreamingFades, wbcFadeInStreamingTail } from "./streaming-fade.mjs"
@@ -416,120 +421,6 @@ function WbcHeader({ project, chat, running, finalizing, onRename, onDelete }) {
   );
 }
 
-function WbcMessageAttachment({ file, onOpenFile }) {
-  var [imageFailed, setImageFailed] = useWbcState(false);
-  var viewKind = wbcFileViewKind(file);
-  if (viewKind === "image" && file.url && !imageFailed) {
-    return <WbcInlineImageAttachment file={file} onOpenFile={onOpenFile} setImageFailed={setImageFailed} />;
-  }
-  if ((viewKind === "video" || viewKind === "audio") && file.url) {
-    return <WbcInlineMediaAttachment file={file} onOpenFile={onOpenFile} viewKind={viewKind} />;
-  }
-  return <WbcGenericAttachment file={file} onOpenFile={onOpenFile} />;
-}
-
-function WbcInlineAttachmentActions({ file }) {
-  return (
-    <span className="wbc-inline-image-actions">
-      {wbcCanOpenExternally(file) ? (
-        <a
-          className="wbc-inline-image-action"
-          href={file.url}
-          target="_blank"
-          rel="noreferrer"
-          draggable="false"
-          title={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}
-          aria-label={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}
-        >{WBC_ICONS.openExternal}</a>
-      ) : null}
-      {wbcDownloadLink(file, {
-        className: "wbc-inline-image-action",
-        draggable: "false",
-        "aria-label": wbcT("workbenchChat.download", "Download"),
-      })}
-    </span>
-  );
-}
-
-function WbcInlineImageAttachment({ file, onOpenFile, setImageFailed }) {
-  var open = function () { if (onOpenFile && file.url) onOpenFile(file); };
-  return (
-    <div
-      className="wbc-inline-image"
-      {...wbcFileDragHandlers(file)}
-    >
-      <button
-        type="button"
-        className="wbc-inline-image-preview"
-        data-file-drag-handle=""
-        onClick={open}
-        title={wbcT("workbenchChat.viewInSide", "View on the right")}
-      >
-        <img
-          src={file.url}
-          alt={file.name || wbcT("workbenchChat.attachmentType.image", "Image")}
-          draggable="false"
-          onError={function () { setImageFailed(true); }}
-        />
-      </button>
-      <div className="wbc-inline-image-footer">
-        <b title={file.name}>{file.name || "image"}</b>
-        <WbcInlineAttachmentActions file={file} />
-      </div>
-    </div>
-  );
-}
-
-function WbcInlineMediaAttachment({ file, onOpenFile, viewKind }) {
-  var open = function () { if (onOpenFile && file.url) onOpenFile(file); };
-  return (
-    <div
-      className={"wbc-inline-media " + viewKind}
-      draggable="true"
-      onDragStart={function (event) { wbcStartFileDrag(event, file); }}
-    >
-      {viewKind === "video"
-        ? <video src={file.url} controls preload="metadata" playsInline draggable="false" />
-        : <audio src={file.url} controls preload="metadata" draggable="false" />}
-      <div className="wbc-inline-media-footer">
-        <button type="button" onClick={open} title={wbcT("workbenchChat.viewInSide", "View on the right")}>
-          {file.name || viewKind}
-        </button>
-        <WbcInlineAttachmentActions file={file} />
-      </div>
-    </div>
-  );
-}
-
-function WbcGenericAttachment({ file, onOpenFile }) {
-  var open = function () { if (onOpenFile && file.url) onOpenFile(file); };
-  var canOpen = !!(onOpenFile && file.url);
-  function startFileDrag(event) {
-    wbcStartFileDrag(event, file);
-  }
-  var content = (
-    <>
-      <WbcFileVisual file={file} />
-      <span className="wbc-attach-file-meta">
-        <b title={file.name}>{file.name || "file"}</b>
-        <small>{wbcAttachmentTypeLabel(file)}</small>
-      </span>
-      {canOpen ? (
-        <span className="wbc-attach-file-open">
-          <span>{wbcT("workbenchChat.openPreview", "Open preview")}</span>
-          {WBC_ICONS.chevronsRight}
-        </span>
-      ) : null}
-    </>
-  );
-  if (!canOpen) return <div className="wbc-attach-file" draggable="true" onDragStart={startFileDrag}>{content}</div>;
-  return (
-    <button type="button" className="wbc-attach-file" draggable="true" onDragStart={startFileDrag} onClick={open} title={wbcT("workbenchChat.viewInSide", "View on the right")}>
-      {content}
-    </button>
-  );
-}
-
 function WbcVoiceListeningBubble({ voiceState }) {
   var barsRef = useWbcRef(null);
   var recognizing = voiceState === "recognizing";
@@ -579,16 +470,46 @@ function WbcUserMessageContent({ msg }) {
   return null;
 }
 
+function wbcUserMessageHasCopy(msg) {
+  return !!(msg.content || msg.voiceState || (msg.agentOriginated && msg.assistantTaskMessage));
+}
+
+function WbcUserMessageBubble({ msg }) {
+  var showAgentSource = !!(msg.agentOriginated && msg.assistantTaskMessage);
+  return (
+    <div className="wbc-bubble">
+      {showAgentSource ? <small>{wbcT("workbenchChat.assistantMessageSource", "From assistant Agent")}</small> : null}
+      <WbcUserMessageContent msg={msg} />
+    </div>
+  );
+}
+
+async function wbcCopyMessageText(rawText, setCopied) {
+  try {
+    var text = String(rawText || "");
+    if (window.cyrene && typeof window.cyrene.writeClipboardText === "function") {
+      window.cyrene.writeClipboardText(text);
+    } else {
+      await navigator.clipboard.writeText(text);
+    }
+    setCopied(true);
+    setTimeout(function () { setCopied(false); }, 1600);
+  } catch (e) {
+    console.error("Failed to copy workbench message:", e);
+  }
+}
+
 function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessage }) {
   // Agent inputs keep their provenance; retry/edit must not turn them into human input.
   if (msg.agentOriginated) { canEdit = false; onRetryMessage = null; }
+  var actions = useWbcMessageActions();
   var attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
-  var hasInlineImage = attachments.some(function (file) {
-    return file && file.url && (file.kind === "image" || String(file.content_type || "").indexOf("image") === 0);
-  });
-  var bubbleClassName = "wbc-bubble" + (hasInlineImage ? " with-inline-image" : "");
+  var hasAttachments = attachments.length > 0;
+  var hasCopy = wbcUserMessageHasCopy(msg);
   var [editing, setEditing] = useWbcState(false);
+  var [editMode, setEditMode] = useWbcState("inplace");
   var [draft, setDraft] = useWbcState(String(msg.content || ""));
+  var [copied, setCopied] = useWbcState(false);
   var taRef = useWbcRef(null);
 
   useWbcEffect(function () {
@@ -601,8 +522,9 @@ function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessag
   }, [editing]);
 
   function startEdit(e) {
-    e.stopPropagation();
+    if (e && e.stopPropagation) e.stopPropagation();
     setDraft(String(msg.content || ""));
+    setEditMode("inplace");
     setEditing(true);
   }
   function cancelEdit() {
@@ -612,9 +534,9 @@ function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessag
   function saveEdit() {
     var text = String(draft || "").trim();
     if (!text || !onEditMessage) { setEditing(false); return; }
-    if (text === String(msg.content || "").trim()) { setEditing(false); return; }
+    if (text === String(msg.content || "").trim() && editMode !== "fork") { setEditing(false); return; }
     setEditing(false);
-    onEditMessage(msg.id, text);
+    onEditMessage(msg.id, text, { mode: editMode });
   }
   function onEditKeyDown(event) {
     var sc = workbenchServices.shortcuts();
@@ -629,65 +551,43 @@ function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessag
       cancelEdit();
     }
   }
+  function copyText() { wbcCopyMessageText(msg.content, setCopied); }
 
   if (editing) {
     return (
-      <div className="wbc-msg user editing">
-        <div className={bubbleClassName + " wbc-edit-bubble"}>
-          <textarea
-            ref={taRef}
-            className="wbc-edit-textarea"
-            value={draft}
-            onChange={function (e) { setDraft(e.target.value); }}
-            onKeyDown={onEditKeyDown}
-            placeholder={wbcT("workbenchChat.editPlaceholder", "Edit your message...")}
+      <div className="wbc-msg-row-shell user">
+        <div className="wbc-msg user editing">
+          <WbcUserMessageInlineEditor
+            draft={draft} setDraft={setDraft} editMode={editMode} setEditMode={setEditMode}
+            onCancel={cancelEdit} onSave={saveEdit} onKeyDown={onEditKeyDown} taRef={taRef}
+            hasAttachments={hasAttachments} attachments={attachments} onOpenFile={onOpenFile}
+            canFork={Boolean(actions && actions.canFork)}
+            afterCount={actions && actions.afterCount ? actions.afterCount(msg.id) : 0}
           />
-          {attachments.length > 0 && (
-            <div className={"wbc-msg-attachments" + (draft.trim() ? " after-copy" : "")}>
-              {attachments.map(function (file, i) {
-                return <WbcMessageAttachment key={file.id || file.url || i} file={file} onOpenFile={onOpenFile} />;
-              })}
-            </div>
-          )}
-          <div className="wbc-edit-actions">
-            <button type="button" className="wb-btn ghost" onClick={cancelEdit}>{wbcT("common.cancel", "Cancel")}</button>
-            <button type="button" className="wb-btn primary" onClick={saveEdit} disabled={!draft.trim()}>{wbcT("workbenchChat.editSave", "Save & send")}</button>
-          </div>
         </div>
       </div>
     );
   }
 
+  var row = wbcMessageRowInteractionProps(msg, actions, false, "user");
   return (
-    <div className="wbc-msg user">
-      <div className="wbc-msg-row">
-        <time>{wbcFormatTime(msg.createdAt)}</time>
-        <div className={bubbleClassName}>
-          {msg.agentOriginated && msg.assistantTaskMessage ? <small>{wbcT("workbenchChat.assistantMessageSource", "From assistant Agent")}</small> : null}
-          <WbcUserMessageContent msg={msg} />
-          {attachments.length > 0 && (
-            <div className={"wbc-msg-attachments" + (msg.content ? " after-copy" : "")}>
-              {attachments.map(function (file, i) {
-                return <WbcMessageAttachment key={file.id || file.url || i} file={file} onOpenFile={onOpenFile} />;
-              })}
-            </div>
-          )}
+    <div className={row.className} onClick={row.onClick} onContextMenu={row.onContextMenu}>
+      <WbcMessageCheckSlot msgId={msg.id} actions={actions} />
+      <div className="wbc-msg user">
+        {hasAttachments && hasCopy ? (
+          <WbcUserAttachments attachments={attachments} onOpenFile={onOpenFile} />
+        ) : null}
+        <div className="wbc-msg-row">
+          {hasCopy
+            ? <WbcUserMessageBubble msg={msg} />
+            : <WbcUserAttachments attachments={attachments} onOpenFile={onOpenFile} />}
         </div>
+        <WbcUserMessageFooter
+          msg={msg} copied={copied} onCopy={copyText}
+          canEdit={Boolean(canEdit && onEditMessage)} onStartEdit={startEdit}
+          onRetryMessage={onRetryMessage} actions={actions}
+        />
       </div>
-      {((canEdit && onEditMessage) || onRetryMessage) && (
-        <div className="wbc-msg-foot wbc-user-foot">
-          {canEdit && onEditMessage && (
-            <button type="button" className="wbc-msg-action wbc-edit-btn" onClick={startEdit} title={wbcT("workbenchChat.editMessage", "Edit & branch")}>
-              {WBC_ICONS.edit}
-            </button>
-          )}
-          {onRetryMessage && (
-            <button type="button" data-tour="chat_retry" className="wbc-msg-action" onClick={function () { onRetryMessage(msg.id); }} title={wbcT("workbenchChat.retryUserMessage", "Retry message")}>
-              {WBC_ICONS.retry}
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 }
@@ -761,6 +661,8 @@ function WbcAgentFiles({ files, onOpenFile }) {
           <div
             className="wbc-agent-file"
             key={file.id || file.url || i}
+            data-cyrene-context-menu="true"
+            onContextMenu={function (event) { openFileContextMenu(event, file, { onPreview: onOpenFile ? function () { onOpenFile(file); } : null }); }}
             {...wbcFileDragHandlers(file)}
           >
             <span className="wbc-file-icon">{WBC_ICONS.file}</span>
@@ -1064,69 +966,70 @@ function wbcTraceEntryFailed(entry, status, bashCommand) {
 }
 
 function wbcActivityGroupRunningSummary(messages) {
-  var steps = [];
+  var runningEntries = [];
   var thinkingCount = 0;
   (messages || []).forEach(function (message) {
     var view = wbcActivityMessageView(message);
     if (!view || !view.active) return;
-    view.entries.forEach(function (entry) {
-      if (entry.status === "running") steps.push({
-        label: wbcLocalizedToolName(entry.text || "tool"),
-        icon: wbcTraceActionIcon(entry),
-      });
-    });
+    view.entries.forEach(function (entry) { if (entry.status === "running") runningEntries.push(entry); });
     if (view.activity.reasoningActive) thinkingCount += 1;
   });
-  if (!steps.length) return {
-    label: wbcT("workbenchChat.activityGroup.running.thinking", "Thinking"),
-    icon: WBC_ICONS.brain,
-  };
-  var count = steps.length + thinkingCount;
-  return {
-    label: count > 1
-      ? wbcT("workbenchChat.activityGroup.steps", "{step} ({count} active steps)", { step: steps[0].label, count: count })
-      : steps[0].label,
-    icon: steps[0].icon,
-  };
+  if (typeof buildActivityGroupRunningSummary === "function") {
+    var info = buildActivityGroupRunningSummary(runningEntries, thinkingCount, wbcT, wbcLocalizedToolName);
+    return { ...info, icon: wbcTraceIconForKind(info.iconKind) };
+  }
+  return { label: wbcT("workbenchChat.activityGroup.running.thinking", "Thinking"), target: "", badge: "", icon: WBC_ICONS.brain };
 }
 
-function wbcTraceCollapsedSummary(entries, fallback) {
-  var traceEntries = Array.isArray(entries) ? entries : [];
-  var toolEntries = traceEntries.filter(wbcIsToolTraceEntry);
-  if (toolEntries.length) return {
-    label: wbcT("workbenchChat.traceSummary", "Executed {count} tool calls", { count: toolEntries.length }),
-    icon: toolEntries.length === 1 ? wbcTraceActionIcon(toolEntries[0]) : WBC_ICONS.layers,
+function wbcActivityGroupRunningMeta(active, runningSummary) {
+  if (!active || !runningSummary) return null;
+  var targetCls = runningSummary.proseTarget ? "wbc-trace-summary-target is-prose" : "wbc-trace-summary-target";
+  return (
+    <>
+      {runningSummary.target ? <span className={targetCls} title={runningSummary.target}>{runningSummary.target}</span> : null}
+      {runningSummary.badge ? <span className="wbc-trace-summary-badge">{runningSummary.badge}</span> : null}
+    </>
+  );
+}
+
+function wbcTraceIconForKind(kind) {
+  var map = {
+    edit: WBC_ICONS.edit,
+    write: WBC_ICONS.file,
+    read: WBC_ICONS.fileText,
+    command: WBC_ICONS.slash,
+    skill: WBC_ICONS.spark,
+    search: WBC_ICONS.search,
+    browser: WBC_ICONS.browser,
+    git: WBC_ICONS.fork,
+    code: WBC_ICONS.code,
+    planning: WBC_ICONS.checklist,
+    memory: WBC_ICONS.database,
+    knowledge: WBC_ICONS.book,
+    entity: WBC_ICONS.pin,
+    map: WBC_ICONS.map,
+    remote: WBC_ICONS.device,
+    desktop: WBC_ICONS.windowRestore,
+    artifact: WBC_ICONS.image,
+    delivery: WBC_ICONS.chat,
+    system: WBC_ICONS.bolt,
+    phase1: WBC_ICONS.layers,
+    phase: WBC_ICONS.phase,
+    subagent: WBC_ICONS.subagent,
+    permission: WBC_ICONS.permission,
+    event: WBC_ICONS.eventPulse,
+    layers: WBC_ICONS.layers,
+    brain: WBC_ICONS.brain,
   };
-  var phase1Entry = traceEntries.find(function (entry) {
-    return entry && entry.kind === "phase1";
-  });
-  if (phase1Entry) return {
-    label: String(phase1Entry.text || fallback || wbcT("workbenchChat.phase1Understood", "Understood the request")),
-    icon: WBC_ICONS.layers,
-  };
-  var actions = [];
-  var seen = new Set();
-  traceEntries.forEach(function (entry) {
-    var label = wbcTraceActionLabel(entry);
-    var key = wbcTraceActionKind(entry) + "\n" + label;
-    if (!label || seen.has(key)) return;
-    seen.add(key);
-    actions.push({ entry: entry, label: label });
-  });
-  if (!actions.length) return {
-    label: fallback || wbcT("workbenchChat.traceLabel", "Execution"),
-    icon: WBC_ICONS.brain,
-  };
-  var labels = actions.map(function (action) { return action.label; });
-  var summaryLabel = labels[0];
-  if (labels.length > 1) {
-    summaryLabel = labels.slice(0, -1).join(wbcT("workbenchChat.traceAction.listSeparator", ", "))
-      + wbcT("workbenchChat.traceAction.conjunction", " and ")
-      + labels[labels.length - 1];
-  }
+  return map[kind] || WBC_ICONS.tool;
+}
+
+function wbcTraceCollapsedSummary(entries, fallback, live) {
+  var summary = buildTraceCollapsedSummary(entries, fallback, live, wbcT, wbcLocalizedToolName);
   return {
-    label: summaryLabel,
-    icon: actions.length === 1 ? wbcTraceActionIcon(actions[0].entry) : WBC_ICONS.layers,
+    ...summary,
+    label: summary.verb,
+    icon: wbcTraceIconForKind(summary.iconKind),
   };
 }
 
@@ -1134,70 +1037,42 @@ function wbcTraceDedupeKeyForDisclosure(trace) {
   return (trace || []).map(function (entry) { return entry.toolCallId || entry.text; }).join(":");
 }
 
-function WbcTraceCard({ trace, live, running, label, reasoning, disclosureId }) {
-  useWorkbenchI18n(); var entries = Array.isArray(trace) ? trace : [];
+function WbcTraceCard({ trace, live, running, label, reasoning, disclosureId, onOpenFile }) {
+  useWorkbenchI18n();
+  var entries = Array.isArray(trace) ? trace : [];
   var [expanded, setExpanded] = wbcUseDisclosure(disclosureId || "trace:" + wbcTraceDedupeKeyForDisclosure(trace));
-  // Closed history cards can contain large tool outputs. Mount details on
-  // first disclosure, then retain them so closing still animates normally.
   var detailsMountedRef = useWbcRef(expanded);
   if (expanded) detailsMountedRef.current = true;
   var reasoningText = String(reasoning || "");
   if (!entries.length && !reasoningText.trim() && !live && !disclosureId) return null;
-  var activityRunning = live && running !== false;
-  var hasDetails = entries.length > 0 || !!reasoningText.trim();
-  var cardClass = "wbc-trace" + (live ? " live" : "") + (expanded ? " expanded" : "");
-  var collapsedSummary = wbcTraceCollapsedSummary(entries, label);
-  // Tool calls may keep running in an earlier activity while a newer activity
-  // is appended (for example, a permission event arriving during Bash). The
-  // entry lifecycle is authoritative for its spinner; `activityRunning` only
-  // owns the empty, latest-activity placeholder. Persisted cards pass
-  // `live=false`, so a stale saved status can never animate forever.
-  var hasRunningEntries = live && entries.some(function (entry) {
-    return String(entry && entry.status || "").trim().toLowerCase() === "running";
+  var collapsedSummary = wbcTraceCollapsedSummary(entries, label, live);
+  var hasDetails = (entries.length > 0 && collapsedSummary.hasDetails !== false) || Boolean(reasoningText.trim());
+  var hasRunningEntries = Boolean(live) && entries.some(function (entry) {
+    return String(entry?.status || "").trim().toLowerCase() === "running";
   });
-  var summaryRunning = hasRunningEntries || activityRunning;
+  var summaryRunning = hasRunningEntries || (Boolean(live) && running !== false);
   var timelineItems = detailsMountedRef.current ? wbcTraceTimelineItems(entries, reasoningText) : [];
+  function handleToggle(event) {
+    if (!hasDetails) return;
+    var nextExpanded = !expanded;
+    var thread = event.currentTarget.closest(".wbc-thread");
+    if (thread) thread.dispatchEvent(new CustomEvent("workbench:trace-disclosure", { detail: { anchor: event.currentTarget, expanding: nextExpanded } }));
+    setExpanded(nextExpanded);
+  }
   return (
-    <div className={cardClass} aria-busy={summaryRunning ? "true" : undefined}>
-      <button
-        type="button"
-        className="wbc-trace-summary"
-        onClick={function (event) {
-          if (!hasDetails) return;
-          var nextExpanded = !expanded;
-          var thread = event.currentTarget.closest(".wbc-thread");
-          if (thread) {
-            thread.dispatchEvent(new CustomEvent("workbench:trace-disclosure", {
-              detail: { anchor: event.currentTarget, expanding: nextExpanded },
-            }));
-          }
-          setExpanded(nextExpanded);
-        }}
-        aria-expanded={hasDetails ? expanded : undefined}
-        disabled={!hasDetails}
-      >
-        <span className="wbc-trace-summary-items">
-          <span className="wbc-trace-summary-item">
-            <span className="wbc-trace-summary-icon" aria-hidden="true">{collapsedSummary.icon}</span>
-            <b>{collapsedSummary.label}</b>
-            {summaryRunning ? <span className="wb-spinner small" aria-hidden="true" /> : null}
-            {hasDetails ? <span className="wbc-trace-summary-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span> : null}
-          </span>
-        </span>
-      </button>
-      <div className={"wbc-trace-collapse" + (expanded ? " open" : "")} aria-hidden={!expanded}>
-        <div className="wbc-trace-collapse-inner">
-          <div className="wbc-trace-details">
-            <div className="wbc-trace-view">
-          {timelineItems.length > 0 && (
-            <ul className="wbc-trace-list wbc-trace-timeline" aria-live="polite">
-              {timelineItems.map((item, index) => wbcTraceRow(item, index, live))}
-            </ul>
-          )}
+    <div className={"wbc-trace" + (live ? " live" : "") + (expanded ? " expanded" : "")} aria-busy={summaryRunning ? "true" : undefined}>
+      <WbcTraceSummaryButton summary={collapsedSummary} hasDetails={hasDetails} expanded={expanded} summaryRunning={summaryRunning} onToggle={handleToggle} />
+      {hasDetails ? (
+        <div className={"wbc-trace-collapse" + (expanded ? " open" : "")} aria-hidden={!expanded}>
+          <div className="wbc-trace-collapse-inner">
+            <div className="wbc-trace-details">
+              <div className="wbc-trace-view">
+                {timelineItems.length > 0 ? <WbcTraceDetailsList items={timelineItems} live={live} expanded={expanded} onOpenFile={onOpenFile} /> : null}
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }
@@ -1306,41 +1181,29 @@ function wbcFormatOutputTokenSpeed(value) {
   return String(Math.round(value * 10) / 10) + " tok/s";
 }
 
-function WbcAssistantMessageFooter({ copied, msg, onCopy, onRetryMessage, voiceSnapshot }) {
+function WbcAssistantMessageFooter({ copied, msg, onCopy, onRetryMessage, voiceSnapshot, actions }) {
   var BrowserIcon = workbenchServices.browser().Icon;
-  var messageVoiceKey = "message:" + String(msg && msg.id || "");
-  var messageSpeaking = voiceSnapshot.activeKey === messageVoiceKey;
   var processingDuration = wbcFormatProcessingDuration(msg.processingDurationMs);
   var usageTokenCount = wbcAssistantUsageTokenCount(msg && msg.usage);
   var outputTokenSpeed = wbcFormatOutputTokenSpeed(msg && msg.outputTokensPerSecond);
   return <div className="wbc-msg-foot">
-    {voiceSnapshot.status.tts_ready && (
-      <button
-        type="button"
-        className={"wbc-msg-action" + (messageSpeaking ? " is-speaking" : "")}
-        onClick={function () { WbcVoice.speak(msg.content, messageVoiceKey); }}
-        title={messageSpeaking
-          ? wbcT("workbenchChat.voicePlaybackStop", "Stop reading")
-          : wbcT("workbenchChat.voicePlayback", "Read aloud")}
-        aria-label={messageSpeaking
-          ? wbcT("workbenchChat.voicePlaybackStop", "Stop reading")
-          : wbcT("workbenchChat.voicePlayback", "Read aloud")}
-      >
-        {BrowserIcon ? <BrowserIcon name={messageSpeaking ? "muted" : "volume"} size={14} /> : null}
-      </button>
-    )}
-    <button type="button" className="wbc-msg-action" onClick={onCopy} title={wbcT("workbenchChat.copy", "Copy")}>
-      {copied ? WBC_ICONS.check : WBC_ICONS.copy}
-    </button>
-    {onRetryMessage && (
-      <button type="button" data-tour="chat_retry" className="wbc-msg-action" onClick={function () { onRetryMessage(msg.id); }} title={wbcT("workbenchChat.regenerate", "Regenerate")}>
-        {WBC_ICONS.retry}
-      </button>
-    )}
-    <time>{wbcFormatTime(msg.createdAt)}</time>
-    {processingDuration ? <small className="wbc-msg-duration" title={wbcT("workbenchChat.processingDuration", "Total processing time")}>{processingDuration}</small> : null}
-    {usageTokenCount !== null ? <small className="wbc-msg-token-usage">{wbcCompactNumber(usageTokenCount)} tokens</small> : null}
-    {outputTokenSpeed ? <small className="wbc-msg-output-speed">{outputTokenSpeed}</small> : null}
+    <span className="wbc-msg-meta">
+      <time>{wbcFormatTime(msg.createdAt)}</time>
+      {[
+        processingDuration ? <small key="dur" className="wbc-msg-duration" title={wbcT("workbenchChat.processingDuration", "Total processing time")}>{processingDuration}</small> : null,
+        usageTokenCount !== null ? <small key="tok" className="wbc-msg-token-usage">{wbcCompactNumber(usageTokenCount)} tokens</small> : null,
+        outputTokenSpeed ? <small key="spd" className="wbc-msg-output-speed">{outputTokenSpeed}</small> : null,
+      ].filter(Boolean).map(function (node, idx) {
+        return <React.Fragment key={node.key}>
+          <span className={idx === 0 ? "wbc-msg-meta-dot" : "wbc-msg-meta-sep"} aria-hidden="true">{idx === 0 ? "·" : "/"}</span>
+          {node}
+        </React.Fragment>;
+      })}
+    </span>
+    <WbcAssistantActionControls
+      copied={copied} msg={msg} onCopy={onCopy} onRetryMessage={onRetryMessage}
+      voiceSnapshot={voiceSnapshot} BrowserIcon={BrowserIcon} onSpeak={WbcVoice.speak} actions={actions}
+    />
   </div>;
 }
 
@@ -1459,20 +1322,8 @@ function WbcAssistantMessage({ msg, liveRuntime, onOpenFile, onRetryMessage, cha
       if (chartService && typeof chartService.dispose === "function") chartService.dispose(bodyRef.current);
     };
   }, [bodyHtml, live, msg.markdownParts]);
-  async function copyText() {
-    try {
-      var text = String(msg.content || "");
-      if (window.cyrene && typeof window.cyrene.writeClipboardText === "function") {
-        window.cyrene.writeClipboardText(text);
-      } else {
-        await navigator.clipboard.writeText(text);
-      }
-      setCopied(true);
-      setTimeout(function () { setCopied(false); }, 1600);
-    } catch (e) {
-      console.error("Failed to copy workbench message:", e);
-    }
-  }
+  var actions = useWbcMessageActions();
+  function copyText() { wbcCopyMessageText(msg.content, setCopied); }
   // Some compact conversation surfaces (split chat, side agents, quick views)
   // reuse this component directly instead of going through the primary
   // timeline renderer. Keep the activity-card compatibility boundary here as
@@ -1482,14 +1333,7 @@ function WbcAssistantMessage({ msg, liveRuntime, onOpenFile, onRetryMessage, cha
   var activityView = live ? null : wbcActivityMessageView(msg);
   if (activityView) {
     if (!activityView.visible) return null;
-    return (
-      <WbcLiveActivityCard
-        activity={activityView.activity}
-        active={activityView.active}
-        hasReplyText={activityView.hasReplyText}
-        live={activityView.live}
-      />
-    );
+    return <WbcLiveActivityCard activity={activityView.activity} active={activityView.active} hasReplyText={activityView.hasReplyText} live={activityView.live} onOpenFile={onOpenFile} />;
   }
   if (!live && String(msg && msg.kind || "") === "goal_milestone") {
     return <WbcGoalMilestoneMessage msg={msg} chatId={chatId} />;
@@ -1502,36 +1346,40 @@ function WbcAssistantMessage({ msg, liveRuntime, onOpenFile, onRetryMessage, cha
     && !referenceAttachments.length
   ) return null;
   var speakerName = msg && msg.speakerAgent && msg.speakerAgent.displayName ? String(msg.speakerAgent.displayName) : "";
+  var row = wbcMessageRowInteractionProps(msg, actions, live, "assistant");
   return (
-    <div className="wbc-msg assistant">
-      {speakerName ? <div className="wbc-msg-speaker">{speakerName}</div> : null}
-      {!live && msg.trace && msg.trace.length > 0 && <WbcTraceCard trace={msg.trace} />}
-      {msg.markdownParts ? <div className="wbc-msg-body" ref={bodyRef}>
-        {msg.markdownParts.map((part, index) => part.format
-          ? <ConversationCardGroup key={JSON.stringify([chatId, part.format, part.pages.map(p => p.card_id)])} group={part} chatId={chatId} />
-          : part.card_id
-          ? <WbcInlineCard key={chatId + part.card_id} chatId={chatId} card={part} onOpenFile={onOpenFile} inProse />
-          : <ProseMarkdown key={index} text={part.text} live={live} />)}
-      </div> : sourceText ? (live ? (
-        <div key="streaming-body" className="wbc-msg-body markdown streaming" ref={bodyRef}>
-          {(streamingParts.stableBlocks || []).map(function (block, index) {
-            return <WbcStreamingStableBlock key={index} source={block} />;
-          })}
-          {activeBodyHtml ? <div className="wbc-stream-active" ref={activeBodyRef} dangerouslySetInnerHTML={{ __html: activeBodyHtml }} /> : null}
-        </div>
-      ) : (
-        <div key="body" className="wbc-msg-body markdown" ref={bodyRef} dangerouslySetInnerHTML={{ __html: bodyHtml }} />
-      )) : null}
-      {live
-        ? <WbcLiveAgentArtifacts files={liveRuntime.artifacts} onOpenFile={onOpenFile} />
-        : <React.Fragment>
-          <WbcMediaReferences files={referenceAttachments} onOpenFile={onOpenFile} />
-          <WbcAgentFiles files={msg.attachments} onOpenFile={onOpenFile} />
-        </React.Fragment>}
-      {!live && <WbcAssistantMessageFooter
-        copied={copied} msg={msg} onCopy={copyText}
-        onRetryMessage={onRetryMessage} voiceSnapshot={voiceSnapshot}
-      />}
+    <div className={row.className} onClick={row.onClick} onContextMenu={row.onContextMenu}>
+      <WbcMessageCheckSlot msgId={msg.id} actions={actions} hidden={live} />
+      <div className="wbc-msg assistant">
+        {speakerName ? <div className="wbc-msg-speaker">{speakerName}</div> : null}
+        {!live && msg.trace && msg.trace.length > 0 && <WbcTraceCard trace={msg.trace} onOpenFile={onOpenFile} />}
+        {msg.markdownParts ? <div className="wbc-msg-body" ref={bodyRef}>
+          {msg.markdownParts.map((part, index) => part.format
+            ? <ConversationCardGroup key={JSON.stringify([chatId, part.format, part.pages.map(p => p.card_id)])} group={part} chatId={chatId} />
+            : part.card_id
+            ? <WbcInlineCard key={chatId + part.card_id} chatId={chatId} card={part} onOpenFile={onOpenFile} inProse />
+            : <ProseMarkdown key={index} text={part.text} live={live} />)}
+        </div> : sourceText ? (live ? (
+          <div key="streaming-body" className="wbc-msg-body markdown streaming" ref={bodyRef}>
+            {(streamingParts.stableBlocks || []).map(function (block, index) {
+              return <WbcStreamingStableBlock key={index} source={block} />;
+            })}
+            {activeBodyHtml ? <div className="wbc-stream-active" ref={activeBodyRef} dangerouslySetInnerHTML={{ __html: activeBodyHtml }} /> : null}
+          </div>
+        ) : (
+          <div key="body" className="wbc-msg-body markdown" ref={bodyRef} dangerouslySetInnerHTML={{ __html: bodyHtml }} />
+        )) : null}
+        {live
+          ? <WbcLiveAgentArtifacts files={liveRuntime.artifacts} onOpenFile={onOpenFile} />
+          : <React.Fragment>
+            <WbcMediaReferences files={referenceAttachments} onOpenFile={onOpenFile} />
+            <WbcAgentFiles files={msg.attachments} onOpenFile={onOpenFile} />
+          </React.Fragment>}
+        {!live && <WbcAssistantMessageFooter
+          copied={copied} msg={msg} onCopy={copyText}
+          onRetryMessage={onRetryMessage} voiceSnapshot={voiceSnapshot} actions={actions}
+        />}
+      </div>
     </div>
   );
 }
@@ -1618,7 +1466,7 @@ function wbcPhase1ProgressDetail(entries) {
   }).filter(Boolean).join("\n");
 }
 
-function WbcLiveActivityCard({ activity, active, hasReplyText, live }) {
+function WbcLiveActivityCard({ activity, active, hasReplyText, live, onOpenFile }) {
   var item = activity || {};
   var entries = Array.isArray(item.progress) ? item.progress : [];
   var isPhase1 = String(item.llmPhase || "") === "phase1";
@@ -1658,11 +1506,12 @@ function WbcLiveActivityCard({ activity, active, hasReplyText, live }) {
       running={isPhase1 ? phase1Running : active}
       reasoning={visibleReasoning}
       label={label}
+      onOpenFile={onOpenFile}
     />
   );
 }
 
-function WbcActivityGroup({ group }) {
+function WbcActivityGroup({ group, onOpenFile }) {
   var item = group || {};
   var activities = Array.isArray(item.activities) ? item.activities : [];
   var active = !!item.active;
@@ -1705,6 +1554,7 @@ function WbcActivityGroup({ group }) {
           {active ? runningSummary.icon : WBC_ICONS.check}
         </span>
         <b>{summary}</b>
+        {wbcActivityGroupRunningMeta(active, runningSummary)}
         <span className="wbc-activity-group-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
       </button>
       <div className={"wbc-activity-group-collapse" + (expanded ? " open" : "")} aria-hidden={!expanded}>
@@ -1720,6 +1570,7 @@ function WbcActivityGroup({ group }) {
                   active={view.active}
                   hasReplyText={view.hasReplyText}
                   live={view.live}
+                  onOpenFile={onOpenFile}
                 />
               );
             })}
@@ -1788,7 +1639,51 @@ function WbcLiveMessage({ runtime, onOpenFile }) {
   return <WbcAssistantMessageBoundary msg={{ role: "assistant" }} liveRuntime={runtime} onOpenFile={onOpenFile} />;
 }
 
-function WbcTranscript({ messages, runtime, onOpenFile, onOpenBoost, chatId, pendingQuestion, onAnswer, homeInsertion }) {
+function wbcTranscriptTailIds(timeline) {
+  var lastUserId = "";
+  var lastAssistantId = "";
+  (Array.isArray(timeline) ? timeline : []).forEach(function (entry) {
+    if (!entry || !entry.id || entry.activityGroup || entry.boostGroup || entry.pluginView || entry.homeSurface) return;
+    if (entry.role === "user" && !entry.optimistic) lastUserId = String(entry.id);
+    else if (entry.role === "assistant" && !entry.activityCard && !entry.runtimeActivity && !entry.notificationCard && !entry.modelStatusCard) {
+      lastAssistantId = String(entry.id);
+    }
+  });
+  return { lastUserId: lastUserId, lastAssistantId: lastAssistantId };
+}
+
+function wbcRenderTranscriptChatMessage(message, opts) {
+  var UserMessageComponent = WbcUserMessage === WbcOriginalUserMessage ? WbcUserMessageBoundary : WbcUserMessage;
+  var msgId = String(message && message.id || "");
+  var retryAllowed = Boolean(opts.onRetryMessage && !opts.runtime);
+  if (message.role === "user") {
+    var userRetry = retryAllowed && msgId === opts.tail.lastUserId ? opts.onRetryMessage : null;
+    return (
+      <WbcThreadItem key={message.id ?? message.historyOrdinal}>
+        <UserMessageComponent
+          msg={message}
+          onOpenFile={opts.onOpenFile}
+          onEditMessage={opts.onEditMessage}
+          canEdit={Boolean(opts.canEdit && !opts.runtime)}
+          onRetryMessage={userRetry}
+        />
+      </WbcThreadItem>
+    );
+  }
+  var assistantRetry = retryAllowed && msgId === opts.tail.lastAssistantId ? opts.onRetryMessage : null;
+  return (
+    <WbcThreadItem key={message.id ?? message.historyOrdinal}>
+      <WbcAssistantMessageBoundary
+        msg={message}
+        onOpenFile={opts.onOpenFile}
+        onRetryMessage={assistantRetry}
+        chatId={opts.resolvedChatId}
+      />
+    </WbcThreadItem>
+  );
+}
+
+function WbcTranscript({ messages, runtime, onOpenFile, onOpenBoost, chatId, pendingQuestion, onAnswer, homeInsertion, onEditMessage, canEdit, onRetryMessage }) {
   var projected = wbcProjectTranscript(messages || [], runtime);
   const legacy = runtime?.text?.includes("::card[") && legacyCardReply(runtime);
   if (legacy) projected = [...projected, ...wbcRuntimeTimelineMessages(runtime), legacy];
@@ -1798,19 +1693,18 @@ function WbcTranscript({ messages, runtime, onOpenFile, onOpenBoost, chatId, pen
   }
   var resolvedChatId = chatId || runtime?.chatId;
   var timeline = (typeof useBoostTimeline === "function" ? useBoostTimeline : function (_, items) { return items; })(resolvedChatId, wbcGroupConsecutiveActivityMessages(presentConversationMessages(projected, resolvedChatId, runtime?.timeline), runtime));
+  var tail = wbcTranscriptTailIds(timeline);
+  var renderOpts = { runtime, onOpenFile, onEditMessage, canEdit, onRetryMessage, resolvedChatId, tail };
   return <React.Fragment>{timeline.map(function (message) {
     if (message.boostGroup) return <WbcThreadItem key={message.id}><WbcBoostInlineCard group={message.boostGroup} sessionId={resolvedChatId} isHistorical={message.isHistorical} onOpenBoost={onOpenBoost} /></WbcThreadItem>;
     if (message.pluginView) return <WbcInlinePluginView key={message.id} view={message.pluginView} />;
     if (message.homeSurface) return <React.Fragment key={message.id}>{homeInsertion.content}</React.Fragment>;
     if (message.questionPrompt && pendingQuestion && message.questionId === pendingQuestion.id) return <WbcThreadItem key={message.id}><WbcQuestionPrompt pending={pendingQuestion} onAnswer={onAnswer} busy={false} /></WbcThreadItem>;
     if (message.runtimeContinuation) return <WbcContinuationIndicator key={message.id} immediate={!!message.runtimeInitial} />;
-    if (message.activityGroup) return <WbcThreadItem key={message.id}><WbcActivityGroup group={message} /></WbcThreadItem>;
+    if (message.activityGroup) return <WbcThreadItem key={message.id}><WbcActivityGroup group={message} onOpenFile={onOpenFile} /></WbcThreadItem>;
     if (message.notificationCard) return <WbcThreadItem key={message.id}><WbcAgentNotification notice={message.notification} /></WbcThreadItem>;
     if (message.modelStatusCard) return <WbcThreadItem key={message.id}><WbcModelStatusMessage msg={message} /></WbcThreadItem>;
-    var UserMessageComponent = WbcUserMessage === WbcOriginalUserMessage ? WbcUserMessageBoundary : WbcUserMessage;
-    return <WbcThreadItem key={message.id ?? message.historyOrdinal}>{message.role === "user"
-      ? <UserMessageComponent msg={message} onOpenFile={onOpenFile} />
-      : <WbcAssistantMessageBoundary msg={message} onOpenFile={onOpenFile} chatId={chatId || runtime?.chatId} />}</WbcThreadItem>;
+    return wbcRenderTranscriptChatMessage(message, renderOpts);
   })}</React.Fragment>;
 }
 
@@ -1834,12 +1728,12 @@ function WbcRuntimeTranscript({ runtime, onOpenFile }) {
         }
         if (item.runtimeContinuation) return null;
         if (item.activityGroup) {
-          return <WbcThreadItem key={item.id}><WbcActivityGroup group={item} /></WbcThreadItem>;
+          return <WbcThreadItem key={item.id}><WbcActivityGroup group={item} onOpenFile={onOpenFile} /></WbcThreadItem>;
         }
         if (item.runtimeActivity) {
           var entries = Array.isArray(item.runtimeActivity.progress) ? item.runtimeActivity.progress : [];
           if (!item.runtimeActivityActive && entries.length === 0 && !String(item.runtimeActivity.reasoning || "").trim()) return null;
-          return <WbcThreadItem key={item.id}><WbcLiveActivityCard activity={item.runtimeActivity} active={!!item.runtimeActivityActive} hasReplyText={!!item.runtimeActivityHasReplyText} live={true} /></WbcThreadItem>;
+          return <WbcThreadItem key={item.id}><WbcLiveActivityCard activity={item.runtimeActivity} active={!!item.runtimeActivityActive} hasReplyText={!!item.runtimeActivityHasReplyText} live={true} onOpenFile={onOpenFile} /></WbcThreadItem>;
         }
         return null;
       })}

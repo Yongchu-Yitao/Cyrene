@@ -1,9 +1,15 @@
 import { TOUR_TRANSLATIONS } from "../tour/translations.jsx"
+import { FILE_MENU_TRANSLATIONS } from "./file-menu-translations.jsx"
+import { TRACE_TRANSLATIONS } from "./trace-translations.mjs"
+import { MESSAGE_TRANSLATIONS } from "./message-translations.mjs"
 
 // Search & tutorial strings kept separate from the main Workbench catalog.
 const ADDITIONAL_TRANSLATIONS = {
   en: {
     ...TOUR_TRANSLATIONS.en,
+    ...FILE_MENU_TRANSLATIONS.en,
+    ...TRACE_TRANSLATIONS.en,
+    ...MESSAGE_TRANSLATIONS.en,
     "chat.diff.title": "Diff",
     "chat.diff.loading": "Loading diff...",
     "chat.diff.noDifferences": "No differences",
@@ -83,6 +89,9 @@ const ADDITIONAL_TRANSLATIONS = {
   },
   zh: {
     ...TOUR_TRANSLATIONS.zh,
+    ...FILE_MENU_TRANSLATIONS.zh,
+    ...TRACE_TRANSLATIONS.zh,
+    ...MESSAGE_TRANSLATIONS.zh,
     "chat.diff.title": "差异",
     "chat.diff.loading": "正在加载差异...",
     "chat.diff.noDifferences": "没有差异",

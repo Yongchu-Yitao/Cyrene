@@ -689,3 +689,24 @@ async def test_run_external_agent_turn_rejects_builtin_and_missing_install() -> 
             runtime_service=service,
         )
     assert exc2.value.kind == "dependency_missing"
+
+
+@pytest.mark.asyncio
+async def test_acp_call_sdk_wraps_official_request_error_without_message_attr() -> None:
+    from acp.exceptions import RequestError as AcpRequestError
+    from cyrene.agents.acp_transport import AcpStdioTransport, AcpTransportError
+
+    transport = AcpStdioTransport(["fake-acp"])
+    transport._started = True
+    transport.process = type("_Proc", (), {"returncode": None})()
+    transport.connection = object()
+
+    async def fail_auth():
+        raise AcpRequestError.auth_required({"hint": "configure key"})
+
+    with pytest.raises(AcpTransportError) as captured:
+        await transport._call_sdk("session/new", fail_auth())
+
+    assert captured.value.kind == "protocol_mismatch"
+    assert captured.value.detail["jsonrpc"]["code"] == -32000
+    assert "Authentication required" in captured.value.detail["jsonrpc"]["message"]

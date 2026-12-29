@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { requestCard, WbcAssistantCard } from './assistant-cards.jsx';
 import { WbcFileVisual } from './file-resources.jsx';
 import { WBC_ICONS } from './icons.jsx';
+import { openFileContextMenu } from '../../shared/file-context-menu/index.jsx';
 import { WbcArtifactSplit } from './resource-splits.jsx';
 import { assistantTaskFiles } from '../shell/assistant-task-resources.jsx';
 
@@ -30,7 +31,7 @@ export function HomeResultPane({ result, onClose }) {
   const path = result.action.result_target?.file_path;
   const file = { name: path?.split(/[/\\]/).pop() || result.label, path };
   if (error) return <section className="wbc-home-result-pane wbc-result-unavailable" aria-label={result.label}>
-    <header className="wbc-result-bar">
+    <header className="wbc-result-bar" data-cyrene-context-menu={path ? 'true' : undefined} onContextMenu={path ? (event) => openFileContextMenu(event, file, { chatId: result.sessionId }) : undefined}>
       <WbcFileVisual file={file} />
       <span className="wbc-result-name" title={result.label}>{result.label}</span>
       <button type="button" onClick={onClose} aria-label="关闭预览" title="关闭预览">{WBC_ICONS.x}</button>

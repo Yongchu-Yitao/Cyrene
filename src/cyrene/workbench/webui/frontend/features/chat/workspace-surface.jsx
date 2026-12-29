@@ -2,6 +2,7 @@ import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_ICONS } from "./icons.jsx"
 import { WbcViewerTab } from "./viewer.jsx"
 import { WbcProjectFileHeader, WbcProjectFileRow, useWbcProjectFiles } from "./project-files.jsx"
+import { fileSurfaceContextProps, pathSurfaceContextProps, urlSurfaceContextProps } from "../../shared/file-context-menu/surface-helpers.jsx"
 import { wbcT } from "../../workbench-chat.jsx"
 
 var { useEffect, useRef, useState } = React
@@ -72,10 +73,10 @@ function WorkspaceFiles({ projectId, initialPath, initialIsFile, onOpen }) {
   </div>
 }
 
-function WorkspaceProblems({ diagnostics, onOpen }) {
+function WorkspaceProblems({ diagnostics, onOpen, projectId }) {
   if (!diagnostics.length) return <WorkspaceEmpty title={wbcT("workspace.problems.none", "No problems")} body={wbcT("workspace.problems.hint", "Build and test diagnostics will appear here.")} />
   return <div className="wbc-workspace-problems">{diagnostics.map(function (item, index) {
-    return <button type="button" key={item.file + ":" + item.line + ":" + index} onClick={function () { onOpen(item.file) }}>
+    return <button type="button" key={item.file + ":" + item.line + ":" + index} {...pathSurfaceContextProps(item.file, { projectId: projectId, source: "project", onPreview: function () { onOpen(item.file) } })} onClick={function () { onOpen(item.file) }}>
       <span className={"is-" + item.severity}>{item.severity === "warning" ? WBC_ICONS.alert : WBC_ICONS.errorCircle}</span>
       <span><b>{item.message}</b><small>{item.file}:{item.line}:{item.column || 1}</small></span>
     </button>
@@ -186,7 +187,7 @@ function useWorkspaceReviewData(projectId, chatId, refreshKey) {
   return { payload: payload, error: error, loading: loading, load: load }
 }
 
-function WorkspaceReview({ chatId, review }) {
+function WorkspaceReview({ chatId, projectId, review }) {
   var [source, setSource] = useState("snapshot")
   var [selectedDiff, setSelectedDiff] = useState("")
   var [selectedPath, setSelectedPath] = useState("")
@@ -243,7 +244,7 @@ function WorkspaceReview({ chatId, review }) {
     </header>
     <div className="wbc-workspace-review-body">
       {diffLoading ? <WorkspaceEmpty title={wbcT("common.loading", "Loading…")} body="" /> : <WorkspaceDiff diff={diff} />}
-      <footer className="wbc-workspace-review-file">
+      <footer className="wbc-workspace-review-file" {...fileSurfaceContextProps(selectedFile, { projectId: projectId, chatId: chatId, source: "project" })}>
         <span aria-hidden="true">{WBC_ICONS.fileText}</span>
         {sourceFiles.length > 1 ? <select aria-label={wbcT("workspace.review.file", "Changed file")} value={selectedFile && selectedFile.path || ""} onChange={function (event) { setSelectedPath(event.target.value) }}>{sourceFiles.map(function (file, index) { return <option value={file.path} key={visibleSource + ":" + file.path + ":" + index}>{file.path}</option> })}</select> : <b title={selectedFile && selectedFile.path}>{selectedFile && selectedFile.path}</b>}
         <span className="wbc-workspace-review-file-stats"><b>+{Number(selectedFile && selectedFile.additions || 0)}</b><i>−{Number(selectedFile && selectedFile.deletions || 0)}</i></span>
@@ -255,7 +256,7 @@ function WorkspaceReview({ chatId, review }) {
 function WorkspacePreview({ projectId, execution }) {
   var endpoint = execution && execution.endpoints && execution.endpoints[0]
   var artifact = execution && execution.artifacts && execution.artifacts[0]
-  if (endpoint && endpoint.url) return <div className="wbc-workspace-preview"><header><span>{endpoint.label || endpoint.url}</span><a href={endpoint.url} target="_blank" rel="noreferrer">{WBC_ICONS.openExternal}</a></header><iframe src={endpoint.url} title={endpoint.label || "Preview"} sandbox="allow-forms allow-modals allow-popups allow-same-origin allow-scripts" /></div>
+  if (endpoint && endpoint.url) return <div className="wbc-workspace-preview"><header {...urlSurfaceContextProps(endpoint.url, { title: endpoint.label || endpoint.url })}><span>{endpoint.label || endpoint.url}</span><a href={endpoint.url} target="_blank" rel="noreferrer">{WBC_ICONS.openExternal}</a></header><iframe src={endpoint.url} title={endpoint.label || "Preview"} sandbox="allow-forms allow-modals allow-popups allow-same-origin allow-scripts" /></div>
   if (artifact && artifact.path) return <div className="wbc-workspace-preview-artifact"><WbcViewerTab file={workspaceFile(projectId, artifact.path)} hideHeader={false} /></div>
   return <WorkspaceEmpty title={wbcT("workspace.preview.empty", "No preview yet")} body={wbcT("workspace.preview.hint", "Run an action that declares a preview port or output artifact.")} />
 }
@@ -362,8 +363,8 @@ function WbcWorkspaceSurface({ descriptor, projectId: projectIdProp, chatId }) {
     <div className="wbc-workspace-content">
       {visibleTab === "editor" ? (selectedFile ? <WbcViewerTab file={selectedFile} hideHeader={false} onDirtyChange={function (dirty) { if (dirty) window.dispatchEvent(new CustomEvent("cyrene:surface-claim", { detail: { resourceKey: descriptor.resourceKey } })) }} /> : <WorkspaceEmpty title={wbcT("workspace.editor.empty", "Choose a file to edit")} body={wbcT("workspace.editor.hint", "Open the Files tab and select a project file.")} />) : null}
       {visibleTab === "terminal" ? (execution && execution.terminalId ? <TerminalPane terminalId={execution.terminalId} /> : <WorkspaceEmpty title={wbcT("workspace.terminal.empty", "No execution terminal")} body={wbcT("workspace.terminal.hint", "Choose an action and run it to open a managed terminal.")} />) : null}
-      {visibleTab === "problems" ? <WorkspaceProblems diagnostics={diagnostics} onOpen={selectFile} /> : null}
-      {visibleTab === "review" ? <WorkspaceReview chatId={chatId} review={review} /> : null}
+      {visibleTab === "problems" ? <WorkspaceProblems diagnostics={diagnostics} projectId={projectId} onOpen={selectFile} /> : null}
+      {visibleTab === "review" ? <WorkspaceReview chatId={chatId} projectId={projectId} review={review} /> : null}
       {visibleTab === "preview" ? <WorkspacePreview projectId={projectId} execution={execution} /> : null}
       {visibleTab === "files" ? <WorkspaceFiles projectId={projectId} initialPath={filePath} initialIsFile={!!filePath} onOpen={selectFile} /> : null}
     </div>

@@ -40,7 +40,11 @@ def register_project_query_file_routes(
         return {"ok": True, **result}
 
     @router.get("/api/projects/{project_id}/files/content/{file_path:path}")
-    async def api_workbench_project_file_content(project_id: str, file_path: str):
+    async def api_workbench_project_file_content(
+        project_id: str,
+        file_path: str,
+        download: bool = False,
+    ):
         """Stream a regular project file for the Workbench split viewer."""
         try:
             target = await files.resolve_preview(project_id, file_path)
@@ -51,7 +55,7 @@ def register_project_query_file_routes(
             target,
             filename=target.name,
             media_type=media_type,
-            content_disposition_type="inline",
+            content_disposition_type="attachment" if download else "inline",
         )
 
     @router.get("/api/projects/{project_id}/files/exists")

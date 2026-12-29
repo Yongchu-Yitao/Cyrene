@@ -11,6 +11,7 @@ import { pluginIslandGlyph, resolvePluginIconAssetUrl } from "../shell/plugin-ic
 import { WBC_AGENT_CHAT_FLOW_EVENT, WBC_ICONS, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcBuildRailCardDragPreview, wbcErrorText, wbcFileViewKind, wbcFormatTime, wbcHasChatDrag, wbcHasChatRailDrag, wbcHasPluginViewDrag, wbcHideNativeDragImage, wbcNotifyAgentChatFlow, wbcSetChatDrag, wbcSetChatGroupDrag, wbcSetPluginViewDrag, wbcSetResourceDrag, wbcT } from "../../workbench-chat.jsx"
 import { wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionValue } from "./conversation.jsx"
 import { WbcProjectFileHeader, WbcProjectFileRow, useWbcProjectFiles } from "./project-files.jsx"
+import { openFileContextMenu } from "../../shared/file-context-menu/index.jsx"
 import { wbcSubscribeTerminalRefresh } from "./terminal-controller.jsx"
 
 import { moveChatOrderBlock } from "./behavior.mjs"
@@ -587,13 +588,13 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
     var phase = railMotionPhase;
     var timer = window.setTimeout(function () {
       setRailMotionPhase(function (current) { return current === phase ? "" : current; });
-    /* Keep the expanding phase alive through the post-settle hold and the
-       dot-to-glyph crossfade (440ms motion + 70ms hold + 90ms morph). */
-    }, 630);
+    /* Keep the motion phase alive until the 440ms rail width transition settles
+       so row geometry is measured once on the final layout. */
+    }, 460);
     return function () { window.clearTimeout(timer); };
   }, [railMotionPhase]);
 
-  useWbcEffect(function () {
+  useWbcLayoutEffect(function () {
     if (!collapsed) setPreviewChatId("");
   }, [collapsed]);
 
@@ -2195,10 +2196,25 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
 
   function renderUnifiedFileResult(entry) {
     var visual = wbcProjectFileVisual(entry);
+    var fileTarget = wbcProjectFileResource(projectId, entry) || {
+      name: entry.name,
+      path: entry.path,
+      projectId: projectId,
+      source: "project",
+      isDirectory: entry.kind === "directory",
+    };
     return <button
       key={entry.path}
       type="button"
       className={"workbench-project-file-row wbc-unified-search-file is-" + visual.kind}
+      data-cyrene-context-menu="true"
+      onContextMenu={function (event) {
+        openFileContextMenu(event, fileTarget, {
+          projectId: projectId,
+          isDirectory: entry.kind === "directory",
+          onPreview: function () { openUnifiedFileResult(entry); },
+        });
+      }}
       onClick={function () { openUnifiedFileResult(entry); }}
     >
       <span className="workbench-project-file-icon" aria-hidden="true">{visual.icon}</span>

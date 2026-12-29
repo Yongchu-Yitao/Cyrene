@@ -80,6 +80,20 @@ export function harness(file, extras = {}) {
     dependencies.AssistantDuplexSideReplies = duplexContext.module.exports.AssistantDuplexSideReplies;
     dependencies.AssistantDuplexVoiceButton = duplexContext.module.exports.AssistantDuplexVoiceButton;
   }
+  if (file.endsWith("assistant-chat.jsx") && !dependencies.useWbcMessageActionsController) {
+    if (context.React && typeof context.React.createContext !== "function") {
+      context.React.createContext = (defaultValue) => ({ Provider: "MessageActionsProvider", _defaultValue: defaultValue });
+    }
+    if (context.React && typeof context.React.useContext !== "function") {
+      context.React.useContext = (ctx) => ctx?._defaultValue;
+    }
+    if (!dependencies.WbcMessageAttachment) dependencies.WbcMessageAttachment = "WbcMessageAttachment";
+    const actionsContext = {...context, module:{exports:{}}};
+    const actionsSrc = readFileSync(new URL("./message-actions.jsx", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(actionsSrc, {loader:"jsx", format:"cjs"}).code, actionsContext);
+    dependencies.WbcMessageActionsContext = actionsContext.module.exports.WbcMessageActionsContext;
+    dependencies.useWbcMessageActionsController = actionsContext.module.exports.useWbcMessageActionsController;
+  }
   vm.runInNewContext(transformSync(readFileSync(new URL(file, import.meta.url),'utf8'),{loader:'jsx',format:'cjs'}).code,context);
   function flush() {
     for(let turn=0;turn<30;turn++) {

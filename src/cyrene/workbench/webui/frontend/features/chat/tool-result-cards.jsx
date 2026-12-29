@@ -1,6 +1,7 @@
 import React from 'react';
 import { useWorkbenchI18n } from '../../workbench-i18n.jsx';
 import { WBC_ICONS } from './icons.jsx';
+import { openFileContextMenu } from '../../shared/file-context-menu/index.jsx';
 
 function dateLabel(date, lang) {
   return date.toLocaleDateString(lang, { month: 'short', day: 'numeric', weekday: 'short',
@@ -55,14 +56,27 @@ export function ScheduleAgenda({ agenda }) {
 
 export function KnowledgeSource({ source, onOpenFile }) {
   const { t } = useWorkbenchI18n();
-  function openSource() {
+  function sourceFile() {
     const { workspace, item_id, attachment_id, document_name } = source;
     const url = '/api/workbench/library/items/' + encodeURIComponent(item_id) + '/attachments/'
       + encodeURIComponent(attachment_id) + '/raw?workspace=' + encodeURIComponent(workspace);
-    onOpenFile({ id: url, url, name: document_name, content_type: source.content_type,
-      sourceKind: 'library', ownerProjectId: workspace, libraryItemId: item_id }, 'right');
+    return {
+      id: url, url, name: document_name, content_type: source.content_type,
+      sourceKind: 'library', ownerProjectId: workspace, libraryItemId: item_id, attachmentId: attachment_id,
+    };
+  }
+  function openSource() {
+    if (onOpenFile) onOpenFile(sourceFile(), 'right');
   }
   return <button type="button" className="wbc-knowledge-source" disabled={!onOpenFile} onClick={openSource}
+    data-cyrene-context-menu="true"
+    onContextMenu={event => openFileContextMenu(event, sourceFile(), {
+      projectId: source.workspace,
+      sourceKind: 'library',
+      libraryItemId: source.item_id,
+      attachmentId: source.attachment_id,
+      onPreview: onOpenFile ? openSource : null,
+    })}
     aria-label={t('schedule.receipt.openSource', { name: source.document_name })}>
     <span className="wbc-source-label">{WBC_ICONS.book} {t('schedule.receipt.source')}
       <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M11 3v14"/></svg>

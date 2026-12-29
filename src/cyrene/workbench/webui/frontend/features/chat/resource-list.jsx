@@ -4,6 +4,7 @@ function WbcResourceListRow({
   ariaLabel,
   buttonTitle,
   className,
+  contextMenu,
   detail,
   detailTitle,
   draggable,
@@ -11,6 +12,7 @@ function WbcResourceListRow({
   iconAdornment,
   label,
   onClick,
+  onContextMenu,
   onDragStart,
 }) {
   return (
@@ -18,8 +20,10 @@ function WbcResourceListRow({
       type="button"
       className={"wbc-artifact-list-row" + (className ? " " + className : "")}
       aria-label={ariaLabel}
+      data-cyrene-context-menu={contextMenu || onContextMenu ? "true" : undefined}
       draggable={draggable || undefined}
       onClick={onClick}
+      onContextMenu={onContextMenu}
       onDragStart={onDragStart}
       title={buttonTitle}
     >

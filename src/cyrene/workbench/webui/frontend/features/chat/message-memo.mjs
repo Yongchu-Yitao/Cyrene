@@ -114,7 +114,7 @@ function isStaticCompletedActivity(item) {
 function equalActivityGroupProps(previous, next) {
   const left = previous.group, right = next.group;
   if (!left || !right || left.active || right.active || left.continuing || right.continuing) return false;
-  if (previous.languageVersion !== next.languageVersion || left.id !== right.id || left.durationMs !== right.durationMs) return false;
+  if (previous.languageVersion !== next.languageVersion || !Object.is(previous.onOpenFile, next.onOpenFile) || left.id !== right.id || left.durationMs !== right.durationMs) return false;
   const a = left.activities, b = right.activities;
   return Array.isArray(a) && Array.isArray(b) && a.length === b.length
     && a.every((item, index) => Object.is(item, b[index]) && isStaticCompletedActivity(item));

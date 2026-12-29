@@ -6,7 +6,7 @@ import { captureHomePosition } from './home-timeline.mjs';
 const homeClientStartedAt = Date.now() / 1000;
 
 // Only a claimed daily/time-slot display moves the home. Data updates never move it.
-export function AssistantHomeTranscript({ Transcript, messages, runtime, sessionId, active, deferDisplay, onOpenFile, onOpenResult, onOpenBoost }) {
+export function AssistantHomeTranscript({ Transcript, messages, runtime, sessionId, active, deferDisplay, onOpenFile, onOpenResult, onOpenBoost, onEditMessage, canEdit, onRetryMessage }) {
   const [position, setPosition] = useState(null);
   const [clientId] = useState(() => crypto.randomUUID());
   const shownSlot = useRef(null);
@@ -53,5 +53,6 @@ export function AssistantHomeTranscript({ Transcript, messages, runtime, session
     return () => document.removeEventListener('visibilitychange', display);
   }, [active, deferDisplay, claimedSlot, messages, sessionId]);
   return <Transcript messages={messages} runtime={runtime} chatId={sessionId} onOpenFile={onOpenFile} onOpenBoost={onOpenBoost}
+    onEditMessage={onEditMessage} canEdit={canEdit} onRetryMessage={onRetryMessage}
     homeInsertion={{ position, content: <AssistantHomeCards onOpenResult={onOpenResult} active={active} sessionId={sessionId} onReady={onReady} visible={!!position} /> }} />;
 }

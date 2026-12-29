@@ -63,6 +63,7 @@ _TRACE_FIELDS = (
     "detailKey",
     "detailParams",
     "presentation",
+    "imageObservation",
 )
 
 

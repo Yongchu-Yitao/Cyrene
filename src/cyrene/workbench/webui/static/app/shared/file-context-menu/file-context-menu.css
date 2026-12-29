@@ -1,0 +1,85 @@
+/* Shared File & URL right-click context menu — extends global .wb-item-context-menu */
+
+.wb-file-context-layer {
+  z-index: 10200;
+}
+
+.wb-file-context-layer .wb-item-context-menu {
+  z-index: 10201;
+  width: 224px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  -webkit-app-region: no-drag;
+}
+
+.wb-file-context-layer .wb-item-context-menu.wb-file-context-submenu {
+  z-index: 10202;
+  width: 236px;
+  max-height: min(320px, calc(100vh - 16px));
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.wb-file-context-layer .wb-item-context-menu button {
+  border-radius: max(7px, calc(var(--wb-flyout-radius, 14px) - 7px));
+}
+
+.wb-file-context-layer .wb-item-context-menu button:focus-visible {
+  outline: none;
+  background: var(--wb-row-hover-bg, rgba(127, 127, 127, .1));
+}
+
+.wb-file-context-layer .wb-item-context-menu button.is-submenu-open {
+  background: var(--wb-row-hover-bg, rgba(127, 127, 127, .1));
+}
+
+.wb-file-context-layer .wb-item-context-menu button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.wb-file-context-layer .wb-item-context-separator {
+  flex: 0 0 auto;
+  margin: 5px 4px;
+}
+
+.wb-file-context-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-file-context-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--wb-muted);
+  flex: 0 0 auto;
+}
+
+.wb-file-context-app-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3.5px;
+  object-fit: contain;
+  flex: 0 0 16px;
+}
+
+.wb-file-context-tag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--wb-control-bg);
+  color: var(--wb-muted);
+  font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+.wb-file-context-status {
+  padding: 7px 10px;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-muted);
+  line-height: 1.4;
+}

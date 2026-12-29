@@ -253,3 +253,116 @@ def test_http_429_exhausted_quota_does_not_schedule_rate_limit_recovery():
     exc.diagnostics = {"provider_error_code": "insufficient_quota"}
     details = classify_model_error(exc)
     assert (details.code, details.retryable, details.retry_at) == ("model_quota_exhausted", False, None)
+
+
+def test_preferred_model_error_preserves_incomplete_and_primary_response_errors() -> None:
+    from cyrene.model.error_details import preferred_model_error
+
+    incomplete = classify_model_error(
+        ModelStreamError("upstream_incomplete", "EOF", {"termination_reason": "eof_without_terminal_event"})
+    )
+    truncated = classify_model_error(
+        ModelStreamError("output_limit", "length", {"finish_reason": "length"})
+    )
+    invalid = classify_model_error(
+        ModelStreamError("invalid_tool_arguments", "bad args", {})
+    )
+    connect_err = classify_model_error("connection refused")
+    service_503 = classify_model_error("HTTP 503 service unavailable")
+
+    assert preferred_model_error([incomplete, connect_err]) is incomplete
+    assert preferred_model_error([incomplete, service_503]) is incomplete
+    assert preferred_model_error([truncated, connect_err]) is truncated
+    assert preferred_model_error([invalid, connect_err], prefer_primary_response_error=True) is invalid
+    assert preferred_model_error([invalid, service_503], prefer_primary_response_error=True) is invalid
+
+
+def test_classify_endpoint_failure_downgrades_only_exhausted_eof_retries() -> None:
+    from cyrene.model.error_details import classify_endpoint_failure
+
+    eof_exc = ModelStreamError(
+        "upstream_incomplete",
+        "EOF",
+        {"termination_reason": "eof_without_terminal_event"},
+    )
+    provider_incomplete_exc = ModelStreamError(
+        "upstream_incomplete",
+        "incomplete",
+        {"termination_reason": "provider_response_incomplete"},
+    )
+
+    exhausted = classify_endpoint_failure(eof_exc, retry_count=3, retry_limit=3)
+    assert exhausted.code == "model_response_incomplete"
+    assert exhausted.retry_scope == "new_run"
+
+    not_exhausted = classify_endpoint_failure(eof_exc, retry_count=0, retry_limit=3)
+    assert not_exhausted.retry_scope == "immediate"
+
+    provider_incomplete = classify_endpoint_failure(
+        provider_incomplete_exc, retry_count=3, retry_limit=3
+    )
+    assert provider_incomplete.retry_scope == "immediate"
+
+
+@pytest.mark.asyncio
+async def test_model_router_preserves_primary_incomplete_error_over_offline_fallback(
+    monkeypatch,
+) -> None:
+    from cyrene.plugins import model_router
+
+    async def primary_fail(_arguments, _context):
+        raise ModelCallError(
+            classify_model_error(
+                ModelStreamError(
+                    "upstream_incomplete",
+                    "EOF",
+                    {"termination_reason": "eof_without_terminal_event"},
+                )
+            ),
+            diagnostics={"termination_reason": "eof_without_terminal_event"},
+        )
+
+    async def fallback_fail(_arguments, _context):
+        raise ModelCallError(classify_model_error("connection refused"))
+
+    registry = PluginRegistry(include_core=False)
+    registry.register_plugin(
+        Plugin(
+            "OpenCodeGo",
+            "primary",
+            {"type": "object"},
+            primary_fail,
+            kind="model",
+            metadata={"provider": {"id": "opencode_go"}},
+        ),
+        source="test",
+    )
+    registry.register_plugin(
+        Plugin(
+            "OpenAICompatible",
+            "fallback",
+            {"type": "object"},
+            fallback_fail,
+            kind="model",
+            metadata={"provider": {"id": "openai_compatible"}},
+        ),
+        source="test",
+    )
+    registry.register_plugin(model_router.create_model_router_plugin(), source="test")
+
+    candidates = [
+        {"id": "p1", "profile_id": "p1", "provider": "opencode_go", "adapter": "opencode_go", "model": "deepseek-v4.1-flash"},
+        {"id": "p2", "profile_id": "p2", "provider": "openai_compatible", "adapter": "openai_compatible", "model": "qwen3.8-flash-next"},
+    ]
+    monkeypatch.setattr(model_router, "_routed_candidates", lambda *_a, **_kw: (candidates, {}))
+    monkeypatch.setattr(model_router, "_eligible_candidates", lambda cands, *_a, **_kw: cands)
+
+    result = await PluginRuntime(registry).call(
+        model_router.MODEL_ROUTER_PLUGIN,
+        {"messages": [{"role": "user", "content": "hi"}]},
+        PluginContext(),
+    )
+
+    assert result.success is False
+    assert result.error_details["code"] == "model_response_incomplete"
+    assert result.error_details["stream_diagnostics"]["termination_reason"] == "eof_without_terminal_event"

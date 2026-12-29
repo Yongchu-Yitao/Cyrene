@@ -346,3 +346,146 @@ async def test_reasoning_only_stream_is_reset_before_endpoint_fallback(
         {"type": "reasoning_delta", "delta": "partial"},
         {"type": "reply_start", "reset": True},
     ] * 4
+
+
+@pytest.mark.asyncio
+async def test_eof_without_terminal_event_retries_same_endpoint_and_recovers(
+    monkeypatch,
+) -> None:
+    from cyrene.model.protocol_adapters import ModelStreamError
+
+    monkeypatch.setattr(_shared, "MODEL_CONNECT_RETRY_DELAY_SECONDS", 0)
+    streamed: list[dict[str, object]] = []
+    attempts = 0
+
+    async def fake_handle_stream(
+        _adapter, _client, _endpoint, _request, stream_callback, _timing
+    ):
+        nonlocal attempts
+        attempts += 1
+        await stream_callback({"type": "reply_delta", "delta": f"try-{attempts}"})
+        if attempts == 1:
+            raise ModelStreamError(
+                "upstream_incomplete",
+                "EOF",
+                {"termination_reason": "eof_without_terminal_event"},
+            )
+        return {"role": "assistant", "content": "recovered", "usage": {}}
+
+    async def capture_stream(event):
+        streamed.append(dict(event))
+
+    monkeypatch.setattr(protocol_adapters, "handle_stream", fake_handle_stream)
+
+    result = await _shared._complete_stream_endpoint(
+        adapter="openai",
+        client=None,
+        endpoint="https://provider.example/v1/chat/completions",
+        request=object(),
+        stream_callback=capture_stream,
+        provider=ModelProvider(
+            id="test-provider",
+            name="Test Provider",
+            plugin_name="TestProvider",
+            adapter="openai",
+            default_base_url="https://provider.example/v1",
+        ),
+        context=PluginContext(data={}),
+        model="primary-model",
+        started=time.perf_counter(),
+        has_fallback=True,
+    )
+
+    assert attempts == 2
+    assert result["content"] == "recovered"
+    assert streamed == [
+        {"type": "reply_delta", "delta": "try-1"},
+        {"type": "reply_start", "reset": True},
+        {"type": "reply_delta", "delta": "try-2"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_provider_response_incomplete_does_not_retry_at_endpoint(
+    monkeypatch,
+) -> None:
+    from cyrene.model.protocol_adapters import ModelStreamError
+
+    monkeypatch.setattr(_shared, "MODEL_CONNECT_RETRY_DELAY_SECONDS", 0)
+    attempts = 0
+
+    async def fake_handle_stream(*_args):
+        nonlocal attempts
+        attempts += 1
+        raise ModelStreamError(
+            "upstream_incomplete",
+            "incomplete",
+            {"termination_reason": "provider_response_incomplete"},
+        )
+
+    monkeypatch.setattr(protocol_adapters, "handle_stream", fake_handle_stream)
+
+    with pytest.raises(ModelStreamError):
+        await _shared._complete_stream_endpoint(
+            adapter="openai",
+            client=None,
+            endpoint="https://provider.example/v1/chat/completions",
+            request=object(),
+            stream_callback=None,
+            provider=ModelProvider(
+                id="test-provider",
+                name="Test Provider",
+                plugin_name="TestProvider",
+                adapter="openai",
+                default_base_url="https://provider.example/v1",
+            ),
+            context=PluginContext(data={}),
+            model="primary-model",
+            started=time.perf_counter(),
+            has_fallback=True,
+        )
+
+    assert attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_exhausted_eof_endpoint_retries_downgrade_retry_scope(
+    monkeypatch,
+) -> None:
+    from cyrene.model.error_details import ModelCallError
+    from cyrene.model.protocol_adapters import ModelStreamError
+
+    monkeypatch.setattr(_shared, "MODEL_CONNECT_RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr(_shared, "MODEL_CONNECT_RETRY_LIMIT", 2)
+    attempts = 0
+
+    async def fake_handle_stream(*_args):
+        nonlocal attempts
+        attempts += 1
+        raise ModelStreamError(
+            "upstream_incomplete",
+            "EOF",
+            {"termination_reason": "eof_without_terminal_event"},
+        )
+
+    monkeypatch.setattr(protocol_adapters, "handle_stream", fake_handle_stream)
+    provider = ModelProvider(
+        id="test-provider",
+        name="Test Provider",
+        plugin_name="TestProvider",
+        adapter="openai",
+        default_base_url="https://provider.example/v1",
+        default_model="primary-model",
+        auth_type="none",
+    )
+
+    with pytest.raises(ModelCallError) as captured:
+        await _shared.complete_model(
+            {"messages": [{"role": "user", "content": "hello"}]},
+            PluginContext(),
+            provider,
+        )
+
+    assert attempts == 3
+    assert captured.value.details.code == "model_response_incomplete"
+    assert captured.value.details.retry_scope == "new_run"

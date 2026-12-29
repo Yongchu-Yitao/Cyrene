@@ -202,7 +202,7 @@ function wbcRuntimeToolEvent(event, eventAt) {
       progress: toolProgress ? Math.max(0, Math.min(1, Number(event.progress) || 0)) : undefined,
       progressCurrent: toolProgress ? Math.max(0, Number(event.current) || 0) : undefined,
       progressTotal: toolProgress ? Math.max(0, Number(event.total) || 0) : undefined,
-      startedAt: eventAt, ...(toolName === "Bash" ? { input: event.args } : {}),
+      startedAt: eventAt, ...(event.args && typeof event.args === "object" ? { input: event.args } : {}),
       output: failed && error ? error : undefined,
       presentation: failed && error ? { kind: "error" } : event.presentation,
     },
@@ -755,6 +755,7 @@ var WorkbenchChatRuntimes = (function () {
       input: event.input,
       output: event.output,
       presentation: event.presentation && typeof event.presentation === "object" ? event.presentation : {},
+      ...(event.imageObservation && typeof event.imageObservation === "object" ? { imageObservation: event.imageObservation } : {}),
     };
     update(chatId, function (latest) {
       if (!latest) return null;

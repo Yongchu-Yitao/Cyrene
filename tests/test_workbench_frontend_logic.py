@@ -1960,7 +1960,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.3">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.5">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx"
     ).read_text(encoding="utf-8")
@@ -4179,7 +4179,8 @@ def test_workbench_chat_reflows_only_entries_intersecting_the_browser_pip():
     assert 'window.addEventListener("workbench:browser-layout", scheduleBrowserAvoidance)' in source
     assert "var scheduleStickyViewportRestore = useWbcCallback(function () {" in source
     assert source.count("scheduleStickyViewportRestore();") >= 6
-    assert "new MutationObserver(function ()" in source
+    assert "new MutationObserver(function (records)" in source
+    assert "records.some(record => record.removedNodes.length)" in source
     assert "mutationObserver.observe(thread, { childList: true });" in source
     assert "mutationObserver.observe(thread, { childList: true, subtree: true, characterData: true });" not in source
     assert "for (var pass = 0; pass < 5; pass++)" in source
@@ -5103,7 +5104,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.3"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.5"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -5294,7 +5295,11 @@ def test_workbench_pip_reflow_does_not_compete_with_scroll_anchor():
     thread_rule = styles.split(".wbc-thread {", 1)[1].split("}", 1)[0]
 
     assert "avoidanceApplyingRef.current = true;" in main
-    assert main.count("if (avoidanceApplyingRef.current) return;") == 2
+    resize_handler = main.split("function onTranscriptResize() {", 1)[1].split("\n    }", 1)[0]
+    assert resize_handler.index("if (avoidanceApplyingRef.current) return;") < resize_handler.index("scheduleBrowserAvoidance();")
+    assert "new ResizeObserver(onTranscriptResize)" in main
+    assert "resizeObserver.observe(item);" in main
+    assert "resizeObserver.observe(stage);" in main
     assert "avoidanceApplyingRef.current = false;" in main
     assert "overflow-anchor: none;" in thread_rule
     assert "runtimeFinalizing: !!runtime.finalizing" in source
@@ -5512,34 +5517,41 @@ def test_collapsed_chat_rail_measures_expanded_row_centres_for_spatial_mapping()
     assert ".wbc-conversation-status-glyph" in styles
     assert ".wbc-conversation-status-dot" in styles
     expanding_css = styles.split(
-        ".wbc-rail.is-status-expanding .wbc-conversation-status-anchor {", 1
+        ".workbench-grid.integrated-sidebars .wbc-rail.workbench-integrated-rail.is-status-expanding .wbc-conversation-status-anchor {",
+        1,
     )[1].split("}", 1)[0]
     collapsing_css = styles.split(
         ".wbc-rail.is-status-collapsing .wbc-conversation-status-anchor {", 1
     )[1].split("}", 1)[0]
-    assert "left var(--wb-sidebar-motion-duration) var(--wb-sidebar-motion-ease)" in expanding_css
-    assert "transform var(--wb-sidebar-motion-duration) var(--wb-sidebar-motion-ease)" in expanding_css
+    assert "left: var(--wbc-track-collapsed-x)" in expanding_css
+    assert "translateY(var(--wbc-track-collapse-y, 0px))" in expanding_css
+    assert "transition: none" in expanding_css
     assert "left 360ms var(--wb-sidebar-motion-ease) 80ms" in collapsing_css
     assert "transform 360ms var(--wb-sidebar-motion-ease) 80ms" in collapsing_css
     assert "is-status-expanding .wbc-conversation-status-glyph" in styles
-    assert "opacity 180ms ease 420ms" in styles
+    assert "is-status-expanding .wbc-conversation-status-dot" in styles
+    assert "opacity 180ms ease 420ms" not in styles
     assert "is-status-collapsing .wbc-conversation-status-glyph" in styles
     assert "opacity 180ms ease" in styles
     assert "railMotionCollapsedRef.current !== !!collapsed" in rail
     assert 'collapsed ? "collapsing" : "expanding"' in rail
-    assert '}, 630);' in rail
+    assert "}, 460);" in rail
     reduced_motion_css = styles.split("@media (prefers-reduced-motion: reduce)", 1)[1]
+    assert ".wbc-conversation-status-marker" in reduced_motion_css
     assert "transition-delay: 0ms !important" in reduced_motion_css
     assert "wbc-status-enable-interaction 240ms" in collapsed_anchor_css
     assert ".wbc-chat-card.track-marker-ready .wbc-chat-row-icon" in styles
     marker_css = styles.split(".wbc-conversation-status-marker {", 1)[1].split("}", 1)[0]
     assert "opacity: 0" in marker_css
+    assert "transition: opacity 120ms ease" in marker_css
     assert "is-collapsed .wbc-conversation-status-marker" in styles
+    assert "is-status-expanding .wbc-conversation-status-marker" not in styles
+    assert "is-status-collapsing .wbc-conversation-status-marker" in styles
     settled_row_icon_css = styles.split(
         ".wbc-chat-card.track-marker-ready .wbc-chat-row-icon {", 1
     )[1].split("}", 1)[0]
     assert "opacity: 1" in settled_row_icon_css
-    assert "is-status-expanding .wbc-chat-card.track-marker-ready .wbc-chat-row-icon" in styles
+    assert "is-status-expanding .wbc-chat-card.track-marker-ready .wbc-chat-row-icon" not in styles
     assert "is-status-collapsing .wbc-chat-card.track-marker-ready .wbc-chat-row-icon" in styles
     assert "@keyframes wbc-status-enable-interaction" in styles
 
@@ -6707,73 +6719,86 @@ def test_workbench_surfaces_permission_reviews_and_describes_auto_accurately():
 def test_workbench_attachment_preview_falls_back_without_overflowing():
     source = workbench_chat_source()
     styles = workbench_style_source()
+    i18n = workbench_i18n_source()
 
     assert "failedImagePreviews" in source
     assert "onError={function () {" in source
     assert "showImagePreview" in source
     assert "function WbcMessageAttachment({ file, onOpenFile })" in source
-    assert 'var bubbleClassName = "wbc-bubble" + (hasInlineImage ? " with-inline-image" : "");' in source
-    message_attachment = source.split(
-        "function WbcMessageAttachment({ file, onOpenFile })", 1
-    )[1].split("function WbcUserMessage(", 1)[0]
-    assert "onError={function () { setImageFailed(true); }}" in message_attachment
-    assert 'className="wbc-inline-image"' in message_attachment
-    assert 'className="wbc-inline-image-preview"' in message_attachment
-    assert 'className="wbc-inline-image-footer"' in message_attachment
-    assert 'className="wbc-inline-image-actions"' in message_attachment
-    assert 'className={"wbc-inline-media " + viewKind}' in message_attachment
+    assert "function WbcUserAttachments({ attachments, onOpenFile })" in source
+    assert "function WbcUserImageGallery({ items, onOpenFile, onImageFailed })" in source
+    assert "with-inline-image" not in source
+    attachment_module = frontend_module_source("features/chat/message-attachments.jsx")
+    assert "onError={function () { if (setImageFailed) setImageFailed(true); }}" in attachment_module
+    assert 'className={"wbc-inline-image" + (hasOverflow ? " has-overflow" : "")}' in attachment_module
+    assert 'className="wbc-inline-image-preview"' in attachment_module
+    assert 'className="wbc-inline-image-caption"' in attachment_module
+    assert 'className="wbc-inline-image-overflow"' in attachment_module
+    assert 'className="wbc-inline-image-footer"' not in attachment_module
+    assert 'className="wbc-inline-image-actions"' in attachment_module
+    assert 'className={"wbc-inline-media " + viewKind}' in attachment_module
     assert (
         '<video src={file.url} controls preload="metadata" playsInline draggable="false" />'
-        in message_attachment
+        in attachment_module
     )
     assert (
         '<audio src={file.url} controls preload="metadata" draggable="false" />'
-        in message_attachment
+        in attachment_module
     )
-    assert 'className="wbc-inline-media-footer"' in message_attachment
-    assert 'draggable="true"' in message_attachment
-    assert "wbcStartFileDrag(event, file)" in message_attachment
-    assert 'draggable="false"' in message_attachment
-    assert "wbcCanOpenExternally(file)" in message_attachment
-    assert "WBC_ICONS.openExternal" in message_attachment
-    assert 'className: "wbc-inline-image-action"' in message_attachment
-    assert source.count("<WbcMessageAttachment key=") == 4
+    assert 'className="wbc-inline-media-footer"' in attachment_module
+    assert "wbcFileDragHandlers(file)" in attachment_module
+    assert 'data-file-drag-handle=""' in attachment_module
+    assert 'draggable="false"' in attachment_module
+    assert "wbcCanOpenExternally(file)" in attachment_module
+    assert "WBC_ICONS.openExternal" in attachment_module
+    assert 'className: "wbc-inline-image-action"' in attachment_module
+    assert 'className="wbc-user-attachments"' in attachment_module
+    assert 'className="wbc-user-media-single"' in attachment_module
+    assert 'className={"wbc-user-media-grid " + countClass}' in attachment_module
+    assert 'className="wbc-user-file-list"' in attachment_module
+    assert 'data-cyrene-context-menu="true"' in attachment_module
+    message_actions = frontend_module_source("features/chat/message-actions.jsx")
+    assert source.count("<WbcMessageAttachment key=") + message_actions.count("<WbcMessageAttachment key=") == 4
     assert "workbenchServices.library().FileVisual" in source
-    assert 'className="wbc-attach-file"' in message_attachment
-    assert 'wbcT("workbenchChat.openPreview", "Open preview")' in message_attachment
-    assert 'className={"wbc-msg-attachments" + (msg.content ? " after-copy" : "")}' in source
+    assert 'className="wbc-attach-file"' in attachment_module
+    assert 'wbcT("workbenchChat.openPreview", "Open preview")' in attachment_module
+    assert '"workbenchChat.showMoreImages": "Show {count} more images"' in i18n
+    assert '"workbenchChat.showMoreImages": "展开其余 {count} 张图片"' in i18n
+    assert '"workbenchChat.collapseImages": "Collapse"' in i18n
+    assert '"workbenchChat.collapseImages": "收起"' in i18n
     assert 'className={"wbc-attach-card" + (showImagePreview ? " image" : " file")}' in source
     assert ".wbc-attach-file-open" in styles
     assert ".wbc-inline-image-preview img" in styles
     message_row_rule = styles.split(".wbc-msg-row {", 1)[1].split("}", 1)[0]
     assert "justify-content: flex-end;" in message_row_rule
-    image_bubble_rule = styles.split(
-        ".wbc-msg.user .wbc-bubble.with-inline-image {", 1
-    )[1].split("}", 1)[0]
-    assert "width: min(calc(280px + 28px), 100%);" in image_bubble_rule
-    assert "max-width: 100%;" in image_bubble_rule
+    assert ".wbc-msg.user .wbc-bubble.with-inline-image" not in styles
+    assert ".wbc-user-attachments {" in styles
+    assert ".wbc-user-media-single .wbc-inline-image {" in styles
+    assert ".wbc-user-media-grid {" in styles
+    assert ".wbc-user-file-list .wbc-attach-file {" in styles
     assert ".wbc-inline-image-actions .wbc-inline-image-action" in styles
+    assert ".wbc-inline-image > .wbc-inline-image-actions {" in styles
+    assert ".wbc-inline-image-caption {" in styles
+    assert ".wbc-inline-image-footer" not in styles
     assert ".wbc-inline-media > video" in styles
     assert ".wbc-inline-media > audio" in styles
     assert "max-height: min(58vh, 520px);" in styles
     assert "width: calc(100% - 16px);" in styles
-    inline_image_rule = styles.split(".wbc-inline-image {", 1)[1].split("}", 1)[0]
-    assert "width: min(280px, 100%);" in inline_image_rule
-    preview_rule = styles.split(".wbc-inline-image-preview {", 1)[1].split("}", 1)[0]
-    assert "aspect-ratio: 1;" in preview_rule
-    preview_image_rule = styles.split(".wbc-inline-image-preview img {", 1)[1].split("}", 1)[0]
+    single_image_rule = styles.split(".wbc-user-media-single .wbc-inline-image {", 1)[1].split("}", 1)[0]
+    assert "max-width: min(244px, 100%);" in single_image_rule
+    inline_image_rule = styles.split("\n.wbc-inline-image {", 1)[1].split("}", 1)[0]
+    assert "width: fit-content;" in inline_image_rule
+    assert "border-radius: 12px;" in inline_image_rule
+    preview_rule = styles.split("\n.wbc-inline-image-preview {", 1)[1].split("}", 1)[0]
+    assert "aspect-ratio: 1;" not in preview_rule
+    preview_image_rule = styles.split("\n.wbc-inline-image-preview img {", 1)[1].split("}", 1)[0]
+    assert "width: auto;" in preview_image_rule
+    assert "height: auto;" in preview_image_rule
     assert "object-fit: cover;" in preview_image_rule
-    assert "border-radius: 11px;" in preview_image_rule
-    assert "border: 0;" in inline_image_rule
-    assert "background: transparent;" in inline_image_rule
-    actions_rule = styles.split(".wbc-inline-image-actions {", 1)[1].split("}", 1)[0]
-    footer_rule = styles.split(".wbc-inline-image-footer {", 1)[1].split("}", 1)[0]
-    assert "min-height: 34px;" in footer_rule
-    assert "background: var(--wb-card-bg);" in footer_rule
-    assert "box-shadow: var(--wbc-control-shadow);" in footer_rule
+    actions_rule = styles.split("\n.wbc-inline-image-actions {", 1)[1].split("}", 1)[0]
     assert "flex: 0 0 auto;" in actions_rule
     action_rule = styles.split(
-        ".wbc-inline-image-actions .wbc-inline-image-action {", 1
+        "\n.wbc-inline-image-actions .wbc-inline-image-action {", 1
     )[1].split("}", 1)[0]
     assert "display: inline-flex;" in action_rule
     assert "align-items: center;" in action_rule
@@ -6844,6 +6869,8 @@ def test_file_resource_drag_temporarily_disables_native_topbar_drag_region():
 def test_workbench_execution_card_uses_collapsible_activity_summary():
     source = workbench_chat_source()
     styles = workbench_style_source()
+    trace_cards = frontend_module_source("features/chat/trace-cards.jsx")
+    trace_pres = frontend_module_source("features/chat/trace-presentation.mjs")
 
     trace_rule = styles.split(".wbc-trace {", 1)[1].split("}", 1)[0]
     summary_rule = styles.split(".wbc-trace-summary {", 1)[1].split("}", 1)[0]
@@ -6862,7 +6889,7 @@ def test_workbench_execution_card_uses_collapsible_activity_summary():
     assert 'font-family: var(--mono, "IBM Plex Mono", ui-monospace, monospace);' in styles
     chevron_rule = styles.rsplit("\n.wbc-trace-summary-chevron {", 1)[1].split("}", 1)[0]
     assert "margin-left: 1px;" in chevron_rule
-    assert 'className="wbc-trace-summary"' in source
+    assert 'cls = "wbc-trace-summary"' in trace_cards
     assert 'new CustomEvent("workbench:trace-disclosure"' in source
     assert "detail: { anchor: event.currentTarget, expanding: nextExpanded }" in source
     assert 'thread.addEventListener("workbench:trace-disclosure", preserveTraceDisclosureAnchor);' in source
@@ -6870,29 +6897,12 @@ def test_workbench_execution_card_uses_collapsible_activity_summary():
     assert "thread.scrollTop += anchor.getBoundingClientRect().top - anchorTop;" in source
     assert "function wbcTraceActionKind(entry)" in source
     assert "function wbcTraceActionIcon(entry)" in source
-    assert 'if (kind === "search") return WBC_ICONS.search;' in source
-    assert 'if (kind === "command") return WBC_ICONS.slash;' in source
-    assert 'if (kind === "browser") return WBC_ICONS.browser;' in source
-    icon_block = source.split("function wbcTraceActionIcon(entry)", 1)[1].split(
-        "function wbcTraceCollapsedSummary", 1
-    )[0]
-    mapped_icons = re.findall(r"return WBC_ICONS\.([A-Za-z0-9_]+)", icon_block)
-    assert len(mapped_icons) == 25
-    assert len(mapped_icons) == len(set(mapped_icons))
-    assert 'className="wbc-trace-entry-icon" aria-hidden="true">{WBC_ICONS.brain}' in source
-    assert '{failed ? <span className="wbc-trace-entry-icon" aria-hidden="true">{wbcTraceActionIcon(entry)}</span> : null}' in source
-    assert "isRunning ? wbcTraceActionIcon(entry) : WBC_ICONS.check" in source
-    reasoning_icon_rule = styles.split(
-        ".wbc-trace-timeline-reasoning > .wbc-trace-entry-icon {", 1
-    )[1].split("}", 1)[0]
-    assert "height: calc(18.17px * var(--wb-ui-font-scale, 1));" in reasoning_icon_rule
-    assert "align-items: center;" in reasoning_icon_rule
-    assert "function wbcTraceCollapsedSummary(entries, fallback)" in source
-    assert "var toolEntries = traceEntries.filter(wbcIsToolTraceEntry);" in source
-    assert 'wbcT("workbenchChat.traceSummary", "Executed {count} tool calls", { count: toolEntries.length })' in source
-    assert "icon: WBC_ICONS.brain" in source
-    assert 'entry && entry.kind === "phase1"' in source
-    assert "if (phase1Entry) return" in source
+    assert "function wbcTraceCollapsedSummary(entries, fallback, live)" in source
+    assert "buildTraceCollapsedSummary(entries, fallback, live, wbcT, wbcLocalizedToolName)" in source
+    assert "WbcTraceDetailsList" in source
+    assert "WbcTraceImageCard" in trace_cards
+    assert "WbcTraceFileCard" in trace_cards
+    assert "WbcTraceThinkingBlock" in trace_cards
     assert 'wbcT("workbenchChat.phase1Understood", "Understood the request")' in source
     trace_timeline = frontend_module_source("features/chat/trace-timeline.mjs")
     assert "function wbcNormalizeReasoningText(text)" in trace_timeline
@@ -6902,30 +6912,13 @@ def test_workbench_execution_card_uses_collapsible_activity_summary():
     assert source.count("&& !(Array.isArray(last.progress) && last.progress.length)") == 2
     assert source.count("var activityHasReasoning = !!String(latestActivity && latestActivity.reasoning") == 3
     assert source.count("appendActivity(closeActivityTimeline(latest), { createdAt: eventAt })") == 3
-    assert 'className="wbc-trace-list wbc-trace-timeline"' in source
-    assert "var seen = new Set();" in source
-    assert "seen.has(key)" in source
+    assert "extractTraceImage" in trace_pres
+    assert "extractTraceFile" in trace_pres
 
     i18n = workbench_i18n_source()
     assert '"workbenchChat.thinkingProcess": "Thinking process"' in i18n
     assert '"workbenchChat.thinkingProcess": "思考过程"' in i18n
 
-    styles = workbench_style_source()
-    trace_mark = styles.split(".wbc-trace-mark {", 1)[1].split("}", 1)[0]
-    trace_mark_icon = styles.split(".wbc-trace-mark > svg {", 1)[1].split("}", 1)[0]
-    assert "font-size: calc(11.5px * var(--wb-ui-font-scale, 1));" in trace_mark
-    assert "height: calc(1.5 * 11.5px * var(--wb-ui-font-scale, 1));" in trace_mark
-    assert "width: 1em;" in trace_mark_icon
-    assert "height: 1em;" in trace_mark_icon
-    assert "var collapsedSummary = wbcTraceCollapsedSummary(entries, label);" in source
-    assert "summaryItems.map" not in source
-    assert "wbcTraceCollapsedLabel" not in source
-    assert "traceAction.repeated" not in source
-    assert 'className="wbc-trace-details"' in source
-    assert 'className={"wbc-trace-collapse" + (expanded ? " open" : "")}' in source
-    assert 'className="wbc-trace-collapse-inner"' in source
-    assert "aria-hidden={!expanded}" in source
-    assert 'aria-expanded={hasDetails ? expanded : undefined}' in source
     collapse_rule = styles.split(".wbc-trace-collapse {", 1)[1].split("}", 1)[0]
     collapse_open_rule = styles.split(".wbc-trace-collapse.open {", 1)[1].split("}", 1)[0]
     assert "grid-template-rows: 0fr;" in collapse_rule
@@ -6935,83 +6928,62 @@ def test_workbench_execution_card_uses_collapsible_activity_summary():
     assert "opacity: 1;" in collapse_open_rule
     detail_rule = styles.split(".wbc-trace-details {", 1)[1].split("}", 1)[0]
     assert "border: 0;" in detail_rule
+    assert "border-left:" not in detail_rule
     assert "background: transparent;" in detail_rule
-    assert 'className="wbc-trace-summary-preview"' not in source
-    assert "wbc-trace-summary-preview" not in styles
-    assert 'if (bashCommand !== null) return { kind: "generic", text: "", preview: "" };' in source
-    assert 'preview: wbcToolPreviewText(entry.preview)' in source
-    assert "{previewText ? <small>{wbcParenthesize(previewText)}</small> : null}" in source
-    assert '<small>{bashCommand}</small>' in source
-    assert ".wbc-trace-details .wbc-trace-mark" not in styles
-    assert 'className="wbc-trace-mark"' in source
-    assert "编辑了文件" in workbench_i18n_source()
-    i18n = workbench_i18n_source()
-    assert '"workbenchChat.traceAction.usedSkill": "使用了技能工具"' in i18n
-    assert '"workbenchChat.traceAction.usedTool": "使用了{tool}"' in i18n
-    assert '"workbenchChat.traceAction.conjunction": "并"' in i18n
-    assert '"workbenchChat.traceSummary": "执行了 {count} 次工具调用"' in i18n
-    assert '"workbenchChat.traceAction.executed"' not in i18n
+    assert ".wbc-trace-mini-card" in styles
+    assert ".wbc-trace-thumb" in styles
+    assert ".wbc-thinking-block[data-full=\"false\"] .wbc-thinking-block-text" in styles
 
 
 def test_workbench_trace_summary_counts_tools_instead_of_concatenating_names():
-    source = workbench_chat_source()
-    helpers = "function wbcTraceNormalizeName(" + source.split(
-        "function wbcTraceNormalizeName(", 1
-    )[1].split("function wbcTraceDedupeKeyForDisclosure", 1)[0]
+    module_path = (
+        Path(__file__).resolve().parent.parent
+        / "src/cyrene/workbench/webui/frontend/features/chat/trace-presentation.mjs"
+    )
     script = f"""
-const WBC_ICONS = new Proxy({{}}, {{ get: (_target, name) => String(name) }});
+import {{ buildTraceCollapsedSummary }} from {json.dumps(module_path.as_uri())};
 const messages = {{
-  "workbenchChat.traceSummary": "执行了 {{count}} 次工具调用",
-  "workbenchChat.traceAction.browsed": "操作了浏览器",
-  "workbenchChat.traceAction.usedTool": "使用了{{tool}}",
-  "workbenchChat.traceAction.conjunction": "并",
+  "workbenchChat.traceAction.browserNavigate": "打开了网页",
   "workbenchChat.traceAction.listSeparator": "、",
-  "toolName.browser_navigate": "浏览器导航",
+  "workbenchChat.traceBatch.count": "{{count}} 项",
   "toolName.cyrene_tools": "Cyrene 应用工具"
 }};
-function wbcT(key, fallback, params) {{
+const t = (key, fallback, params) => {{
   let value = messages[key] || fallback || key;
   Object.entries(params || {{}}).forEach(([name, replacement]) => {{
     value = value.split("{{" + name + "}}").join(String(replacement));
   }});
   return value;
-}}
-function wbcLocalizedToolName(toolName) {{
-  const raw = String(toolName || "").trim();
-  return wbcT("toolName." + raw, raw);
-}}
-eval({json.dumps(helpers)});
-const summary = wbcTraceCollapsedSummary([
-  {{ kind: "tool", tool: "browser_navigate" }},
+}};
+const localize = raw => t("toolName." + raw, raw);
+const summary = buildTraceCollapsedSummary([
+  {{ kind: "tool", tool: "browser_navigate", input: {{ url: "https://example.com" }} }},
   {{ kind: "tool", tool: "cyrene_tools" }}
-]);
-process.stdout.write(summary.label);
+], "", false, t, localize);
+process.stdout.write(JSON.stringify({{ verb: summary.verb, badge: summary.badge }}));
 """
     completed = subprocess.run(
-        ["node", "-e", script], check=True, capture_output=True, text=True
+        ["node", "--input-type=module", "-e", script], check=True, capture_output=True, text=True
     )
 
-    assert completed.stdout == "执行了 2 次工具调用"
+    assert json.loads(completed.stdout) == {"verb": "打开了网页、Cyrene 应用工具", "badge": "2 项"}
 
 
 def test_workbench_trace_summary_labels_guidance_as_steering():
-    source = workbench_chat_source()
-    helpers = "function wbcTraceNormalizeName(" + source.split(
-        "function wbcTraceNormalizeName(", 1
-    )[1].split("function wbcTraceDedupeKeyForDisclosure", 1)[0]
+    module_path = (
+        Path(__file__).resolve().parent.parent
+        / "src/cyrene/workbench/webui/frontend/features/chat/trace-presentation.mjs"
+    )
     script = f"""
-const WBC_ICONS = new Proxy({{}}, {{ get: (_target, name) => String(name) }});
-function wbcT(key, fallback) {{
-  return key === "workbenchChat.traceAction.steering" ? "引导中" : fallback;
-}}
-function wbcLocalizedToolName(toolName) {{ return String(toolName || ""); }}
-eval({json.dumps(helpers)});
-process.stdout.write(wbcTraceCollapsedSummary([
+import {{ buildTraceCollapsedSummary }} from {json.dumps(module_path.as_uri())};
+const t = (key, fallback) => (key === "workbenchChat.traceAction.steering" ? "引导中" : fallback);
+const summary = buildTraceCollapsedSummary([
   {{ kind: "steering", text: "引导中" }}
-]).label);
+], "", false, t, x => String(x || ""));
+process.stdout.write(summary.verb);
 """
     completed = subprocess.run(
-        ["node", "-e", script], check=True, capture_output=True, text=True
+        ["node", "--input-type=module", "-e", script], check=True, capture_output=True, text=True
     )
 
     assert completed.stdout == "引导中"
@@ -7497,7 +7469,7 @@ def test_workbench_live_trace_keeps_each_llm_activity_independent():
     assert 'type === "reasoning_delta" && handlers.onReasoningDelta' in chat
     assert 'type === "reasoning_done" && handlers.onReasoningDone' in chat
     assert 'reasoning: String(activity.reasoning || "") + delta' in chat
-    assert "function WbcLiveActivityCard({ activity, active, hasReplyText, live })" in chat
+    assert "function WbcLiveActivityCard({ activity, active, hasReplyText, live, onOpenFile })" in chat
     activity_card = chat.split("function WbcLiveActivityCard", 1)[1].split(
         "function WbcActivityGroup", 1
     )[0]
@@ -7546,11 +7518,11 @@ def test_workbench_live_trace_keeps_each_llm_activity_independent():
     assert "useWbcState(false)" not in live_message
     assert "useWbcState(0)" not in live_message
     assert "trace: hasLiveActivities ? []" in chat
-    assert 'summaryRunning ? <span className="wb-spinner small" aria-hidden="true" /> : null' in trace_card
-    assert "isRunning ? wbcTraceActionIcon(entry) : WBC_ICONS.check" in trace_card
+    trace_cards = frontend_module_source("features/chat/trace-cards.jsx")
+    assert 'summaryRunning ? <span className="wb-spinner small" aria-hidden="true" /> : null' in trace_cards
     assert 'isRunning ? <span className="wb-spinner small" /> : WBC_ICONS.check' not in trace_card
-    assert 'var hasRunningEntries = live && entries.some(function (entry)' in trace_card
-    assert 'var summaryRunning = hasRunningEntries || activityRunning;' in trace_card
+    assert 'var hasRunningEntries = Boolean(live) && entries.some(function (entry)' in trace_card
+    assert 'var summaryRunning = hasRunningEntries || (Boolean(live) && running !== false);' in trace_card
     assert 'var isRunning = live && entryStatus === "running";' in trace_card
     assert 'aria-busy={summaryRunning ? "true" : undefined}' in trace_card
     assert '.wbc-trace.live[aria-busy="true"] .wbc-trace-summary b' in css
@@ -7943,6 +7915,59 @@ def test_workbench_tool_names_localize_toolbox_operations_and_delegated_tools():
     assert result == ["查看可用工具", "查看工具说明", "检查页面"]
 
 
+def test_workbench_tool_names_localize_normalized_profile_stats_keys():
+    result = _run_workbench_trace_i18n_js(
+        """
+[
+  window.WorkbenchI18n.toolName("card_update", "zh"),
+  window.WorkbenchI18n.toolName("card_update", "en"),
+  window.WorkbenchI18n.toolName("card_create", "zh"),
+  window.WorkbenchI18n.toolName("card_get", "zh"),
+  window.WorkbenchI18n.toolName("card_list", "zh"),
+  window.WorkbenchI18n.toolName("card_pin", "zh"),
+  window.WorkbenchI18n.toolName("card_archive", "zh"),
+  window.WorkbenchI18n.toolName("glob", "zh"),
+  window.WorkbenchI18n.toolName("toolbox_card_update", "zh"),
+  window.WorkbenchI18n.toolName("ppt_create_slide", "zh"),
+  window.WorkbenchI18n.toolName("cyrene_boost", "zh"),
+  window.WorkbenchI18n.toolName("cyrene_goal", "zh"),
+  wbcToolPreviewText("list")
+]
+"""
+    )
+
+    assert result == [
+        "修改卡片",
+        "Update card",
+        "创建卡片",
+        "读取卡片",
+        "列出卡片",
+        "固定卡片",
+        "归档卡片",
+        "查找文件",
+        "修改卡片",
+        "新建 PowerPoint 页面",
+        "Boost 并行任务调度",
+        "对话目标",
+        "列出可用工具",
+    ]
+
+
+def test_session_live_activity_localizes_tool_names_and_browsing_label():
+    activity = frontend_module_source("features/session/activity.jsx")
+    i18n = workbench_i18n_source()
+
+    assert 'localized.kind === "tool" || localized.isTool' in activity
+    assert 'wbT("workbench.activity.browsing", "Browsing")' in activity
+    assert 'tool: wbT("toolName." + toolName, toolName)' in activity
+    assert i18n.count('"workbench.activity.browsing"') == 2
+    assert '"settings.telegramToken": "Telegram 机器人令牌"' in i18n
+    assert '"settings.zoteroLocalApiUrl": "本地 API 地址"' in i18n
+    assert '"workbenchChat.contextAuditTreeId": "树 ID"' in i18n
+    assert '"workbenchChat.contextAuditRootId": "根节点 ID"' in i18n
+    assert '"workbenchChat.contextAuditLeafId": "叶节点 ID"' in i18n
+
+
 def test_workbench_live_tool_events_expose_the_deferred_operation_name():
     source = frontend_module_source("features/chat/agent-events.jsx")
     helper = "function wbcAgentToolDisplayName(" + source.split(
@@ -8030,18 +8055,16 @@ def test_workbench_chat_last_user_message_has_retry_action():
     history = source.split("function wbcRenderHistoryMessage(", 1)[1].split(
         "function useWbcComposerReserveHeight(", 1
     )[0]
-    user_message = source.split("function WbcUserMessage(", 1)[1].split(
-        "function WbcAgentFiles(", 1
-    )[0]
+    message_actions = frontend_module_source("features/chat/message-actions.jsx")
 
     assert 'var user = "";' in projection
     assert 'lastUserId: lastMessageIds.user' in projection
     assert 'String(msg.id || "") === context.lastUserId' in history
     assert "onRetryMessage={canRetryUser && context.onRetryMessage ? context.retryHistoryMessage : null}" in history
     assert "function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessage })" in source
-    assert "onClick={function () { onRetryMessage(msg.id); }}" in user_message
-    assert "WBC_ICONS.retry" in user_message
-    assert 'wbcT("workbenchChat.retryUserMessage", "Retry message")' in user_message
+    assert "onClick={function () { onRetryMessage(msg.id); }}" in message_actions
+    assert "WBC_ICONS.retry" in message_actions
+    assert 'wbcT("workbenchChat.retryUserMessage", "Retry message")' in message_actions
     assert '"workbenchChat.retryUserMessage": "重试消息"' in i18n
 
 
@@ -8345,7 +8368,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.4.3" in index
+    assert "workbench.css?v=0.9.4.5" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8365,7 +8388,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.3"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.5"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8690,7 +8713,7 @@ def test_workbench_chat_directory_picker_supports_desktop_and_browser_modes():
     assert "workspaceOptions.push({ path: normalized, isDefault: normalized === projectWorkspacePath })" in chat
     assert 'wbcT("workbenchChat.defaultWorkspace", "Default workspace")' in chat
     assert '"workbenchChat.defaultWorkspace": "Default workspace"' in i18n
-    assert '"workbenchChat.defaultWorkspace": "默认 workspace"' in i18n
+    assert '"workbenchChat.defaultWorkspace": "默认工作区"' in i18n
 
 
 def test_workbench_chat_workspace_chip_follows_project_until_user_overrides_it():
@@ -8812,7 +8835,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.3"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.5"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8869,7 +8892,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.3"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.5"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -10744,7 +10767,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.3">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.5">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

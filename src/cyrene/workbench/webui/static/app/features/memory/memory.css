@@ -1934,7 +1934,7 @@ html[data-theme="dark"] .wb-mem-main {
 .wb-item-context-menu button {
   width: 100%; min-height: 34px;
   display: flex; align-items: center; gap: 9px;
-  padding: 6px 9px; border: 0; border-radius: 7px;
+  padding: 6px 9px; border: 0; border-radius: max(7px, calc(var(--wb-flyout-radius, 14px) - 7px));
   background: transparent; color: var(--wb-text, #1f252d);
   font: inherit; font-size: calc(12.5px * var(--wb-ui-font-scale, 1));
   text-align: left; cursor: pointer;

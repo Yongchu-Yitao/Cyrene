@@ -242,8 +242,14 @@ async def controller_model(peer_id, payload):
     from cyrene.core.context.images import has_local_images
     if has_local_images(arguments.get("messages") or []):
         raise ValueError("Remote model images must be transferred as image data")
-    context = PluginContext(tree_id=task_id, data={"session_id": chat[OWNER],
-        "run_context": {"session_id": task_id, "permission_mode": "auto"}}, services=dict(scope.active_services))
+    context_data = {
+        "session_id": chat[OWNER],
+        "run_context": {"session_id": task_id, "permission_mode": "auto"},
+    }
+    task_effort = str(chat.get("reasoningEffort") or "").strip().lower()
+    if task_effort:
+        context_data["reasoning_effort_override"] = task_effort
+    context = PluginContext(tree_id=task_id, data=context_data, services=dict(scope.active_services))
     outcome = await runtime.call(MODEL_ROUTER_PLUGIN, arguments, context)
     if not outcome.success:
         raise ValueError(outcome.error or "Local model call failed")

@@ -98,7 +98,11 @@ def register_file_routes(router: APIRouter, context: ChatRouteContext) -> None:
         return {"change": change}
 
     @router.get("/api/workbench/chats/{chat_id}/files/{file_path:path}")
-    async def api_workbench_chat_file(chat_id: str, file_path: str):
+    async def api_workbench_chat_file(
+        chat_id: str,
+        file_path: str,
+        download: bool = False,
+    ):
         """Preview/download a tracked agent file inside the chat's workspace."""
         payload = await asyncio.to_thread(_read_chats_store)
         chat = _find_chat(payload, chat_id)
@@ -153,4 +157,9 @@ def register_file_routes(router: APIRouter, context: ChatRouteContext) -> None:
             )
         filename = Path(str(tracked.get("name") or target.name)).name or target.name
         media_type = str(tracked.get("content_type") or "").strip() or mimetypes.guess_type(filename)[0] or "application/octet-stream"
-        return FileResponse(target, filename=filename, media_type=media_type)
+        return FileResponse(
+            target,
+            filename=filename,
+            media_type=media_type,
+            content_disposition_type="attachment" if download else "inline",
+        )

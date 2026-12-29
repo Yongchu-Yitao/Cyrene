@@ -522,8 +522,10 @@ class ConversationRuntime:
         source_leaf_id: str = "",
         boundary_node_id: str = "",
         include_boundary: bool = False,
+        include_user_node: bool = False,
+        copy_all: bool = False,
     ) -> dict[str, Any]:
-        """Copy the active source prefix before one user turn into a new tree."""
+        """Copy the active source prefix before (or up to) one turn into a new tree."""
 
         source_id = str(source_chat_id or "").strip()
         target_id = str(target_chat_id or "").strip()
@@ -532,7 +534,7 @@ class ConversationRuntime:
             raise ValueError("source and target chat ids are required")
         if source_id == target_id:
             raise ValueError("source and target chat ids must differ")
-        if ordinal < 1 and not boundary_node_id:
+        if ordinal < 1 and not boundary_node_id and not copy_all:
             raise ValueError("user_ordinal must be at least one")
         self._close_idle_bridge_sync(source_id)
         self._close_idle_bridge_sync(target_id)
@@ -564,15 +566,16 @@ class ConversationRuntime:
             leaf = router.get_node(source.id, source_leaf_id) if source_leaf_id else select_context_leaf(nodes, router.committed_state(source.id)[0])
             path = router.get_path(source.id, leaf.id)
             seen_users = 0
-            cutoff = -1
-            for index, node in enumerate(path):
-                value = node.value if isinstance(node.value, Mapping) else {}
-                if value.get("role") != "user":
-                    continue
-                seen_users += 1
-                if seen_users == ordinal:
-                    cutoff = index
-                    break
+            cutoff = len(path) if copy_all else -1
+            if not copy_all and not boundary_node_id:
+                for index, node in enumerate(path):
+                    value = node.value if isinstance(node.value, Mapping) else {}
+                    if value.get("role") != "user":
+                        continue
+                    seen_users += 1
+                    if seen_users == ordinal:
+                        cutoff = index + int(include_user_node)
+                        break
             if boundary_node_id:
                 cutoff = next((i + int(include_boundary) for i, n in enumerate(path) if n.id == boundary_node_id), -1)
             if cutoff < 1:
@@ -926,6 +929,15 @@ class ConversationRuntime:
             str(chat.get("assistantOwnerSessionId") or "")
             if chat and chat.get("kind") == "assistant-task" else ""
         )
+        if (
+            chat
+            and chat.get("kind") == "assistant-task"
+            and not str(chat.get("modelSelectionId") or "").strip()
+            and str(chat.get("reasoningEffort") or "").strip()
+        ):
+            plugin_context_data["reasoning_effort_override"] = str(
+                chat.get("reasoningEffort") or ""
+            ).strip().lower()
         if config.model_identity:
             plugin_context_data["model_identity"] = _clone_json(
                 dict(config.model_identity)
@@ -1028,6 +1040,17 @@ class ConversationRuntime:
                         )
                     else:
                         session_data.pop("model_identity", None)
+                    if isinstance(effective.chat_metadata, Mapping):
+                        if (
+                            effective.chat_metadata.get("kind") == "assistant-task"
+                            and not str(effective.chat_metadata.get("modelSelectionId") or "").strip()
+                            and str(effective.chat_metadata.get("reasoningEffort") or "").strip()
+                        ):
+                            session_data["reasoning_effort_override"] = str(
+                                effective.chat_metadata.get("reasoningEffort") or ""
+                            ).strip().lower()
+                        else:
+                            session_data.pop("reasoning_effort_override", None)
 
                 session_services = getattr(bridge.session, "_plugin_service_values", None)
                 if isinstance(session_services, dict):

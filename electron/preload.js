@@ -71,6 +71,24 @@ contextBridge.exposeInMainWorld('cyrene', {
   showItemInFolder: (filePath) => ipcRenderer.invoke('shell:show-item-in-folder', {
     path: String(filePath == null ? '' : filePath),
   }),
+  openPath: (filePath) => ipcRenderer.invoke('shell:open-path', {
+    path: String(filePath == null ? '' : filePath),
+  }),
+  openExternalUrl: (url) => ipcRenderer.invoke('shell:open-external-url', {
+    url: String(url == null ? '' : url),
+  }),
+  listOpenWithApps: (target) => ipcRenderer.invoke(
+    'shell:list-open-with-apps',
+    target && typeof target === 'object' ? target : { path: String(target == null ? '' : target) }
+  ),
+  openWith: (target, options) => ipcRenderer.invoke(
+    'shell:open-with',
+    Object.assign(
+      {},
+      target && typeof target === 'object' ? target : { path: String(target == null ? '' : target) },
+      options && typeof options === 'object' ? options : {}
+    )
+  ),
   pickDirectory: () => ipcRenderer.invoke('dialog:pick-directory'),
   pickExtensionPath: (options) => ipcRenderer.invoke('dialog:pick-extension-path', options || {}),
   pickBackupSavePath: (options) => ipcRenderer.invoke('dialog:pick-backup-save-path', options || {}),

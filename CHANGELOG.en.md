@@ -2,6 +2,41 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.4.5] - 2026-12-29
+
+### Features and interface updates
+
+#### 1. Message editing, organization and branches
+
+- Add message actions for copying, editing, retrying, branching and deleting. Delete one message, multiple selected messages or everything from a chosen point; active conversations ask you to wait for work to finish.
+- Edit user messages in place and continue, or create a branch while preserving the original conversation. Available actions reflect the selected assistant's support.
+- Keep execution records and subsequent context aligned with edits and deletions, reducing stale context, orphaned activity cards and misplaced records.
+
+#### 2. Files, attachments and links
+
+- Add a shared context menu across attachments, tool results, project files, resource lists, split panes and top-bar resources. Copy paths or links, download, open, reveal files or choose an application where supported.
+- On desktop, list available applications or choose another app to open a file. Improve feedback for missing files, unavailable downloads and failed opens, resolving each action to its actual file.
+- Improve dragging, previews and resource splits, including conflicts with native window drag regions. Refine attachment, file and image cards, with images retaining their content proportions.
+
+#### 3. Chat interface and execution history
+
+- Refresh message, reply, thinking, tool and error-card presentation, including spacing, corners, colors and text contrast in light and dark themes.
+- Show action-based execution summaries, counts and file or image results, with expandable details and direct file access. Improve tool arguments, result snapshots, historical traces and localized labels.
+- Improve scroll anchoring and bottom-following when details expand, messages are removed or windows and split panes resize.
+- Refine top-bar status islands, session and project menus, resource panels and assistant cards, including popup placement, layering and readability. Expand Chinese tool names and interface translations.
+
+#### 4. Voice and assistant reasoning
+
+- Share the personal assistant's voice connection and state across surfaces, with top-bar controls. Improve connection retention, idle cleanup and restarting when chat panels change or close.
+- Improve voice capability checks, connection waiting, startup errors and stop cleanup to reduce duplicate starts, inconsistent status and lingering microphone use.
+- Prefer a supported lower reasoning effort for regular assistant interaction and a higher effort for Boost work. Reflect the effective choice in reasoning controls.
+
+#### 5. Model calls and result feedback
+
+- Improve attribution of truncated replies, prematurely closed streams and unavailable fallback models, retaining the original response error instead of masking it with a later connection failure.
+- Reduce stacked automatic retries after incomplete-response retries are exhausted, and retain stream diagnostics for clearer recovery.
+- Improve waiting for longer external-assistant requests and access to remote-task results, knowledge files and attachments.
+
 ## [0.9.4.3] - 2026-12-29
 
 ### Features and interface updates

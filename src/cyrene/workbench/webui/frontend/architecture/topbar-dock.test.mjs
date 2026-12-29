@@ -158,3 +158,177 @@ test("only compact tab centers shrink below the desktop minimum in a short windo
     assert.equal(menu.height, compact ? 136 : 180)
   }
 })
+
+test("topbar voice island only shows when assistant voice mode is ready and uses island styling", () => {
+  const source = fs.readFileSync(path.join(FRONTEND_ROOT, "features/shell/topbar.jsx"), "utf8")
+  const css = fs.readFileSync(path.join(FRONTEND_ROOT, "workbench.css"), "utf8")
+  const compiled = transformSync(source + "\nexport { WorkbenchTopbarVoiceIsland };", { loader: "jsx", format: "cjs", jsx: "transform" }).code
+
+  let voiceState = { ready: false, active: false, busy: false, speaking: false }
+  let toggled = 0
+  const DuplexWaveIcon = function DuplexWaveIcon() {}
+  const moduleObj = { exports: {} }
+  const reactStub = {
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useRef: (v) => ({ current: v }),
+    useState: (v) => [typeof v === "function" ? v() : v, () => {}],
+    createElement: (type, props, ...children) => ({ type, props: { ...(props || {}), children } }),
+    Fragment: Symbol("Fragment"),
+  }
+  const stubs = {
+    "../../shared/runtime/services.jsx": { workbenchServices: { model: () => ({}), i18n: () => ({ use: () => ({ t: (_k, f) => f }) }) } },
+    "../../workbench-chat.jsx": {
+      AssistantDuplexVoice: {
+        snapshot: () => voiceState,
+        subscribe: (fn) => { fn(voiceState); return () => {} },
+        toggle: () => { toggled += 1 },
+      },
+      DuplexWaveIcon,
+      wbcSetPluginViewDrag: () => {},
+    },
+  }
+  vm.runInNewContext(compiled, {
+    module: moduleObj,
+    exports: moduleObj.exports,
+    React: reactStub,
+    require: (id) => stubs[id] || {},
+    window: {},
+    document: {},
+    setTimeout,
+    clearTimeout,
+  })
+  const { WorkbenchTopbarVoiceIsland } = moduleObj.exports
+  const t = (_k, fallback) => fallback
+
+  // Hidden when duplex plugin is disabled or API voice is not ready.
+  assert.equal(WorkbenchTopbarVoiceIsland({ duplexAvailable: false, t }), null)
+  assert.equal(WorkbenchTopbarVoiceIsland({ duplexAvailable: true, t }), null)
+
+  // Visible as a topbar island with DuplexWaveIcon when assistant voice mode is ready.
+  voiceState = { ready: true, active: false, busy: false, speaking: false }
+  const idle = WorkbenchTopbarVoiceIsland({ duplexAvailable: true, t })
+  assert.match(idle.props.className, /\bworkbench-island\b/)
+  assert.match(idle.props.className, /\bworkbench-voice-island\b/)
+  const idleBtn = idle.props.children[0]
+  assert.match(idleBtn.props.className, /\bworkbench-island-inner\b/)
+  assert.match(idleBtn.props.className, /\bworkbench-voice-command-btn\b/)
+  assert.equal(idleBtn.props["aria-pressed"], false)
+  assert.equal(idleBtn.props.disabled, false)
+  assert.equal(idleBtn.props.children[0].type, DuplexWaveIcon)
+  idleBtn.props.onClick()
+  assert.equal(toggled, 1)
+
+  // Active & speaking state updates island classes while keeping DuplexWaveIcon animated.
+  voiceState = { ready: true, active: true, busy: false, speaking: true }
+  const active = WorkbenchTopbarVoiceIsland({ duplexAvailable: true, t })
+  assert.match(active.props.className, /\bis-active\b/)
+  assert.match(active.props.className, /\bis-speaking\b/)
+  const activeBtn = active.props.children[0]
+  assert.equal(activeBtn.props["aria-pressed"], true)
+  assert.equal(activeBtn.props.children[0].type, DuplexWaveIcon)
+
+  // CSS styles the voice island to match the 36px topbar islands.
+  assert.match(css, /\.workbench-island\.workbench-voice-island\s*\{[^}]*height:\s*36px/)
+  assert.match(source, /<WorkbenchTopbarVoiceIsland duplexAvailable=\{duplexAvailable\} t=\{t\} \/>/)
+})
+
+test("runtime dock opens non-collection plugins and island split views in the assistant page without switching to chat", () => {
+  const dispatched = []
+  const openedPages = []
+  const rafQueue = []
+  const win = {
+    innerWidth: 1024,
+    innerHeight: 600,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length },
+    dispatchEvent: (evt) => { dispatched.push(evt); return true },
+  }
+  const source = fs.readFileSync(path.join(FRONTEND_ROOT, "features/shell/topbar-runtime-dock.jsx"), "utf8")
+  const compiled = transformSync(source, { loader: "jsx", format: "cjs", jsx: "transform" }).code
+  const moduleObj = { exports: {} }
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type
+      this.detail = init.detail
+      this.cancelable = Boolean(init.cancelable)
+      this.defaultPrevented = false
+    }
+    preventDefault() { this.defaultPrevented = true }
+  }
+  const stubs = {
+    "../../shared/runtime/services.jsx": { workbenchServices: {} },
+    "../../shared/browser/overlays.jsx": { wbSetBrowserOverlayObscured: () => {} },
+    "../../platform/plugins.jsx": { pluginLocalizedField: () => "" },
+    "../../workbench-chat.jsx": { wbcSetPluginViewDrag: () => {}, wbcSetResourceDrag: () => {} },
+    "./topbar-presentation.jsx": { readTopbarMenuTop: () => 52, readTopbarPortalTheme: () => ({}) },
+  }
+  vm.runInNewContext(compiled, {
+    module: moduleObj,
+    exports: moduleObj.exports,
+    React: {
+      useEffect: () => {},
+      useLayoutEffect: () => {},
+      useRef: (v) => ({ current: v }),
+      useState: (v) => [typeof v === "function" ? v() : v, () => {}],
+      createElement: () => null,
+      Fragment: Symbol("Fragment"),
+    },
+    require: (id) => stubs[id] || {},
+    window: win,
+    CustomEvent: FakeCustomEvent,
+    document: {},
+    setTimeout,
+    clearTimeout,
+  })
+  const { resolveRuntimeActionPage, resolveDockDragPage, createRuntimeDockActions } = moduleObj.exports
+  const usageTool = { pack_id: "provider_usage", id: "usage", view: "usage", title: "Provider 用量" }
+  const collectionTool = { pack_id: "cyrene_remote_desktop", id: "remote_desktop", view: "main", presentation: "collection" }
+
+  assert.equal(resolveRuntimeActionPage({ type: "open-plugin", tool: usageTool }, "cyrene"), "cyrene")
+  assert.equal(resolveRuntimeActionPage({ type: "open-plugin", tool: collectionTool }, "cyrene"), "chat")
+  assert.equal(resolveRuntimeActionPage({ type: "open-terminal", terminalId: "t1" }, "cyrene"), "chat")
+  assert.equal(resolveRuntimeActionPage({ type: "open-plugin", tool: usageTool }, "schedule"), "chat")
+  assert.equal(resolveDockDragPage("plugin", "cyrene"), "cyrene")
+  assert.equal(resolveDockDragPage("terminal", "cyrene"), "chat")
+  assert.equal(resolveDockDragPage("plugin", "schedule"), "chat")
+
+  const actions = createRuntimeDockActions({
+    activePage: "cyrene",
+    onOpenPage: (page) => openedPages.push(page),
+    pop: { close: () => {} },
+    islandPop: { close: () => {}, setDragging: () => {} },
+    setDragging: () => {},
+    refreshTerminals: () => {},
+  })
+
+  actions.openPlugin(usageTool)
+  assert.deepEqual(openedPages, [])
+  assert.equal(dispatched.at(-1).detail.targetPage, "cyrene")
+  assert.deepEqual({ ...dispatched.at(-1).detail.openOptions }, {
+    replaceWorkspace: false,
+    restore: false,
+    side: "right",
+    ownerScope: "chat",
+  })
+
+  actions.openIslandSplitView(
+    { pack_id: "provider_usage", id: "usage_island", title: "Provider 用量", popover: { mode: "view", view: "usage" } },
+    { state: { period: "live" } }
+  )
+  assert.deepEqual(openedPages, [])
+  assert.equal(dispatched.at(-1).detail.targetPage, "cyrene")
+  assert.equal(dispatched.at(-1).detail.tool.view, "usage")
+
+  actions.startDrag("plugin")
+  actions.startIslandDrag()
+  assert.deepEqual(openedPages, [])
+
+  actions.openPlugin(collectionTool)
+  assert.deepEqual(openedPages, ["chat"])
+  assert.equal(dispatched.at(-1).detail.targetPage, "chat")
+
+  actions.startDrag("terminal")
+  assert.deepEqual(openedPages, ["chat", "chat"])
+})

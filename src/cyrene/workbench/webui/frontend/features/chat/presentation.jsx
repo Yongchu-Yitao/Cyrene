@@ -190,6 +190,7 @@ function wbcToolPreviewText(preview) {
   if (!text) return "";
   var operationKeys = {
     discover: "toolOperation.discover",
+    list: "toolOperation.list",
     describe: "toolOperation.describe",
     invoke: "toolOperation.invoke",
     list_targets: "toolOperation.list_targets",

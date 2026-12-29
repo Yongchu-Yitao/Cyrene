@@ -330,12 +330,12 @@ html[data-theme="light"] .wbc-assistant-home {color-scheme:light}
 .wbc-source-quote {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin-top:8px;padding-inline-start:10px;border-inline-start:2px solid var(--wb-line-2);color:var(--wb-muted);font-size:13px;line-height:1.6}
 
 .wbc-msg-body .wbc-assistant-card.in-prose {
-  width:fit-content; max-width:100%; margin:0.6em 0; border:0; background:transparent;
+  width:fit-content; max-width:100%; margin:0.6em 0; border:0; background:transparent; box-shadow:none;
 }
 .wbc-assistant-card.in-prose .wbc-card-blocks {padding:0}
 .wbc-assistant-card.in-prose .wbc-card-embed iframe {border:0;border-radius:0}
 
-.wbc-assistant-card.in-prose {font-size:inherit;line-height:1.55;border-radius:0}
+.wbc-assistant-card.in-prose {font-size:inherit;line-height:1.55;border-radius:0;box-shadow:none}
 .wbc-assistant-card.in-prose .wbc-card-metrics strong {font-size:1.31em;line-height:1.4}
 .wbc-assistant-card.in-prose .wbc-card-block h4,
 .wbc-assistant-card.in-prose .wbc-card-description,
@@ -393,7 +393,7 @@ html[data-theme="light"] .wbc-assistant-home {color-scheme:light}
 .wbc-folio.book .wbc-folio-stage{border-left:3px solid #839382;border-radius:3px 9px 8px 3px;overflow:hidden}
 .wbc-folio-page{position:relative;grid-area:1/1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:auto;background:var(--wb-card-bg,var(--surface-1));border:1px solid var(--wb-line,var(--line));border-radius:inherit;z-index:1}
 .wbc-folio-page[data-rank="0"]{z-index:4}
-.wbc-folio-page>.wbc-assistant-card{width:100%;max-width:none;margin:0;border:0;border-radius:inherit;background:transparent}
+.wbc-folio-page>.wbc-assistant-card{width:100%;max-width:none;margin:0;border:0;border-radius:inherit;box-shadow:none;background:transparent}
 .wbc-folio-page>.wbc-card-snapshot{margin:12px}
 .wbc-folio.book .wbc-folio-board{position:relative;grid-area:1/1;min-width:0;min-height:13rem}
 .wbc-folio.book .wbc-folio-cover{position:relative;min-height:100%;box-sizing:border-box}
