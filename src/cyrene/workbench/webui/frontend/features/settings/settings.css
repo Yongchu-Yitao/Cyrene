@@ -571,7 +571,7 @@ html[data-theme] .settings-overlay :where(.wb-input, .wb-select, .wb-textarea):f
 }
 
 /* Native pickers and the editable model picker share the timezone field's surface and chevron. */
-html[data-theme] select:not([multiple]):is(:not([size]), [size="1"]):where(:not(.route-value select, .wbc-workspace-action-picker select, .wbc-workspace-review-source select, .wbc-workspace-review-file select, .wbc-subagent-round select)),
+html[data-theme] select:not([multiple]):is(:not([size]), [size="1"]):where(:not(.route-value select, .wbc-workspace-action-picker select, .wbc-workspace-review-source select, .wbc-workspace-review-file select, .wbc-subagent-round select, .wbc-boost-agent-select)),
 html[data-theme] .settings-overlay .wb-mcfg-model-combobox-control input[role="combobox"] {
   --wb-select-surface: var(--wb-settings-control-bg, color-mix(in srgb, var(--wb-card-bg, var(--bg-1)) 88%, var(--wb-surface, var(--bg))));
   box-sizing: border-box;

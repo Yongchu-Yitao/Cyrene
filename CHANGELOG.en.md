@@ -37,6 +37,7 @@
 - Reduce stacked automatic retries after incomplete-response retries are exhausted, and retain stream diagnostics for clearer recovery.
 - Improve waiting for longer external-assistant requests and access to remote-task results, knowledge files and attachments.
 - Reuse loaded conversations when moving into split panes, and smooth opening or closing the second column to reduce reloads and abrupt width changes.
+- Refine Boost assistant pickers with compact sizing, spacing, theme colors and hover/focus/disabled states, avoiding interference from generic select styling.
 
 ## [0.9.4.3] - 2026-12-29
 

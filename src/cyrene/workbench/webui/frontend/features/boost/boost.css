@@ -1592,36 +1592,63 @@ html[data-theme="dark"] .workbench-shell {
 .wbc-boost-agent-switch-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
-.wbc-boost-agent-select {
-  height: 24px;
-  padding: 0 22px 0 8px;
+.wbc-boost-agent-switch-wrap .wbc-boost-meta-label {
+  padding-top: 0;
+}
+
+.wbc-boost-pane .wbc-boost-agent-select {
+  box-sizing: border-box;
+  height: 22px;
+  min-height: 22px;
+  max-width: 112px;
+  padding: 0 18px 0 7px;
   border: 1px solid var(--wb-line);
-  border-radius: 7px;
-  background: var(--wb-surface);
-  color: var(--wb-ink);
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
-  font-weight: 500;
+  border-radius: 6px;
+  background-color: var(--wb-card-bg);
+  background-position: right 4px center;
+  background-size: 12px;
+  color: var(--wb-text);
+  font-size: calc(11px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 560;
+  line-height: 1;
+  outline: none;
+  box-shadow: none;
   cursor: pointer;
-  max-width: 132px;
   text-overflow: ellipsis;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.wbc-boost-agent-select.is-header {
-  height: 26px;
-  border-radius: 999px;
-  padding: 0 10px;
+.wbc-boost-pane .wbc-boost-agent-select.is-header {
+  height: 24px;
+  min-height: 24px;
+  max-width: 104px;
+  padding: 0 20px 0 8px;
+  border-radius: 7px;
+  background-color: var(--wb-modal-soft);
+  background-position: right 5px center;
+  font-weight: 600;
 }
 
-.wbc-boost-agent-select:hover:not(:disabled) {
-  border-color: var(--wb-accent);
+.wbc-boost-pane .wbc-boost-agent-select:hover:not(:disabled),
+.wbc-boost-pane .wbc-boost-agent-select:focus:not(:disabled),
+.wbc-boost-pane .wbc-boost-agent-select:focus-visible:not(:disabled) {
+  border-color: color-mix(in srgb, var(--wb-accent) 48%, var(--wb-line));
+  background-color: var(--wb-modal-soft-hover);
+  outline: none;
+  box-shadow: none;
 }
 
-.wbc-boost-agent-select:disabled {
+.wbc-boost-pane .wbc-boost-agent-select:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.wbc-boost-pane .wbc-boost-agent-select option {
+  background-color: var(--wb-card-bg);
+  color: var(--wb-text);
 }
 
 @media (prefers-reduced-motion: reduce) {
