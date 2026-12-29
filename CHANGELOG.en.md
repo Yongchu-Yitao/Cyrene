@@ -36,6 +36,7 @@
 - Improve attribution of truncated replies, prematurely closed streams and unavailable fallback models, retaining the original response error instead of masking it with a later connection failure.
 - Reduce stacked automatic retries after incomplete-response retries are exhausted, and retain stream diagnostics for clearer recovery.
 - Improve waiting for longer external-assistant requests and access to remote-task results, knowledge files and attachments.
+- Reuse loaded conversations when moving into split panes, and smooth opening or closing the second column to reduce reloads and abrupt width changes.
 
 ## [0.9.4.3] - 2026-12-29
 

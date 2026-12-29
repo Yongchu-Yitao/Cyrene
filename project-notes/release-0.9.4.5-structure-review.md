@@ -32,4 +32,3 @@ Reviewed JavaScript scope changes:
 - `src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain.<anonymous>#10`: lines 99 → 100.
 
 Latest pane-split continuity changes reviewed; width transitions preserve prior geometry and reduced-motion behavior.
-

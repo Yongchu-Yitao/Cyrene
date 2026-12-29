@@ -152,8 +152,6 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
   runtimeEngine = runtimeEngine || WorkbenchChatRuntimes;
   var [chat, setChat] = useWbcState(function () { return wbcSplitChatSeed(initialChat, chatId); });
   var [loading, setLoading] = useWbcState(function () { return !wbcSplitChatSeed(initialChat, chatId); });
-  var initialChatRef = useWbcRef(initialChat);
-  initialChatRef.current = initialChat;
   var [error, setError] = useWbcState(""); var [streamText, setStreamText] = useWbcState("");
   var [streamNotifications, setStreamNotifications] = useWbcState([]); var [streamRuntime, setStreamRuntime] = useWbcState(null);
   var [running, setRunning] = useWbcState(false);
@@ -187,7 +185,9 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
     disposedRef.current = false;
     refreshSequenceRef.current += 1;
     previousRuntimeRef.current = null;
-    var seed = wbcSplitChatSeed(initialChatRef.current, requestedId);
+    // Read with the chatId change that re-runs this effect, so a reused split
+    // switching chats seeds from the transcript passed for the new id.
+    var seed = wbcSplitChatSeed(initialChat, requestedId);
     setChat(seed);
     setError("");
     setStreamNotifications([]);

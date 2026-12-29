@@ -112,6 +112,13 @@ function renderRightPaneWithCompanion(opts) {
   </section>;
 }
 
+// The active conversation hands its loaded transcript to the split that takes
+// it over; other chats reuse whatever detail the page cache already holds.
+function splitChatSeed(card, isActiveConversation, visibleChat, chatCache) {
+  if (isActiveConversation) return visibleChat;
+  return chatCache.details[String(card.payload || "")] || null;
+}
+
 function canClosePaneColumnWithExtras(side, pinnedCount, hasCompanion, cards, canClosePaneCard) {
   return ((!pinnedCount && !hasCompanion) || side === "right") && cards.every(canClosePaneCard);
 }
@@ -2435,7 +2442,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     } else if (card.kind === "chat") {
       content = <WbcChatSplit
         chatId={String(card.payload || "")}
-        initialChat={isActiveConversation ? visibleChat : (chatCache.details[String(card.payload || "")] || null)}
+        initialChat={splitChatSeed(card, isActiveConversation, visibleChat, chatCache)}
         runtimeEngine={runtimeEngine}
         project={project}
         onOpenContent={function (type, payload) { openContentFromPaneCard(card, type, payload); }}

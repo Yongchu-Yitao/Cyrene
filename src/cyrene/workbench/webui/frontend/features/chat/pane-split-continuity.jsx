@@ -35,11 +35,23 @@ function wbcContinuePaneSplitFromSingle(page, layout) {
   layout.style.gridTemplateColumns = "";
 }
 
+// Closing the second column removes its DOM in the same commit, but the inner
+// tracks would still interpolate the vanished right column back to 0px. That
+// squeezes the remaining card first and only then lets the page grid widen it.
+// The page-level track transition already carries the visible resize.
+function wbcSettlePaneSingleFromSplit(layout) {
+  if (!layout) return;
+  layout.style.transition = "none";
+  void layout.offsetWidth;
+  layout.style.transition = "";
+}
+
 export function useWbcPaneSplitContinuity(pageRef, layoutRef, split) {
   var previousSplitRef = useWbcRef(split);
   useWbcLayoutEffect(function () {
     var wasSplit = previousSplitRef.current;
     previousSplitRef.current = split;
     if (split && !wasSplit) wbcContinuePaneSplitFromSingle(pageRef.current, layoutRef.current);
+    if (!split && wasSplit) wbcSettlePaneSingleFromSplit(layoutRef.current);
   }, [split]);
 }
