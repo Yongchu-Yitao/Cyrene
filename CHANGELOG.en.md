@@ -35,6 +35,7 @@
 - Improve context reading, capacity accounting and long-conversation compaction, retaining searchable history references and reducing duplicate context.
 - Reduce repeated reads and writes in memory, model calls, plugin handling and task-message storage to reduce overhead during long or concurrent tasks.
 - Improve task references and conversation restoration, reducing missing task links, repeated context mounts and interference between tasks.
+- Refine bilingual messages for failed updates, incomplete downloads, startup errors, browser recovery and external-assistant connections, with clearer retry guidance and detailed diagnostics retained in logs.
 
 ## [0.9.4.2] - 2026-12-28
 

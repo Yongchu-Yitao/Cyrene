@@ -15,3 +15,7 @@ Packaged-browser verification exposed eager registration before registry initial
 Reviewed updater publishing-state feedback and structured diagnostic logging: module_lines 1156 → 1160. Only this measured scope is recorded.
 
 The standalone PDF viewer now bundles independently to preserve registry-before-bridge initialization. PDF selection geometry and math checks pass in real Chromium; final startup-related Python checks: 367 passed, 2 skipped; WebUI: 553 passed; built workbench: zero page errors.
+
+Latest user-facing diagnostic guidance reviewed; checks retain full detailed diagnostics in logs.
+- `src/cyrene/platform/update_install.py::launch_update_restart`: lines 115 → 119.
+- `src/cyrene/platform/updater.py`: module_lines 1160 → 1173.
