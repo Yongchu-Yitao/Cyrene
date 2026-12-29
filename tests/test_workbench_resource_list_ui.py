@@ -14,7 +14,9 @@ def test_file_and_terminal_rows_share_the_resource_row_component() -> None:
     assert 'className={"wbc-artifact-list-row"' in resource_list
     assert '<WbcResourceListRow' in context_panel
     assert '<WbcResourceListRow' in split_pane
-    assert 'icon={WBC_ICONS.file}' in context_panel
+    assert 'var visual = wbcSideFileVisual(file);' in context_panel
+    assert 'icon={visual.icon}' in context_panel
+    assert 'iconTone={visual.tone}' in context_panel
     assert 'icon={WBC_ICONS.slash}' in split_pane
 
 
