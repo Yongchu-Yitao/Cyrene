@@ -11,3 +11,5 @@ Reviewed lazy workbench loading, scoped refreshes, task and plugin isolation, sh
 | `src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime` | methods | 37 | 38 |
 
 Packaged-browser verification exposed eager registration before registry initialization. The entry now initializes the registry before dynamically evaluating the unchanged workbench module graph. Real Chromium loading of built assets verified bootstrap registration and zero page errors. Included the latest updater publishing-state message and its existing coverage.
+
+Reviewed updater publishing-state feedback and structured diagnostic logging: module_lines 1156 → 1160. Only this measured scope is recorded.

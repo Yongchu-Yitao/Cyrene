@@ -469,7 +469,7 @@
     "decisions": 25
   },
   "src/cyrene/platform/updater.py": {
-    "module_lines": 1156
+    "module_lines": 1160
   },
   "src/cyrene/platform/updater.py::_restore_download_state": {
     "decisions": 22
