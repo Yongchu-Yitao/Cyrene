@@ -1,4 +1,5 @@
-import { WBC_ICONS, useWbcEffect, useWbcMemo, useWbcRef, useWbcState, wbcFormatTime, wbcT } from "../../workbench-chat.jsx"
+import { WBC_ICONS, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcFormatTime, wbcT } from "../../workbench-chat.jsx"
+import { clampMenuPosition, detectContextMenuResourceTarget } from "../../shared/file-context-menu/model.mjs"
 import { WbcMessageAttachment } from "./message-attachments.jsx"
 
 var WbcMessageActionsContext = React.createContext({ enabled: false });
@@ -95,8 +96,10 @@ function buildMessageActionsContext(opts) {
     canQuote: opts.quoteEnabled,
     selecting: opts.selecting,
     selectedSet: opts.selectedSet,
+    openMenu: opts.openMenu,
     openMenuId: opts.openMenuId,
     setOpenMenuId: opts.setOpenMenuId,
+    openContextMenu: opts.openContextMenu,
     toggleSelect: opts.toggleSelect,
     enterSelectMode: opts.enterSelectMode,
     requestDelete: opts.requestDelete,
@@ -126,18 +129,27 @@ function useWbcMessageActionsController({
 }) {
   var [selecting, setSelecting] = useWbcState(false);
   var [selectedList, setSelectedList] = useWbcState([]);
-  var [openMenuId, setOpenMenuId] = useWbcState("");
+  var [openMenu, setOpenMenu] = useWbcState(null);
   var [pendingDelete, setPendingDelete] = useWbcState(null);
 
+  var openMenuId = openMenu ? openMenu.id : "";
   var order = useWbcMemo(function () { return computeVisibleMessageOrder(displayMessages); }, [displayMessages]);
   var selectedSet = useWbcMemo(function () { return new Set(selectedList); }, [selectedList]);
 
   useWbcEffect(function () {
-    setSelecting(false); setSelectedList([]); setOpenMenuId(""); setPendingDelete(null);
+    setSelecting(false); setSelectedList([]); setOpenMenu(null); setPendingDelete(null);
   }, [chatId, running]);
 
+  function setOpenMenuId(id) {
+    var next = String(id || "");
+    setOpenMenu(next ? { id: next, mode: "popover", x: 0, y: 0 } : null);
+  }
+  function openContextMenu(id, x, y) {
+    var next = String(id || "");
+    setOpenMenu(next ? { id: next, mode: "context", x: Number(x) || 8, y: Number(y) || 8 } : null);
+  }
   function closeAll(kind) {
-    if (kind === "menu") setOpenMenuId("");
+    if (kind === "menu") setOpenMenu(null);
     else if (kind === "modal") setPendingDelete(null);
     else if (kind === "select") { setSelecting(false); setSelectedList([]); }
   }
@@ -154,9 +166,9 @@ function useWbcMessageActionsController({
       return prev.includes(key) ? prev.filter(function (x) { return x !== key; }) : prev.concat([key]);
     });
   }
-  function enterSelectMode(id) { setOpenMenuId(""); setSelecting(true); setSelectedList(id ? [String(id)] : []); }
+  function enterSelectMode(id) { setOpenMenu(null); setSelecting(true); setSelectedList(id ? [String(id)] : []); }
   function requestDelete(mode, msg) {
-    setOpenMenuId("");
+    setOpenMenu(null);
     var payload = buildDeleteConfirmPayload(mode, msg, selectedSet, order);
     if (payload) setPendingDelete(payload);
   }
@@ -171,13 +183,13 @@ function useWbcMessageActionsController({
 
   var ctxValue = useWbcMemo(function () {
     return buildMessageActionsContext({
-      canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenuId, setOpenMenuId,
+      canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenu, openMenuId, setOpenMenuId, openContextMenu,
       toggleSelect, enterSelectMode, requestDelete, order, onForkFromMessage, onAskSelection,
       selectAll: function () { setSelectedList(order.ids.slice()); },
       clearSelection: function () { setSelectedList([]); },
       exitSelectMode: function () { setSelecting(false); setSelectedList([]); },
     });
-  }, [canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenuId, order, onDeleteMessages, onForkFromMessage, onAskSelection]);
+  }, [canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenu, openMenuId, order, onDeleteMessages, onForkFromMessage, onAskSelection]);
 
   return {
     value: ctxValue,
@@ -248,18 +260,109 @@ function WbcMessageMenuSecondaryItems({ msg, actions }) {
   );
 }
 
-function WbcMessageMoreMenu({ msg, role, onCopy, onStartEdit, canEdit, actions }) {
-  if (!actions || !msg || actions.openMenuId !== String(msg.id || "")) return null;
-  var isUser = role === "user";
-  var cls = "wbc-msg-popover" + (isUser ? " align-right" : " align-left") + (actions.isLastForFlip(msg.id) ? " open-up" : " open-down");
+var MSG_PORTAL_THEME_VARS = [
+  "--wb-surface", "--wb-card-bg", "--wb-card-bg-strong", "--wb-line", "--wb-line-2",
+  "--wb-text", "--wb-muted", "--wb-faint", "--wb-control-hover-bg",
+  "--wb-flyout-bg", "--wb-flyout-border", "--wb-flyout-shadow",
+  "--wb-red", "--wb-accent", "--wb-ui-font-scale", "--wb-font", "--sans", "--mono",
+];
+
+function readMsgPortalTheme() {
+  var theme = {};
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") return theme;
+  var source = document.querySelector(".workbench-shell") || document.documentElement;
+  if (!source) return theme;
+  var computed = getComputedStyle(source);
+  MSG_PORTAL_THEME_VARS.forEach(function (name) { theme[name] = computed.getPropertyValue(name); });
+  theme.fontFamily = computed.fontFamily;
+  return theme;
+}
+
+function useContextMenuDismiss(onClose) {
+  useWbcEffect(function () {
+    if (typeof window === "undefined") return undefined;
+    function onScroll(event) {
+      var target = event && event.target;
+      if (target && target.nodeType === 1 && target.closest && target.closest(".wbc-msg-context-layer")) return;
+      onClose();
+    }
+    window.addEventListener("resize", onClose);
+    window.addEventListener("scroll", onScroll, true);
+    return function () {
+      window.removeEventListener("resize", onClose);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [onClose]);
+}
+
+function WbcMessageContextMenuPortal({ x, y, onClose, children }) {
+  var menuRef = useWbcRef(null);
+  var [pos, setPos] = useWbcState(function () {
+    var vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+    var vh = typeof window !== "undefined" ? window.innerHeight : 768;
+    return clampMenuPosition(x, y, 212, 220, vw, vh);
+  });
+  useWbcLayoutEffect(function () {
+    var node = menuRef.current;
+    var vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+    var vh = typeof window !== "undefined" ? window.innerHeight : 768;
+    setPos(clampMenuPosition(x, y, node ? node.offsetWidth : 212, node ? node.offsetHeight : 220, vw, vh));
+  }, [x, y]);
+  useContextMenuDismiss(onClose);
+  var portalTheme = useWbcMemo(readMsgPortalTheme, []);
+  var layer = (
+    <div className="wbc-msg-context-layer" style={portalTheme} data-cyrene-context-menu="true">
+      <div
+        className="wbc-msg-context-scrim"
+        onPointerDown={onClose}
+        onContextMenu={function (e) { e.preventDefault(); onClose(); }}
+      />
+      <div
+        ref={menuRef}
+        className="wbc-msg-popover is-context"
+        role="menu"
+        style={Object.assign({}, portalTheme, { left: pos.left + "px", top: pos.top + "px" })}
+        onClick={function (e) { e.stopPropagation(); }}
+        onContextMenu={function (e) { e.preventDefault(); }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+  if (typeof ReactDOM !== "undefined" && typeof ReactDOM.createPortal === "function" && typeof document !== "undefined" && document.body) {
+    return ReactDOM.createPortal(layer, document.body);
+  }
+  return layer;
+}
+
+function WbcMessageMenuItems({ msg, isUser, onCopy, onStartEdit, canEdit, actions }) {
   var copyLabel = isUser ? wbcT("workbenchChat.msg.copyContent", "Copy text") : wbcT("workbenchChat.msg.copyMarkdown", "Copy Markdown");
   var showEdit = isUser && canEdit && Boolean(onStartEdit);
   return (
-    <div className={cls} role="menu" onClick={function (e) { e.stopPropagation(); }}>
+    <>
       <WbcMenuRow icon={WBC_ICONS.copy} label={copyLabel} onClick={function () { actions.setOpenMenuId(""); onCopy(); }} />
       {showEdit ? <WbcMenuRow icon={WBC_ICONS.edit} label={wbcT("workbenchChat.msg.edit", "Edit message")} onClick={function (e) { actions.setOpenMenuId(""); onStartEdit(e); }} /> : null}
       <WbcMessageMenuSecondaryItems msg={msg} actions={actions} />
       <WbcMessageMenuDeleteSection msg={msg} actions={actions} />
+    </>
+  );
+}
+
+function WbcMessageMoreMenu({ msg, role, onCopy, onStartEdit, canEdit, actions }) {
+  if (!actions || !msg || actions.openMenuId !== String(msg.id || "")) return null;
+  var isUser = role === "user";
+  var items = <WbcMessageMenuItems msg={msg} isUser={isUser} onCopy={onCopy} onStartEdit={onStartEdit} canEdit={canEdit} actions={actions} />;
+  if (actions.openMenu && actions.openMenu.mode === "context") {
+    return (
+      <WbcMessageContextMenuPortal x={actions.openMenu.x} y={actions.openMenu.y} onClose={function () { actions.setOpenMenuId(""); }}>
+        {items}
+      </WbcMessageContextMenuPortal>
+    );
+  }
+  var cls = "wbc-msg-popover" + (isUser ? " align-right" : " align-left") + (actions.isLastForFlip(msg.id) ? " open-up" : " open-down");
+  return (
+    <div className={cls} role="menu" onClick={function (e) { e.stopPropagation(); }}>
+      {items}
     </div>
   );
 }
@@ -357,7 +460,7 @@ function WbcUserPrimaryButtons({ msg, copied, onCopy, canEdit, onStartEdit, onRe
 function WbcMessageExtraControls({ msg, role, onCopy, onStartEdit, canEdit, actions }) {
   if (!actions || !actions.enabled || !msg || !msg.id) return null;
   var msgId = String(msg.id);
-  var menuOpen = actions.openMenuId === msgId;
+  var popoverOpen = actions.openMenuId === msgId && (!actions.openMenu || actions.openMenu.mode !== "context");
   return (
     <>
       {actions.canDelete ? (
@@ -365,7 +468,7 @@ function WbcMessageExtraControls({ msg, role, onCopy, onStartEdit, canEdit, acti
           {WBC_ICONS.trash}
         </button>
       ) : null}
-      <button type="button" className={"wbc-msg-action" + (menuOpen ? " is-active" : "")} onClick={function (e) { e.stopPropagation(); actions.setOpenMenuId(menuOpen ? "" : msgId); }} title={wbcT("workbenchChat.msg.moreActions", "More actions")}>
+      <button type="button" className={"wbc-msg-action" + (popoverOpen ? " is-active" : "")} onClick={function (e) { e.stopPropagation(); actions.setOpenMenuId(popoverOpen ? "" : msgId); }} title={wbcT("workbenchChat.msg.moreActions", "More actions")}>
         {WBC_ICONS.dots}
       </button>
       <WbcMessageMoreMenu msg={msg} role={role} onCopy={onCopy} onStartEdit={onStartEdit} canEdit={canEdit} actions={actions} />
@@ -532,9 +635,41 @@ function buildRowClassName(baseRole, id, actions) {
   return flags.filter(Boolean).join(" ");
 }
 
+var MESSAGE_CONTEXT_MENU_SKIP_SELECTOR = [
+  "a",
+  "button",
+  "input",
+  "textarea",
+  "select",
+  "label",
+  "img",
+  "video",
+  "audio",
+  "[contenteditable='true']",
+  "[data-cyrene-context-menu]",
+  "[role='button']",
+  "[role='link']",
+  "[role='menu']",
+  "[role='dialog']",
+  ".wbc-msg-popover",
+  ".wbc-edit-card",
+  ".wbc-attach-file",
+  ".wbc-inline-image",
+  ".wbc-inline-media",
+].join(",");
+
 function hasActiveTextSelection() {
   if (typeof window === "undefined" || !window.getSelection) return false;
   return Boolean(String(window.getSelection().toString() || "").trim());
+}
+
+function shouldSkipMessageContextMenu(event) {
+  if (!event || event.defaultPrevented || hasActiveTextSelection()) return true;
+  var target = event.target;
+  var el = target && target.nodeType === 1 ? target : (target && target.parentElement);
+  if (el && typeof el.closest === "function" && el.closest(MESSAGE_CONTEXT_MENU_SKIP_SELECTOR)) return true;
+  var origin = typeof window !== "undefined" && window.location ? window.location.origin : "";
+  return Boolean(typeof detectContextMenuResourceTarget === "function" && detectContextMenuResourceTarget(event, origin));
 }
 
 function wbcMessageRowInteractionProps(msg, actions, disabled, baseRole) {
@@ -550,10 +685,17 @@ function wbcMessageRowInteractionProps(msg, actions, disabled, baseRole) {
       actions.toggleSelect(id);
     },
     onContextMenu: function (event) {
-      if (actions.selecting || hasActiveTextSelection()) return;
+      if (actions.selecting || shouldSkipMessageContextMenu(event)) {
+        if (actions.openMenuId) actions.setOpenMenuId("");
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      actions.setOpenMenuId(id);
+      if (typeof actions.openContextMenu === "function") {
+        actions.openContextMenu(id, event.clientX, event.clientY);
+      } else {
+        actions.setOpenMenuId(id);
+      }
     },
   };
 }

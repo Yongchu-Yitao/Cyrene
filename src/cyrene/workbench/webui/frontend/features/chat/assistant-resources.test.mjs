@@ -313,3 +313,34 @@ test('browser split passes the selected task and tab to the native viewport', ()
   assert.equal(view.props.browserSessionId, 'task');
   assert.equal(view.props.desiredTabId, 'tab_1');
 });
+
+test('native tab picker result sync reconciles rejected opens and ignores stale responses', async () => {
+  const h = harness('./presentation.jsx', {
+    workbenchServices: {},
+    toolPresentationKindBehavior: () => '',
+    wbcT: (_k, d) => d,
+    wbcStructuredEventSummary: () => '',
+  });
+  const { wbcSyncNativeTabPickerResult, wbcBrowserTabPickerToggleIsDebounced } = h.run(mod => mod);
+  const reqRef = { current: 0 };
+  const toggleAtRef = { current: 0 };
+  let open = false;
+  assert.equal(wbcBrowserTabPickerToggleIsDebounced(toggleAtRef), false);
+  assert.ok(toggleAtRef.current > 0);
+  // First open fails in native host -> pickerOpen resets to false and debounce clears for immediate retry.
+  let resolveFirst;
+  const first = wbcSyncNativeTabPickerResult(new Promise(r => { resolveFirst = r; }), reqRef, true, v => { open = v; }, toggleAtRef);
+  let resolveSecond;
+  const second = wbcSyncNativeTabPickerResult(new Promise(r => { resolveSecond = r; }), reqRef, true, v => { open = v; }, toggleAtRef);
+  resolveSecond({ ok: true, visible: true });
+  await second;
+  assert.equal(open, true);
+  // Stale first response must not clobber newer open state.
+  resolveFirst({ ok: true, visible: false });
+  await first;
+  assert.equal(open, true);
+  // Current declined open resets open state and clears debounce.
+  await wbcSyncNativeTabPickerResult(Promise.resolve({ ok: true, visible: false }), reqRef, true, v => { open = v; }, toggleAtRef);
+  assert.equal(open, false);
+  assert.equal(toggleAtRef.current, 0);
+});

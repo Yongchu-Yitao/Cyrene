@@ -2661,6 +2661,9 @@ body.wbc-resizing-pane-column .wbc-pane-layout {
   top: 38px;
   left: 50%;
   width: min(var(--wb-right-w, 350px), calc(100% - 32px));
+  max-height: calc(100% - 50px);
+  display: flex;
+  flex-direction: column;
   transform: translateX(-50%);
   pointer-events: none;
   animation: wbc-floating-side-panel-in 220ms cubic-bezier(.2, .9, .25, 1) both;
@@ -2678,12 +2681,19 @@ body.wbc-resizing-pane-column .wbc-pane-layout {
 .wbc-pane-floating-conversation-panel > .wbc-side-floating {
   position: relative;
   width: 100%;
+  min-height: 0;
+  max-height: 100%;
   height: auto;
-  display: block;
+  display: flex;
+  flex-direction: column;
   padding: 0;
   opacity: 1;
   visibility: visible;
   pointer-events: none;
+}
+
+.wbc-pane-floating-conversation-panel .wbc-side-card {
+  max-height: 100%;
 }
 
 /* A conversation opened from the split panel changes React ownership while it
@@ -2918,6 +2928,8 @@ body.wbc-resizing-side-agent .wbc-page.wbc-split-left .wbc-side-agent-split-moti
   width: min(var(--wb-right-w, 350px), calc(100% - 24px));
   transform: translateX(-50%);
   max-height: calc(100% - 100px);
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
   overflow: visible;
   pointer-events: none;
@@ -2931,11 +2943,15 @@ body.wbc-resizing-side-agent .wbc-page.wbc-split-left .wbc-side-agent-split-moti
   pointer-events: none !important;
 }
 .wbc-split-chat-panel .wbc-side {
+  min-height: 0;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
   padding: 0;
   box-sizing: border-box;
 }
 .wbc-split-chat-panel .wbc-side-card {
-  max-height: calc(100vh - 104px);
+  max-height: 100%;
   background: var(--wb-card-bg);
 }
 

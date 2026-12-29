@@ -1023,7 +1023,7 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
           )}
           {!tabs.length && (
             <div className="browser-empty">
-              <button type="button" className="btn primary" onClick={function () { createTab("about:blank"); }}>{browserLabel("browser.open", "Open browser")}</button>
+              <button type="button" className="wb-btn primary" onClick={function () { createTab("about:blank"); }}>{browserLabel("browser.open", "Open browser")}</button>
             </div>
           )}
         </div>
@@ -1416,7 +1416,7 @@ function ScreencastBrowserViewportPanel({ roundId, onClose, onTakeoverComplete, 
           <div className="browser-state-card wide">
             <div className="browser-state-title">{browserLabel("browser.nativeWindow.opened", "Opened in a separate browser window")}</div>
             <div className="browser-state-copy">{browserLabel("browser.nativeWindow.instructions", "Complete login or verification in the browser window, then return to the embedded view.")}</div>
-            <button type="button" className="btn primary" onClick={closeNativeWindow} disabled={nativeBusy} style={{ minWidth: 132 }}>
+            <button type="button" className="wb-btn primary" onClick={closeNativeWindow} disabled={nativeBusy} style={{ minWidth: 132 }}>
               {nativeBusy ? browserLabel("browser.nativeWindow.returning", "Returning…") : browserLabel("browser.nativeWindow.return", "Return to embedded view")}
             </button>
             {takeoverError && <div className="browser-error-text">{takeoverError}</div>}
@@ -1429,7 +1429,7 @@ function ScreencastBrowserViewportPanel({ roundId, onClose, onTakeoverComplete, 
             <div className="browser-state-copy">{browserLabel("browser.takeover.instructions", "Complete sign-in in the browser window, then return here to continue.")}</div>
             <button
               type="button"
-              className="btn primary"
+              className="wb-btn primary"
               onClick={completeTakeover}
               disabled={takeoverSubmitting}
               style={{ minWidth: 132 }}

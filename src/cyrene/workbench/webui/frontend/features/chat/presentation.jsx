@@ -1,4 +1,5 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { detectContextMenuResourceTarget } from "../../shared/file-context-menu/model.mjs"
 import { toolPresentationKind as toolPresentationKindBehavior } from "./behavior.mjs"
 import { wbcT } from "./core.jsx"
 import { wbcStructuredEventSummary } from "./agent-events.jsx"
@@ -362,6 +363,30 @@ function wbcBrowserTabPickerToggleIsDebounced(lastToggleAtRef) {
   return false;
 }
 
+function wbcResetBrowserTabPickerDebounce(lastToggleAtRef) {
+  if (lastToggleAtRef) lastToggleAtRef.current = 0;
+}
+
+function wbcSyncNativeTabPickerResult(promise, requestIdRef, visible, setPickerOpen, toggleAtRef) {
+  var reqId = requestIdRef ? ++requestIdRef.current : 0;
+  return Promise.resolve(promise).then(function (result) {
+    if (requestIdRef && requestIdRef.current !== reqId) return result;
+    if (result && typeof result.visible === "boolean") {
+      setPickerOpen(result.visible === true);
+      if (visible && !result.visible) wbcResetBrowserTabPickerDebounce(toggleAtRef);
+    } else if (result && result.ok === false) {
+      setPickerOpen(false);
+      wbcResetBrowserTabPickerDebounce(toggleAtRef);
+    }
+    return result;
+  }).catch(function () {
+    if (!requestIdRef || requestIdRef.current === reqId) {
+      setPickerOpen(false);
+      wbcResetBrowserTabPickerDebounce(toggleAtRef);
+    }
+  });
+}
+
 function readTabPickerAnchor(anchorEl) {
   if (!anchorEl || typeof anchorEl.getBoundingClientRect !== "function") return null;
   var rect = anchorEl.getBoundingClientRect();
@@ -576,10 +601,12 @@ function wbcPageContextMenuPlacement(clientX, clientY, avoidRect) {
 }
 
 function wbcCanOpenPageContextMenu(event) {
-  var target = event && event.target;
+  var rawTarget = event && event.target;
+  var target = rawTarget && rawTarget.nodeType === 1 ? rawTarget : (rawTarget && rawTarget.parentElement);
   if (!target || !target.closest) return false;
   var selection = window.getSelection && window.getSelection();
   if (selection && !selection.isCollapsed && String(selection).trim()) return false;
+  if (typeof detectContextMenuResourceTarget === "function" && detectContextMenuResourceTarget(event, window.location && window.location.origin)) return false;
   return !target.closest([
     "button",
     "a",
@@ -649,4 +676,4 @@ function wbcSyncResourceShelfPointerDrag(interaction, overShelf) {
 // shared through the registered conversation service
 // so adding a new budget code only needs one update.
 
-export { wbcToolPresentationKind, wbcToolPresentationText, wbcTraceDedupeKey, wbcCurrentModel, WBC_CHAT_MODEL_CHANGED_EVENT, wbcModelContextLimit, wbcPublishChatModelChanged, wbcSubagentStatusText, wbcSubagentStatusClass, WBC_SUBAGENT_COLORS, wbcAgentColor, wbcAgentInitials, wbcHighlightMentions, wbcCompactNumber, wbcFormatToolParameter, wbcFlattenToolObjectLiterals, wbcToolPreviewText, wbcToolArgsPreview, wbcThinkingPhrases, wbcRandomThinkingPhrase, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserWindowTitle, WBC_BROWSER_TAB_PICKER_TOGGLE_DEBOUNCE_MS, wbcBrowserTabPickerToggleIsDebounced, wbcBrowserTabPickerPayload, wbcClampBrowserWindowFrame, wbcBrowserComposerDockFrame, wbcKeepBrowserWindowClearOfComposer, WBC_BROWSER_FRAME_STORAGE_PREFIX, wbcLoadBrowserWindowFrame, wbcSaveBrowserWindowFrame, wbcBrowserAvoidancePlan, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcRectsOverlap, wbcPageContextMenuPlacement, wbcCanOpenPageContextMenu, wbcPointInsideResourceShelf, wbcConversationTabAtPoint, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag }
+export { wbcToolPresentationKind, wbcToolPresentationText, wbcTraceDedupeKey, wbcCurrentModel, WBC_CHAT_MODEL_CHANGED_EVENT, wbcModelContextLimit, wbcPublishChatModelChanged, wbcSubagentStatusText, wbcSubagentStatusClass, WBC_SUBAGENT_COLORS, wbcAgentColor, wbcAgentInitials, wbcHighlightMentions, wbcCompactNumber, wbcFormatToolParameter, wbcFlattenToolObjectLiterals, wbcToolPreviewText, wbcToolArgsPreview, wbcThinkingPhrases, wbcRandomThinkingPhrase, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserWindowTitle, WBC_BROWSER_TAB_PICKER_TOGGLE_DEBOUNCE_MS, wbcBrowserTabPickerToggleIsDebounced, wbcResetBrowserTabPickerDebounce, wbcSyncNativeTabPickerResult, wbcBrowserTabPickerPayload, wbcClampBrowserWindowFrame, wbcBrowserComposerDockFrame, wbcKeepBrowserWindowClearOfComposer, WBC_BROWSER_FRAME_STORAGE_PREFIX, wbcLoadBrowserWindowFrame, wbcSaveBrowserWindowFrame, wbcBrowserAvoidancePlan, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcRectsOverlap, wbcPageContextMenuPlacement, wbcCanOpenPageContextMenu, wbcPointInsideResourceShelf, wbcConversationTabAtPoint, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag }

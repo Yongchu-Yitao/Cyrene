@@ -1,6 +1,6 @@
 const { browserScreenshot, initializeHiddenPageViewport } = require('./browser/browser-screenshot');
 const { BrowserVideoFullscreen } = require('./browser/browser-video-fullscreen');
-const { BrowserTabPicker } = require('./browser/browser-tab-picker-owner');
+const { BrowserTabPicker, findTabPickerManager } = require('./browser/browser-tab-picker-owner');
 const { DesktopSettings } = require('./desktop/desktop-settings-owner');
 const { BrowserSessions } = require('./browser/browser-sessions');
 const { DetachedPanes } = require('./desktop/detached-panes');
@@ -1018,22 +1018,20 @@ const BROWSER_TAB_PICKER_HTML = `<!doctype html>
     });
     menu.appendChild(list);
 
-    document.body.classList.toggle('closing', !state.visible);
     if (state.visible && !wasVisible) {
       document.body.classList.remove('open', 'closing');
       void menu.offsetWidth;
-      requestAnimationFrame(() => {
-        document.body.classList.add('open');
-      });
-    } else if (state.visible) {
       document.body.classList.add('open');
+    } else if (state.visible) {
       document.body.classList.remove('closing');
+      document.body.classList.add('open');
       if (focusKey) {
         const target = Array.from(menu.querySelectorAll('button')).find((button) => button.dataset.key === focusKey);
         if (target) target.focus({ preventScroll: true });
       }
     } else {
       document.body.classList.remove('open');
+      document.body.classList.toggle('closing', state.closing === true);
     }
     wasVisible = !!state.visible;
   }
@@ -1051,7 +1049,7 @@ const BROWSER_TAB_PICKER_HTML = `<!doctype html>
       : (current - 1 + buttons.length) % buttons.length;
     buttons[next].focus({ preventScroll: true });
   });
-  menu.addEventListener('animationend', (event) => { if (!state.visible && event.animationName === 'picker-out') window.browserTabPicker.hiddenReady(); });
+  menu.addEventListener('animationend', (event) => { if (!state.visible && state.closing && event.animationName === 'picker-out') window.browserTabPicker.hiddenReady(); });
   window.browserTabPicker.ready();
 </script></body></html>`;
 
@@ -1515,10 +1513,12 @@ class BrowserTabManager {
       pickerUrl: () => backend.port
         ? `http://127.0.0.1:${backend.port}/static/app/electron/browser-tab-picker.html?platform=${encodeURIComponent(process.platform)}&style=flat-chrome-1`
         : `data:text/html;charset=utf-8,${encodeURIComponent(BROWSER_TAB_PICKER_HTML)}`,
+      fallbackPickerUrl: () => `data:text/html;charset=utf-8,${encodeURIComponent(BROWSER_TAB_PICKER_HTML)}`,
       ownerWindow: () => this.ownerWindow(), activeTabId: () => this.activeTabId,
       tabSnapshots: () => Array.from(this.tabs.values()).map((tab) => this.tabState(tab)).filter(Boolean),
       tabCount: () => this.tabs.size, surfaceBounds: () => this.pageViewBounds(this.bounds),
-      hostReady: () => this.visible && !this.obscured && !this._boundsTransitioning && !this.videoPresentation.videoFullscreen.active,
+      hostReady: () => !this.videoPresentation.videoFullscreen.active
+        && ((this.visible && !this.obscured && !this._boundsTransitioning) || this.tabPicker.hasAnchoredOpen()),
     });
     this.visible = false;
     this.obscured = browserSessions.browserSurfaceObscured;
@@ -2465,7 +2465,7 @@ class BrowserTabManager {
     if (!WebContentsView) throw new Error('Electron WebContentsView is unavailable.');
     // Warm the tiny picker renderer alongside the first page so opening the
     // menu never waits for a new preload/data-document navigation.
-    try { this.ensureTabPickerView(); } catch (_) {}
+    try { this.tabPicker.ensureTabPickerView(); } catch (_) {}
     const id = `tab_${this.nextTabId++}`;
     const view = this.createView(partition);
     if (preview) {
@@ -2943,13 +2943,14 @@ class BrowserTabManager {
     if (type === 'new') {
       if (!this.tabPicker.tabPickerState.visible) return this.state();
       this.tabPicker.dismissTabPicker(true);
-      this.createTab({ url: 'about:blank', activate: true }).then((result) => {
-        if (!result || result.ok === false) return;
+      this.createTab({ url: 'about:blank', activate: true }).then((created) => {
+        if (!created || created.ok === false) return;
+        const nextState = this.state();
         this.tabPicker.notifyTabPickerRenderer({
           type: 'select',
-          tabId: result.activeTabId,
-          activeTabId: result.activeTabId,
-          tabCount: Array.isArray(result.tabs) ? result.tabs.length : this.tabs.size,
+          tabId: nextState.activeTabId,
+          activeTabId: nextState.activeTabId,
+          tabCount: nextState.tabs.length,
         });
       }).catch((err) => {
         console.error('[electron] Failed to create tab from picker:', err);
@@ -3028,7 +3029,7 @@ class BrowserTabManager {
         try { active.view.setVisible(false); } catch (_) {}
       }
       this.hideChatOverlay();
-      this.tabPicker.dismissTabPicker(false);
+      this.tabPicker.syncForHiddenSurface(win.contentView, ownsVisibleSurface, fullscreenActive);
       return;
     }
     const wasAttached = this.attachedTabId === active.id;
@@ -3285,7 +3286,10 @@ class BrowserTabManager {
 
   setObscured(obscured = false) {
     this.obscured = obscured === true;
-    if (this.obscured) this.hideAllAgentCursors();
+    if (this.obscured) {
+      this.hideAllAgentCursors();
+      this.tabPicker.dismissTabPicker(false);
+    }
     this.syncAttachedView();
     this.emitState();
     return this.state();
@@ -6863,24 +6867,20 @@ if (!gotSingleInstanceLock) {
       }
     });
     ipcMain.on('browser-tab-picker:ready', (event, info) => {
-      const sessionId = normalizeBrowserSessionId(info && info.sessionId);
-      const manager = browserSessions.browserTabManagers.get(sessionId) || Array.from(browserSessions.browserTabManagers.values()).find((candidate) => (
-        candidate.tabPicker.tabPickerView && candidate.tabPicker.tabPickerView.webContents === event.sender
-      ));
-      if (!manager || !manager.tabPicker.tabPickerView || manager.tabPicker.tabPickerView.webContents !== event.sender) return;
+      const manager = findTabPickerManager(browserSessions.browserTabManagers, event.sender, info && info.sessionId, normalizeBrowserSessionId);
+      if (!manager) return;
       manager.tabPicker.tabPickerReady = true;
       manager.tabPicker.pushTabPickerState();
+      if (manager.tabPicker.tabPickerState.visible) manager.tabPicker.focusTabPickerSoon();
     });
     ipcMain.on('browser-tab-picker:action', (event, action) => {
-      const sessionId = normalizeBrowserSessionId(action && action.sessionId);
-      const manager = browserSessions.browserTabManagers.get(sessionId);
-      if (!manager || !manager.tabPicker.tabPickerView || manager.tabPicker.tabPickerView.webContents !== event.sender) return;
+      const manager = findTabPickerManager(browserSessions.browserTabManagers, event.sender, action && action.sessionId, normalizeBrowserSessionId);
+      if (!manager) return;
       manager.handleTabPickerAction(action || {});
     });
     ipcMain.on('browser-tab-picker:hidden-ready', (event, info) => {
-      const sessionId = normalizeBrowserSessionId(info && info.sessionId);
-      const manager = browserSessions.browserTabManagers.get(sessionId);
-      if (!manager || !manager.tabPicker.tabPickerView || manager.tabPicker.tabPickerView.webContents !== event.sender) return;
+      const manager = findTabPickerManager(browserSessions.browserTabManagers, event.sender, info && info.sessionId, normalizeBrowserSessionId);
+      if (!manager) return;
       manager.tabPicker.finishTabPickerHide();
     });
     spawnPython();

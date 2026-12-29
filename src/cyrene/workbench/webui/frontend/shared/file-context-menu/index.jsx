@@ -8,6 +8,7 @@ import {
   RESOURCE_CONTEXT_MENU_EVENT,
   clampMenuPosition,
   classifyAnchorElement,
+  detectContextMenuResourceTarget,
   inferPlatform,
   normalizeFileDescriptor,
   normalizeUrlDescriptor,
@@ -459,10 +460,8 @@ export function WorkbenchFileContextMenuHost() {
       if (detail && detail.descriptor) setMenu(detail);
     }
     function onAnchorContextMenu(event) {
-      if (!event || event.defaultPrevented || !event.target || typeof event.target.closest !== "function") return;
-      if (event.target.closest(".wb-file-context-layer")) return;
-      var anchor = event.target.closest("a[href]");
-      var classified = anchor ? classifyAnchorElement(anchor, window.location.origin) : null;
+      if (!event || event.defaultPrevented) return;
+      var classified = detectContextMenuResourceTarget(event, window.location.origin);
       if (!classified) return;
       if (classified.kind === "file") openFileContextMenu(event, classified.descriptor);
       else openUrlContextMenu(event, classified.descriptor);

@@ -88,6 +88,12 @@ export function harness(file, extras = {}) {
       context.React.useContext = (ctx) => ctx?._defaultValue;
     }
     if (!dependencies.WbcMessageAttachment) dependencies.WbcMessageAttachment = "WbcMessageAttachment";
+    if (!dependencies.clampMenuPosition) {
+      const fcmContext = {...context, module:{exports:{}}};
+      const fcmSrc = readFileSync(new URL("../../shared/file-context-menu/model.mjs", import.meta.url), "utf8");
+      vm.runInNewContext(transformSync(fcmSrc, {loader:"js", format:"cjs"}).code, fcmContext);
+      Object.assign(dependencies, fcmContext.module.exports);
+    }
     const actionsContext = {...context, module:{exports:{}}};
     const actionsSrc = readFileSync(new URL("./message-actions.jsx", import.meta.url), "utf8");
     vm.runInNewContext(transformSync(actionsSrc, {loader:"jsx", format:"cjs"}).code, actionsContext);

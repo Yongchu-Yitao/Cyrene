@@ -5,7 +5,7 @@ import { openDoctor } from "../doctor/doctor.jsx"
 import { failureScope } from '../doctor/failure-scope.mjs'
 import { presentConversationMessages } from './message-presentation.mjs'
 import { workbenchServices } from "../../shared/runtime/services.jsx"
-import { WBC_ICONS, WBC_SIDE_TAB_ICONS, useWbcCallback, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserAvoidancePlan, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcBrowserWindowTitle, wbcCapabilityEnabled, wbcCapabilityStatus, wbcChatAgent, wbcClampBrowserWindowFrame, wbcConversationTabAtPoint, wbcHasAgentCapabilitySnapshot, wbcHasChatDrag, wbcIsBuiltinAgent, wbcKeepBrowserWindowClearOfComposer, wbcLoadBrowserWindowFrame, wbcMergeChronologicalMessages, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag, wbcPointInsideResourceShelf, wbcReadChatDrag, wbcReconcileLiveUserMessages, wbcRuntimeSegmentMessages, wbcRuntimeTimelineMessages, wbcSaveBrowserWindowFrame, wbcT, wbcTraceDedupeKey } from "../../workbench-chat.jsx"
+import { WBC_ICONS, WBC_SIDE_TAB_ICONS, useWbcCallback, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserAvoidancePlan, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcResetBrowserTabPickerDebounce, wbcSyncNativeTabPickerResult, wbcBrowserWindowTitle, wbcCapabilityEnabled, wbcCapabilityStatus, wbcChatAgent, wbcClampBrowserWindowFrame, wbcConversationTabAtPoint, wbcHasAgentCapabilitySnapshot, wbcHasChatDrag, wbcIsBuiltinAgent, wbcKeepBrowserWindowClearOfComposer, wbcLoadBrowserWindowFrame, wbcMergeChronologicalMessages, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag, wbcPointInsideResourceShelf, wbcReadChatDrag, wbcReconcileLiveUserMessages, wbcRuntimeSegmentMessages, wbcRuntimeTimelineMessages, wbcSaveBrowserWindowFrame, wbcT, wbcTraceDedupeKey } from "../../workbench-chat.jsx"
 import { WbcActivityGroup, WbcActivityGroupBoundary, WbcAgentNotification, WbcAssistantMessage, WbcContinuationIndicator, WbcErrorNotice, WbcLiveActivityCard, WbcLiveMessage, WbcModelStatusMessage, WbcQuestionPrompt, WbcUserMessage, wbcGroupConsecutiveActivityMessages, wbcIsActivityMessage } from "./messages.jsx"
 import { WbcMessageActionsProvider } from "./message-actions.jsx"
 var WbcHistoryActivityGroup = WbcActivityGroupBoundary || WbcActivityGroup;
@@ -235,18 +235,22 @@ function useWbcFloatingBrowserTabEffects(options) {
   useWbcEffect(function () {
     if (!options.hasNativePicker || typeof options.bridge.onTabPickerAction !== "function") return undefined;
     return options.bridge.onTabPickerAction(function (action) {
-      if (!action || String(action.sessionId || "") !== String(options.sessionId || "")) return;
-      if (action.variant !== "maximized") return;
-      options.setPickerOpen(action.visible === true);
+      if (!action || String(action.sessionId || "") !== String(options.sessionId || "") || action.variant !== "maximized") return;
+      var nextVisible = action.visible === true;
+      options.setPickerOpen(nextVisible);
+      if (!nextVisible) wbcResetBrowserTabPickerDebounce(options.toggleAtRef);
     });
   }, [options.hasNativePicker, options.sessionId]);
 
   useWbcEffect(function () {
     if (!options.pickerOpen) return undefined;
     function closeOnOutsidePointer(event) {
-      if (options.pickerRef.current && !options.pickerRef.current.contains(event.target)) options.setPicker(false);
+      if (options.pickerRef.current && !options.pickerRef.current.contains(event.target)) {
+        wbcResetBrowserTabPickerDebounce(options.toggleAtRef);
+        options.setPicker(false);
+      }
     }
-    function closeOnWindowBlur() { options.setPicker(false); }
+    function closeOnWindowBlur() { wbcResetBrowserTabPickerDebounce(options.toggleAtRef); options.setPicker(false); }
     document.addEventListener("pointerdown", closeOnOutsidePointer);
     if (!options.hasNativePicker) window.addEventListener("blur", closeOnWindowBlur);
     return function () {
@@ -256,21 +260,20 @@ function useWbcFloatingBrowserTabEffects(options) {
   }, [options.pickerOpen, options.sessionId, options.hasNativePicker]);
 
   useWbcEffect(function () {
-    if (options.mode === "maximized") return undefined;
+    if (options.visible && options.mode === "maximized") return undefined;
     options.setPicker(false);
     return undefined;
-  }, [options.mode, options.sessionId, options.hasNativePicker]);
+  }, [options.visible, options.mode, options.sessionId, options.hasNativePicker]);
 
   useWbcEffect(function () {
     if (!options.hasNativePicker) return undefined;
-    return function () {
-      options.bridge.setTabPicker(wbcBrowserTabPickerPayload(options.sessionId, false, "maximized")).catch(function () {});
-    };
+    return function () { options.bridge.setTabPicker(wbcBrowserTabPickerPayload(options.sessionId, false, "maximized")).catch(function () {}); };
   }, [options.hasNativePicker, options.sessionId]);
 }
 
-function useWbcFloatingBrowserTabs({ browserBridge, browserSessionId, effectiveMode, hasNativeTabPicker, visible }) {
+function useWbcFloatingBrowserTabs({ browserBridge, browserSessionId, effectiveMode, hasNativeTabPicker, visible, toggleAtRef }) {
   var pickerRef = useWbcRef(null);
+  var pickerRequestIdRef = useWbcRef(0);
   var [nativeState, setNativeState] = useWbcState(null);
   var [pickerOpen, setPickerOpen] = useWbcState(false);
 
@@ -286,9 +289,7 @@ function useWbcFloatingBrowserTabs({ browserBridge, browserSessionId, effectiveM
     setPickerOpen(isVisible);
     if (!hasNativeTabPicker) return;
     var anchorEl = pickerRef.current ? pickerRef.current.querySelector(".wbc-browser-maximized-picker") : null;
-    browserBridge.setTabPicker(
-      wbcBrowserTabPickerPayload(browserSessionId, isVisible, "maximized", anchorEl)
-    ).catch(function () { setPickerOpen(false); });
+    wbcSyncNativeTabPickerResult(browserBridge.setTabPicker(wbcBrowserTabPickerPayload(browserSessionId, isVisible, "maximized", anchorEl)), pickerRequestIdRef, isVisible, setPickerOpen, toggleAtRef);
   }
 
   function selectMaximizedBrowserTab(tab) {
@@ -324,7 +325,7 @@ function useWbcFloatingBrowserTabs({ browserBridge, browserSessionId, effectiveM
     bridge: browserBridge, hasNativePicker: hasNativeTabPicker, mode: effectiveMode,
     pickerOpen: pickerOpen, pickerRef: pickerRef, sessionId: browserSessionId,
     setNativeState: setNativeState, setPicker: setMaximizedBrowserPicker,
-    setPickerOpen: setPickerOpen, visible: visible,
+    setPickerOpen: setPickerOpen, toggleAtRef: toggleAtRef, visible: visible,
   });
 
   return {
@@ -1115,6 +1116,7 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
     browserSessionId: browserSessionId,
     effectiveMode: effectiveMode,
     hasNativeTabPicker: hasNativeTabPicker,
+    toggleAtRef: maximizedPickerToggleAtRef,
     visible: visible,
   });
   var displayBrowserState = browserTabs.nativeState || browserState || {};

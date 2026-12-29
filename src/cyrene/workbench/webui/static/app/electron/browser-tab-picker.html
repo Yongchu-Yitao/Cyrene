@@ -1,5 +1,5 @@
 <!doctype html>
-<html><head><link rel="stylesheet" href="../fonts.css?v=0.9.4.5-3173084ff6"><meta charset="utf-8"><style>
+<html><head><link rel="stylesheet" href="../fonts.css?v=0.9.4.6-6c24af4b0d"><meta charset="utf-8"><style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
   html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
@@ -168,22 +168,20 @@
     });
     menu.appendChild(list);
 
-    document.body.classList.toggle('closing', !state.visible);
     if (state.visible && !wasVisible) {
       document.body.classList.remove('open', 'closing');
       void menu.offsetWidth;
-      requestAnimationFrame(() => {
-        document.body.classList.add('open');
-      });
-    } else if (state.visible) {
       document.body.classList.add('open');
+    } else if (state.visible) {
       document.body.classList.remove('closing');
+      document.body.classList.add('open');
       if (focusKey) {
         const target = Array.from(menu.querySelectorAll('button')).find((button) => button.dataset.key === focusKey);
         if (target) target.focus({ preventScroll: true });
       }
     } else {
       document.body.classList.remove('open');
+      document.body.classList.toggle('closing', state.closing === true);
     }
     wasVisible = !!state.visible;
   }
@@ -201,6 +199,6 @@
       : (current - 1 + buttons.length) % buttons.length;
     buttons[next].focus({ preventScroll: true });
   });
-  menu.addEventListener('animationend', (event) => { if (!state.visible && event.animationName === 'picker-out') window.browserTabPicker.hiddenReady(); });
+  menu.addEventListener('animationend', (event) => { if (!state.visible && state.closing && event.animationName === 'picker-out') window.browserTabPicker.hiddenReady(); });
   window.browserTabPicker.ready();
 </script></body></html>

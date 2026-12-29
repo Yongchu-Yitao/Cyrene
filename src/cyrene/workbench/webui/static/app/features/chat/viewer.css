@@ -897,9 +897,35 @@
   inset: 0;
   display: grid;
   place-items: center;
+  padding: 16px;
   background: var(--wb-card-bg, var(--bg-1));
   color: var(--wb-muted, var(--text-3));
   font-size: calc(13px * var(--wb-ui-font-scale, 1));
+}
+
+.browser-view :is(.browser-empty, .browser-state-card) .wb-btn.primary {
+  height: 36px;
+  padding: 0 16px;
+  justify-content: center;
+  border: 1px solid var(--wb-modal-primary-border, color-mix(in srgb, var(--wb-accent, var(--accent)) 52%, var(--wb-line, var(--line))));
+  border-radius: 10px;
+  background: var(--wb-modal-primary-bg, color-mix(in srgb, var(--wb-accent, var(--accent)) 24%, var(--wb-card-bg, var(--bg-1))));
+  color: var(--wb-modal-primary-text, var(--wb-text, var(--text)));
+  font-size: calc(13px * var(--wb-ui-font-scale, 1));
+  font-weight: 650;
+  box-shadow: none;
+}
+
+.browser-view :is(.browser-empty, .browser-state-card) .wb-btn.primary:hover:not(:disabled) {
+  opacity: 1;
+  border-color: var(--wb-modal-primary-border, color-mix(in srgb, var(--wb-accent, var(--accent)) 52%, var(--wb-line, var(--line))));
+  background: var(--wb-modal-primary-bg-hover, color-mix(in srgb, var(--wb-accent, var(--accent)) 32%, var(--wb-card-bg, var(--bg-1))));
+  color: var(--wb-modal-primary-text, var(--wb-text, var(--text)));
+}
+
+.browser-view :is(.browser-empty, .browser-state-card) .wb-btn.primary:focus-visible {
+  outline: 2px solid var(--wb-accent, var(--accent));
+  outline-offset: 2px;
 }
 
 .browser-status-dot {

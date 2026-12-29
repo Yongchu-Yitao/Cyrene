@@ -7,6 +7,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MESSAGE_TRANSLATIONS } from "../../shared/i18n/message-translations.mjs";
 
+import { clampMenuPosition, detectContextMenuResourceTarget } from "../../shared/file-context-menu/model.mjs";
+
 function loadMessageActions(lang = "zh") {
   const source = readFileSync(new URL("./message-actions.jsx", import.meta.url), "utf8");
   const { code } = transformSync(source, { loader: "jsx", format: "cjs" });
@@ -17,7 +19,9 @@ function loadMessageActions(lang = "zh") {
       fork: "F", chat: "Q", checklist: "M", send: "↑", infoCircle: "i",
     },
     useWbcEffect() {},
+    useWbcLayoutEffect() {},
     useWbcMemo: fn => fn(),
+    useWbcRef: init => ({ current: init }),
     useWbcState: init => [typeof init === "function" ? init() : init, () => {}],
     wbcFormatTime: () => "19:56",
     wbcT: (key, fallback, params = {}) => {
@@ -25,6 +29,8 @@ function loadMessageActions(lang = "zh") {
       return String(tpl).replace(/\{(\w+)\}/g, (_m, k) => (params && params[k] != null ? String(params[k]) : ""));
     },
     WbcMessageAttachment: () => null,
+    clampMenuPosition,
+    detectContextMenuResourceTarget,
   };
   const context = { module: { exports: {} }, require: () => deps, React };
   vm.runInNewContext(code, context);
@@ -104,4 +110,85 @@ test("WbcUserMessageInlineEditor defaults to in-place mode with truncation warni
   }));
   assert.doesNotMatch(forkHtml, /将移除其后/);
   assert.match(forkHtml, /分支发送/);
+});
+
+test("wbcMessageRowInteractionProps opens context menu at cursor and yields on links and code URLs", () => {
+  const mod = loadMessageActions("zh");
+  const openedAt = [];
+  const actions = {
+    enabled: true,
+    selecting: false,
+    openMenuId: "",
+    openMenu: null,
+    setOpenMenuId: () => {},
+    openContextMenu: (id, x, y) => openedAt.push({ id, x, y }),
+    isLatest: () => false,
+  };
+  const props = mod.wbcMessageRowInteractionProps({ id: "m1" }, actions, false, "assistant");
+
+  // Right-click on a URL anchor must NOT be hijacked
+  let prevented = false;
+  let stopped = false;
+  props.onContextMenu({
+    defaultPrevented: false,
+    clientX: 120,
+    clientY: 220,
+    target: { nodeType: 1, closest: sel => sel.split(",").includes("a") ? {} : null },
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+  });
+  assert.equal(prevented, false);
+  assert.equal(stopped, false);
+  assert.deepEqual(openedAt, []);
+
+  // Right-click on inline <code> containing a URL must also yield
+  const codeNode = { textContent: "https://example.com/path", closest: () => null };
+  props.onContextMenu({
+    defaultPrevented: false,
+    clientX: 140,
+    clientY: 240,
+    target: { nodeType: 1, closest: sel => sel === "code" ? codeNode : null },
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+  });
+  assert.equal(prevented, false);
+  assert.equal(stopped, false);
+  assert.deepEqual(openedAt, []);
+
+  // Right-click on normal message body text opens context menu at cursor (clientX, clientY)
+  props.onContextMenu({
+    defaultPrevented: false,
+    clientX: 310,
+    clientY: 420,
+    target: { nodeType: 1, closest: () => null },
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.deepEqual(openedAt, [{ id: "m1", x: 310, y: 420 }]);
+
+  // Context-mode menu renders at cursor coordinates with .wbc-msg-context-layer and .is-context
+  const ctxHtml = renderToStaticMarkup(React.createElement(mod.WbcUserMessageFooter, {
+    msg: { id: "m1", content: "hello", createdAt: "2026-12-29T11:56:00Z" },
+    copied: false,
+    onCopy: () => {},
+    canEdit: true,
+    onStartEdit: () => {},
+    onRetryMessage: () => {},
+    actions: {
+      enabled: true,
+      canDelete: true,
+      canFork: true,
+      canQuote: true,
+      openMenuId: "m1",
+      openMenu: { id: "m1", mode: "context", x: 310, y: 420 },
+      afterCount: () => 1,
+      isLastForFlip: () => false,
+    },
+  }));
+  assert.match(ctxHtml, /wbc-msg-context-layer/);
+  assert.match(ctxHtml, /wbc-msg-popover is-context/);
+  assert.match(ctxHtml, /left:310px/);
+  assert.match(ctxHtml, /top:420px/);
 });

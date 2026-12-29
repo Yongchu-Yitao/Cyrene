@@ -1,13 +1,14 @@
 // Owns the picker view, parent, window subscription and hide timer.
 // Browser actions and tab storage stay with BrowserTabManager.
 class BrowserTabPicker {
-  constructor({ sessionId, View, preloadPath, flatChromeCSS, pickerUrl,
+  constructor({ sessionId, View, preloadPath, flatChromeCSS, pickerUrl, fallbackPickerUrl,
     ownerWindow, activeTabId, tabSnapshots, tabCount, surfaceBounds, hostReady }) {
     this.sessionId = sessionId;
     this.View = View;
     this.preloadPath = preloadPath;
     this.flatChromeCSS = flatChromeCSS;
     this.pickerUrl = pickerUrl;
+    this.fallbackPickerUrl = fallbackPickerUrl;
     this.ownerWindow = ownerWindow;
     this.activeTabId = activeTabId;
     this.tabSnapshots = tabSnapshots;
@@ -25,9 +26,15 @@ class BrowserTabPicker {
       labels: {},
     };
     this.tabPickerReady = false;
+    this._tabPickerFallbackTried = false;
     this.tabPickerWindow = null;
     this._tabPickerWindowBlurHandler = null;
     this._tabPickerHideTimer = null;
+  }
+
+  hasAnchoredOpen() {
+    return this.tabPickerState.visible === true
+      && !!(this.tabPickerState.anchor && typeof this.tabPickerState.anchor === 'object');
   }
 
   tabPickerSnapshot() {
@@ -57,6 +64,44 @@ class BrowserTabPicker {
     } catch (_) {}
   }
 
+  tabPickerReadyForLoad(view) {
+    if (this.tabPickerView !== view || !view || view.webContents.isDestroyed()) return false;
+    const loadedUrl = typeof view.webContents.getURL === 'function' ? String(view.webContents.getURL() || '') : '';
+    return !loadedUrl.startsWith('chrome-error://');
+  }
+
+  resetTabPickerView(view) {
+    if (this.tabPickerView !== view) return;
+    if (this.tabPickerParent) {
+      try { this.tabPickerParent.removeChildView(view); } catch (_) {}
+    }
+    if (view && !view.webContents.isDestroyed()) {
+      try { view.webContents.close(); } catch (_) {}
+    }
+    this.tabPickerView = null;
+    this.tabPickerParent = null;
+    this.tabPickerReady = false;
+    this._tabPickerFallbackTried = false;
+  }
+
+  recoverTabPickerLoad(view, primaryUrl) {
+    if (this.tabPickerView !== view || !view || view.webContents.isDestroyed()) return;
+    this.tabPickerReady = false;
+    const fallbackUrl = !this._tabPickerFallbackTried && typeof this.fallbackPickerUrl === 'function'
+      ? this.fallbackPickerUrl()
+      : '';
+    if (fallbackUrl && fallbackUrl !== primaryUrl) {
+      this._tabPickerFallbackTried = true;
+      view.webContents.loadURL(fallbackUrl).catch((err) => {
+        if (err && Number(err.errno) === -3) return;
+        console.error('[electron] Failed to load fallback browser tab picker:', err);
+        this.resetTabPickerView(view);
+      });
+      return;
+    }
+    this.resetTabPickerView(view);
+  }
+
   ensureTabPickerView() {
     if (this.tabPickerView && !this.tabPickerView.webContents.isDestroyed()) return this.tabPickerView;
     if (!this.View) throw new Error('Electron WebContentsView is unavailable.');
@@ -70,14 +115,16 @@ class BrowserTabPicker {
       },
     });
     this.tabPickerReady = false;
+    this._tabPickerFallbackTried = false;
     try { view.setVisible(false); } catch (_) {}
     try { view.setBackgroundColor('#00000000'); } catch (_) {}
+    const pickerUrl = this.pickerUrl();
     view.webContents.on('did-finish-load', async () => {
-      if (this.tabPickerView !== view) return;
+      if (!this.tabPickerReadyForLoad(view)) return;
       try {
         await view.webContents.insertCSS(this.flatChromeCSS);
       } catch (_) {}
-      if (this.tabPickerView !== view || view.webContents.isDestroyed()) return;
+      if (!this.tabPickerReadyForLoad(view)) return;
       this.tabPickerReady = true;
       this.pushTabPickerState();
       if (this.tabPickerState.visible) {
@@ -87,11 +134,13 @@ class BrowserTabPicker {
     view.webContents.on('did-fail-load', (_event, code, description) => {
       if (Number(code) === -3) return;
       console.warn(`[electron] Browser tab picker failed to load (${code}): ${description}`);
+      this.recoverTabPickerLoad(view, pickerUrl);
     });
     this.tabPickerView = view;
-    const pickerUrl = this.pickerUrl();
     view.webContents.loadURL(pickerUrl).catch((err) => {
+      if (err && Number(err.errno) === -3) return;
       console.error('[electron] Failed to load browser tab picker:', err);
+      this.recoverTabPickerLoad(view, pickerUrl);
     });
     return view;
   }
@@ -102,11 +151,24 @@ class BrowserTabPicker {
     try { view.webContents.send('browser-tab-picker:state', this.tabPickerSnapshot()); } catch (_) {}
   }
 
+  resolvedSurfaceBounds(anchor) {
+    const rawSurface = this.surfaceBounds();
+    const winBounds = this.ownerWindow()?.getContentBounds?.();
+    const hasSurface = rawSurface && rawSurface.width >= 120 && rawSurface.height >= 48;
+    const surface = (!hasSurface && anchor && winBounds && winBounds.width >= 120 && winBounds.height >= 48)
+      ? { x: 0, y: 0, width: Math.round(winBounds.width), height: Math.round(winBounds.height) }
+      : rawSurface;
+    const anchorBelow = anchor && winBounds && Number.isFinite(Number(winBounds.height))
+      ? Math.max(0, Math.round(winBounds.height) - Math.round(anchor.y + anchor.height) - 12)
+      : Math.max(0, surface.height - 12);
+    return { surface, maxHeight: Math.max(Math.max(0, surface.height - 12), anchorBelow) };
+  }
+
   tabPickerBounds() {
-    const surface = this.surfaceBounds();
     const variant = this.tabPickerState.variant === 'split' ? 'split' : 'maximized';
     const anchor = this.tabPickerState.anchor && typeof this.tabPickerState.anchor === 'object'
       ? this.tabPickerState.anchor : null;
+    const { surface, maxHeight } = this.resolvedSurfaceBounds(anchor);
     const horizontalInset = variant === 'maximized' ? 116 : 12;
     const verticalLift = 60;
     const availableWidth = Math.max(0, surface.width - (anchor ? 12 : horizontalInset));
@@ -114,7 +176,7 @@ class BrowserTabPicker {
     const width = Math.min(maxWidth, availableWidth);
     const rows = Math.max(1, this.tabCount());
     const desiredHeight = 66 + (rows * 50);
-    const height = Math.min(360, desiredHeight, Math.max(0, surface.height - 12));
+    const height = Math.min(360, desiredHeight, maxHeight);
     const minX = surface.x;
     const maxX = Math.max(minX, surface.x + surface.width - width);
     const preferredX = anchor
@@ -198,8 +260,17 @@ class BrowserTabPicker {
       try {
         parent.addChildView(view);
         this.tabPickerParent = parent;
+        view.setVisible(false);
       } catch (_) {}
     }
+  }
+
+  syncForHiddenSurface(container, ownsVisibleSurface, fullscreenActive) {
+    if (!ownsVisibleSurface || fullscreenActive || !this.hasAnchoredOpen()) {
+      this.dismissTabPicker(false);
+      return;
+    }
+    this.syncTabPicker(container, true);
   }
 
   syncTabPicker(container, raise = false) {
@@ -235,8 +306,10 @@ class BrowserTabPicker {
       try { this.tabPickerParent.removeChildView(view); } catch (_) {}
       this.tabPickerParent = null;
     }
-    try { view.setBounds(bounds); } catch (_) {}
-    if (raise && this.tabPickerParent === parent) {
+    const alreadyTop = this.tabPickerParent === parent
+      && Array.isArray(parent.children)
+      && parent.children[parent.children.length - 1] === view;
+    if (raise && this.tabPickerParent === parent && !alreadyTop) {
       try { parent.removeChildView(view); } catch (_) {}
       this.tabPickerParent = null;
     }
@@ -250,6 +323,7 @@ class BrowserTabPicker {
         return false;
       }
     }
+    try { view.setBounds(bounds); } catch (_) {}
     return true;
   }
 
@@ -316,6 +390,7 @@ class BrowserTabPicker {
     this.tabPickerView = null;
     this.tabPickerParent = null;
     this.tabPickerReady = false;
+    this._tabPickerFallbackTried = false;
     this.tabPickerState = {
       visible: false,
       closing: false,
@@ -327,4 +402,18 @@ class BrowserTabPicker {
   }
 }
 
-module.exports = { BrowserTabPicker };
+function findTabPickerManager(managers, sender, rawSessionId, normalize) {
+  const sessionId = typeof normalize === 'function' ? normalize(rawSessionId) : String(rawSessionId || '').trim();
+  const direct = sessionId ? managers.get(sessionId) : null;
+  if (direct && direct.tabPicker && direct.tabPicker.tabPickerView && direct.tabPicker.tabPickerView.webContents === sender) {
+    return direct;
+  }
+  for (const candidate of managers.values()) {
+    if (candidate && candidate.tabPicker && candidate.tabPicker.tabPickerView && candidate.tabPicker.tabPickerView.webContents === sender) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+module.exports = { BrowserTabPicker, findTabPickerManager };

@@ -4,9 +4,12 @@ import {
   buildFallbackDownloadUrl,
   clampMenuPosition,
   classifyAnchorElement,
+  detectContextMenuResourceTarget,
+  extractUrlAtTextOffset,
   inferPlatform,
   isCyreneFileUrl,
   isExternalWebUrl,
+  normalizeDetectedUrl,
   normalizeFileDescriptor,
   normalizeUrlDescriptor,
   placeSubmenuPosition,
@@ -88,4 +91,34 @@ test("inferPlatform, revealFolderLabelSpec, and positioning clamp inside viewpor
   assert.equal(subRight.left, 328);
   const subFlip = placeSubmenuPosition({ left: 760, right: 984, top: 200 }, 236, 180, 1000, 760);
   assert.equal(subFlip.left, 520);
+});
+
+test("extractUrlAtTextOffset and detectContextMenuResourceTarget detect anchor, code, and plain-text URLs", () => {
+  const origin = "http://127.0.0.1:8765";
+  assert.equal(normalizeDetectedUrl("www.example.com/docs）", origin).url, "https://www.example.com/docs");
+  assert.equal(normalizeDetectedUrl("https://en.wikipedia.org/wiki/Foo_(bar))", origin).url, "https://en.wikipedia.org/wiki/Foo_(bar)");
+
+  const sentence = "请访问 https://github.com/cyrene/app，谢谢";
+  assert.equal(extractUrlAtTextOffset(sentence, 10, origin).url, "https://github.com/cyrene/app");
+  assert.equal(extractUrlAtTextOffset(sentence, 1, origin), null);
+
+  // Text node inside anchor
+  const anchor = {
+    href: "https://cyrene.dev/blog",
+    textContent: "Blog",
+    getAttribute: (name) => ({ href: "https://cyrene.dev/blog" }[name] || null),
+  };
+  const fromTextInAnchor = detectContextMenuResourceTarget({
+    target: { nodeType: 3, parentElement: { closest: (sel) => (sel === "a[href]" ? anchor : null) } },
+  }, origin);
+  assert.equal(fromTextInAnchor.kind, "url");
+  assert.equal(fromTextInAnchor.descriptor.url, "https://cyrene.dev/blog");
+
+  // Inline code element containing a URL
+  const codeNode = { textContent: "https://localhost:3000/test", closest: () => null };
+  const fromCode = detectContextMenuResourceTarget({
+    target: { nodeType: 1, closest: (sel) => (sel === "code" ? codeNode : null) },
+  }, origin);
+  assert.equal(fromCode.kind, "url");
+  assert.equal(fromCode.descriptor.url, "https://localhost:3000/test");
 });

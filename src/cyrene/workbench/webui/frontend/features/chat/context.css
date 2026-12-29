@@ -169,15 +169,11 @@ body.wb-col-resizing .wb-col-resizer.track-gutter:not(.is-resizing)::after {
 }
 
 .wbc-side-accordion {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-height: 0;
-  height: max-content;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  /* 58px top inset + 36px head + 16px card padding + 2px borders + 12px gutter
-     lands the panel's bottom edge cleanly on the conversation card baseline. */
-  max-height: calc(100vh - var(--wbc-card-top-inset) - 56px - 2px - var(--wbc-card-gutter));
   overflow-y: auto;
 }
 
@@ -197,6 +193,7 @@ body.wb-col-resizing .wb-col-resizer.track-gutter:not(.is-resizing)::after {
 
 /* Conversation panel A1 layout: single soft tonal drawer on expand, zero cutting hairlines. */
 .wbc-side-accordion > .wbc-side-accordion-item {
+  flex: 0 0 auto;
   border-bottom: 0;
   border-radius: 12px;
   background: transparent;
@@ -3703,30 +3700,40 @@ html[data-theme="dark"] .wbc-overview-token-grid {
   padding-top: 12px;
 }
 
+.wbc-context-usage-compact .wbc-ctx-gauge-head {
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+
 .wbc-ctx-gauge-lead {
   display: inline-flex;
   align-items: baseline;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .wbc-ctx-gauge-title {
   color: var(--wb-faint);
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(11px * var(--wb-ui-font-scale, 1));
   font-weight: 540;
   white-space: nowrap;
 }
 
 .wbc-context-usage-compact .wbc-ctx-gauge-head b {
-  font-size: calc(21px * var(--wb-ui-font-scale, 1));
+  font-size: calc(19px * var(--wb-ui-font-scale, 1));
   font-weight: 720;
   letter-spacing: -0.025em;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.wbc-context-usage-compact .wbc-ctx-gauge-head span {
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+.wbc-context-usage-compact .wbc-ctx-gauge-head > span {
+  margin-left: auto;
+  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+  white-space: nowrap;
 }
 
 .wbc-context-usage-compact .wbc-ctx-bar {

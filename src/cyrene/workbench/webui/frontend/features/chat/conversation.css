@@ -3176,6 +3176,24 @@ button.wbc-msg-action.is-speaking,
 .wbc-msg-popover.open-down { top: calc(100% + 6px); }
 .wbc-msg-popover.open-up { bottom: calc(100% + 6px); }
 
+.wbc-msg-context-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 10150;
+}
+
+.wbc-msg-context-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 10150;
+  background: transparent;
+}
+
+.wbc-msg-popover.is-context {
+  position: fixed;
+  z-index: 10151;
+}
+
 .wbc-msg-popover .wbc-msg-menu-item {
   width: 100%;
   display: flex;

@@ -2,6 +2,28 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.4.6] - 2026-12-30
+
+### Features and interface updates
+
+#### 1. Browser tab selection and recovery
+
+- Improve tab pickers in maximized and split browser views, using the current conversation and actual window bounds to reduce obscured menus, insufficient space and incorrect window placement.
+- Try a fallback interface when the tab list fails to load and recreate failed views. Browser error pages no longer count as a ready picker.
+- Synchronize native-picker and interface visibility so the list can reopen promptly after closing. Clear inappropriate menus when switching chats, hiding the browser or entering separate fullscreen mode.
+- Unify browser-open, return-to-embedded-view and takeover-completion buttons, including hover and keyboard-focus feedback in light and dark themes.
+
+#### 2. Message and URL context menus
+
+- Position message context menus near the click and keep them within window bounds. Display them in an independent layer to avoid clipping, and dismiss them on scrolling, resizing or outside clicks.
+- Recognize URLs in plain text and inline code, including www addresses, trimming surrounding punctuation and unmatched closing parentheses.
+- Preserve link, attachment, media, input and text-selection interactions rather than opening a competing message menu. Keep context menus and More actions popovers in their correct states.
+
+#### 3. Conversation panels and layout
+
+- Constrain floating and split conversation panels to available height with internal scrolling, keeping long lists accessible in smaller windows without overflowing or compressing content.
+- Refine compact context-usage typography, spacing, wrapping and number alignment in narrow panels.
+
 ## [0.9.4.5] - 2026-12-30
 
 ### Features and interface updates

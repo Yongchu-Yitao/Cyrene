@@ -2,7 +2,7 @@ import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { createResizeCollapseGuard } from "../layout/resize-collapse.mjs"
 import { startPointerResize } from "../layout/pointer-resize.mjs"
 import { PluginFrontendService } from "../../platform/plugins.jsx"
-import { WBC_ICONS, WBC_SIDE_TAB_ICONS, WbcSplitPickerMenu, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcClampSideSplitWidthForPage, wbcErrorText, wbcFileViewKind, wbcNotifyBrowserLayoutChanged, wbcRenderMapMarkdown, wbcT } from "../../workbench-chat.jsx"
+import { WBC_ICONS, WBC_SIDE_TAB_ICONS, WbcSplitPickerMenu, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcResetBrowserTabPickerDebounce, wbcSyncNativeTabPickerResult, wbcClampSideSplitWidthForPage, wbcErrorText, wbcFileViewKind, wbcNotifyBrowserLayoutChanged, wbcRenderMapMarkdown, wbcT } from "../../workbench-chat.jsx"
 import { WBC_MAP_ITEM_ICONS, wbcSideFileVisual } from "./conversation-panel-ui.jsx"
 import { wbcBrowserStateForChat } from "./composer.jsx"
 import { wbcProjectFileResource } from "./rail.jsx"
@@ -663,14 +663,30 @@ function WbcBrowserSplitPickerButton({ label, title, maximized, expanded, onClic
   );
 }
 
+function wbcBrowserSplitSessionId(browserSessionId, browserState) {
+  return String(browserSessionId || (browserState && browserState.sessionId) || "").trim();
+}
+
+function wbcMatchesSplitTabPickerAction(action, sessionId) {
+  return !!(action && String(action.sessionId || "") === sessionId && action.variant === "split");
+}
+
+function wbcApplyTabPickerVisibility(action, setPickerOpen, toggleAtRef) {
+  var nextVisible = !!(action && action.visible === true);
+  setPickerOpen(nextVisible);
+  if (!nextVisible) wbcResetBrowserTabPickerDebounce(toggleAtRef);
+}
+
 function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState, browserSessionId, onSelect, onClose, onTakeoverComplete }) {
   var [pickerOpen, setPickerOpen] = useWbcState(false);
   var [maximized, setMaximized] = useWbcState(false);
   var browserPickerRef = useWbcRef(null);
   var browserPickerToggleAtRef = useWbcRef(0);
+  var browserPickerRequestIdRef = useWbcRef(0);
   var [liveState, setLiveState] = useWbcState(browserState || {});
   var bridge = window.cyrene && window.cyrene.browser;
   var hasNativeTabPicker = !!(bridge && typeof bridge.setTabPicker === "function");
+  var resolvedSessionId = wbcBrowserSplitSessionId(browserSessionId, browserState);
   var BrowserIcon = workbenchServices.browser().Icon;
   var stateTabs = liveState && Array.isArray(liveState.tabs) ? liveState.tabs : [];
   var propTabs = Array.isArray(tabs) ? tabs : [];
@@ -681,18 +697,18 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
   var active = liveTabs.find(function (tab) { return String(tab.id || "") === String(tabId || ""); }) || liveState && liveState.activeTab || browserState && browserState.activeTab || liveTabs[0] || {};
 
   useWbcEffect(function () {
-    if (!bridge || !browserSessionId) return undefined;
+    if (!bridge || !resolvedSessionId) return undefined;
     if (browserState) setLiveState(browserState);
     if (typeof bridge.getState === "function") {
-      bridge.getState(browserSessionId).then(function (next) {
+      bridge.getState(resolvedSessionId).then(function (next) {
         if (next && next.ok !== false) setLiveState(next);
       }).catch(function () {});
     }
     if (typeof bridge.onState !== "function") return undefined;
     return bridge.onState(function (next) {
-      if (next && next.ok !== false && String(next.sessionId || "") === String(browserSessionId || "")) setLiveState(next);
+      if (next && next.ok !== false && String(next.sessionId || "") === resolvedSessionId) setLiveState(next);
     });
-  }, [browserSessionId]);
+  }, [resolvedSessionId]);
 
   function updateFrom(next) {
     if (next && next.ok !== false && Array.isArray(next.tabs)) setLiveState(next);
@@ -704,34 +720,28 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
     setPickerOpen(visible);
     if (!hasNativeTabPicker) return;
     var anchorEl = browserPickerRef.current ? browserPickerRef.current.querySelector(".wbc-side-agent-split-picker") : null;
-    bridge.setTabPicker(
-      wbcBrowserTabPickerPayload(browserSessionId, visible, "split", anchorEl)
-    ).catch(function () { setPickerOpen(false); });
+    wbcSyncNativeTabPickerResult(bridge.setTabPicker(wbcBrowserTabPickerPayload(resolvedSessionId, visible, "split", anchorEl)), browserPickerRequestIdRef, visible, setPickerOpen, browserPickerToggleAtRef);
   }
 
   useWbcEffect(function () {
     if (!hasNativeTabPicker || typeof bridge.onTabPickerAction !== "function") return undefined;
     return bridge.onTabPickerAction(function (action) {
-      if (!action || String(action.sessionId || "") !== String(browserSessionId || "")) return;
-      if (action.variant !== "split") return;
-      setPickerOpen(action.visible === true);
-      if (action.type === "select" && action.activeTabId && onSelect) {
-        onSelect(action.activeTabId);
-      } else if (action.type === "close") {
-        if (!Number(action.tabCount || 0)) {
-          if (onClose) onClose();
-        } else if (action.activeTabId && String(action.tabId || "") === String(active.id || tabId || "") && onSelect) {
-          onSelect(action.activeTabId);
-        }
+      if (!wbcMatchesSplitTabPickerAction(action, resolvedSessionId)) return;
+      wbcApplyTabPickerVisibility(action, setPickerOpen, browserPickerToggleAtRef);
+      if (action.type === "select" && action.activeTabId && onSelect) onSelect(action.activeTabId);
+      else if (action.type === "close") {
+        if (!Number(action.tabCount || 0)) { if (onClose) onClose(); }
+        else if (action.activeTabId && String(action.tabId || "") === String(active.id || tabId || "") && onSelect) onSelect(action.activeTabId);
       }
     });
-  }, [hasNativeTabPicker, browserSessionId, active.id, tabId, onSelect, onClose]);
+  }, [hasNativeTabPicker, resolvedSessionId, active.id, tabId, onSelect, onClose]);
 
   useWbcEffect(function () {
     if (!pickerOpen) return undefined;
     function closeBrowserPicker(event) {
       if (event && event.type === "keydown" && event.key !== "Escape") return;
       if (event && event.type === "pointerdown" && browserPickerRef.current && browserPickerRef.current.contains(event.target)) return;
+      wbcResetBrowserTabPickerDebounce(browserPickerToggleAtRef);
       setBrowserPickerOpen(false);
     }
     document.addEventListener("pointerdown", closeBrowserPicker);
@@ -742,16 +752,13 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
       window.removeEventListener("keydown", closeBrowserPicker);
       if (!hasNativeTabPicker) window.removeEventListener("blur", closeBrowserPicker);
     };
-  }, [pickerOpen, browserSessionId, hasNativeTabPicker]);
+  }, [pickerOpen, resolvedSessionId, hasNativeTabPicker]);
 
   useWbcEffect(function () {
     if (!hasNativeTabPicker) return undefined;
-    return function () {
-      bridge.setTabPicker(
-        wbcBrowserTabPickerPayload(browserSessionId, false, "split")
-      ).catch(function () {});
-    };
-  }, [hasNativeTabPicker, browserSessionId]);
+    if (!splitActive) setBrowserPickerOpen(false);
+    return function () { bridge.setTabPicker(wbcBrowserTabPickerPayload(resolvedSessionId, false, "split")).catch(function () {}); };
+  }, [hasNativeTabPicker, resolvedSessionId, splitActive]);
 
   useWbcEffect(function () {
     if (!maximized) return undefined;

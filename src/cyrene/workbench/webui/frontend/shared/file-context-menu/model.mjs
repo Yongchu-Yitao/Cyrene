@@ -208,3 +208,114 @@ export function placeSubmenuPosition(triggerRect, submenuWidth, submenuHeight, v
   var top = Math.max(margin, Math.min(rect.top - 6, vh - h - margin));
   return { left: Math.round(left), top: Math.round(top) };
 }
+
+var PLAIN_URL_PATTERN = /(?:https?:\/\/|www\.)[^\s<>'"`\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi;
+var URL_TRAILING_PUNCT = /[.,;:!?\]}>，。；：！？）》】」』、]+$/;
+
+function trimUrlMatch(raw) {
+  var value = String(raw || "").replace(URL_TRAILING_PUNCT, "");
+  while (value.endsWith(")")) {
+    var opens = (value.match(/\(/g) || []).length;
+    var closes = (value.match(/\)/g) || []).length;
+    if (closes > opens) value = value.slice(0, -1);
+    else break;
+  }
+  return value.replace(URL_TRAILING_PUNCT, "");
+}
+
+export function normalizeDetectedUrl(rawUrl, currentOrigin) {
+  var raw = trimUrlMatch(String(rawUrl || "").trim());
+  if (!raw) return null;
+  var candidate = /^www\./i.test(raw) ? ("https://" + raw) : raw;
+  if (!isExternalWebUrl(candidate, currentOrigin)) return null;
+  return { url: candidate, raw: raw };
+}
+
+export function extractUrlAtTextOffset(text, offset, currentOrigin) {
+  var source = String(text || "");
+  var pos = Number(offset);
+  if (!source || !Number.isFinite(pos) || pos < 0) return null;
+  PLAIN_URL_PATTERN.lastIndex = 0;
+  var match;
+  while ((match = PLAIN_URL_PATTERN.exec(source)) !== null) {
+    var cleaned = trimUrlMatch(match[0]);
+    if (!cleaned) continue;
+    var start = match.index;
+    var end = start + cleaned.length;
+    if (pos < start || pos > end) continue;
+    var normalized = normalizeDetectedUrl(cleaned, currentOrigin);
+    if (normalized) return { url: normalized.url, raw: normalized.raw, start: start, end: end };
+  }
+  return null;
+}
+
+function caretTextPoint(event) {
+  if (!event || typeof document === "undefined") return null;
+  var x = Number(event.clientX);
+  var y = Number(event.clientY);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (typeof document.caretPositionFromPoint === "function") {
+    var pos = document.caretPositionFromPoint(x, y);
+    if (pos && pos.offsetNode && pos.offsetNode.nodeType === 3) return { node: pos.offsetNode, offset: pos.offset, x: x, y: y };
+  }
+  if (typeof document.caretRangeFromPoint === "function") {
+    var range = document.caretRangeFromPoint(x, y);
+    if (range && range.startContainer && range.startContainer.nodeType === 3) {
+      return { node: range.startContainer, offset: range.startOffset, x: x, y: y };
+    }
+  }
+  return null;
+}
+
+function textRangeHitTest(node, start, end, x, y) {
+  if (typeof document === "undefined" || typeof document.createRange !== "function") return true;
+  try {
+    var range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    var rects = range.getClientRects();
+    for (var i = 0; i < rects.length; i += 1) {
+      var r = rects[i];
+      if (x >= r.left - 4 && x <= r.right + 4 && y >= r.top - 4 && y <= r.bottom + 4) return true;
+    }
+    return false;
+  } catch (_) {
+    return true;
+  }
+}
+
+function hasNonEmptySelection() {
+  if (typeof window === "undefined" || typeof window.getSelection !== "function") return false;
+  var sel = window.getSelection();
+  return Boolean(sel && !sel.isCollapsed && String(sel.toString() || "").trim());
+}
+
+function detectPlainTextUrlTarget(targetEl, event, currentOrigin) {
+  if (targetEl && typeof targetEl.closest === "function") {
+    if (targetEl.closest("input,textarea,select,[contenteditable='true']")) return null;
+    var codeEl = targetEl.closest("code");
+    if (codeEl && !codeEl.closest("pre")) {
+      var codeText = String(codeEl.textContent || "").trim();
+      if (codeText && !/\s/.test(codeText)) {
+        var codeUrl = normalizeDetectedUrl(codeText, currentOrigin);
+        if (codeUrl) return { kind: "url", descriptor: normalizeUrlDescriptor({ url: codeUrl.url, title: codeUrl.url, text: codeUrl.raw }) };
+      }
+    }
+  }
+  if (hasNonEmptySelection()) return null;
+  var caret = caretTextPoint(event);
+  if (!caret) return null;
+  var hit = extractUrlAtTextOffset(caret.node.data, caret.offset, currentOrigin);
+  if (!hit || !textRangeHitTest(caret.node, hit.start, hit.end, caret.x, caret.y)) return null;
+  return { kind: "url", descriptor: normalizeUrlDescriptor({ url: hit.url, title: hit.url, text: hit.raw }) };
+}
+
+export function detectContextMenuResourceTarget(event, currentOrigin) {
+  var rawTarget = event && event.target;
+  var targetEl = rawTarget && rawTarget.nodeType === 1 ? rawTarget : (rawTarget && rawTarget.parentElement);
+  if (!targetEl || typeof targetEl.closest !== "function") return null;
+  if (targetEl.closest(".wb-file-context-layer")) return null;
+  var anchor = targetEl.closest("a[href]");
+  if (anchor) return classifyAnchorElement(anchor, currentOrigin);
+  return detectPlainTextUrlTarget(targetEl, event, currentOrigin);
+}
