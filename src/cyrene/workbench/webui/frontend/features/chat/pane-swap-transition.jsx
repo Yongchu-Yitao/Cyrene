@@ -22,7 +22,9 @@ function wbcPaneSwapName(cardId) {
 }
 
 // Collapsed (drag-closed) or faded cards are already gone visually; leaving
-// them unnamed keeps them out of the transition instead of reappearing.
+// them unnamed keeps them out of the transition instead of reappearing. Only
+// the source state is filtered: destination columns may still be fading back
+// in from a drag-close preview when they are captured.
 function wbcPaneSwapVisible(card) {
   var rect = card.getBoundingClientRect();
   if (rect.width < 2 || rect.height < 2) return false;
@@ -31,20 +33,30 @@ function wbcPaneSwapVisible(card) {
   return style.visibility !== "hidden" && Number(style.opacity) > 0.05;
 }
 
-function wbcTagPaneSwap(layout) {
+function wbcTagPaneSwap(layout, previousWidths) {
   var tagged = [];
-  if (!layout) return tagged;
+  var widths = {};
+  if (!layout) return { tagged: tagged, widths: widths };
   layout.style.viewTransitionName = STAGE_NAME;
   tagged.push(layout);
   layout.querySelectorAll(".wbc-pane-card[data-pane-card-id]").forEach(function (card) {
     var id = card.getAttribute("data-pane-card-id");
-    if (!id || !wbcPaneSwapVisible(card)) return;
+    if (!id || (!previousWidths && !wbcPaneSwapVisible(card))) return;
     var side = card.closest(".wbc-pane-column.left") ? "left" : "right";
+    var width = card.getBoundingClientRect().width;
+    var classes = "wbc-pane-vt wbc-pane-vt-" + side;
+    // A card travelling between columns keeps only its wider snapshot on
+    // screen (clipped by the moving rectangle) so two differently wrapped
+    // layouts never overlap. The group takes its classes from the new element.
+    if (previousWidths && previousWidths[id]) {
+      classes += width >= previousWidths[id] ? " wbc-pane-vt-grow" : " wbc-pane-vt-shrink";
+    }
+    widths[id] = width;
     card.style.viewTransitionName = wbcPaneSwapName(id);
-    card.style.viewTransitionClass = "wbc-pane-vt wbc-pane-vt-" + side;
+    card.style.viewTransitionClass = classes;
     tagged.push(card);
   });
-  return tagged;
+  return { tagged: tagged, widths: widths };
 }
 
 function wbcUntagPaneSwap(tagged) {
@@ -58,7 +70,8 @@ export function runPaneSwapTransition(root, commit) {
   var layout = root && root.querySelector(".wbc-pane-layout");
   if (!layout || !wbcPaneSwapSupported()) return commit();
   var previousCards = new Set(layout.querySelectorAll(".wbc-pane-card"));
-  var tagged = wbcTagPaneSwap(layout);
+  var previous = wbcTagPaneSwap(layout);
+  var tagged = previous.tagged;
   var html = document.documentElement;
   html.classList.add(ROOT_CLASS);
   function cleanup() {
@@ -80,7 +93,7 @@ export function runPaneSwapTransition(root, commit) {
         // keyframes would play inside the live snapshot a second time.
         if (!previousCards.has(card)) card.style.animation = "none";
       });
-      tagged = wbcTagPaneSwap(nextLayout);
+      tagged = wbcTagPaneSwap(nextLayout, previous.widths).tagged;
     });
     Promise.resolve(transition.finished).catch(function () {}).then(cleanup);
     return transition.updateCallbackDone;

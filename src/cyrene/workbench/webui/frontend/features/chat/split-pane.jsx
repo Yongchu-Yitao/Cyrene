@@ -813,7 +813,13 @@ function WbcPaneColumnResizer({ active, width, onResize, onClose, canClose }) {
         onResize(nextWidth);
         window.dispatchEvent(new CustomEvent("workbench:split-resize-end", { detail: { width: nextWidth } }));
       },
-      close: onClose && function (edge) { return onClose(edge === "minimum" ? "right" : "left"); },
+      // Dragging past the edge closes a column rather than resizing it. Keep
+      // the pre-gesture width, so a layout restored by that close (e.g. the
+      // Boost pane returning after a sub-task closes) reappears at its size.
+      close: onClose && function (edge) {
+        if (nextWidth !== startWidth) onResize(startWidth);
+        return onClose(edge === "minimum" ? "right" : "left");
+      },
     });
   }
   function keyboardResize(event) {

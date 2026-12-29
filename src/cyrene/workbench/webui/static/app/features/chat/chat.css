@@ -2774,6 +2774,12 @@ html.wbc-pane-swap-transition::view-transition-old(wbc-pane-stage) {
 html.wbc-pane-swap-transition .wbc-pane-layout {
   view-transition-group: contain;
 }
+/* A drag-close preview fades its column out; the restored layout reuses that
+   column element, so it must be fully visible when the destination is
+   captured rather than fading back in underneath the transition. */
+html.wbc-pane-swap-transition .wbc-pane-layout > .wbc-pane-column {
+  transition: none !important;
+}
 html.wbc-pane-swap-transition::view-transition-group-children(wbc-pane-stage) {
   overflow: clip;
 }
@@ -2800,6 +2806,34 @@ html.wbc-pane-swap-transition::view-transition-new(.wbc-pane-vt) {
   height: 100%;
   object-fit: none;
   object-position: left top;
+}
+
+/* Growing: the destination layout is revealed by the widening rectangle.
+   Shrinking: the source stays until the rectangle has nearly settled, then
+   hands over to the destination's reflowed content. */
+html.wbc-pane-swap-transition::view-transition-old(.wbc-pane-vt-grow) {
+  animation-name: none;
+  opacity: 0;
+}
+html.wbc-pane-swap-transition::view-transition-new(.wbc-pane-vt-grow) {
+  animation-name: none;
+  opacity: 1;
+}
+html.wbc-pane-swap-transition::view-transition-old(.wbc-pane-vt-shrink) {
+  animation-name: wbc-pane-swap-late-out;
+  animation-timing-function: linear;
+}
+html.wbc-pane-swap-transition::view-transition-new(.wbc-pane-vt-shrink) {
+  animation-name: wbc-pane-swap-late-in;
+  animation-timing-function: linear;
+}
+@keyframes wbc-pane-swap-late-out {
+  0%, 65% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes wbc-pane-swap-late-in {
+  0%, 65% { opacity: 0; }
+  100% { opacity: 1; }
 }
 
 html.wbc-pane-swap-transition::view-transition-old(.wbc-pane-vt-left):only-child {
