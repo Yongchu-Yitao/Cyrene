@@ -146,7 +146,79 @@ function attachPlaybackOutput(context, gainNode) {
     return connectAecAwarePlaybackOutput(context, gainNode);
   }
   gainNode.connect(context.destination);
-  return { aecRouted: false, cleanup: function () {} };
+  return { aecRouted: false, ensureStarted: function () {}, cleanup: function () {} };
+}
+
+function canChainSameUtterance(st, item) {
+  if (!st.scheduledSources.length || !item || !item.utteranceId) return false;
+  return item.utteranceId === st.activeUtteranceId
+    && item.audioEpoch === st.activeAudioEpoch
+    && item.generation === st.activeGeneration;
+}
+
+function stopScheduledEntries(context, entries, fadeSec) {
+  entries.forEach(function (entry) {
+    stopSourceWithFade(context, entry.source, entry.sourceGain, fadeSec || 0);
+  });
+}
+
+function dropStaleQueueEntries(st) {
+  while (st.queue.length && (st.queue[0].generation < st.minGeneration || st.queue[0].audioEpoch < st.minAudioEpoch)) {
+    st.queue.shift();
+  }
+}
+
+function startScheduledAudioEntry(context, gainNode, st, item, startAt, callbacks) {
+  var source = context.createBufferSource();
+  var sourceGain = context.createGain();
+  sourceGain.gain.value = 1.0;
+  source.buffer = item.buffer;
+  source.connect(sourceGain);
+  sourceGain.connect(gainNode);
+  var duration = Number(item.buffer && item.buffer.duration) || 0;
+  var entry = { source: source, sourceGain: sourceGain, meta: item.meta, startAt: startAt, duration: duration };
+  st.scheduledSources.push(entry);
+  st.scheduledUntil = Math.max(st.scheduledUntil, startAt + duration);
+  if (st.scheduledSources.length === 1) {
+    st.activeMeta = item.meta;
+    st.activeStartedAt = startAt;
+    st.activeGeneration = item.generation;
+    st.activeAudioEpoch = Math.max(st.activeAudioEpoch, item.audioEpoch);
+    st.activeUtteranceId = item.utteranceId;
+    callbacks.setDucked(false);
+    callbacks.setSpeaking(true);
+    if (item.meta) callbacks.reportWatermark(item.meta, 0);
+  }
+  source.onended = function () {
+    var idx = st.scheduledSources.indexOf(entry);
+    if (idx < 0) return;
+    st.scheduledSources.splice(idx, 1);
+    if (item.meta) callbacks.reportWatermark(item.meta, duration * 1000);
+    if (st.scheduledSources.length) {
+      st.activeMeta = st.scheduledSources[0].meta;
+      st.activeStartedAt = st.scheduledSources[0].startAt;
+      return;
+    }
+    st.activeMeta = null;
+    st.scheduledUntil = 0;
+    callbacks.playNext();
+  };
+  try { source.start(startAt); } catch (_) {
+    var pos = st.scheduledSources.indexOf(entry);
+    if (pos >= 0) st.scheduledSources.splice(pos, 1);
+    if (!st.scheduledSources.length) { st.activeMeta = null; st.scheduledUntil = 0; callbacks.playNext(); }
+  }
+}
+
+function enqueueDecodedAudio(st, parsed, audioEpoch, utteranceId, queueMode, meta, audioBuffer, stopCurrentSource, playNext) {
+  if (parsed.generation < st.minGeneration || audioEpoch < st.minAudioEpoch) return;
+  if (shouldPreemptQueuedReply(st, audioEpoch, utteranceId, queueMode)) {
+    st.minAudioEpoch = Math.max(st.minAudioEpoch, audioEpoch);
+    st.queue = st.queue.filter(function (q) { return q.audioEpoch >= st.minAudioEpoch && (!utteranceId || q.utteranceId === utteranceId); });
+    stopCurrentSource(true, 0.16);
+  }
+  st.queue.push({ generation: parsed.generation, audioEpoch: audioEpoch, utteranceId: utteranceId, seq: parsed.seq, buffer: audioBuffer, meta: meta });
+  playNext();
 }
 
 function createDownlinkAudioPlayer(context, { sendJson, onSpeakingChange }) {
@@ -155,8 +227,9 @@ function createDownlinkAudioPlayer(context, { sendJson, onSpeakingChange }) {
   var outputRoute = attachPlaybackOutput(context, gainNode);
   var st = {
     minGeneration: 1, minAudioEpoch: 0, activeGeneration: 1, activeAudioEpoch: 0,
-    activeUtteranceId: "", activeSource: null, activeSourceGain: null, activeMeta: null, activeStartedAt: 0,
-    latestWatermark: null, playing: false, queue: [], metaByKey: new Map(),
+    activeUtteranceId: "", scheduledSources: [], scheduledUntil: 0,
+    activeMeta: null, activeStartedAt: 0, latestWatermark: null,
+    playing: false, queue: [], metaByKey: new Map(), decodeChain: Promise.resolve(),
   };
 
   function setSpeaking(next) {
@@ -173,31 +246,22 @@ function createDownlinkAudioPlayer(context, { sendJson, onSpeakingChange }) {
   function setDucked(ducked) { setPlayerGainDucked(gainNode, context, ducked); }
   function stopCurrentSource(reportCurrent, fadeSec) {
     if (reportCurrent && st.activeMeta) reportWatermark(st.activeMeta, (context.currentTime - st.activeStartedAt) * 1000);
-    var src = st.activeSource, srcGain = st.activeSourceGain;
-    st.activeSource = null; st.activeSourceGain = null; st.activeMeta = null;
-    if (src) stopSourceWithFade(context, src, srcGain, fadeSec || 0);
+    var entries = st.scheduledSources;
+    st.scheduledSources = []; st.scheduledUntil = 0; st.activeMeta = null;
+    if (entries.length) stopScheduledEntries(context, entries, fadeSec);
   }
+  var callbacks = { setDucked: setDucked, setSpeaking: setSpeaking, reportWatermark: reportWatermark, playNext: playNext };
 
   function playNext() {
-    if (st.activeSource) return;
-    while (st.queue.length && (st.queue[0].generation < st.minGeneration || st.queue[0].audioEpoch < st.minAudioEpoch)) st.queue.shift();
-    if (!st.queue.length) { st.activeUtteranceId = ""; setSpeaking(false); return; }
-    var item = st.queue.shift();
-    var source = context.createBufferSource();
-    var sourceGain = context.createGain();
-    sourceGain.gain.value = 1.0;
-    source.buffer = item.buffer; source.connect(sourceGain); sourceGain.connect(gainNode);
-    st.activeSource = source; st.activeSourceGain = sourceGain; st.activeMeta = item.meta;
-    st.activeGeneration = item.generation; st.activeAudioEpoch = Math.max(st.activeAudioEpoch, item.audioEpoch);
-    st.activeUtteranceId = item.utteranceId; st.activeStartedAt = context.currentTime;
-    setDucked(false); setSpeaking(true);
-    if (item.meta) reportWatermark(item.meta, 0);
-    source.onended = function () {
-      if (st.activeSource !== source) return;
-      if (item.meta) reportWatermark(item.meta, item.buffer.duration * 1000);
-      st.activeSource = null; st.activeSourceGain = null; st.activeMeta = null; playNext();
-    };
-    try { source.start(0); } catch (_) { st.activeSource = null; st.activeSourceGain = null; st.activeMeta = null; playNext(); }
+    dropStaleQueueEntries(st);
+    if (!st.scheduledSources.length) {
+      if (!st.queue.length) { st.activeUtteranceId = ""; st.scheduledUntil = 0; setSpeaking(false); return; }
+      startScheduledAudioEntry(context, gainNode, st, st.queue.shift(), Number(context.currentTime) || 0, callbacks);
+    }
+    while (st.queue.length && canChainSameUtterance(st, st.queue[0])) {
+      var startAt = Math.max((Number(context.currentTime) || 0) + 0.004, st.scheduledUntil);
+      startScheduledAudioEntry(context, gainNode, st, st.queue.shift(), startAt, callbacks);
+    }
   }
 
   function onBinaryAudio(arrayBuffer) {
@@ -211,15 +275,10 @@ function createDownlinkAudioPlayer(context, { sendJson, onSpeakingChange }) {
     if (audioEpoch < st.minAudioEpoch) return;
     var copy = parsed.payload.buffer.slice(parsed.payload.byteOffset, parsed.payload.byteOffset + parsed.payload.byteLength);
     if (context.state === "suspended") context.resume().catch(function () {});
-    context.decodeAudioData(copy).then(function (audioBuffer) {
-      if (parsed.generation < st.minGeneration || audioEpoch < st.minAudioEpoch) return;
-      if (shouldPreemptQueuedReply(st, audioEpoch, utteranceId, queueMode)) {
-        st.minAudioEpoch = Math.max(st.minAudioEpoch, audioEpoch);
-        st.queue = st.queue.filter(function (q) { return q.audioEpoch >= st.minAudioEpoch && (!utteranceId || q.utteranceId === utteranceId); });
-        stopCurrentSource(true, 0.16);
-      }
-      st.queue.push({ generation: parsed.generation, audioEpoch: audioEpoch, utteranceId: utteranceId, seq: parsed.seq, buffer: audioBuffer, meta: meta });
-      playNext();
+    if (typeof outputRoute.ensureStarted === "function") outputRoute.ensureStarted();
+    var decoded = context.decodeAudioData(copy);
+    st.decodeChain = st.decodeChain.then(function () { return decoded; }).then(function (audioBuffer) {
+      enqueueDecodedAudio(st, parsed, audioEpoch, utteranceId, queueMode, meta, audioBuffer, stopCurrentSource, playNext);
     }).catch(function () {});
   }
 
@@ -227,8 +286,8 @@ function createDownlinkAudioPlayer(context, { sendJson, onSpeakingChange }) {
     st.minGeneration = Math.max(st.minGeneration, Number(targetGen) || 1);
     st.minAudioEpoch = Math.max(st.minAudioEpoch, Number(targetEpoch) || 0);
     st.queue = st.queue.filter(function (item) { return item.generation >= st.minGeneration && item.audioEpoch >= st.minAudioEpoch; });
-    if (st.activeSource && (st.activeGeneration < st.minGeneration || st.activeAudioEpoch < st.minAudioEpoch || !st.queue.length)) stopCurrentSource(true, 0.16);
-    if (!st.activeSource && !st.queue.length) { st.activeUtteranceId = ""; setSpeaking(false); }
+    if (st.scheduledSources.length && (st.activeGeneration < st.minGeneration || st.activeAudioEpoch < st.minAudioEpoch || !st.queue.length)) stopCurrentSource(true, 0.16);
+    if (!st.scheduledSources.length && !st.queue.length) { st.activeUtteranceId = ""; st.scheduledUntil = 0; setSpeaking(false); }
     setDucked(false);
   }
   function interruptSpeaking() {

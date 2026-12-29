@@ -755,28 +755,27 @@ _TTS_EMOJI_RE = re.compile(
 )
 
 
-def normalize_tts_text(text: str) -> str:
-    """Turn display-oriented prose into tokens ZipVoice can pronounce cleanly."""
-    content = unicodedata.normalize("NFKC", str(text or ""))
-    # ZipVoice verbalizes Unicode emoji names (for example, ✅ becomes
-    # "WHITE HEAVY CHECK MARK") and can turn symbols such as 🔧 into a
-    # Chinese-sounding false syllable.  Emoji are visual decoration, so remove
-    # complete sequences before Markdown cleanup and sentence segmentation.
+_CLOUD_SPEAKABLE_CHAR_RE = re.compile(r"[0-9A-Za-z\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+
+
+def _strip_tts_display_markup(text: str, *, normalize_nfkc: bool = True) -> str:
+    content = str(text or "")
+    if normalize_nfkc:
+        content = unicodedata.normalize("NFKC", content)
+    # Remove emoji sequences and display-only markdown/directive tokens before speech synthesis.
     content = _TTS_EMOJI_RE.sub(" ", content)
     content = re.sub(
         r"[\ufe0e\ufe0f\u200d\u20e3\U0001F3FB-\U0001F3FF\U000E0020-\U000E007F]",
         "",
         content,
     )
-    content = re.sub(r"\.{3,}", "。", content)
     content = re.sub(r"<!--[\s\S]*?-->", " ", content)
     content = re.sub(r"```[\s\S]*?(?:```|\Z)", " ", content)
     content = re.sub(r"~~~[\s\S]*?(?:~~~|\Z)", " ", content)
     content = re.sub(r"\$\$[\s\S]*?\$\$", " ", content)
     content = re.sub(r"\$[^$\n]+\$", " ", content)
     content = re.sub(r"^\s*::[a-zA-Z][\w-]*\{[^\n}]*\}\s*$", " ", content, flags=re.MULTILINE)
-    # Images are visual-only in the rendered message.  Their alt text is not
-    # part of the visible prose and must not leak into speech.
+    # Images are visual-only in the rendered message. Their alt text must not leak into speech.
     content = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", content)
     content = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", content)
     content = re.sub(r"^\s*\[\^[^\]]+\]:.*$", " ", content, flags=re.MULTILINE)
@@ -792,6 +791,25 @@ def normalize_tts_text(text: str) -> str:
     content = re.sub(r"^\s*(?:[-*_]\s*){3,}$", "", content, flags=re.MULTILINE)
     content = re.sub(r"\s+#{1,6}\s*$", "", content, flags=re.MULTILINE)
     content = re.sub(r"\\([\\`*{}\[\]()#+.!_>~-])", r"\1", content)
+    return content
+
+
+def normalize_cloud_tts_text(text: str) -> str:
+    """Clean markdown/visual tokens for cloud neural TTS while preserving natural punctuation."""
+    content = _strip_tts_display_markup(text, normalize_nfkc=False)
+    content = content.replace("|", "，")
+    content = re.sub(r"[*_~]+", "", content)
+    content = re.sub(r"\s*[\r\n]+\s*", " ", content)
+    content = re.sub(r"[ \t]+", " ", content).strip()
+    if not content or _CLOUD_SPEAKABLE_CHAR_RE.search(content) is None:
+        return ""
+    return content
+
+
+def normalize_tts_text(text: str) -> str:
+    """Turn display-oriented prose into tokens ZipVoice can pronounce cleanly."""
+    content = _strip_tts_display_markup(text, normalize_nfkc=True)
+    content = re.sub(r"\.{3,}", "。", content)
     content = content.replace("|", "，")
     content = content.translate(_TTS_PUNCTUATION_TRANSLATION)
     content = re.sub(r"[\r\n]+", "。", content)
@@ -833,14 +851,14 @@ def _smooth_tts_audio_edges(samples: np.ndarray, sample_rate: int) -> np.ndarray
 
 
 def synthesize(text: str, *, num_steps: int | None = None) -> bytes:
-    content = normalize_tts_text(text)
+    with _VOICE_PROFILE_LOCK:
+        settings = _settings()
+        selected_model, tts_provider = _resolved_tts_model(settings)
+    content = normalize_cloud_tts_text(text) if tts_provider in {"deepseek", "minimax"} else normalize_tts_text(text)
     if not content:
         raise ValueError("text is required")
     if len(content) > MAX_TTS_CHARS:
         raise ValueError(f"text must be {MAX_TTS_CHARS} characters or shorter")
-    with _VOICE_PROFILE_LOCK:
-        settings = _settings()
-        selected_model, tts_provider = _resolved_tts_model(settings)
     if tts_provider == "deepseek":
         return deepseek.synthesize(content, settings.get("deepseek_voice_id", "stella"))
     if tts_provider == "minimax":
@@ -948,7 +966,7 @@ async def synthesize_api_stream_async(
     cancel_event: Any = None,
 ):
     """Async cancelable cloud API TTS stream preserving DeepSeek & MiniMax support."""
-    content = normalize_tts_text(text)
+    content = normalize_cloud_tts_text(text)
     if not content:
         raise ValueError("text is required")
     if len(content) > MAX_TTS_CHARS:
@@ -957,12 +975,13 @@ async def synthesize_api_stream_async(
         settings = _settings()
         selected_model, tts_provider = _resolved_tts_model(settings)
     if tts_provider == "deepseek":
-        wav = await deepseek.synthesize_async(
+        async for chunk in deepseek.synthesize_stream_async(
             content,
             settings.get("deepseek_voice_id", "stella"),
             client=client,
-        )
-        yield wav, 24_000
+            cancel_event=cancel_event,
+        ):
+            yield chunk, deepseek.DEFAULT_SAMPLE_RATE
         return
     if tts_provider == "minimax":
         voice_id = settings.get("minimax_voice_id") or minimax_tts.DEFAULT_VOICE_ID
@@ -974,5 +993,54 @@ async def synthesize_api_stream_async(
             cancel_event=cancel_event,
         ):
             yield chunk, minimax_tts.DEFAULT_SAMPLE_RATE
+        return
+    raise RuntimeError("Cloud API TTS is not configured")
+
+
+async def stream_api_utterance_async(
+    text_iter: Any,
+    *,
+    client: Any = None,
+    cancel_event: Any = None,
+):
+    """Stream an entire multi-clause utterance over one stateful cloud TTS session."""
+    with _VOICE_PROFILE_LOCK:
+        settings = _settings()
+        selected_model, tts_provider = _resolved_tts_model(settings)
+
+    async def _normalized_iter():
+        total_chars = 0
+        async for raw in text_iter:
+            cleaned = normalize_cloud_tts_text(str(raw or ""))
+            if not cleaned:
+                continue
+            remaining = MAX_TTS_CHARS - total_chars
+            if remaining <= 0:
+                break
+            piece = cleaned[:remaining]
+            total_chars += len(piece)
+            yield piece
+
+    if tts_provider == "deepseek":
+        voice = settings.get("deepseek_voice_id", "stella")
+        async for chunk in deepseek.stream_tts_async(
+            voice,
+            _normalized_iter(),
+            client=client,
+            cancel_event=cancel_event,
+        ):
+            yield chunk, deepseek.DEFAULT_SAMPLE_RATE
+        return
+    if tts_provider == "minimax":
+        voice_id = settings.get("minimax_voice_id") or minimax_tts.DEFAULT_VOICE_ID
+        async for piece in _normalized_iter():
+            async for chunk in minimax_tts.synthesize_stream_async(
+                piece,
+                model=selected_model,
+                voice_id=voice_id,
+                client=client,
+                cancel_event=cancel_event,
+            ):
+                yield chunk, minimax_tts.DEFAULT_SAMPLE_RATE
         return
     raise RuntimeError("Cloud API TTS is not configured")

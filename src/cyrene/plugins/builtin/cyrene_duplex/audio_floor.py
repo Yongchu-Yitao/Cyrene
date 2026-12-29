@@ -117,6 +117,7 @@ def _finish_intermediate_audio(
                 utterance.append_display(final_text)
                 _enqueue_utterance_segments(floor, rt, utterance, rt.sentence_buffer.push_delta(final_text))
             _enqueue_utterance_segments(floor, rt, utterance, rt.sentence_buffer.flush())
+            floor.finish_tts_utterance(rt, utterance.generation, utterance.utterance_id)
             if not intermediate and run_id:
                 rt.last_spoken_run_id = run_id
         payload: dict[str, Any] = {
@@ -190,6 +191,7 @@ def _finish_standard_audio(
             utterance.append_display(final_text)
             _enqueue_utterance_segments(floor, rt, utterance, rt.sentence_buffer.push_delta(final_text))
         _enqueue_utterance_segments(floor, rt, utterance, rt.sentence_buffer.flush())
+        floor.finish_tts_utterance(rt, utterance.generation, utterance.utterance_id)
         if run_id:
             rt.last_spoken_run_id = run_id
     floor.emit_frame(
@@ -281,6 +283,13 @@ class AudioFloorManager:
             rt.voice_wake_timer.cancel()
         rt.voice_wake_timer = None
 
+    def _close_active_tts_stream(self, rt: SessionRuntime) -> None:
+        seg_q = rt.active_tts_seg_queue
+        rt.active_tts_stream_key = None
+        rt.active_tts_seg_queue = None
+        if seg_q is not None:
+            seg_q.put_nowait(None)
+
     def supersede_tts_audio(
         self,
         rt: SessionRuntime,
@@ -296,6 +305,7 @@ class AudioFloorManager:
         rt.audio_epoch += 1
         rt.tts_cancel_event.set()
         rt.tts_cancel_event = asyncio.Event()
+        self._close_active_tts_stream(rt)
         while not rt.tts_queue.empty():
             try:
                 rt.tts_queue.get_nowait()
@@ -372,8 +382,33 @@ class AudioFloorManager:
             return
         if (not append or not rt.active_tts_utterance_id) and rt.active_tts_utterance_id != utterance_id:
             rt.active_tts_utterance_id = utterance_id
+        stream_key = (int(generation), effective_epoch, utterance_id)
+        if rt.active_tts_stream_key == stream_key and rt.active_tts_seg_queue is not None:
+            rt.active_tts_seg_queue.put_nowait(segment)
+            return
         self._ensure_tts_worker(rt)
         rt.tts_queue.put_nowait((int(generation), effective_epoch, utterance_id, segment, bool(append)))
+
+    def finish_tts_utterance(
+        self,
+        rt: SessionRuntime,
+        generation: int,
+        utterance_id: str,
+        *,
+        audio_epoch: int | None = None,
+        append: bool = False,
+    ) -> None:
+        if not rt.voice_mode or self.voice_egress.provider_id == "disabled" or not utterance_id:
+            return
+        effective_epoch = int(rt.audio_epoch) if audio_epoch is None else int(audio_epoch)
+        if effective_epoch < rt.audio_epoch:
+            return
+        stream_key = (int(generation), effective_epoch, utterance_id)
+        if rt.active_tts_stream_key == stream_key and rt.active_tts_seg_queue is not None:
+            self._close_active_tts_stream(rt)
+            return
+        if rt.tts_worker is not None and not rt.tts_worker.done():
+            rt.tts_queue.put_nowait((int(generation), effective_epoch, utterance_id, None, bool(append)))
 
     def enqueue_tts_text(
         self,
@@ -386,7 +421,8 @@ class AudioFloorManager:
         append: bool = False,
     ) -> None:
         buf = VoiceSentenceBuffer()
-        for idx, (spoken_text, start_char, end_char) in enumerate(buf.push_delta(text) + buf.flush()):
+        segments = buf.push_delta(text) + buf.flush()
+        for idx, (spoken_text, start_char, end_char) in enumerate(segments):
             seg = SpokenSegment(
                 segment_id=idx,
                 spoken_text=spoken_text,
@@ -394,6 +430,8 @@ class AudioFloorManager:
                 display_end=end_char,
             )
             self.enqueue_tts_segment(rt, generation, utterance_id, seg, audio_epoch=audio_epoch, append=append)
+        if segments:
+            self.finish_tts_utterance(rt, generation, utterance_id, audio_epoch=audio_epoch, append=append)
 
     def push_display_delta_to_tts(self, rt: SessionRuntime, utterance: UtteranceProjection, delta: str) -> None:
         _enqueue_utterance_segments(self, rt, utterance, rt.sentence_buffer.push_delta(delta))
@@ -464,7 +502,8 @@ class AudioFloorManager:
         rt.last_spoken_text = ""
         rt.tts_cancel_event.set()
         rt.tts_cancel_event = asyncio.Event()
-        kept: list[tuple[int, int, str, SpokenSegment, bool] | None] = []
+        self._close_active_tts_stream(rt)
+        kept: list[tuple[int, int, str, SpokenSegment | None, bool] | None] = []
         while not rt.tts_queue.empty():
             try:
                 item = rt.tts_queue.get_nowait()
@@ -491,11 +530,150 @@ class AudioFloorManager:
                 item = await rt.tts_queue.get()
                 if item is None:
                     return
-                await self._synthesize_and_emit_segment(rt, *item)
+                generation, audio_epoch, utterance_id, segment, append = item
+                if segment is None:
+                    continue
+                supports_utt = (
+                    callable(getattr(self.voice_egress, "supports_utterance_stream", None))
+                    and self.voice_egress.supports_utterance_stream()
+                )
+                if supports_utt:
+                    await self._synthesize_and_emit_utterance(
+                        rt, generation, audio_epoch, utterance_id, segment, append
+                    )
+                else:
+                    await self._synthesize_and_emit_segment(
+                        rt, generation, audio_epoch, utterance_id, segment, append
+                    )
         except asyncio.CancelledError:
             return
         except Exception:
             logger.exception("Duplex TTS worker crashed for %s", rt.session_id)
+
+    def _drain_matching_utterance_segments(
+        self,
+        rt: SessionRuntime,
+        stream_key: tuple[int, int, str],
+        seg_queue: asyncio.Queue[SpokenSegment | None],
+    ) -> bool:
+        saw_eof = False
+        deferred: list[tuple[int, int, str, SpokenSegment | None, bool] | None] = []
+        while not rt.tts_queue.empty():
+            try:
+                queued = rt.tts_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if queued is None:
+                deferred.append(queued)
+                continue
+            q_key = (queued[0], queued[1], queued[2])
+            if q_key == stream_key and not saw_eof:
+                if queued[3] is None:
+                    saw_eof = True
+                else:
+                    seg_queue.put_nowait(queued[3])
+            else:
+                deferred.append(queued)
+        for item in deferred:
+            rt.tts_queue.put_nowait(item)
+        return saw_eof
+
+    async def _synthesize_and_emit_utterance(
+        self,
+        rt: SessionRuntime,
+        generation: int,
+        audio_epoch: int,
+        utterance_id: str,
+        first_segment: SpokenSegment,
+        append: bool = False,
+    ) -> None:
+        current_gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+        if not rt.voice_mode or generation < current_gen or audio_epoch < rt.audio_epoch:
+            return
+        cancel_event = rt.tts_cancel_event
+        stream_key = (generation, audio_epoch, utterance_id)
+        seg_queue: asyncio.Queue[SpokenSegment | None] = asyncio.Queue()
+        seg_queue.put_nowait(first_segment)
+        saw_eof = self._drain_matching_utterance_segments(rt, stream_key, seg_queue)
+        if saw_eof:
+            seg_queue.put_nowait(None)
+        else:
+            rt.active_tts_stream_key = stream_key
+            rt.active_tts_seg_queue = seg_queue
+
+        utterance_hash = zlib.crc32(utterance_id.encode("utf-8")) & 0xFFFF
+        latest_seg = first_segment
+        first_display_start = first_segment.display_start
+
+        async def _iter_segments():
+            nonlocal latest_seg
+            while not cancel_event.is_set():
+                get_task = asyncio.create_task(seg_queue.get())
+                cancel_task = asyncio.create_task(cancel_event.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        (get_task, cancel_task),
+                        timeout=15.0,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done or cancel_task in done:
+                        get_task.cancel()
+                        await asyncio.gather(get_task, return_exceptions=True)
+                        return
+                    seg = get_task.result()
+                finally:
+                    if not cancel_task.done():
+                        cancel_task.cancel()
+                        await asyncio.gather(cancel_task, return_exceptions=True)
+                if seg is None:
+                    return
+                latest_seg = seg
+                rt.last_spoken_text = (rt.last_spoken_text + " " + seg.spoken_text).strip()[-400:]
+                yield seg
+
+        try:
+            async for chunk in self.voice_egress.synthesize_utterance_stream(
+                _iter_segments(),
+                generation=generation,
+                utterance_id=utterance_id,
+                cancel_event=cancel_event,
+            ):
+                latest_gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+                if not rt.voice_mode or cancel_event.is_set() or generation < latest_gen or audio_epoch < rt.audio_epoch:
+                    break
+                rt.tts_seq = (rt.tts_seq + 1) & 0xFFFF
+                self._emit(
+                    rt.session_id,
+                    "voice.audio.meta",
+                    {
+                        "utterance_id": utterance_id,
+                        "utterance_hash": utterance_hash,
+                        "audio_epoch": audio_epoch,
+                        "queue_mode": "append" if append else "preempt",
+                        "segment_id": latest_seg.segment_id,
+                        "chunk_seq": chunk.chunk_seq,
+                        "seq": rt.tts_seq,
+                        "spoken_text": latest_seg.spoken_text,
+                        "display_start_char": first_display_start,
+                        "display_end_char": latest_seg.display_end,
+                        "duration_ms": chunk.duration_ms,
+                        "sample_rate": chunk.sample_rate,
+                        "mime": _audio_mime_for_bytes(chunk.pcm_or_wav),
+                    },
+                    generation=generation,
+                )
+                frame_bytes = pack_binary_audio_frame(
+                    kind=BINARY_FRAME_AUDIO_DOWN,
+                    generation=generation,
+                    utterance_hash=utterance_hash,
+                    seq=rt.tts_seq,
+                    payload=chunk.pcm_or_wav,
+                )
+                self._emit_binary(rt.session_id, frame_bytes)
+        finally:
+            if rt.active_tts_seg_queue is seg_queue:
+                rt.active_tts_stream_key = None
+                rt.active_tts_seg_queue = None
 
     async def _synthesize_and_emit_segment(
         self,
@@ -725,6 +903,8 @@ class AudioFloorManager:
                 raise
             except Exception as exc:
                 logger.warning("Duplex cloud ASR failed for %s: %s", rt.session_id, exc, exc_info=True)
+                if not rt.client_speaking and not rt.active_tts_utterance_id and rt.tts_queue.empty():
+                    rt.barge_in_interrupted_at_ms = 0
                 self._emit(
                     rt.session_id,
                     "voice.transcript",
@@ -732,6 +912,8 @@ class AudioFloorManager:
                 )
                 return {"ok": False, "code": "asr_failed", "error": str(exc)[:160], "client_request_id": req_id}
             if evt is None or not evt.text.strip():
+                if not rt.client_speaking and not rt.active_tts_utterance_id and rt.tts_queue.empty():
+                    rt.barge_in_interrupted_at_ms = 0
                 self._emit(rt.session_id, "voice.transcript", {"client_request_id": req_id, "text": "", "silence_only": True, "is_final": True})
                 return {"ok": True, "silence_only": True, "client_request_id": req_id}
             self._emit(rt.session_id, "voice.transcript", {"client_request_id": req_id, "text": evt.text, "is_final": True, "provider": evt.provider})
@@ -753,6 +935,7 @@ class AudioFloorManager:
             rt.voice_mode = False
             self.cancel_voice_wakeup(rt)
             rt.tts_cancel_event.set()
+            self._close_active_tts_stream(rt)
             if rt.tts_worker is not None and not rt.tts_worker.done():
                 rt.tts_worker.cancel()
                 tasks.append(rt.tts_worker)

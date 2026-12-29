@@ -34,3 +34,10 @@ Reviewed JavaScript scope changes:
 Latest pane-split continuity changes reviewed; width transitions preserve prior geometry and reduced-motion behavior.
 
 Reviewed pane-swap transitions: stable card identities, scoped snapshots, cleanup, synchronous fallback and reduced-motion handling.
+
+Reviewed continuous utterance streaming, cancellation/fallback, playback scheduling, pending-run synchronization and coordinated card/divider/docked-panel transitions. Existing feature owners retained; only exact scope growth is recorded.
+- `src/cyrene/plugins/builtin/cyrene_duplex/audio_floor.py::AudioFloorManager`: methods 25 → 29.
+- `src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator.admit_input`: decisions 20 → 22.
+- `src/cyrene/plugins/builtin/cyrene_voice/deepseek.py::stream_tts_async`: decisions 20 → 27.
+- `src/cyrene/plugins/builtin/cyrene_voice/engine.py`: module_lines 1000 → 1046.
+- `src/cyrene/plugins/model_router.py`: module_lines 1165 → 1168.

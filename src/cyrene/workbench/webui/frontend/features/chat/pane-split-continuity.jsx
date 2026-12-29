@@ -51,7 +51,9 @@ export function useWbcPaneSplitContinuity(pageRef, layoutRef, split) {
   useWbcLayoutEffect(function () {
     var wasSplit = previousSplitRef.current;
     previousSplitRef.current = split;
-    if (split && !wasSplit) wbcContinuePaneSplitFromSingle(pageRef.current, layoutRef.current);
+    var page = pageRef.current;
+    if (page && page.hasAttribute && page.hasAttribute("data-pane-swapping")) return;
+    if (split && !wasSplit) wbcContinuePaneSplitFromSingle(page, layoutRef.current);
     if (!split && wasSplit) wbcSettlePaneSingleFromSplit(layoutRef.current);
   }, [split]);
 }

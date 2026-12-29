@@ -116,6 +116,7 @@ class _SideStreamRelay:
                     seg = SpokenSegment(segment_id=self._seg_id, spoken_text=spoken_text, display_start=start_char, display_end=end_char)
                     self._seg_id += 1
                     self.audio_floor.enqueue_tts_segment(self.rt, self.generation, self.side_id, seg, audio_epoch=self.audio_epoch)
+                self.audio_floor.finish_tts_utterance(self.rt, self.generation, self.side_id, audio_epoch=self.audio_epoch)
             return
         if not streamed_text and reply_text:
             self._emit(self.rt.session_id, "side.reply.delta", {"side_id": self.side_id, "delta": reply_text}, generation=self.generation)
@@ -529,7 +530,6 @@ class DuplexCoordinator:
                 and normalized.modality != "ui_action"
                 and not normalized.is_partial
             ):
-                self._emit(session_id, "input.admitted", {"client_request_id": request_id, "state": "direct"})
                 self.store.update_input_decision(request_id, decision="DIRECT", status="applied")
                 rt.reset_work_cycle(request=normalized.text)
                 rt.active_turn_generation = gen
@@ -541,6 +541,12 @@ class DuplexCoordinator:
                     attachments=list(normalized.attachments),
                     generation=gen,
                 )
+                admitted_payload: dict[str, Any] = {"client_request_id": request_id, "state": "direct"}
+                if isinstance(dispatch, Mapping):
+                    run_id = str(dispatch.get("runId") or dispatch.get("run_id") or "")
+                    if run_id:
+                        admitted_payload["run_id"] = run_id
+                self._emit(session_id, "input.admitted", admitted_payload)
                 return {"ok": True, "state": "direct", "client_request_id": request_id, "generation": gen, **dispatch}
 
             immediate_unit, deadline_ms = rt.coalescer.push(normalized)

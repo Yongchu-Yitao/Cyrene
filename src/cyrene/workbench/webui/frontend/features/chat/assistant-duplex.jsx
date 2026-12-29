@@ -7,6 +7,7 @@ import {
   buildDuplexWsUrl,
   deriveDuplexActivityHint,
   dropOptimisticGuidanceMessages,
+  duplexFrameRunHintMode,
   initialDuplexState,
   isApiVoiceDuplexReady,
   mergeOptimisticGuidanceMessage,
@@ -524,6 +525,10 @@ function handleDuplexSocketFrame(mgr, frame) {
   }
   publishDuplexActivityHint(mgr.sessionId, deriveDuplexActivityHint(mgr.state));
   emitDuplexManager(mgr);
+  var runHint = typeof duplexFrameRunHintMode === "function" ? duplexFrameRunHintMode(frame) : "";
+  if (runHint && mgr.target && typeof mgr.target.onRunHint === "function") {
+    mgr.target.onRunHint(runHint, frame);
+  }
   if (!mgr.voiceHeld && !mgr.surfaceHolders.size && frame && frame.type === "voice.mode.changed" && frame.enabled === false) {
     releaseDuplexSocketIfIdle(mgr, true);
   }
@@ -542,8 +547,12 @@ function ensureDuplexSocket(mgr) {
         mgr.helloReceived = false;
         notifyRecognitionSettled(mgr.voiceEngine, "");
       }
-      if (mgr.state.connected !== connected) {
-        mgr.state = Object.assign({}, mgr.state, { connected: connected });
+      if (mgr.state.connected !== connected || (!connected && mgr.state.pendingMainTurn)) {
+        mgr.state = Object.assign({}, mgr.state, {
+          connected: connected,
+          pendingMainTurn: connected ? mgr.state.pendingMainTurn : false,
+        });
+        publishDuplexActivityHint(mgr.sessionId, deriveDuplexActivityHint(mgr.state));
         emitDuplexManager(mgr);
       }
     },
@@ -736,6 +745,12 @@ function createAssistantDuplexManager(options) {
       mgr.state = Object.assign({}, mgr.state, { sideReplies: [] });
       emitDuplexManager(mgr);
     },
+    clearPendingMainTurn: function () {
+      if (!mgr.state.pendingMainTurn) return;
+      mgr.state = Object.assign({}, mgr.state, { pendingMainTurn: false });
+      publishDuplexActivityHint(mgr.sessionId, deriveDuplexActivityHint(mgr.state));
+      emitDuplexManager(mgr);
+    },
     hasSocket: function () { return Boolean(mgr.controller); },
   };
 }
@@ -755,7 +770,7 @@ function inactiveDuplexSnapshot() {
   return { state: initialDuplexState(), voice: INACTIVE_DUPLEX_VOICE };
 }
 
-function useAssistantDuplex({ sessionId, enabled, runtime, engine, setChat }) {
+function useAssistantDuplex({ sessionId, enabled, runtime, engine, setChat, onRunHint }) {
   var activeSession = Boolean(enabled && sessionId === ASSISTANT_DUPLEX_SESSION_ID);
   var [snap, setSnap] = React.useState(function () {
     return activeSession ? assistantDuplexManager.snapshot() : inactiveDuplexSnapshot();
@@ -763,8 +778,8 @@ function useAssistantDuplex({ sessionId, enabled, runtime, engine, setChat }) {
   var tokenRef = React.useRef(null);
   if (!tokenRef.current) tokenRef.current = {};
   var lastWatermarkCharsRef = React.useRef(-1);
-  var targetRef = React.useRef({ engine: engine, setChat: setChat });
-  targetRef.current = { engine: engine, setChat: setChat };
+  var targetRef = React.useRef({ engine: engine, setChat: setChat, onRunHint: onRunHint });
+  targetRef.current = { engine: engine, setChat: setChat, onRunHint: onRunHint };
   if (activeSession) assistantDuplexManager.updateTarget(tokenRef.current, targetRef.current);
 
   React.useEffect(function () {
@@ -792,6 +807,16 @@ function useAssistantDuplex({ sessionId, enabled, runtime, engine, setChat }) {
       rendered_chars: text.length,
     });
   }, [activeSession, snap.state.connected, snap.state.generation, runtime]);
+
+  React.useEffect(function () {
+    if (!activeSession || !snap.state.pendingMainTurn) return undefined;
+    if (runtime && !runtime.reconnecting) {
+      assistantDuplexManager.clearPendingMainTurn();
+      return undefined;
+    }
+    var timer = setTimeout(function () { assistantDuplexManager.clearPendingMainTurn(); }, 15000);
+    return function () { clearTimeout(timer); };
+  }, [activeSession, snap.state.pendingMainTurn, runtime && !runtime.reconnecting]);
 
   function sendDuplexInput(text, attachments, requestId) {
     return assistantDuplexManager.sendDuplexInput(text, attachments, requestId, runtime);

@@ -47,21 +47,23 @@ def _resolve_arbitrator_candidate(session_id: str) -> dict[str, Any] | None:
     )
     from cyrene.plugins.model_router import lowest_selectable_reasoning_effort
 
-    preferred = str(settings_store.get("duplex_arbitrator_model", "") or "").strip()
-    if preferred:
-        for cand in configured_model_candidates():
-            if preferred in {str(cand.get("id") or ""), str(cand.get("model") or "")}:
-                return dict(cand)
-    candidate = resolve_session_model_candidate(session_id)
-    if isinstance(candidate, Mapping):
-        merged = dict(candidate)
-        # Keep Tier-1 arbitration low-latency using the model's lowest supported effort.
+    def _apply_lowest_effort(cand: Mapping[str, Any]) -> dict[str, Any]:
+        merged = dict(cand)
         lowest = lowest_selectable_reasoning_effort(merged)
         if lowest:
             merged["reasoning_effort"] = lowest
         else:
             merged.pop("reasoning_effort", None)
         return merged
+
+    preferred = str(settings_store.get("duplex_arbitrator_model", "") or "").strip()
+    if preferred:
+        for cand in configured_model_candidates():
+            if preferred in {str(cand.get("id") or ""), str(cand.get("model") or "")}:
+                return _apply_lowest_effort(cand)
+    candidate = resolve_session_model_candidate(session_id)
+    if isinstance(candidate, Mapping):
+        return _apply_lowest_effort(candidate)
     return None
 
 

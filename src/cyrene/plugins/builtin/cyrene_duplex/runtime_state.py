@@ -131,7 +131,9 @@ class SessionRuntime:
     voice_wake_timer: asyncio.Task[None] | None = None
     voice_wake_token: int = 0
     sentence_buffer: VoiceSentenceBuffer = field(default_factory=VoiceSentenceBuffer)
-    tts_queue: asyncio.Queue[tuple[int, int, str, SpokenSegment, bool] | None] = field(default_factory=asyncio.Queue)
+    tts_queue: asyncio.Queue[tuple[int, int, str, SpokenSegment | None, bool] | None] = field(default_factory=asyncio.Queue)
+    active_tts_stream_key: tuple[int, int, str] | None = None
+    active_tts_seg_queue: asyncio.Queue[SpokenSegment | None] | None = None
     tts_worker: asyncio.Task[None] | None = None
     tts_cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     tts_seq: int = 0

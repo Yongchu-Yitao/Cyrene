@@ -1013,3 +1013,200 @@ def test_api_voice_egress_cancels_inflight_async_stream_immediately(monkeypatch)
 
     asyncio.run(scenario())
 
+
+def test_unified_talk_arbiter_timeout_degrades_directly_without_double_tier1_retry() -> None:
+    from cyrene.plugins.builtin.cyrene_duplex.arbitrator import ArbitrationContext, ParallelArbitrator
+    from cyrene.plugins.builtin.cyrene_duplex.models import ArbitrationUnit, SteeringDecision
+    from cyrene.plugins.builtin.cyrene_duplex.runtime_state import TalkPrefixSnapshot
+    from cyrene.plugins.builtin.cyrene_duplex.talk_engine import CascadedStreamingTalkEngine
+
+    tier1_calls = 0
+
+    async def forbidden_tier1(_unit, _ctx):
+        nonlocal tier1_calls
+        tier1_calls += 1
+        return {"decision": "DIRECT", "confidence": 1.0}
+
+    async def hanging_unified(_msgs, *, on_delta=None, **_kw):
+        await asyncio.sleep(5.0)
+        return ""
+
+    default_engine = CascadedStreamingTalkEngine(ParallelArbitrator())
+    assert default_engine._header_timeout_s == 2.5
+
+    engine = CascadedStreamingTalkEngine(
+        ParallelArbitrator(tier1_classifier=forbidden_tier1, tier1_timeout_s=2.0),
+        unified_stream_call=hanging_unified,
+        header_timeout_s=0.05,
+        unified_timeout_s=1.0,
+    )
+
+    async def scenario() -> None:
+        settled = []
+        res = await engine.process_unit(
+            unit=ArbitrationUnit("u_to", ASSISTANT_ID, ("r_to",), "可以继续来完成它。"),
+            context=ArbitrationContext(session_status="idle"),
+            context_snapshot={},
+            side_history=(),
+            ongoing_work={},
+            prefix_snapshot=TalkPrefixSnapshot(work_epoch=1, frozen_snapshot_json="{}", frozen_at_ms=0),
+            voice_mode=True,
+            on_decision_settled=lambda d: asyncio.sleep(0, result=settled.append(d)),
+        )
+        assert tier1_calls == 0
+        assert res.single_pass is False
+        assert res.decision.tier == "fallback"
+        assert res.decision.decision == SteeringDecision.COALESCED_FOLLOWUP
+        assert len(settled) == 1
+
+    asyncio.run(scenario())
+
+
+def test_deepseek_ws_utterance_stream_single_session_cancel_and_http_fallback(monkeypatch, tmp_path: Path) -> None:
+    import io
+    import json
+    import wave
+    from cyrene.plugins.builtin.cyrene_duplex import voice_adapters
+    from cyrene.plugins.builtin.cyrene_voice import deepseek
+    from cyrene.plugins.builtin.cyrene_voice import engine as voice_engine
+    from cyrene.plugins.builtin.cyrene_voice.service import VoiceService
+
+    monkeypatch.setattr(
+        deepseek,
+        "configured_connection",
+        lambda: {"id": "ds", "api_key": "ds_key", "base_url": "https://api.deepseek.com", "use_proxy": False},
+    )
+    monkeypatch.setattr(deepseek, "configured_proxy_url", lambda **_kw: None)
+    monkeypatch.setattr(
+        voice_engine,
+        "_settings",
+        lambda: {
+            "asr_provider": "deepseek",
+            "tts_model": "deepseek",
+            "deepseek_voice_id": "stella",
+            "voice_mode": "preset",
+            "voice_preset": voice_engine.DEFAULT_PRESET_ID,
+            "minimax_voice_id": "male-qn-qingse",
+        },
+    )
+    monkeypatch.setattr(voice_engine, "_resolved_tts_model", lambda _s: ("deepseek", "deepseek"))
+
+    opened_ws: list[dict] = []
+    pcm_chunk = _fake_pcm16(6000)  # 12,000 bytes (250ms @ 24kHz 16-bit mono)
+
+    class FakeDeepSeekWs:
+        def __init__(self, voice: str, api_key: str, *, proxy: str | None) -> None:
+            self.voice = voice
+            self.api_key = api_key
+            self.proxy = proxy
+            self.sent: list[dict] = []
+            self._inbox: asyncio.Queue[bytes | str] = asyncio.Queue()
+
+        async def __aenter__(self):
+            opened_ws.append({"voice": self.voice, "api_key": self.api_key, "sent": self.sent})
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def send(self, raw: str) -> None:
+            msg = json.loads(raw)
+            self.sent.append(msg)
+            if msg.get("event") == "text":
+                await self._inbox.put(pcm_chunk)
+            elif msg.get("event") == "finish_text":
+                await self._inbox.put(json.dumps({"event": "finish", "code": "success"}))
+
+        async def recv(self):
+            return await self._inbox.get()
+
+    monkeypatch.setattr(deepseek, "_open_tts_ws", lambda voice, api_key, *, proxy: FakeDeepSeekWs(voice, api_key, proxy=proxy))
+    svc = VoiceService()
+    monkeypatch.setattr(voice_adapters, "application_plugin_service", lambda name: svc if name == "voice" else None)
+
+    caps = ApiVoiceCapabilities(
+        voice_duplex=True,
+        voice_policy="api_only",
+        asr_ready=True,
+        tts_ready=True,
+        asr_provider="deepseek",
+        tts_provider="deepseek",
+        tts_model="deepseek",
+    )
+
+    clock = VirtualClock(1000)
+    store = DuplexStore(tmp_path / "duplex.sqlite3")
+    audit = SimAuditLog()
+    host = SimDuplexHostPort(clock, audit)
+    coord = DuplexCoordinator(
+        store,
+        host,
+        voice_ingress=CyreneApiVoiceIngress(transcribe_fn=lambda _: {"text": ""}, capabilities_fn=lambda: caps),
+        voice_egress=CyreneApiVoiceEgress(capabilities_fn=lambda: caps),
+        voice_capabilities_fn=lambda: caps,
+        now_ms_fn=lambda: clock.now_ms,
+    )
+    host.bind(coord)
+
+    async def scenario() -> None:
+        sub_id, queue, _ = coord.subscribe(ASSISTANT_ID)
+        await coord.set_voice_mode(ASSISTANT_ID, enabled=True, wake_agent=False)
+        coord.on_main_stream_started(ASSISTANT_ID, utterance_id="utt_ds_1", run_id="run_ds_1")
+        coord.on_main_stream_delta(ASSISTANT_ID, "你好！今天天气怎么样？")
+        await asyncio.sleep(0.02)
+        coord.on_main_stream_delta(ASSISTANT_ID, "需要我顺便查一下「深圳」吗？")
+        coord.on_main_stream_finished(ASSISTANT_ID, run_id="run_ds_1")
+        await asyncio.sleep(0.08)
+
+        binary_frames: list[bytes] = []
+        while not queue.empty():
+            item = queue.get_nowait()
+            if isinstance(item, bytes):
+                binary_frames.append(item)
+
+        # Entire multi-sentence utterance streamed through ONE stateful DeepSeek WS session!
+        assert len(opened_ws) == 1
+        assert opened_ws[0]["voice"] == "stella"
+        sent = opened_ws[0]["sent"]
+        text_events = [m["text"] for m in sent if m.get("event") == "text"]
+        assert len(text_events) >= 2
+        assert any("！" in t or "？" in t for t in text_events)
+        assert sent[-1] == {"event": "finish_text"}
+        assert len(binary_frames) >= 2
+        for raw_frame in binary_frames:
+            _hdr, wav_bytes = unpack_binary_audio_frame(raw_frame)
+            with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+                assert w.getframerate() == 24_000
+                assert w.getnchannels() == 1
+                assert w.getsampwidth() == 2
+
+        # HTTP POST fallback works transparently if WS connection fails before emitting audio.
+        fallback_calls: list[tuple[str, str]] = []
+
+        class BrokenWs:
+            async def __aenter__(self):
+                raise OSError("ws blocked")
+
+            async def __aexit__(self, *_exc):
+                return False
+
+        async def fake_http_tts(text: str, voice: str, *, client=None) -> bytes:
+            fallback_calls.append((text, voice))
+            return pcm16_to_wav_bytes(_fake_pcm16(600), sample_rate=24_000)
+
+        monkeypatch.setattr(deepseek, "_open_tts_ws", lambda *_a, **_kw: BrokenWs())
+        monkeypatch.setattr(deepseek, "synthesize_async", fake_http_tts)
+
+        async def _parts():
+            yield "第一句。"
+            yield "第二句？"
+
+        fallback_chunks = [c async for c in deepseek.stream_tts_async("stella", _parts())]
+        assert len(fallback_chunks) == 1
+        assert fallback_calls == [("第一句。第二句？", "stella")]
+
+        coord.unsubscribe(ASSISTANT_ID, sub_id)
+        await coord.shutdown()
+
+    asyncio.run(scenario())
+

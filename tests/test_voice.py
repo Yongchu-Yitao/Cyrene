@@ -87,6 +87,16 @@ def test_tts_text_normalization_rejects_display_only_fragments():
     assert engine.normalize_tts_text("✅ https://example.com") == ""
 
 
+def test_cloud_tts_normalization_preserves_natural_punctuation():
+    cleaned = engine.normalize_cloud_tts_text(
+        "## 你好！ ✅\n请问要查「深圳」的天气吗？[链接](https://example.com)\n"
+        "![示意图](demo.png)\n```python\nprint(1)\n```\n注意：温度25度。"
+    )
+    assert cleaned == "你好！ 请问要查「深圳」的天气吗？链接 注意：温度25度。"
+    assert engine.normalize_cloud_tts_text("❓") == ""
+    assert engine.normalize_cloud_tts_text("✅ https://example.com") == ""
+
+
 def test_asr_silence_placeholder_is_removed_without_discarding_speech():
     assert engine._clean_asr_text("**< sil >。") == ("", True)
     assert engine._clean_asr_text("<SILENCE>!") == ("", True)

@@ -204,7 +204,7 @@ def application_setup(context: PluginApplicationContext) -> None:
     coordinator = DuplexCoordinator(
         store,
         host,
-        arbitrator=ParallelArbitrator(tier1_classifier=tier1_model_classifier, tier1_timeout_s=4.0),
+        arbitrator=ParallelArbitrator(tier1_classifier=tier1_model_classifier, tier1_timeout_s=2.5),
         side_responder=SideResponder(
             model_call=side_model_responder,
             recall_registry=recall_registry,

@@ -317,6 +317,9 @@ _LOWEST_EFFORT_CALL_KINDS: frozenset[str] = frozenset({
     "plugin:example_summary",
     "pdf_context_planner",
     "doctor_probe",
+    "cyrene_duplex_talk_arbiter",
+    "cyrene_duplex_arbitrator",
+    "cyrene_duplex_side_responder",
 })
 
 

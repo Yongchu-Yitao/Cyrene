@@ -2756,118 +2756,49 @@ html.wbc-split-view-transition-closing::view-transition-new(wbc-displaced-conver
   }
 }
 
-/* Drill-down swap between pane cards (pane-swap-transition.jsx). Cards are
-   nested in the pane workspace's group so a card sliding out of either side is
-   clipped at the workspace edge instead of passing over the rail. One curve
-   and duration for every layer keeps open and close exact time-reversals. */
-html.wbc-pane-swap-transition::view-transition-old(root),
-html.wbc-pane-swap-transition::view-transition-new(root),
-html.wbc-pane-swap-transition::view-transition-group(wbc-pane-stage),
-html.wbc-pane-swap-transition::view-transition-old(wbc-pane-stage),
-html.wbc-pane-swap-transition::view-transition-new(wbc-pane-stage) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-html.wbc-pane-swap-transition::view-transition-old(wbc-pane-stage) {
-  opacity: 0;
-}
-html.wbc-pane-swap-transition .wbc-pane-layout {
-  view-transition-group: contain;
-}
-/* A drag-close preview fades its column out; the restored layout reuses that
-   column element, so it must be fully visible when the destination is
-   captured rather than fading back in underneath the transition. */
-html.wbc-pane-swap-transition .wbc-pane-layout > .wbc-pane-column {
+/* Whole-card horizontal pane transitions (pane-swap-transition.jsx). Every
+   card (including the docked conversation panel when opening/closing a split)
+   slides as an opaque whole card clipped at the rail on the left and the page
+   edge on the right, without blur, cross-fading, or abrupt pop-in. */
+.wbc-page[data-pane-swapping],
+.wbc-page[data-pane-swapping] > .wbc-side,
+.wbc-page[data-pane-swapping] .wbc-thread-stage,
+.wbc-page[data-pane-swapping] .wbc-composer {
   transition: none !important;
 }
-html.wbc-pane-swap-transition::view-transition-group-children(wbc-pane-stage) {
-  overflow: clip;
+
+.wbc-pane-layout[data-pane-swapping] {
+  overflow: visible;
+  clip-path: inset(0 -100vw 0 0);
+  transition: none !important;
 }
 
-html.wbc-pane-swap-transition::view-transition-group(.wbc-pane-vt),
-html.wbc-pane-swap-transition::view-transition-old(.wbc-pane-vt),
-html.wbc-pane-swap-transition::view-transition-new(.wbc-pane-vt) {
-  animation-duration: 420ms;
-  animation-timing-function: cubic-bezier(.4, 0, .2, 1);
-  animation-fill-mode: both;
-  mix-blend-mode: normal;
+.wbc-pane-layout[data-pane-swapping] > .wbc-pane-column {
+  grid-template-columns: minmax(0, 1fr);
+  transition: none !important;
 }
 
-/* A card present on both sides of the swap travels between its rectangles.
-   Clip instead of scaling its snapshots, so text is never stretched while the
-   column width changes, and cross-fade old content to the reflowed layout. */
-html.wbc-pane-swap-transition::view-transition-group(.wbc-pane-vt) {
-  overflow: clip;
-  border-radius: var(--wb-floating-rail-radius);
-}
-html.wbc-pane-swap-transition::view-transition-old(.wbc-pane-vt),
-html.wbc-pane-swap-transition::view-transition-new(.wbc-pane-vt) {
-  width: auto;
-  height: 100%;
-  object-fit: none;
-  object-position: left top;
+.wbc-pane-card[data-pane-card-settled],
+.wbc-pane-layout.split > .wbc-pane-column.right > .wbc-pane-card[data-pane-card-settled],
+.wbc-page[data-pane-swapping] .wbc-pane-card {
+  animation: none !important;
 }
 
-/* Growing: the destination layout is revealed by the widening rectangle.
-   Shrinking: the source stays until the rectangle has nearly settled, then
-   hands over to the destination's reflowed content. */
-html.wbc-pane-swap-transition::view-transition-old(.wbc-pane-vt-grow) {
-  animation-name: none;
-  opacity: 0;
-}
-html.wbc-pane-swap-transition::view-transition-new(.wbc-pane-vt-grow) {
-  animation-name: none;
-  opacity: 1;
-}
-html.wbc-pane-swap-transition::view-transition-old(.wbc-pane-vt-shrink) {
-  animation-name: wbc-pane-swap-late-out;
-  animation-timing-function: linear;
-}
-html.wbc-pane-swap-transition::view-transition-new(.wbc-pane-vt-shrink) {
-  animation-name: wbc-pane-swap-late-in;
-  animation-timing-function: linear;
-}
-@keyframes wbc-pane-swap-late-out {
-  0%, 65% { opacity: 1; }
-  100% { opacity: 0; }
-}
-@keyframes wbc-pane-swap-late-in {
-  0%, 65% { opacity: 0; }
-  100% { opacity: 1; }
+.wbc-page[data-pane-swapping] :is(.wbc-pane-card, .wbc-panel-accordion-surface) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: linear-gradient(var(--wbc-panel-surface), var(--wbc-panel-surface)), var(--wb-main-bg);
 }
 
-html.wbc-pane-swap-transition::view-transition-old(.wbc-pane-vt-left):only-child {
-  animation-name: wbc-pane-swap-out-left;
-}
-html.wbc-pane-swap-transition::view-transition-old(.wbc-pane-vt-right):only-child {
-  animation-name: wbc-pane-swap-out-right;
-}
-html.wbc-pane-swap-transition::view-transition-new(.wbc-pane-vt-left):only-child {
-  animation-name: wbc-pane-swap-in-left;
-}
-html.wbc-pane-swap-transition::view-transition-new(.wbc-pane-vt-right):only-child {
-  animation-name: wbc-pane-swap-in-right;
+.wbc-pane-swap-ghost {
+  position: absolute !important;
+  z-index: 3;
+  margin: 0 !important;
+  pointer-events: none !important;
 }
 
-@keyframes wbc-pane-swap-out-left {
-  to { transform: translateX(calc(-100% - 24px)); opacity: .4; }
-}
-@keyframes wbc-pane-swap-out-right {
-  to { transform: translateX(calc(100% + 24px)); opacity: .4; }
-}
-@keyframes wbc-pane-swap-in-left {
-  from { transform: translateX(calc(-100% - 24px)); opacity: .4; }
-}
-@keyframes wbc-pane-swap-in-right {
-  from { transform: translateX(calc(100% + 24px)); opacity: .4; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html.wbc-pane-swap-transition::view-transition-group(*),
-  html.wbc-pane-swap-transition::view-transition-old(*),
-  html.wbc-pane-swap-transition::view-transition-new(*) {
-    animation: none;
-  }
+.wbc-pane-swap-ghost.wbc-side {
+  padding: 0 !important;
 }
 
 .wbc-side-agent-split-resizer {

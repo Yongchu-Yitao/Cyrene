@@ -8,6 +8,7 @@ import {
   buildDuplexWsUrl,
   deriveDuplexActivityHint,
   dropOptimisticGuidanceMessages,
+  duplexFrameRunHintMode,
   hashUtteranceId,
   initialDuplexState,
   isApiVoiceDuplexReady,
@@ -15,6 +16,7 @@ import {
   optimisticRequestIdsToDropForFrame,
   packDuplexBinaryFrame,
   reduceDuplexFrame,
+  shouldShowDuplexPendingProcessing,
   unpackDuplexBinaryFrame,
 } from "./assistant-duplex-state.mjs";
 
@@ -869,4 +871,133 @@ test("shared assistant duplex manager stops mic engine when backend reports voic
   assert.equal(engines[1].stopped, true);
   assert.equal(mgr.voiceSnapshot().ready, false);
   assert.equal(mgr.voiceSnapshot().active, false);
+});
+
+test("voice transcript immediately activates pendingMainTurn processing and triggers run sync without 2s poll", async () => {
+  let state = initialDuplexState();
+  assert.equal(shouldShowDuplexPendingProcessing(true, state, null, null), false);
+
+  // 1. Non-empty final voice transcript immediately activates pending processing indicator!
+  state = reduceDuplexFrame(state, { type: "voice.transcript", seq: 1, client_request_id: "v1", text: "查一下天气", is_final: true });
+  assert.equal(state.pendingMainTurn, true);
+  assert.equal(deriveDuplexActivityHint(state), "thinking");
+  assert.equal(shouldShowDuplexPendingProcessing(true, state, null, null), true);
+  assert.equal(shouldShowDuplexPendingProcessing(true, state, { reconnecting: true }, null), true);
+  assert.equal(shouldShowDuplexPendingProcessing(true, state, { reconnecting: false, startedAt: Date.now() }, null), false);
+
+  // 2. Non-main decisions (SIDE_REPLY / IGNORE / PREEMPT_STOP) clear pendingMainTurn immediately.
+  state = reduceDuplexFrame(state, { type: "arbitration.decided", seq: 2, decision: "SIDE_REPLY" });
+  assert.equal(state.pendingMainTurn, false);
+  assert.equal(duplexFrameRunHintMode({ type: "arbitration.decided", decision: "SIDE_REPLY" }), "");
+
+  // 3. Main-thread decisions and direct admission trigger immediate run sync hints!
+  assert.equal(duplexFrameRunHintMode({ type: "input.admitted", state: "direct" }), "immediate");
+  assert.equal(duplexFrameRunHintMode({ type: "arbitration.decided", decision: "COALESCED_FOLLOWUP" }), "retry");
+  assert.equal(duplexFrameRunHintMode({ type: "assistant.delta", delta: "hi" }), "immediate");
+
+  // 4. Manager forwards run hints to attached AssistantChat surface target immediately.
+  const sockets = [];
+  const createSocket = (_sid, onFrame, onConn) => {
+    const sock = { sendJson: () => true, sendBinary: () => true, close() {}, emitFrame: onFrame, emitConn: onConn };
+    sockets.push(sock);
+    return sock;
+  };
+  const h = harness("./assistant-duplex.jsx", {
+    WbcVoice: { subscribe: () => () => {} },
+    WBC_ICONS: {},
+    wbcFormatTime: () => "",
+    wbcRenderMarkdown: (t) => String(t || ""),
+    AssistantDuplexVoiceButton: () => null,
+    DuplexWaveIcon: () => null,
+    startDuplexVoiceEngine: async () => ({ stop() {} }),
+    workbenchServices: {},
+    buildDuplexWsUrl,
+    deriveDuplexActivityHint,
+    dropOptimisticGuidanceMessages,
+    duplexFrameRunHintMode,
+    initialDuplexState,
+    isApiVoiceDuplexReady,
+    mergeOptimisticGuidanceMessage,
+    optimisticRequestIdsToDropForFrame,
+    reduceDuplexFrame,
+  });
+  h.context.setTimeout = setTimeout;
+  h.context.clearTimeout = clearTimeout;
+  const duplexMod = h.run((m) => m);
+  const mgr = duplexMod.createAssistantDuplexManager({ createSocket, isPluginEnabled: () => true, bgCloseDelayMs: 0 });
+  const hints = [];
+  const detach = mgr.attachSurface({}, { engine: null, setChat: null, onRunHint: (mode, frame) => hints.push([mode, frame.type]) });
+  sockets[0].emitFrame({ type: "input.admitted", seq: 1, state: "direct" });
+  sockets[0].emitFrame({ type: "arbitration.decided", seq: 2, decision: "PREEMPT_PIVOT" });
+  assert.deepEqual(hints, [["immediate", "input.admitted"], ["retry", "arbitration.decided"]]);
+  mgr.clearPendingMainTurn();
+  assert.equal(mgr.snapshot().state.pendingMainTurn, false);
+  detach();
+});
+
+test("downlink player preserves strict FIFO decode order and schedules same-utterance chunks back-to-back", async () => {
+  const voiceMod = harness("./assistant-duplex-voice.jsx", {
+    wbLiveStatus: { acquire: () => () => {} },
+    BINARY_FRAME_AUDIO_DOWN,
+    BINARY_FRAME_AUDIO_UP,
+    hashUtteranceId,
+    packDuplexBinaryFrame,
+    unpackDuplexBinaryFrame,
+  }).run((m) => m);
+
+  const createdSources = [];
+  const resolvers = [];
+  const fakeContext = {
+    currentTime: 10.0,
+    state: "running",
+    destination: {},
+    createGain: () => ({
+      gain: { value: 1, setTargetAtTime() {}, cancelScheduledValues() {}, setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+      connect() {},
+    }),
+    createBufferSource: () => {
+      const src = {
+        buffer: null,
+        startedAt: null,
+        stopped: false,
+        onended: null,
+        connect() {},
+        start(when) { this.startedAt = when; },
+        stop() { this.stopped = true; },
+      };
+      createdSources.push(src);
+      return src;
+    },
+    decodeAudioData: () => new Promise((resolve) => { resolvers.push(resolve); }),
+    resume: async () => {},
+  };
+
+  const player = voiceMod.createDownlinkAudioPlayer(fakeContext, { sendJson: () => {}, onSpeakingChange: () => {} });
+  player.onAudioMeta({ generation: 1, seq: 1, audio_epoch: 1, utterance_id: "utt_stream", segment_id: 0, chunk_seq: 0 });
+  player.onBinaryAudio(packDuplexBinaryFrame({
+    kind: BINARY_FRAME_AUDIO_DOWN, generation: 1, utteranceHash: 55, seq: 1, payload: new Uint8Array([1, 2]),
+  }).buffer);
+  player.onAudioMeta({ generation: 1, seq: 2, audio_epoch: 1, utterance_id: "utt_stream", segment_id: 0, chunk_seq: 1 });
+  player.onBinaryAudio(packDuplexBinaryFrame({
+    kind: BINARY_FRAME_AUDIO_DOWN, generation: 1, utteranceHash: 55, seq: 2, payload: new Uint8Array([3, 4]),
+  }).buffer);
+
+  // Chunk 2 decodes BEFORE Chunk 1 -> strict FIFO chain MUST still play Chunk 1 first!
+  resolvers[1]({ duration: 0.25, tag: "chunk2" });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(createdSources.length, 0);
+
+  resolvers[0]({ duration: 0.25, tag: "chunk1" });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(createdSources.length, 2);
+  assert.equal(createdSources[0].buffer.tag, "chunk1");
+  assert.equal(createdSources[1].buffer.tag, "chunk2");
+  assert.equal(createdSources[0].startedAt, 10.0);
+  assert.equal(createdSources[1].startedAt, 10.25); // exact sample-accurate boundary, zero gap!
+
+  // Barge-in stops EVERY scheduled source cleanly.
+  player.interruptSpeaking();
+  assert.equal(createdSources[0].stopped, true);
+  assert.equal(createdSources[1].stopped, true);
+  assert.equal(player.isPlaying(), false);
 });

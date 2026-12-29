@@ -20,6 +20,8 @@
 
 #### 3. Chat interface and execution history
 
+- Coordinate pane cards, dividers and the docked conversation panel through continuous opening, closing and drill-down transitions, retaining visible content and scroll positions while reducing flashes, blur and overlapping text.
+
 - Unify Boost effort indicators, sliders and collaboration switches with the composer’s flowing gradient, disabling animation when reduced motion is requested.
 
 - Restore the pre-drag column width when closing a split by dragging, preserving dimensions when the prior layout returns.
@@ -34,6 +36,11 @@
 - Refine top-bar status islands, session and project menus, resource panels and assistant cards, including popup placement, layering and readability. Expand Chinese tool names and interface translations.
 
 #### 4. Voice and assistant reasoning
+
+- Improve continuous utterance synthesis and audio scheduling. DeepSeek speech can receive multiple sentences over one connection, reducing gaps, repeated connections and out-of-order chunks; fall back when connection setup fails before audio is emitted.
+- Preserve natural punctuation for cloud speech while removing display-only markup. Clear pending stale audio promptly on stopping or interruption.
+- Shorten voice-routing waits and use fallback decisions directly after a timeout instead of stacking another wait on the same model. Use supported low reasoning effort for these immediate interactions.
+- Show processing feedback after input is received but before the main run becomes visible, and improve synchronization between transcripts, run startup and saved activity.
 
 - Share the personal assistant's voice connection and state across surfaces, with top-bar controls. Improve connection retention, idle cleanup and restarting when chat panels change or close.
 - Improve voice capability checks, connection waiting, startup errors and stop cleanup to reduce duplicate starts, inconsistent status and lingering microphone use.

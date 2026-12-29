@@ -1,0 +1,234 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import test from "node:test"
+import vm from "node:vm"
+import { transformSync } from "esbuild"
+
+const source = readFileSync(new URL("./pane-swap-transition.jsx", import.meta.url), "utf8")
+const { code } = transformSync(source, { loader: "jsx", format: "cjs" })
+
+function loadSwapModule(env = {}) {
+  const exports = {}
+  const module = { exports }
+  vm.runInNewContext(code, {
+    module,
+    exports,
+    Map,
+    Set,
+    Math,
+    Number,
+    performance: env.performance || { now: () => 100 },
+    getComputedStyle: env.getComputedStyle || (() => ({ visibility: "visible", opacity: "1", paddingLeft: "8px", paddingRight: "12px" })),
+    window: env.window,
+  })
+  return module.exports
+}
+
+function makeCard(id, side, box, visible = true) {
+  const attrs = id ? { "data-pane-card-id": id } : {}
+  const classes = new Set(id ? ["wbc-pane-card"] : ["wbc-side-card"])
+  return {
+    style: {},
+    ownerDocument: {
+      createElement: () => {
+        const w = makeCard("", "right", box)
+        w.appendChild = () => {}
+        return w
+      },
+    },
+    classList: { add: c => classes.add(c), has: c => classes.has(c), contains: c => classes.has(c) },
+    parentNode: null,
+    getAttribute: k => attrs[k] || null,
+    setAttribute: (k, v) => { attrs[k] = String(v) },
+    removeAttribute: k => { delete attrs[k] },
+    getBoundingClientRect: () => ({
+      left: 64 + box.left,
+      right: 64 + box.left + box.width,
+      top: box.top,
+      width: visible ? box.width : 0,
+      height: box.height,
+    }),
+    closest: sel => (sel === ".wbc-pane-column.left" ? (side === "left" ? {} : null) : {}),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    cloneNode() { return makeCard(id, side, box, visible) },
+    _setSide(nextSide, nextBox) { side = nextSide; box = nextBox },
+  }
+}
+
+test("isPaneSwapRestore only matches drill-down restores where a left card returns right", () => {
+  const { isPaneSwapRestore } = loadSwapModule()
+  const main = { id: "chat:main", kind: "chat" }
+  const boost = { id: "boost:1", kind: "boost" }
+  const subtask = { id: "chat:sub1", kind: "chat" }
+  const subtask2 = { id: "chat:sub2", kind: "chat" }
+
+  assert.equal(
+    isPaneSwapRestore({ left: [boost], right: [subtask] }, { left: [main], right: [boost] }),
+    true
+  )
+  assert.equal(
+    isPaneSwapRestore({ left: [main], right: [boost] }, { left: [main], right: [] }),
+    false
+  )
+  assert.equal(
+    isPaneSwapRestore({ left: [boost], right: [subtask2] }, { left: [boost], right: [subtask] }),
+    false
+  )
+})
+
+test("runPaneSwapTransition slides outgoing, travelling, incoming cards and divider on one clock", () => {
+  const frames = []
+  let now = 100
+  const { runPaneSwapTransition } = loadSwapModule({
+    performance: { now: () => now },
+    window: {
+      requestAnimationFrame(cb) { frames.push(cb); return frames.length },
+      cancelAnimationFrame() {},
+      matchMedia: () => ({ matches: false }),
+      ReactDOM: { flushSync: fn => fn() },
+    },
+  })
+
+  const main = makeCard("chat:main", "left", { left: 8, top: 58, width: 984, height: 930 })
+  const boost = makeCard("boost:1", "right", { left: 1004, top: 58, width: 520, height: 930 })
+  const subtask = makeCard("chat:sub1", "right", { left: 1004, top: 58, width: 520, height: 930 })
+  const resizer = { style: {} }
+  let liveCards = [main, boost]
+  const ghosts = []
+  const layoutAttrs = { "data-resize-collapsed": "column-minimum" }
+  const rootAttrs = {}
+  const layout = {
+    clientLeft: 0,
+    clientTop: 0,
+    classList: { contains: c => c === "split" },
+    getBoundingClientRect: () => ({ left: 64, right: 1600, top: 0, width: 1536, height: 1000 }),
+    setAttribute: (k, v) => { layoutAttrs[k] = String(v) },
+    removeAttribute: k => { delete layoutAttrs[k] },
+    appendChild(node) { node.parentNode = layout; ghosts.push(node) },
+    removeChild(node) { const idx = ghosts.indexOf(node); if (idx >= 0) ghosts.splice(idx, 1); node.parentNode = null },
+    querySelector: sel => (sel.includes("resizer") ? resizer : null),
+    querySelectorAll(sel) {
+      if (sel.includes("wbc-pane-swap-ghost")) return ghosts.slice()
+      if (sel.includes("wbc-pane-card")) return liveCards.slice()
+      return []
+    },
+  }
+  const root = {
+    classList: { contains: () => false },
+    getBoundingClientRect: () => ({ left: 0, right: 1600, top: 0, width: 1600, height: 1000 }),
+    setAttribute: (k, v) => { rootAttrs[k] = String(v) },
+    removeAttribute: k => { delete rootAttrs[k] },
+    querySelector: sel => (sel === ".wbc-pane-layout" ? layout : null),
+  }
+
+  runPaneSwapTransition(root, () => {
+    boost._setSide("left", { left: 8, top: 58, width: 984, height: 930 })
+    liveCards = [boost, subtask]
+  })
+
+  assert.equal(rootAttrs["data-pane-swapping"], "")
+  assert.equal(layoutAttrs["data-resize-collapsed"], undefined)
+  assert.equal(boost.style.transform, "translate3d(996px, 0px, 0)")
+  assert.equal(boost.style.width, "520px")
+  assert.equal(subtask.style.transform, "translate3d(532px, 0px, 0)")
+  assert.equal(resizer.style.transform, "translate3d(532px, 0px, 0)")
+  assert.equal(ghosts.length, 1)
+  assert.equal(ghosts[0].getAttribute("data-pane-card-id"), null)
+
+  now = 220
+  frames.shift()(now)
+  assert.notEqual(boost.style.width, "520px")
+  assert.notEqual(ghosts[0].style.transform, "translate3d(0px, 0px, 0)")
+
+  now = 600
+  frames.shift()(now)
+  assert.equal(rootAttrs["data-pane-swapping"], undefined)
+  assert.equal(boost.style.transform, "")
+  assert.equal(boost.style.width, "")
+  assert.equal(subtask.style.transform, "")
+  assert.equal(resizer.style.transform, "")
+  assert.equal(ghosts.length, 0)
+})
+
+test("closing Boost slides the conversation panel in from offscreen right instead of popping in", () => {
+  const frames = []
+  let now = 100
+  const { runPaneSwapTransition } = loadSwapModule({
+    performance: { now: () => now },
+    window: {
+      requestAnimationFrame(cb) { frames.push(cb); return frames.length },
+      cancelAnimationFrame() {},
+      matchMedia: () => ({ matches: false }),
+      ReactDOM: { flushSync: fn => fn() },
+    },
+  })
+
+  const main = makeCard("chat:main", "left", { left: 8, top: 58, width: 984, height: 930 })
+  const boost = makeCard("boost:1", "right", { left: 1004, top: 58, width: 520, height: 930 })
+  const sideCard = makeCard("", "right", { left: 1198, top: 58, width: 326, height: 140 })
+  let isSplit = true
+  let liveCards = [main, boost]
+  let sideMounted = false
+  const ghosts = []
+
+  const layout = {
+    clientLeft: 0,
+    clientTop: 0,
+    classList: { contains: c => (c === "split" ? isSplit : !isSplit) },
+    getBoundingClientRect: () => ({ left: 64, right: isSplit ? 1600 : 1250, top: 0, width: isSplit ? 1536 : 1186, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild(node) { node.parentNode = layout; ghosts.push(node) },
+    removeChild(node) { const idx = ghosts.indexOf(node); if (idx >= 0) ghosts.splice(idx, 1); node.parentNode = null },
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      if (sel.includes("wbc-pane-swap-ghost")) return ghosts.slice()
+      if (sel.includes("wbc-pane-card")) return liveCards.slice()
+      return []
+    },
+  }
+  const sideContainer = { querySelector: sel => (sel === ".wbc-side-card" ? sideCard : null) }
+  const root = {
+    classList: { contains: () => false },
+    getBoundingClientRect: () => ({ left: 0, right: 1600, top: 0, width: 1600, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    querySelector(sel) {
+      if (sel === ".wbc-pane-layout") return layout
+      if (sel === ":scope > .wbc-side") return sideMounted ? sideContainer : null
+      return null
+    },
+  }
+
+  runPaneSwapTransition(root, () => {
+    isSplit = false
+    sideMounted = true
+    main._setSide("left", { left: 8, top: 58, width: 1178, height: 930 })
+    liveCards = [main]
+  })
+
+  // At frame 0, the docked conversation panel is parked offscreen right (+338px) while Boost starts sliding out.
+  assert.equal(sideCard.style.transform, "translate3d(338px, 0px, 0)")
+  assert.equal(main.style.width, "984px")
+  assert.equal(ghosts.length, 1)
+  assert.equal(ghosts[0].style.transform, "translate3d(0px, 0px, 0)")
+
+  // Early in the animation (before Boost clears the right edge), the panel stays offscreen right.
+  now = 180
+  frames.shift()(now)
+  assert.equal(sideCard.style.transform, "translate3d(338px, 0px, 0)")
+
+  // Once Boost clears the edge, the conversation panel glides inward toward 0.
+  now = 340
+  frames.shift()(now)
+  assert.notEqual(sideCard.style.transform, "translate3d(338px, 0px, 0)")
+  assert.notEqual(sideCard.style.transform, "translate3d(0px, 0px, 0)")
+
+  // Settled: all temporary transforms and ghosts are cleared.
+  now = 600
+  frames.shift()(now)
+  assert.equal(sideCard.style.transform, "")
+  assert.equal(main.style.width, "")
+  assert.equal(ghosts.length, 0)
+})

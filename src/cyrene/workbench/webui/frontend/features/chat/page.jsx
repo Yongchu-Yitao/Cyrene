@@ -120,6 +120,12 @@ function splitChatSeed(card, isActiveConversation, visibleChat, chatCache) {
   return chatCache.details[String(card.payload || "")] || null;
 }
 
+// Single-card columns keep the card's key so promoting a pane from right to
+// left (or restoring it) moves the live React subtree instead of remounting.
+function paneColumnKey(side, cards) {
+  return cards.length === 1 ? "col:" + cards[0].id : side;
+}
+
 function canClosePaneColumnWithExtras(side, pinnedCount, hasCompanion, cards, canClosePaneCard) {
   return ((!pinnedCount && !hasCompanion) || side === "right") && cards.every(canClosePaneCard);
 }
@@ -489,15 +495,19 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   function restoreTerminalReplacement(ownerChatId) { return wbcRestoreTerminalReplacement(paneLayoutContext(), ownerChatId); }
   function updatePaneLayout(updater, ownerChatId) { return wbcUpdatePaneLayout(paneLayoutContext(), updater, ownerChatId); }
   function paneContentCard(type, payload, ownerChatId) { return wbcPaneContentCard(paneLayoutContext(), type, payload, ownerChatId); }
-  function openPaneContent(type, payload, options) { return wbcOpenPaneContent(paneLayoutContext(), type, payload, options); }
+  function openPaneContent(type, payload, options) {
+    var owner = options && options.ownerChatId ? String(options.ownerChatId) : "";
+    var animate = !owner || owner === String(activeChatIdRef.current || "");
+    function open() { return wbcOpenPaneContent(paneLayoutContext(), type, payload, options); }
+    return animate ? runPaneSwapTransition(pageRef.current, open) : open();
+  }
 
   function updatePaneCard(cardId, updater) { return wbcUpdatePaneCard(paneLayoutContext(), cardId, updater); }
   function closePaneCard(cardId, ownerChatId) {
+    var owner = ownerChatId != null ? String(ownerChatId) : "";
+    var animate = !owner || owner === String(activeChatIdRef.current || "");
     function close() { return wbcClosePaneCard(paneLayoutContext(), cardId, ownerChatId); }
-    // Closing a drilled-down card restores the layout it replaced; animate
-    // that as the reverse of the opening swap.
-    var restoresLayout = typeof cardId === "string" && !!paneLayoutRestoreRef.current[cardId];
-    return restoresLayout ? runPaneSwapTransition(pageRef.current, close) : close();
+    return animate ? runPaneSwapTransition(pageRef.current, close) : close();
   }
   function closeDeletedChatSplits(chatId) { return wbcCloseDeletedChatSplits(paneLayoutContext(), chatId); }
   function paneDetachmentContext() {
@@ -2268,18 +2278,11 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   function openContentFromPaneCard(card, type, payload) {
     if (type === "viewer" && payload) setViewerFile(payload);
     if (type === "browser") setBrowserWindowModeForChat(card.ownerChatId || activeChatId, "pip");
-    function open() {
-      openPaneContent(type === "artifact" ? "file" : type, payload, {
-        sourceCardId: card.id,
-        restore: true,
-        promoteSourceLeft: true,
-      });
-    }
-    // A right-hand card promoted to the left is a drill-down swap: the left
-    // card slides away, the source moves over and the new card enters.
-    var source = wbcPaneCardLocation(paneLayout, card.id);
-    if (source && source.side === "right") runPaneSwapTransition(pageRef.current, open);
-    else open();
+    openPaneContent(type === "artifact" ? "file" : type, payload, {
+      sourceCardId: card.id,
+      restore: true,
+      promoteSourceLeft: true,
+    });
   }
 
   var askSelectionHandler = sideChatAvailable ? handleAskSelection : null;
@@ -2740,7 +2743,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     var ratio = side === "left" ? paneLayout.leftRatio : paneLayout.rightRatio;
     return (
       <section
-        key={side}
+        key={paneColumnKey(side, cards)}
         className={"wbc-pane-column " + side + (cards.length === 2 ? " vertical" : "")}
         style={cards.length === 2 ? { gridTemplateRows: ratio + "fr " + (1 - ratio) + "fr" } : undefined}
       >

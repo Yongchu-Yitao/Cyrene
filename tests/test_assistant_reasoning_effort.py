@@ -76,6 +76,11 @@ def test_personal_assistant_uses_lowest_selectable_effort_including_none():
     # Auxiliary calls on personal assistant also stay at lowest even when candidate effort was unset.
     assert _provider_arguments({}, deepseek_unset, [], model_call_kind="permission", personal_assistant=True)["reasoning_effort"] == "low"
 
+    # Duplex arbitration & side responder calls always use lowest effort even when caller is outside assistant turn or Boost is active.
+    for duplex_kind in ("cyrene_duplex_talk_arbiter", "cyrene_duplex_arbitrator", "cyrene_duplex_side_responder"):
+        assert _provider_arguments({}, deepseek, [], model_call_kind=duplex_kind, personal_assistant=False)["reasoning_effort"] == "low"
+        assert _provider_arguments({}, gpt_opencode, [], model_call_kind=duplex_kind, personal_assistant=True, boost_active=True)["reasoning_effort"] == "none"
+
     # Normal project chat and assistant subtasks (personal_assistant=False) keep their configured effort.
     assert _provider_arguments({}, deepseek, [], model_call_kind="agent", personal_assistant=False)["reasoning_effort"] == "max"
     assert _provider_arguments({}, gpt_opencode, [], model_call_kind="agent", personal_assistant=False)["reasoning_effort"] == "high"

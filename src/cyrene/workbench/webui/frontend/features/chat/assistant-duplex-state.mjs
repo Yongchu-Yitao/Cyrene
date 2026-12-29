@@ -77,6 +77,7 @@ function initialDuplexState() {
     tasks: {},
     sideReplies: [],
     pendingStatus: "",
+    pendingMainTurn: false,
     lastDecision: "",
     lastSeq: 0,
   };
@@ -97,7 +98,7 @@ function deriveDuplexActivityHint(state) {
   }
   if (state.voiceMode && state.voiceState === "speaking") return "replying";
   var streamingSide = Array.isArray(state.sideReplies) && state.sideReplies.some(function (s) { return s && s.streaming; });
-  if (state.pendingStatus || streamingSide || (state.voiceMode && state.voiceState === "waking")) return "thinking";
+  if (state.pendingStatus || state.pendingMainTurn || streamingSide || (state.voiceMode && state.voiceState === "waking")) return "thinking";
   if (tasks.length > 0) return "tool";
   if (state.lastDecision === "PREEMPT_STOP") return "stopped";
   return null;
@@ -137,6 +138,7 @@ function reduceSideFrame(state, _base, frame) {
     var ts = Number(frame.ts_ms);
     var createdAt = Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString() : new Date().toISOString();
     return Object.assign({}, state, {
+      pendingMainTurn: false,
       sideReplies: upsertSideReply(state.sideReplies, {
         sideId: sideId,
         question: String(frame.question || ""),
@@ -164,52 +166,83 @@ function reduceSideFrame(state, _base, frame) {
 }
 
 function reduceHello(next, base, frame) {
+  var floorState = String(frame.floor_state || "idle");
   return Object.assign(next, {
     connected: true,
-    floorState: String(frame.floor_state || "idle"),
+    floorState: floorState,
     voiceMode: Boolean(frame.voice_mode),
     voiceState: frame.voice_mode ? "listening" : "idle",
     capabilities: Object.assign({}, base.capabilities, frame.capabilities || {}),
     tasks: mergeTaskMap({}, frame.tasks),
+    pendingMainTurn: floorState === "idle" ? false : Boolean(base.pendingMainTurn),
     lastDecision: "",
   });
 }
 
 function reduceVoiceModeChanged(next, base, frame) {
   var enabled = frame.enabled === true;
+  var voiceState = enabled ? String(frame.state || "listening") : "idle";
   return Object.assign(next, {
     voiceMode: enabled,
-    voiceState: enabled ? String(frame.state || "listening") : "idle",
+    voiceState: voiceState,
+    pendingMainTurn: !enabled ? false : (voiceState === "waking" ? true : Boolean(base.pendingMainTurn)),
     capabilities: Object.assign({}, base.capabilities, frame.capabilities || {}),
   });
 }
 
-function reduceVoiceTranscript(next, _base, frame) {
-  return Object.assign(next, { voiceTranscript: String(frame.text || "") });
+function reduceVoiceTranscript(next, base, frame) {
+  var text = String(frame.text || "");
+  var cleared = Boolean(frame.silence_only || !text.trim());
+  var pendingMain = cleared ? false : (frame.is_final === false ? Boolean(base.pendingMainTurn) : true);
+  return Object.assign(next, { voiceTranscript: text, pendingMainTurn: pendingMain });
 }
 
 function reduceVoiceUnavailable(next, base, frame) {
   return Object.assign(next, {
     voiceMode: false,
     voiceState: "idle",
+    pendingMainTurn: false,
     capabilities: Object.assign({}, base.capabilities, frame.capabilities || {}, { voice_duplex: false }),
   });
 }
 
-function reduceAdmitted(next, _base, frame) {
+function reduceAdmitted(next, base, frame) {
   var active = frame.state === "listening" || frame.state === "arbitrating";
-  return Object.assign(next, { pendingStatus: active ? String(frame.state) : "", lastDecision: "" });
-}
-
-function reduceDecided(next, _base, frame) {
+  var pendingMain = active || frame.state === "direct";
   return Object.assign(next, {
-    pendingStatus: "",
-    lastDecision: String(frame.decision || "").trim().toUpperCase(),
+    pendingStatus: active ? String(frame.state) : "",
+    pendingMainTurn: pendingMain ? true : Boolean(base.pendingMainTurn),
+    lastDecision: "",
   });
 }
 
-function reduceFlush(next) {
-  return Object.assign(next, { pendingStatus: "" });
+const MAIN_RUN_START_DECISIONS = new Set([
+  "DIRECT",
+  "COALESCED_FOLLOWUP",
+  "PREEMPT_PIVOT",
+  "ANSWER_PENDING",
+]);
+
+function reduceDecided(next, _base, frame) {
+  var decision = String(frame.decision || "").trim().toUpperCase();
+  return Object.assign(next, {
+    pendingStatus: "",
+    pendingMainTurn: MAIN_RUN_START_DECISIONS.has(decision),
+    lastDecision: decision,
+  });
+}
+
+function reduceFlush(next, base, frame) {
+  var reason = String(frame && frame.reason || "");
+  var stopPending = reason === "voice_mode_stopped" || reason === "mute_speech_keep_working";
+  return Object.assign(next, {
+    pendingStatus: "",
+    pendingMainTurn: stopPending ? false : Boolean(base.pendingMainTurn),
+  });
+}
+
+function reduceAssistantDone(next) {
+  return Object.assign(next, { pendingMainTurn: false });
 }
 
 function reduceTaskPatch(next, base, frame) {
@@ -232,6 +265,7 @@ const FRAME_REDUCERS = Object.freeze({
   "voice.mode.changed": reduceVoiceModeChanged,
   "voice.transcript": reduceVoiceTranscript,
   "voice.unavailable": reduceVoiceUnavailable,
+  "assistant.done": reduceAssistantDone,
 });
 
 function nextGeneration(baseGen, frame) {
@@ -321,6 +355,25 @@ function dedupeMessagesByIdentity(messages) {
   return out;
 }
 
+function duplexFrameRunHintMode(frame) {
+  if (!frame || typeof frame !== "object") return "";
+  if (frame.type === "input.admitted" && frame.state === "direct") return "immediate";
+  if (frame.type === "voice.mode.changed" && frame.enabled === true && frame.state === "waking") return "immediate";
+  if (frame.type === "assistant.delta" || frame.type === "user.message.saved") return "immediate";
+  if (frame.type === "arbitration.decided") {
+    var decision = String(frame.decision || "").trim().toUpperCase();
+    return MAIN_RUN_START_DECISIONS.has(decision) ? "retry" : "";
+  }
+  return "";
+}
+
+function shouldShowDuplexPendingProcessing(personalAssistant, duplexState, runtime, pending) {
+  if (!personalAssistant || pending || !duplexState || !duplexState.pendingMainTurn) return false;
+  if (!runtime) return true;
+  if (runtime.pendingQuestion || runtime.finalizing) return false;
+  return Boolean(runtime.reconnecting);
+}
+
 export {
   BINARY_FRAME_AUDIO_DOWN,
   BINARY_FRAME_AUDIO_UP,
@@ -329,6 +382,7 @@ export {
   dedupeMessagesByIdentity,
   deriveDuplexActivityHint,
   dropOptimisticGuidanceMessages,
+  duplexFrameRunHintMode,
   hashUtteranceId,
   initialDuplexState,
   isApiVoiceDuplexReady,
@@ -336,5 +390,6 @@ export {
   optimisticRequestIdsToDropForFrame,
   packDuplexBinaryFrame,
   reduceDuplexFrame,
+  shouldShowDuplexPendingProcessing,
   unpackDuplexBinaryFrame,
 };

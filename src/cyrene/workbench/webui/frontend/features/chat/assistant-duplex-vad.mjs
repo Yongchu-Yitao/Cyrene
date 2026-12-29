@@ -282,7 +282,7 @@ function connectAecAwarePlaybackOutput(context, gainNode) {
   );
   if (!canRoute) {
     gainNode.connect(context.destination);
-    return { aecRouted: false, cleanup: function () {} };
+    return { aecRouted: false, ensureStarted: function () {}, cleanup: function () {} };
   }
   try {
     var routeState = { aecRouted: true };
@@ -290,18 +290,29 @@ function connectAecAwarePlaybackOutput(context, gainNode) {
     var audioEl = new Audio();
     audioEl.autoplay = true;
     audioEl.playsInline = true;
+    audioEl.muted = false;
+    audioEl.volume = 1.0;
     audioEl.srcObject = dest.stream;
     gainNode.connect(dest);
-    var playPromise = typeof audioEl.play === "function" ? audioEl.play() : null;
-    if (playPromise && typeof playPromise.catch === "function") {
-      playPromise.catch(function () {
-        routeState.aecRouted = false;
-        try { gainNode.disconnect(dest); } catch (_) {}
-        try { gainNode.connect(context.destination); } catch (_) {}
-      });
+    function fallbackToDirect() {
+      if (!routeState.aecRouted) return;
+      routeState.aecRouted = false;
+      try { gainNode.disconnect(dest); } catch (_) {}
+      try { gainNode.connect(context.destination); } catch (_) {}
     }
+    function startAudioEl() {
+      if (!routeState.aecRouted || typeof audioEl.play !== "function") return;
+      var playPromise = audioEl.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(fallbackToDirect);
+      }
+    }
+    startAudioEl();
     return {
       get aecRouted() { return routeState.aecRouted; },
+      ensureStarted: function () {
+        if (routeState.aecRouted && audioEl.paused) startAudioEl();
+      },
       cleanup: function () {
         routeState.aecRouted = false;
         try { audioEl.pause(); } catch (_) {}
@@ -311,7 +322,7 @@ function connectAecAwarePlaybackOutput(context, gainNode) {
     };
   } catch (_) {
     gainNode.connect(context.destination);
-    return { aecRouted: false, cleanup: function () {} };
+    return { aecRouted: false, ensureStarted: function () {}, cleanup: function () {} };
   }
 }
 

@@ -309,7 +309,7 @@ class CascadedStreamingTalkEngine:
         unified_stream_call: UnifiedStreamCallable | None = None,
         recall_registry: TalkRecallRegistry | None = None,
         unified_timeout_s: float = 25.0,
-        header_timeout_s: float = 6.0,
+        header_timeout_s: float = 2.5,
     ) -> None:
         self.arbitrator = arbitrator
         self.side_responder = side_responder
@@ -361,6 +361,12 @@ class CascadedStreamingTalkEngine:
             )
             if unified is not None:
                 return unified
+            # Unified Talk-Arbiter already failed or timed out on the configured fast model;
+            # fall back directly to deterministic heuristics instead of stacking a second
+            # Tier-1 LLM timeout on the exact same model.
+            decision = apply_safety_guards(unit, context, self.arbitrator.classify_heuristic(unit, context))
+            await on_decision_settled(decision)
+            return TalkTurnResult(decision=decision, single_pass=False)
 
         # 3. Fallback to classic ParallelArbitrator (+ SideResponder handled by coordinator).
         decision = await self.arbitrator.arbitrate(unit, context)

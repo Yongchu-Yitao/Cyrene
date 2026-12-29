@@ -2045,7 +2045,7 @@
     "decisions": 26
   },
   "src/cyrene/plugins/model_router.py": {
-    "module_lines": 1165
+    "module_lines": 1168
   },
   "src/cyrene/plugins/model_router.py::supported_reasoning_efforts_for": {
     "decisions": 35
@@ -2346,7 +2346,8 @@
     "methods": 55
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator.admit_input": {
-    "lines": 116
+    "lines": 116,
+    "decisions": 22
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator._apply_decision": {
     "lines": 227,
@@ -2435,5 +2436,14 @@
   },
   "src/cyrene/workbench/http/workbench/file_actions.py::register_file_action_routes": {
     "lines": 216
+  },
+  "src/cyrene/plugins/builtin/cyrene_duplex/audio_floor.py::AudioFloorManager": {
+    "methods": 29
+  },
+  "src/cyrene/plugins/builtin/cyrene_voice/deepseek.py::stream_tts_async": {
+    "decisions": 27
+  },
+  "src/cyrene/plugins/builtin/cyrene_voice/engine.py": {
+    "module_lines": 1046
   }
 }

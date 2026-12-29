@@ -58,6 +58,9 @@ class VoiceService:
     def normalize_tts_text(self, text: str) -> str:
         return engine.normalize_tts_text(text)
 
+    def normalize_cloud_tts_text(self, text: str) -> str:
+        return engine.normalize_cloud_tts_text(text)
+
     def synthesize(
         self,
         text: str,
@@ -77,6 +80,15 @@ class VoiceService:
         cancel_event: Any = None,
     ):
         return engine.synthesize_api_stream_async(text, client=client, cancel_event=cancel_event)
+
+    def stream_api_utterance_async(
+        self,
+        text_iter: Any,
+        *,
+        client: Any = None,
+        cancel_event: Any = None,
+    ):
+        return engine.stream_api_utterance_async(text_iter, client=client, cancel_event=cancel_event)
 
 
 __all__ = ["VoiceService"]

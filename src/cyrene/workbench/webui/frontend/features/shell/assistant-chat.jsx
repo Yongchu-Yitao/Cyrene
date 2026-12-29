@@ -1,9 +1,10 @@
 import { AssistantHomeTranscript } from "../chat/assistant-home-transcript.jsx"
 import { AssistantDuplexSideReplies, AssistantDuplexVoiceButton, useAssistantDuplex } from "../chat/assistant-duplex.jsx"
+import { shouldShowDuplexPendingProcessing } from "../chat/assistant-duplex-state.mjs"
 import { useHistoryWindow } from "../chat/history-window.jsx"
 import { WbcMessageActionsContext, useWbcMessageActionsController } from "../chat/message-actions.jsx"
 import { useMainTranscriptResize } from "../chat/transcript-resize-hooks.jsx"
-import { WbcErrorNotice } from "../chat/messages.jsx"
+import { WbcContinuationIndicator, WbcErrorNotice } from "../chat/messages.jsx"
 import { WbcScrollToBottomButton, useWbcComposerReserveHeight, wbcScrollThreadToBottom, wbcShouldStickToConversationBottom } from "../chat/conversation.jsx"
 import { wbcMergeChatSummary } from "../chat/runtime-page-hooks.jsx"
 import { wbcClearModelOutputForRetry, wbcMergeSavedAssistantMessages, wbcReconcileLiveUserMessages, wbcRetryTurnSelection, wbcTruncateMessagesAfterUser } from "../chat/runtime-timeline.jsx"
@@ -144,18 +145,41 @@ function observeAssistantChatSync({
   };
 }
 
+function useDuplexRunHint(active, sessionId, engine, refreshRef) {
+  var retryTimerRef = React.useRef(0);
+  var activeRef = React.useRef(active);
+  activeRef.current = active;
+  React.useEffect(function () {
+    return function () {
+      if (retryTimerRef.current) { clearTimeout(retryTimerRef.current); retryTimerRef.current = 0; }
+    };
+  }, [sessionId]);
+  return function (mode) {
+    if (!activeRef.current || engine.get(sessionId)) return;
+    refreshRef.current(true);
+    if (mode !== "retry") return;
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = setTimeout(function () {
+      retryTimerRef.current = 0;
+      if (activeRef.current && !engine.get(sessionId)) refreshRef.current(true);
+    }, 150);
+  };
+}
+
 function useAssistantChatSync({ sessionId, model, engine, active, personalAssistant, cache, answeredIds, stick, onDuplexSideChange }) {
   var [chat, setChat] = React.useState(function () { return cache && cache.details[sessionId] || null; });
   var [runtime, setRuntime] = React.useState(function () { return engine.get(sessionId); });
   var [refreshError, setRefreshError] = React.useState("");
   var refreshRef = React.useRef(function () {});
   var live = React.useRef(true);
+  var onDuplexRunHint = useDuplexRunHint(active, sessionId, engine, refreshRef);
   var duplex = useAssistantDuplex({
     sessionId,
     enabled: Boolean(personalAssistant && sessionId === "assistant_global"),
     runtime,
     engine,
     setChat,
+    onRunHint: onDuplexRunHint,
   });
   var hasExternalDuplexHost = useDuplexSideSync(personalAssistant, onDuplexSideChange, duplex);
   React.useEffect(() => observeAssistantChatSync({
@@ -335,16 +359,18 @@ function useAssistantThreadScroll(mainRef, sessionId) {
 }
 
 function buildAssistantTranscriptNode(opts) {
-  if (opts.personalAssistant && opts.chat) {
-    return (
-      <AssistantHomeTranscript
+  var showPending = typeof shouldShowDuplexPendingProcessing === "function"
+    && typeof WbcContinuationIndicator === "function"
+    && shouldShowDuplexPendingProcessing(opts.personalAssistant, opts.duplexState, opts.runtime, opts.pending);
+  var node = opts.personalAssistant && opts.chat
+    ? <AssistantHomeTranscript
         key={opts.sessionId}
         Transcript={opts.Transcript}
         messages={opts.visible}
         runtime={opts.runtime}
         sessionId={opts.sessionId}
         active={opts.active}
-        deferDisplay={opts.running || !!opts.pending}
+        deferDisplay={opts.running || !!opts.pending || showPending}
         onOpenResult={opts.onOpenResult}
         onOpenFile={opts.onOpenFile}
         onOpenBoost={opts.onOpenBoost}
@@ -352,18 +378,18 @@ function buildAssistantTranscriptNode(opts) {
         canEdit={opts.msgMutations.canEdit}
         onRetryMessage={opts.msgMutations.onRetryMessage}
       />
-    );
-  }
-  return React.createElement(opts.Transcript, {
-    messages: opts.visible,
-    runtime: opts.runtime,
-    chatId: opts.sessionId,
-    onOpenFile: opts.onOpenFile,
-    onOpenBoost: opts.onOpenBoost,
-    onEditMessage: opts.msgMutations.onEditMessage,
-    canEdit: opts.msgMutations.canEdit,
-    onRetryMessage: opts.msgMutations.onRetryMessage,
-  });
+    : React.createElement(opts.Transcript, {
+        messages: opts.visible,
+        runtime: opts.runtime,
+        chatId: opts.sessionId,
+        onOpenFile: opts.onOpenFile,
+        onOpenBoost: opts.onOpenBoost,
+        onEditMessage: opts.msgMutations.onEditMessage,
+        canEdit: opts.msgMutations.canEdit,
+        onRetryMessage: opts.msgMutations.onRetryMessage,
+      });
+  if (!showPending) return node;
+  return <React.Fragment>{node}<WbcContinuationIndicator key="duplex_pending_processing" immediate={true} /></React.Fragment>;
 }
 
 function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, onOpenBoost, permissionRequests = EMPTY_PERMISSION_REQUESTS, active = true, personalAssistant = false, cache, gripActions, onDuplexSideChange }) {
@@ -390,7 +416,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
       lastScrollTop.current = thread.scrollTop;
       setShowScrollToBottom(false);
     }
-  }, [chat, runtime, pending, permissionRequests]);
+  }, [chat, runtime, pending, permissionRequests, duplex.state.pendingMainTurn]);
 
   function fail(err) { if (live.current) setError(err && err.message || "操作失败，请重试。"); }
   async function send(input) {
@@ -447,7 +473,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
     sessionId, chat, visible, running, model, engine, cache, history, setChat, setError, setSending, setShowScrollToBottom, live, fail,
   });
   var transcriptNode = buildAssistantTranscriptNode({
-    personalAssistant, chat, sessionId, Transcript: chatService.Transcript, visible, runtime, active, running, pending,
+    personalAssistant, chat, sessionId, Transcript: chatService.Transcript, visible, runtime, active, running, pending, duplexState: duplex.state,
     onOpenResult, onOpenFile, onOpenBoost, msgMutations,
   });
   return <section ref={mainRef} className={"wbc-main assistant-chat" + (personalAssistant && !hasExternalDuplexHost && duplex.state.sideReplies.length ? " has-duplex-side-pane" : "")} data-cyrene-personal-composer={personalAssistant && active ? "true" : undefined} aria-label={title || "Cyrene 个人助理"} aria-busy={!chat}>

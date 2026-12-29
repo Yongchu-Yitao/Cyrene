@@ -105,13 +105,21 @@ def pcm16_to_wav_bytes(pcm16: bytes, *, sample_rate: int = 16000, channels: int 
 def normalize_spoken_text(text: str) -> str:
     """Strip markdown / code fences / URLs into concise speakable text."""
     voice_service = application_plugin_service("voice")
-    if voice_service is not None and callable(getattr(voice_service, "normalize_tts_text", None)):
-        try:
-            cleaned = str(voice_service.normalize_tts_text(str(text or "")) or "").strip()
-            if cleaned:
-                return cleaned
-        except Exception:
-            pass
+    if voice_service is not None:
+        cloud_norm = getattr(voice_service, "normalize_cloud_tts_text", None)
+        if callable(cloud_norm):
+            try:
+                return str(cloud_norm(str(text or "")) or "").strip()
+            except Exception:
+                pass
+        legacy_norm = getattr(voice_service, "normalize_tts_text", None)
+        if callable(legacy_norm):
+            try:
+                cleaned = str(legacy_norm(str(text or "")) or "").strip()
+                if cleaned:
+                    return cleaned
+            except Exception:
+                pass
     cleaned = _MARKDOWN_STRIP_RE.sub(" ", str(text or ""))
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -355,6 +363,86 @@ class CyreneApiVoiceEgress:
 
     def is_ready(self) -> bool:
         return self._capabilities_fn().tts_ready
+
+    def supports_utterance_stream(self) -> bool:
+        """True when active provider supports one continuous WS TTS session per utterance."""
+        if self._custom_synthesize_fn is not None:
+            return False
+        caps = self._capabilities_fn()
+        if not caps.tts_ready or caps.tts_provider != "deepseek":
+            return False
+        voice_service = application_plugin_service("voice")
+        return voice_service is not None and callable(getattr(voice_service, "stream_api_utterance_async", None))
+
+    async def synthesize_utterance_stream(
+        self,
+        segments_iter: AsyncIterator[SpokenSegment],
+        *,
+        generation: int,
+        utterance_id: str,
+        cancel_event: asyncio.Event,
+    ) -> AsyncIterator[AudioChunk]:
+        if generation < self._min_generation or cancel_event.is_set():
+            return
+        voice_service = application_plugin_service("voice")
+        stream_fn = getattr(voice_service, "stream_api_utterance_async", None) if voice_service is not None else None
+        if not callable(stream_fn):
+            return
+        latest_seg_id = 0
+
+        async def _text_iter() -> AsyncIterator[str]:
+            nonlocal latest_seg_id
+            async for seg in segments_iter:
+                if generation < self._min_generation or cancel_event.is_set():
+                    return
+                spoken = normalize_spoken_text(seg.spoken_text)
+                if not spoken:
+                    continue
+                latest_seg_id = seg.segment_id
+                yield spoken
+
+        self._active_cancels.setdefault(int(generation), []).append(cancel_event)
+        chunk_seq = 0
+        stream = stream_fn(_text_iter(), client=self._client(), cancel_event=cancel_event)
+        cancel_waiter = asyncio.create_task(cancel_event.wait())
+        try:
+            while not cancel_event.is_set() and generation >= self._min_generation:
+                next_task = asyncio.create_task(stream.__anext__())
+                done, _ = await asyncio.wait((next_task, cancel_waiter), return_when=asyncio.FIRST_COMPLETED)
+                if cancel_waiter in done:
+                    next_task.cancel()
+                    await asyncio.gather(next_task, return_exceptions=True)
+                    return
+                try:
+                    payload, sample_rate = next_task.result()
+                except StopAsyncIteration:
+                    return
+                if not payload:
+                    continue
+                is_wav = payload[:4] == b"RIFF" and payload[8:12] == b"WAVE"
+                yield AudioChunk(
+                    generation=int(generation),
+                    utterance_id=utterance_id,
+                    segment_id=latest_seg_id,
+                    chunk_seq=chunk_seq,
+                    sample_rate=_wav_sample_rate(payload) if is_wav else int(sample_rate or 24000),
+                    pcm_or_wav=payload,
+                    duration_ms=_wav_duration_ms(payload) if is_wav else 0,
+                    is_final_chunk=False,
+                )
+                chunk_seq += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Cloud API utterance TTS stream failed for %s", utterance_id, exc_info=True)
+        finally:
+            cancel_waiter.cancel()
+            await asyncio.gather(cancel_waiter, return_exceptions=True)
+            if hasattr(stream, "aclose"):
+                await stream.aclose()
+            entries = self._active_cancels.get(int(generation))
+            if entries and cancel_event in entries:
+                entries.remove(cancel_event)
 
     async def synthesize_stream(
         self,
