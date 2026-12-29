@@ -64,6 +64,12 @@ function WorkbenchAvatarPopoverBody({ tools, userName, avatarNode, theme, closin
   );
 }
 
+function renderAvatarNode(profileSvc, model, user, size) {
+  return profileSvc && profileSvc.Avatar
+    ? React.createElement(profileSvc.Avatar, { user: user, size: size })
+    : <span className="workbench-avatar">{model.initials(user && user.name)}</span>;
+}
+
 function WorkbenchAvatarMenu({ tools, user, activePage, theme, onToggleTheme, onOpenPage, onSettings, onOpenHelp, t }) {
   var [menuState, setMenuState] = useWbState("closed");
   var rootRef = useWbRef(null);
@@ -71,9 +77,8 @@ function WorkbenchAvatarMenu({ tools, user, activePage, theme, onToggleTheme, on
   var model = workbenchServices.model();
   var profileSvc = workbenchServices.profile();
   var userName = String(user && user.name || t("rail.profile"));
-  var avatarNode = profileSvc && profileSvc.Avatar
-    ? React.createElement(profileSvc.Avatar, { user: user, size: 32 })
-    : <span className="workbench-avatar">{model.initials(user && user.name)}</span>;
+  var buttonAvatarNode = renderAvatarNode(profileSvc, model, user, 36);
+  var popoverAvatarNode = renderAvatarNode(profileSvc, model, user, 32);
   var visible = menuState !== "closed";
   var isOpen = menuState === "open";
 
@@ -140,13 +145,13 @@ function WorkbenchAvatarMenu({ tools, user, activePage, theme, onToggleTheme, on
         aria-expanded={isOpen}
         onClick={toggleMenu}
       >
-        {avatarNode}
+        {buttonAvatarNode}
       </button>
       {visible ? (
         <WorkbenchAvatarPopoverBody
           tools={tools}
           userName={userName}
-          avatarNode={avatarNode}
+          avatarNode={popoverAvatarNode}
           theme={theme}
           closing={menuState === "closing"}
           onToggleTheme={onToggleTheme}

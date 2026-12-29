@@ -4,6 +4,7 @@ import { renderBoostOrHomePaneCard } from "../boost/boost-command-pane.jsx"
 import { PinnedAssistantCard, unpinConversationCards, usePinnedAssistantCards } from "./pinned-assistant-cards.jsx"
 import { restoreConversationPaneLayout } from "./pane-layout-transforms.jsx"
 import { useWbcPaneSplitContinuity } from "./pane-split-continuity.jsx"
+import { runPaneSwapTransition } from "./pane-swap-transition.jsx"
 import { acceptsAssistantScope } from "./assistant-scope.mjs"
 import { graphActivationListener } from "./context-graph-activation.jsx";
 import { beginFloatingPanelSplit as beginFloatingPaneHandoff, restoreFloatingPanelSplit as restoreFloatingPaneHandoff, abandonFloatingPaneHandoff } from "./floating-pane-handoff.jsx"
@@ -491,7 +492,13 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   function openPaneContent(type, payload, options) { return wbcOpenPaneContent(paneLayoutContext(), type, payload, options); }
 
   function updatePaneCard(cardId, updater) { return wbcUpdatePaneCard(paneLayoutContext(), cardId, updater); }
-  function closePaneCard(cardId, ownerChatId) { return wbcClosePaneCard(paneLayoutContext(), cardId, ownerChatId); }
+  function closePaneCard(cardId, ownerChatId) {
+    function close() { return wbcClosePaneCard(paneLayoutContext(), cardId, ownerChatId); }
+    // Closing a drilled-down card restores the layout it replaced; animate
+    // that as the reverse of the opening swap.
+    var restoresLayout = typeof cardId === "string" && !!paneLayoutRestoreRef.current[cardId];
+    return restoresLayout ? runPaneSwapTransition(pageRef.current, close) : close();
+  }
   function closeDeletedChatSplits(chatId) { return wbcCloseDeletedChatSplits(paneLayoutContext(), chatId); }
   function paneDetachmentContext() {
     return {
@@ -2261,11 +2268,18 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   function openContentFromPaneCard(card, type, payload) {
     if (type === "viewer" && payload) setViewerFile(payload);
     if (type === "browser") setBrowserWindowModeForChat(card.ownerChatId || activeChatId, "pip");
-    openPaneContent(type === "artifact" ? "file" : type, payload, {
-      sourceCardId: card.id,
-      restore: true,
-      promoteSourceLeft: true,
-    });
+    function open() {
+      openPaneContent(type === "artifact" ? "file" : type, payload, {
+        sourceCardId: card.id,
+        restore: true,
+        promoteSourceLeft: true,
+      });
+    }
+    // A right-hand card promoted to the left is a drill-down swap: the left
+    // card slides away, the source moves over and the new card enters.
+    var source = wbcPaneCardLocation(paneLayout, card.id);
+    if (source && source.side === "right") runPaneSwapTransition(pageRef.current, open);
+    else open();
   }
 
   var askSelectionHandler = sideChatAvailable ? handleAskSelection : null;

@@ -20,6 +20,10 @@
 
 #### 3. Chat interface and execution history
 
+- Align the top-bar avatar with status-island height and adjust menu positioning, retaining the existing avatar size inside the menu.
+
+- Smooth drill-down and return transitions between split-pane cards, keeping movement and restoration continuous without covering the rail or stretching text, while respecting reduced-motion preferences.
+
 - Refresh message, reply, thinking, tool and error-card presentation, including spacing, corners, colors and text contrast in light and dark themes.
 - Show action-based execution summaries, counts and file or image results, with expandable details and direct file access. Improve tool arguments, result snapshots, historical traces and localized labels.
 - Improve scroll anchoring and bottom-following when details expand, messages are removed or windows and split panes resize.

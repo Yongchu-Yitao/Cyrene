@@ -8696,16 +8696,18 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
 }
 
 .workbench-topbar .workbench-avatar-btn {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   transition: background-color 130ms ease, box-shadow 130ms ease;
 }
 
@@ -8721,8 +8723,8 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
 
 .workbench-topbar .workbench-avatar-btn .wbp-avatar,
 .workbench-topbar .workbench-avatar-btn .workbench-avatar {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   box-sizing: border-box;
   border-radius: 50%;
   border-color: var(--wb-island-border);
@@ -8731,7 +8733,7 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
 
 .workbench-account-menu.workbench-avatar-popover {
   position: absolute;
-  top: calc(100% + (var(--wb-topbar-height) - 32px) / 2);
+  top: calc(100% + (var(--wb-topbar-height) - 36px) / 2);
   bottom: auto;
   left: auto;
   right: 0;
@@ -8748,7 +8750,7 @@ html[data-platform="darwin"] .workbench-island-project .workbench-project-switch
   gap: 4px;
   z-index: 10030;
   -webkit-app-region: no-drag;
-  transform-origin: calc(100% - 16px) 0px;
+  transform-origin: calc(100% - 18px) 0px;
   animation: wb-island-popover-open 200ms cubic-bezier(0.2, 0.9, 0.25, 1);
 }
 

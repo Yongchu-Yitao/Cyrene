@@ -132,6 +132,53 @@ test("avatar menu handles outside presses before drawer gestures can suppress mo
   assert.match(account, /document\.removeEventListener\("pointerdown", onPointer, true\)/)
 })
 
+test("topbar avatar button matches the 36px topbar island height", () => {
+  const css = fs.readFileSync(path.join(FRONTEND_ROOT, "workbench.css"), "utf8")
+  assert.match(css, /\.workbench-topbar \.workbench-avatar-btn\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/)
+  assert.match(css, /\.workbench-topbar \.workbench-avatar-btn \.wbp-avatar,\s*\.workbench-topbar \.workbench-avatar-btn \.workbench-avatar\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/)
+
+  const Avatar = function Avatar() {}
+  const calls = []
+  const source = fs.readFileSync(path.join(FRONTEND_ROOT, "features/shell/topbar-account-menu.jsx"), "utf8")
+  const compiled = transformSync(source, { loader: "jsx", format: "cjs", jsx: "transform" }).code
+  const moduleObj = { exports: {} }
+  vm.runInNewContext(compiled, {
+    module: moduleObj,
+    exports: moduleObj.exports,
+    React: {
+      useEffect: () => {},
+      useRef: (v) => ({ current: v }),
+      useState: (v) => [typeof v === "function" ? v() : v, () => {}],
+      createElement: (type, props, ...children) => {
+        if (type === Avatar) calls.push(props.size)
+        return { type, props: { ...(props || {}), children } }
+      },
+      Fragment: Symbol("Fragment"),
+    },
+    require: (id) => ({
+      "../../shared/runtime/services.jsx": {
+        workbenchServices: {
+          model: () => ({ initials: () => "S" }),
+          profile: () => ({ Avatar }),
+        },
+      },
+      "../../shared/browser/overlays.jsx": { wbSetBrowserOverlayObscured: () => {} },
+    })[id] || {},
+    window: { addEventListener: () => {}, removeEventListener: () => {} },
+    document: {},
+    setTimeout,
+    clearTimeout,
+  })
+  moduleObj.exports.WorkbenchAvatarMenu({
+    tools: null,
+    user: { name: "SYW" },
+    activePage: "chat",
+    theme: "dark",
+    t: (_k, f) => f || "Profile",
+  })
+  assert.deepEqual(calls, [36, 32])
+})
+
 test("only compact tab centers shrink below the desktop minimum in a short window", () => {
   let menu
   const { useTopbarMenus } = loadShellModule("features/shell/topbar-menus.jsx", {
