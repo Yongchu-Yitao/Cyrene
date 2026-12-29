@@ -9,3 +9,5 @@ Reviewed lazy workbench loading, scoped refreshes, task and plugin isolation, sh
 | `src/cyrene/plugins/builtin/cyrene_boost/scheduling.py::_launch_one_task` | lines | 99 | 106 |
 | `src/cyrene/plugins/builtin/cyrene_memory/service.py::MemoryService` | methods | 32 | 33 |
 | `src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime` | methods | 37 | 38 |
+
+Packaged-browser verification exposed eager registration before registry initialization. The entry now initializes the registry before dynamically evaluating the unchanged workbench module graph. Real Chromium loading of built assets verified bootstrap registration and zero page errors. Included the latest updater publishing-state message and its existing coverage.

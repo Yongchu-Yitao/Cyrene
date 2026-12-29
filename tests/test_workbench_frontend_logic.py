@@ -1962,7 +1962,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert 'key: "Mod-s"' in editor
     assert '<script type="module" src="compiled/app.js?v=0.9.4.3">' in index
     assert 'import "../code/editor.jsx"' in (
-        root / "src/cyrene/workbench/webui/frontend/entry/app.jsx"
+        root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx"
     ).read_text(encoding="utf-8")
     assert 'function wbcProjectFileEditUrl(file)' in source
     assert 'expectedVersion: editorVersionRef.current' in source
@@ -5865,7 +5865,7 @@ def test_plugin_center_and_hooks_are_registered_in_settings():
     settings_index = (
         root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "shared" / "settings-index.jsx"
     ).read_text(encoding="utf-8")
-    app_entry = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "entry" / "app.jsx").read_text(
+    app_entry = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "entry" / "workbench-app.jsx").read_text(
         encoding="utf-8"
     )
     assert 'plugins: "plugin-registry"' in overlay
@@ -10745,7 +10745,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ":::chart line" in contract
     assert "y-binds" in contract
     assert '<script type="module" src="compiled/app.js?v=0.9.4.3">' in index_html
-    entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/app.jsx").read_text(encoding="utf-8")
+    entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html
     lazy_assets = (root / "src/cyrene/workbench/webui/frontend/shared/runtime/lazy-assets.jsx").read_text(encoding="utf-8")

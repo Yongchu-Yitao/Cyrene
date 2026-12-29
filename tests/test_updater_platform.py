@@ -364,8 +364,8 @@ def test_no_compatible_asset_does_not_fall_back(monkeypatch):
     assert info.available is True          # there really is a newer version
     assert info.download_url == ""         # but nothing installable for this platform
     assert info.asset_name == ""           # no asset was selected
-    assert info.error                       # and a clear unsupported-platform error
-    assert "win32" in info.error            # naming the platform that has no package
+    assert info.error                       # and a clear publishing-in-progress notice
+    assert "99.0.0" in info.error          # naming the version being published
 
 
 def test_update_available_appends_workbench_notification_once(tmp_path, monkeypatch):
@@ -425,5 +425,5 @@ async def test_android_guest_requires_release_apk_for_exact_tag(monkeypatch, has
         assert info.asset_name == apk
         assert info.asset_sha256 == "a" * 64
     else:
-        assert "android" in info.error
+        assert "1.2.3.4" in info.error
         assert not info.asset_name and not info.download_url

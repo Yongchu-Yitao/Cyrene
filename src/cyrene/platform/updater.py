@@ -268,15 +268,19 @@ async def check_for_update(include_prerelease: bool | None = None) -> UpdateInfo
             # 由调用方提示用户手动下载。
             if not asset_url:
                 arch = platform.machine() or "unknown"
+                platform_name = "android" if is_android_host() else sys.platform
                 msg = localized(
-                    "Version {version} has no package for this platform ({platform}/{arch}; match token {token!r}).",
-                    "该版本（{version}）暂无适配当前平台的安装包（{platform}/{arch}，匹配关键词 {token!r}）。",
+                    "The installer for version {version} is being published. Please try again later.",
+                    "该版本（{version}）安装包正在发布，请稍后再试。",
                     version=latest,
-                    platform="android" if is_android_host() else sys.platform,
-                    arch=arch,
-                    token=platform_key,
                 )
-                logger.warning("Update available but no matching asset: %s", msg)
+                logger.warning(
+                    "Update available but no matching asset: version=%s platform=%s/%s token=%r",
+                    latest,
+                    platform_name,
+                    arch,
+                    platform_key,
+                )
                 return UpdateInfo(
                     available=True,
                     current_version=current,

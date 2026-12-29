@@ -30,6 +30,8 @@
 
 #### 4. History continuation and daily operation
 
+- When a new release is detected before the platform installer is uploaded, show a retry-later message rather than implying the platform is unsupported.
+
 - Improve context reading, capacity accounting and long-conversation compaction, retaining searchable history references and reducing duplicate context.
 - Reduce repeated reads and writes in memory, model calls, plugin handling and task-message storage to reduce overhead during long or concurrent tasks.
 - Improve task references and conversation restoration, reducing missing task links, repeated context mounts and interference between tasks.
