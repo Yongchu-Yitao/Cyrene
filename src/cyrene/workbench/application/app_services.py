@@ -566,7 +566,7 @@ async def manage_chat_group(
         })
     elif normalized_operation == "ungroup":
         if not target_group_id:
-            raise ValueError(localized("group_id is required.", "必须提供 group_id。"))
+            raise ValueError(localized("Please select a chat group.", "请先选择对话组。"))
         if not any(str(group.get("id") or "") == target_group_id for group in current):
             raise LookupError(localized("Chat group not found.", "未找到对话组。"))
         current = [group for group in current if str(group.get("id") or "") != target_group_id]
@@ -574,8 +574,8 @@ async def manage_chat_group(
         normalized_title = str(title or "").strip()[:60]
         if not target_group_id or not normalized_title:
             raise ValueError(localized(
-                "group_id and title are required.",
-                "必须提供 group_id 和标题。",
+                "Please provide a chat group and title.",
+                "请提供对话组和标题。",
             ))
         target = next((group for group in current if str(group.get("id") or "") == target_group_id), None)
         if target is None:

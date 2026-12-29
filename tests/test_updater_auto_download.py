@@ -159,7 +159,8 @@ async def test_auto_download_failure_keeps_retryable_state(fresh_auto_state, mon
     progress = updater._download_progress
     assert progress["done"] is True
     assert progress["verified"] is False
-    assert "network down" in progress["verification_error"]
+    assert progress["verification_error"]
+    assert "network down" not in progress["verification_error"]
     # 失败后允许再次下载（task 已完成，不再挡路）。
     updater._maybe_auto_download(_info())
     assert updater._auto_download_task is not None

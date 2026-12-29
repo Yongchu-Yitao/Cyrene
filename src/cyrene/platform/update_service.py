@@ -126,16 +126,20 @@ class DownloadCoordinator:
                 "Download failed.", "下载失败。"
             )
         if info.asset_size and result.size != info.asset_size:
+            logger.warning(
+                "Update package size mismatch: actual=%s expected=%s",
+                result.size,
+                info.asset_size,
+            )
             return False, localized(
-                "Update package size mismatch: received {actual} bytes; expected {expected} bytes.",
-                "更新包大小不一致：实际 {actual} 字节，预期 {expected} 字节。",
-                actual=result.size,
-                expected=info.asset_size,
+                "The downloaded update package is incomplete. Please download it again.",
+                "更新包不完整，请重新下载。",
             )
         if result.sha256.lower() != info.asset_sha256.lower():
+            logger.warning("Update package SHA-256 verification failed")
             return False, localized(
-                "Update package SHA-256 verification failed.",
-                "更新包 SHA-256 校验失败。",
+                "The downloaded update package failed verification. Please download it again.",
+                "更新包校验未通过，请重新下载。",
             )
         return True, ""
 
@@ -180,8 +184,8 @@ class InstallScheduler:
         except HostBridgeError as exc:
             raise UpdateApplicationError(
                 localized(
-                    "The Electron host is unavailable.",
-                    "Electron 宿主不可用。",
+                    "In-app automatic restart is unavailable in this environment. Please restart or reinstall manually.",
+                    "当前环境不支持应用内自动重启更新，请手动重启或重新安装。",
                 ),
                 409,
                 "unsupported_host",
@@ -189,8 +193,8 @@ class InstallScheduler:
         if host_status.get("hostKind") != "electron":
             raise UpdateApplicationError(
                 localized(
-                    "The Electron host is unavailable.",
-                    "Electron 宿主不可用。",
+                    "In-app automatic restart is unavailable in this environment. Please restart or reinstall manually.",
+                    "当前环境不支持应用内自动重启更新，请手动重启或重新安装。",
                 ),
                 409,
                 "unsupported_host",

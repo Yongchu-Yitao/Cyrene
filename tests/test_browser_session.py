@@ -740,7 +740,12 @@ def test_check_url_blocks_cloud_metadata():
         _check_url("http://169.254.169.254/latest/meta-data/")
 
 
-def test_check_url_allows_public_urls():
+def test_check_url_allows_public_urls(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
+    ])
     from cyrene.plugins.builtin.cyrene_browser.runtime import _check_url
 
     # Should not raise

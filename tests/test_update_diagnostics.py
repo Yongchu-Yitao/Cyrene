@@ -21,8 +21,11 @@ def test_installer_failure_is_reported_once_and_kept(tmp_path, monkeypatch):
     update_diagnostics.notify_install_failure(report)
     update_diagnostics.notify_install_failure(report)
     assert len(notices) == 1
-    assert "disk full" in notices[0]["body"]
-    assert "37" in notices[0]["body"]
+    assert notices[0]["body"]
+    assert "37" not in notices[0]["body"]
+    assert notices[0]["meta"]["error"] == "disk full"
+    assert notices[0]["meta"]["exitCode"] == 37
+    assert notices[0]["meta"]["failedStage"] == "installing"
     assert report.is_file()
 
 
@@ -63,6 +66,9 @@ async def test_update_check_exposes_network_failure(monkeypatch):
     assert not info.available
 
 
-def test_http_status_survives_error_formatting():
+def test_http_status_uses_friendly_error_message():
     response = httpx.Response(403, request=httpx.Request("GET", "https://example.test"))
-    assert "403" in update_diagnostics.describe_error(httpx.HTTPStatusError("failed", request=response.request, response=response))
+    message = update_diagnostics.describe_error(httpx.HTTPStatusError("failed", request=response.request, response=response))
+    assert message
+    assert "403" not in message
+    assert "HTTP" not in message

@@ -704,8 +704,8 @@ class AcpConnection:
             raise AgentRuntimeError(
                 "capability_missing",
                 localized(
-                    "The agent does not support ACP logout.",
-                    "该智能体不支持 ACP 登出。",
+                    "This external agent does not support signing out here.",
+                    "该外部助手不支持在此退出登录。",
                 ),
             )
         result = await self.transport.logout()
@@ -745,8 +745,8 @@ class AcpConnection:
             raise AgentRuntimeError(
                 "session_not_loadable",
                 localized(
-                    "ACP agent did not advertise session/load support",
-                    "ACP 智能体未声明支持 session/load",
+                    "This external agent does not support restoring previous sessions.",
+                    "当前外部助手不支持恢复历史会话。",
                 ),
             )
         session_id = str(external_session_id or "").strip()
@@ -782,7 +782,10 @@ class AcpConnection:
         if not self.session_id:
             raise AgentRuntimeError(
                 "capability_missing",
-                localized("no ACP session open to set mode", "没有可切换模式的已打开 ACP 会话"),
+                localized(
+                    "No active agent session is open to switch modes.",
+                    "当前没有已打开的助手会话，无法切换模式。",
+                ),
             )
         return await self.transport.set_session_mode(
             session_id=self.session_id,
@@ -795,8 +798,8 @@ class AcpConnection:
             raise AgentRuntimeError(
                 "capability_missing",
                 localized(
-                    "no ACP session open for configuration",
-                    "没有可用于配置的已打开 ACP 会话",
+                    "No active agent session is open to update settings.",
+                    "当前没有已打开的助手会话，无法更新配置。",
                 ),
             )
         config_id = str(config_id or "").strip()
@@ -861,8 +864,8 @@ class AcpConnection:
             raise AgentRuntimeError(
                 "capability_missing",
                 localized(
-                    "no ACP session open; create or load a session before prompting",
-                    "没有已打开的 ACP 会话，请先创建或加载会话再发送提示",
+                    "No active agent session is open. Start or restore a session before sending a message.",
+                    "当前没有已打开的助手会话，请先新建或恢复会话再发送消息。",
                 ),
             )
         text = str(request.get("text") or request.get("message") or "").strip()
@@ -881,8 +884,8 @@ class AcpConnection:
             raise AgentRuntimeError(
                 "capability_missing",
                 localized(
-                    "no ACP session open for a permission response",
-                    "没有可用于权限响应的已打开 ACP 会话",
+                    "No active agent session is open to handle the permission response.",
+                    "当前没有已打开的助手会话，无法提交权限响应。",
                 ),
             )
         request_id = str(request_id or "").strip()
@@ -914,8 +917,8 @@ class AcpConnection:
             raise AgentRuntimeError(
                 "capability_missing",
                 localized(
-                    "no ACP session open for an elicitation response",
-                    "没有可用于征询响应的已打开 ACP 会话",
+                    "No active agent session is open to submit this response.",
+                    "当前没有已打开的助手会话，无法提交补充信息。",
                 ),
             )
         request_id = str(request_id or "").strip()
@@ -975,7 +978,10 @@ class AcpConnection:
         if not self.session_id:
             raise AgentRuntimeError(
                 "capability_missing",
-                localized("no ACP session open to cancel", "没有可取消的已打开 ACP 会话"),
+                localized(
+                    "No active agent session is open to cancel.",
+                    "当前没有已打开的助手会话，无法取消。",
+                ),
             )
         await self.transport.cancel(session_id=self.session_id)
         self._cancel_started = True
@@ -1074,7 +1080,7 @@ class AcpConnection:
                 actor_id=self.actor_id,
                 parent_run_id=self.parent_run_id,
                 payload={
-                    "error": localized("ACP transport failed.", "ACP 传输失败。"),
+                    "error": localized("The external agent connection failed.", "外部助手连接中断。"),
                     "failureKind": kind,
                 },
                 extensions={"acp": {"crash": True}},
@@ -1095,8 +1101,8 @@ class AcpConnection:
                 parent_run_id=self.parent_run_id,
                 payload={
                     "error": localized(
-                        "The ACP session ended unexpectedly.",
-                        "ACP 会话意外结束。",
+                        "The external agent session ended unexpectedly.",
+                        "外部助手会话意外结束。",
                     ),
                     "failureKind": "agent_crashed",
                 },

@@ -723,8 +723,8 @@ def _restore_download_state() -> None:
                     "verified": verified,
                     "verification_error": "" if verified else (
                         localized(
-                            "The restored update package failed SHA-256 verification.",
-                            "恢复的更新包未通过 SHA-256 校验。",
+                            "The previously downloaded update package failed verification. Please download it again.",
+                            "已缓存的更新包校验未通过，请重新下载。",
                         )
                     ),
                 })
@@ -830,8 +830,8 @@ class DownloadProgressRepository:
 
     def checksum_missing(self, info: UpdateInfo) -> str:
         message = localized(
-            "The update package cannot be verified because the release asset has no SHA-256 checksum.",
-            "无法验证更新包：发布资产缺少 SHA-256 校验值。",
+            "Automatic installation is unavailable for this version. Please try again later.",
+            "该版本暂不支持自动安装，请稍后再试。",
         )
         _download_progress.update({
             "downloaded": 0,
@@ -960,19 +960,26 @@ def _append_update_notification(info: UpdateInfo) -> None:
             )
         if not info.asset_sha256:
             body += localized(
-                ". This release has no SHA-256 checksum, so it cannot be installed automatically.",
-                "。该版本缺少 SHA-256 校验值，无法自动安装。",
+                ". Automatic installation is unavailable for this version. Please try again later.",
+                "。该版本暂不支持自动安装，请稍后再试。",
                 language=language,
             )
     else:
-        body = localized(
-            "A new version, {version}, is available, but there is no automatically installable package for this platform.",
-            "发现新版本 {version}，但当前平台暂无可自动安装的更新包。",
-            language=language,
-            version=version,
-        )
         if info.error:
-            body += f" {info.error}"
+            body = localized(
+                "A new version, {version}, is available. {detail}",
+                "发现新版本 {version}。{detail}",
+                language=language,
+                version=version,
+                detail=info.error,
+            )
+        else:
+            body = localized(
+                "A new version, {version}, is available, and its installer is being published. Please try again later.",
+                "发现新版本 {version}，安装包正在发布，请稍后再试。",
+                language=language,
+                version=version,
+            )
     _push_update_notification(
         info,
         "available",
@@ -1081,14 +1088,20 @@ async def _auto_download_latest(info: UpdateInfo) -> None:
             "actual_sha256": result.sha256,
         })
         if info.asset_size and result.size != info.asset_size:
+            logger.warning(
+                "Auto-downloaded update size mismatch: actual=%s expected=%s",
+                result.size,
+                info.asset_size,
+            )
             raise ValueError(localized(
-                "The downloaded package size does not match the release asset.",
-                "下载的更新包大小与发布资产不一致。",
+                "The downloaded update package is incomplete. Please download it again.",
+                "下载的更新包不完整，请重新下载。",
             ))
         if result.sha256.lower() != (info.asset_sha256 or "").lower():
+            logger.warning("Auto-downloaded update SHA-256 mismatch")
             raise ValueError(localized(
-                "The downloaded package failed SHA-256 verification.",
-                "下载的更新包未通过 SHA-256 校验。",
+                "The downloaded update package failed verification. Please download it again.",
+                "下载的更新包校验未通过，请重新下载。",
             ))
         progress["verified"] = True
         # 清掉历史失败/冲突的残留文案，避免"验证失败"误显示在已就绪的包上。

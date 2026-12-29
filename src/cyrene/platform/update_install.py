@@ -99,23 +99,26 @@ def launch_update_restart(
     except (TypeError, ValueError):
         expected_size = 0
     if expected_size > 0 and file_size != expected_size:
+        logger.warning(
+            "Downloaded update package size mismatch: actual=%s expected=%s",
+            file_size,
+            expected_size,
+        )
         return False, localized(
-            "Downloaded update package size mismatch: {actual} of {expected} bytes.",
-            "已下载的更新包大小不匹配：{actual}/{expected} 字节。",
-            actual=file_size,
-            expected=expected_size,
+            "The downloaded update package is incomplete. Please download it again.",
+            "已下载的更新包不完整，请重新下载后再试。",
         ), "update_package_size_mismatch", 409
     expected_sha256 = str(download_progress.get("expected_sha256") or "").strip().lower()
     actual_sha256 = str(download_progress.get("actual_sha256") or "").strip().lower()
     if not expected_sha256:
         return False, localized(
-            "The downloaded update package cannot be verified because the release has no SHA-256 checksum.",
-            "发布资产没有 SHA-256 校验值，无法验证已下载的更新包。",
+            "Automatic installation is unavailable for this version. Please try again later.",
+            "该版本暂不支持自动安装，请稍后再试。",
         ), "update_checksum_missing", 409
     if not actual_sha256 or actual_sha256 != expected_sha256:
         return False, localized(
-            "Downloaded update package checksum mismatch.",
-            "已下载的更新包校验值不匹配。",
+            "The downloaded update package failed verification. Please download it again.",
+            "已下载的更新包校验未通过，请重新下载。",
         ), "update_checksum_mismatch", 409
     if not bool(download_progress.get("verified")):
         message = str(download_progress.get("verification_error") or localized(
@@ -142,8 +145,8 @@ def launch_update_restart(
             )
         )
         return False, localized(
-            "Downloaded update package checksum mismatch.",
-            "已下载的更新包校验值不匹配。",
+            "The downloaded update package failed verification. Please download it again.",
+            "已下载的更新包校验未通过，请重新下载。",
         ), "update_checksum_mismatch", 409
 
     if validate_only:
@@ -155,9 +158,10 @@ def launch_update_restart(
     try:
         script = get_restart_script_fn(dest)
         if not str(script or "").strip():
+            logger.warning("Generated updater script was empty")
             return False, localized(
-                "The updater script could not be generated.",
-                "无法生成更新器脚本。",
+                "Unable to start the installer. Please try again or download the update again.",
+                "无法启动更新程序，请重试或重新下载安装包。",
             ), "update_restart_script_empty", 500
 
         _spawn_restart_script(dest, script, popen_fn)

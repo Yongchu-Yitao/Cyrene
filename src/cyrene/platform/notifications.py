@@ -179,8 +179,8 @@ async def _notify_desktop(title: str, body: str) -> dict[str, Any]:
         return {
             "ok": False,
             "error": localized(
-                "The Electron desktop host is unavailable.",
-                "Electron 桌面宿主当前不可用。",
+                "Desktop notifications are unavailable in this environment.",
+                "当前环境不支持发送系统通知。",
             ),
             "code": exc.code,
         }
@@ -188,8 +188,8 @@ async def _notify_desktop(title: str, body: str) -> dict[str, Any]:
         return {
             "ok": False,
             "error": str(result.get("detail") or result.get("error") or localized(
-                "The desktop host rejected the notification.",
-                "桌面宿主拒绝了这条通知。",
+                "Unable to send the system notification. Please check your notification permissions.",
+                "系统通知发送失败，请检查系统通知权限。",
             )),
             "code": str(result.get("error") or "desktop_notification_failed"),
         }
