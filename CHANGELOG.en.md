@@ -20,6 +20,10 @@
 
 #### 3. Chat interface and execution history
 
+- Unify Boost effort indicators, sliders and collaboration switches with the composer’s flowing gradient, disabling animation when reduced motion is requested.
+
+- Restore the pre-drag column width when closing a split by dragging, preserving dimensions when the prior layout returns.
+
 - Align the top-bar avatar with status-island height and adjust menu positioning, retaining the existing avatar size inside the menu.
 
 - Smooth drill-down and return transitions between split-pane cards, keeping movement and restoration continuous without covering the rail or stretching text, while respecting reduced-motion preferences.

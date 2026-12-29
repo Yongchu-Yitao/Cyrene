@@ -817,7 +817,13 @@ function WbcPaneColumnResizer({ active, width, onResize, onClose, canClose }) {
       // the pre-gesture width, so a layout restored by that close (e.g. the
       // Boost pane returning after a sub-task closes) reappears at its size.
       close: onClose && function (edge) {
-        if (nextWidth !== startWidth) onResize(startWidth);
+        if (nextWidth !== startWidth) {
+          // The drag painted the variable imperatively; React will not rewrite
+          // an unchanged style value, so put the pre-gesture width back here.
+          nextWidth = startWidth;
+          layout.style.setProperty("--wbc-pane-right-width", startWidth + "px");
+          onResize(startWidth);
+        }
         return onClose(edge === "minimum" ? "right" : "left");
       },
     });

@@ -186,8 +186,10 @@ test("either column closes after 32px overshoot without a pause", () => {
     assert.ok(drag.layout.attrs["data-resize-collapsed"])
     drag.stop()
     assert.deepEqual(drag.closes, [side])
-    assert.deepEqual(drag.commits, [committedWidth])
-    assert.equal(drag.layout.style["--wbc-pane-right-width"], committedWidth + "px")
+    assert.deepEqual(drag.commits, [committedWidth, 520])
+    // Closing is not a resize: the pre-gesture width is restored for the
+    // layout that the close brings back.
+    assert.equal(drag.layout.style["--wbc-pane-right-width"], "520px")
     assertDragFinished(drag)
     drag.move(closeX, 0)
     drag.stop()
@@ -327,7 +329,8 @@ test("protected panes remain at their minimum on every resize edge without a col
       assert.equal(Boolean(drag.layout.attrs["data-resize-collapsed"]), protectedTarget !== target)
       drag.stop()
       assert.deepEqual(drag.closes, protectedTarget === target ? [] : [target])
-      assert.equal(drag.commits.length, 1)
+      assert.equal(drag.commits.length, kind === "column" && protectedTarget !== target ? 2 : 1)
+      if (kind === "column" && protectedTarget !== target) assert.equal(drag.commits.at(-1), 520)
       assertDragFinished(drag)
     }
   }

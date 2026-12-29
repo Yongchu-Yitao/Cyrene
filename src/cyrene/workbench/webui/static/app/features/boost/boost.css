@@ -1,6 +1,10 @@
 /* Cyrene Boost: composer armed flow, compact task-group card, and command-group split pane.
  * Strictly aligned with approved cyrene-boost-design-mockup.html visual tokens & metrics. */
 
+:root {
+  --boost-flow-gradient: linear-gradient(110deg, #8b5cf6, #ec4899, #f59e0b, #8b5cf6);
+}
+
 /* 0. Semantic Role Palette (Light & Dark themes) */
 .workbench-shell {
   --boost-role-api: #1d4ed8;
@@ -34,9 +38,44 @@ html[data-theme="dark"] .workbench-shell {
   z-index: 1;
 }
 
-.wbc-model-button-effort.is-boost {
-  color: var(--wb-accent);
+.wbc-model-button-effort.is-boost,
+.wbc-effort-block.is-boost .wbc-effort-badge > span,
+.wbc-model-menu .wbc-effort-block.is-boost .wbc-effort-slider-labels button.on,
+.wbc-effort-block.is-boost .wbc-boost-ext-toggle-row.is-standalone .wbc-model-block-title > span:last-child {
   font-weight: 700;
+  color: #ec4899;
+  background: var(--boost-flow-gradient);
+  background-size: 240% 240%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: wbc-boost-border-flow 4.5s ease infinite;
+}
+
+.wbc-effort-block.is-boost .wbc-effort-bolt {
+  color: #ec4899;
+}
+
+.wbc-effort-block.is-boost .wbc-effort-badge {
+  background: linear-gradient(110deg, rgba(139, 92, 246, 0.16), rgba(236, 72, 153, 0.16), rgba(245, 158, 11, 0.16));
+  color: #ec4899;
+}
+
+.wbc-effort-block.is-boost .wbc-effort-badge-dot {
+  background: var(--boost-flow-gradient);
+  background-size: 240% 240%;
+  animation: wbc-effort-bolt var(--bolt-dur, 2s) ease-in-out infinite, wbc-boost-border-flow 4.5s ease infinite;
+}
+
+.wbc-effort-block.is-boost .wbc-effort-slider-fill,
+.wbc-effort-block.is-boost .wbc-boost-ext-toggle-row.is-standalone .wbc-boost-ext-switch.on {
+  background: var(--boost-flow-gradient);
+  background-size: 240% 240%;
+  animation: wbc-boost-border-flow 4.5s ease infinite;
+}
+
+.wbc-effort-block.is-boost .wbc-effort-slider-thumb::after {
+  border-color: color-mix(in srgb, #ec4899 var(--halo-a, 0%), transparent);
 }
 
 @keyframes wbc-boost-border-flow {
@@ -54,7 +93,7 @@ html[data-theme="dark"] .workbench-shell {
   padding: 1.5px;
   pointer-events: none;
   contain: layout paint;
-  background: linear-gradient(110deg, #8b5cf6, #ec4899, #f59e0b, #8b5cf6);
+  background: var(--boost-flow-gradient);
   background-size: 240% 240%;
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
@@ -1652,6 +1691,13 @@ html[data-theme="dark"] .workbench-shell {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .wbc-model-button-effort.is-boost,
+  .wbc-effort-block.is-boost .wbc-effort-badge > span,
+  .wbc-effort-block.is-boost .wbc-effort-badge-dot,
+  .wbc-effort-block.is-boost .wbc-effort-slider-fill,
+  .wbc-model-menu .wbc-effort-block.is-boost .wbc-effort-slider-labels button.on,
+  .wbc-effort-block.is-boost .wbc-boost-ext-toggle-row.is-standalone .wbc-model-block-title > span:last-child,
+  .wbc-effort-block.is-boost .wbc-boost-ext-toggle-row.is-standalone .wbc-boost-ext-switch.on,
   .wbc-composer-box.boost-flow::before,
   .wbc-boost-spinner,
   .wbc-boost-live-dot {
