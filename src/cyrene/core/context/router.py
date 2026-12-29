@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import logging
 import sqlite3
 import threading
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -28,6 +30,41 @@ from .serialization import Clock, normalize_time, utc_now
 from .store import ContextTreeStore, TokenCounter, default_token_counter
 
 logger = logging.getLogger(__name__)
+_TREE_PLUGINS_LOCK = threading.Lock()
+_TREE_PLUGINS: weakref.WeakKeyDictionary[ContextStoreRouter, dict[str, PluginRegistry]] = weakref.WeakKeyDictionary()
+
+
+def _plugins_for_tree(router: ContextStoreRouter, tree_id: str) -> PluginRegistry:
+    with _TREE_PLUGINS_LOCK:
+        per_tree = _TREE_PLUGINS.get(router)
+        if per_tree is None:
+            per_tree = {}
+            _TREE_PLUGINS[router] = per_tree
+        registry = per_tree.get(tree_id)
+        if registry is None:
+            registry = PluginRegistry(parent=router._plugins)
+            per_tree[tree_id] = registry
+        return registry
+
+
+def _drop_tree_plugins(router: ContextStoreRouter, tree_id: str) -> None:
+    with _TREE_PLUGINS_LOCK:
+        per_tree = _TREE_PLUGINS.get(router)
+        if per_tree is not None:
+            per_tree.pop(tree_id, None)
+
+
+def _make_tree_plugin_active(router: ContextStoreRouter, tree_id: str) -> Callable[[str, Any], bool]:
+    router_ref = weakref.ref(router)
+    normalized = str(tree_id)
+
+    def _is_active(plugin_id: str, event: Any) -> bool:
+        owner = router_ref()
+        if owner is None:
+            return False
+        return _plugins_for_tree(owner, normalized).is_active(plugin_id, event)
+
+    return _is_active
 
 
 @dataclass(slots=True)
@@ -148,6 +185,8 @@ class ContextStoreRouter:
         self._condition = threading.Condition(threading.RLock())
         self._cache: OrderedDict[str, _CachedTree] = OrderedDict()
         self._deleting: set[str] = set()
+        self._opening: set[str] = set()
+        self._creating: set[str] = set()
         self._hook_sets: dict[str, HookSet] = {}
         self._publisher = ChangePublisher()
         self._closed = False
@@ -289,7 +328,7 @@ class ContextStoreRouter:
                 tree_id,
                 str(row["root_id"]),
                 _TreeHookPersistence(self, tree_id),
-                self._plugins,
+                _plugins_for_tree(self, tree_id),
             )
             self._hook_sets[tree_id] = hooks
             hooks.wake()
@@ -330,7 +369,7 @@ class ContextStoreRouter:
 
         self._publisher.publish(change)
         if wake_hooks:
-            hooks.wake()
+            hooks.wake(known_work=True)
         if logger.isEnabledFor(logging.DEBUG):
             log_operation(
                 logger,
@@ -344,44 +383,49 @@ class ContextStoreRouter:
             )
 
     def _open_store_locked(self, tree_id: str) -> _CachedTree:
-        cached = self._cache.get(tree_id)
-        if cached is not None:
+        while True:
+            cached = self._cache.get(tree_id)
+            if cached is not None:
+                self._cache.move_to_end(tree_id)
+                return cached
+            if tree_id in self._opening:
+                self._condition.wait()
+                self._ensure_open()
+                continue
+            row = self._index_row_locked(tree_id)
+            db_path = self.directory / str(row["database_path"])
+            self._opening.add(tree_id)
+            break
+        # Open the isolated SQLite file outside self._condition so concurrent
+        # Boost workers opening distinct trees never serialize on one lock.
+        self._condition.release()
+        try:
+            store = ContextTreeStore(
+                db_path,
+                clock=self._clock,
+                token_counter=self._token_counter,
+                token_limit=self._token_limit,
+                plugin_active=_make_tree_plugin_active(self, tree_id),
+            )
+            if store.tree.id != tree_id:
+                store.close()
+                raise ContextError(f"context tree index mismatch: {tree_id}")
+        except BaseException:
+            self._condition.acquire()
+            self._opening.discard(tree_id)
+            self._condition.notify_all()
+            raise
+        self._condition.acquire()
+        self._opening.discard(tree_id)
+        try:
+            if self._closed:
+                store.close()
+                raise ContextError("context store router is closed")
+            cached = _CachedTree(store)
+            self._cache[tree_id] = cached
             self._cache.move_to_end(tree_id)
-            if logger.isEnabledFor(logging.DEBUG):
-                log_operation(
-                    logger,
-                    "context.router",
-                    "open_store",
-                    phase="cache_hit",
-                    level=logging.DEBUG,
-                    tree_id=tree_id,
-                    users=cached.users,
-                )
-            return cached
-        row = self._index_row_locked(tree_id)
-        store = ContextTreeStore(
-            self.directory / str(row["database_path"]),
-            clock=self._clock,
-            token_counter=self._token_counter,
-            token_limit=self._token_limit,
-            plugin_active=self._plugins.is_active,
-        )
-        if store.tree.id != tree_id:
-            store.close()
-            raise ContextError(f"context tree index mismatch: {tree_id}")
-        cached = _CachedTree(store)
-        self._cache[tree_id] = cached
-        self._cache.move_to_end(tree_id)
-        log_operation(
-            logger,
-            "context.router",
-            "open_store",
-            phase="completed",
-            level=logging.DEBUG,
-            tree_id=tree_id,
-            database=store.database,
-            cache_size=len(self._cache),
-        )
+        finally:
+            self._condition.notify_all()
         return cached
 
     def _evict_locked(self) -> None:
@@ -449,108 +493,83 @@ class ContextStoreRouter:
         initial_hooks = tuple(initial_hooks)
         relative_path = self._relative_database_path(tree_id)
         database = self.directory / relative_path
-        log_operation(
-            logger,
-            "context.router",
-            "create_tree",
-            phase="requested",
-            tree_id=tree_id,
-            root_id=root_id,
-            root_value=root_value,
-            database=database,
-        )
         with self._condition:
-            self._ensure_open()
-            store: ContextTreeStore | None = None
-            attempted_create = False
+            while True:
+                self._ensure_open()
+                if tree_id in self._creating or tree_id in self._deleting:
+                    self._condition.wait()
+                    continue
+                if self._index.execute("SELECT 1 FROM context_tree_index WHERE tree_id = ?", (tree_id,)).fetchone() is not None:
+                    raise ContextError(f"context tree already exists: {tree_id}")
+                if database.exists():
+                    raise ContextError(f"context tree database path already exists: {database}")
+                self._creating.add(tree_id)
+                break
+        owns_database_file = False
+        store: ContextTreeStore | None = None
+        try:
             try:
-                with transaction(self._index):
-                    duplicate = self._index.execute(
-                        "SELECT 1 FROM context_tree_index WHERE tree_id = ?",
-                        (tree_id,),
-                    ).fetchone()
-                    if duplicate is not None:
-                        raise ContextError(f"context tree already exists: {tree_id}")
-                    if database.exists():
-                        raise ContextError(f"context tree database path already exists: {database}")
-                    attempted_create = True
-                    store = ContextTreeStore.create(
-                        database,
-                        tree_id=tree_id,
-                        root_id=root_id,
-                        root_value=root_value,
-                        clock=self._clock,
-                        token_counter=self._token_counter,
-                        token_limit=self._token_limit,
-                        plugin_active=self._plugins.is_active,
-                    )
-                    self._index.execute(
-                        """
-                        INSERT INTO context_tree_index(tree_id, root_id, database_path, created_at)
-                        VALUES (?, ?, ?, ?)
-                        """,
-                        (tree_id, root_id, str(relative_path), store.tree.created_at.isoformat()),
-                    )
-            except Exception:
+                database.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    fd = os.open(database, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+                except FileExistsError as exc:
+                    raise ContextError(f"context tree database path already exists: {database}") from exc
+                os.close(fd)
+                owns_database_file = True
+                store = ContextTreeStore.create(
+                    database, tree_id=tree_id, root_id=root_id, root_value=root_value,
+                    clock=self._clock, token_counter=self._token_counter,
+                    token_limit=self._token_limit, plugin_active=_make_tree_plugin_active(self, tree_id),
+                )
+                with self._condition:
+                    self._ensure_open()
+                    with transaction(self._index):
+                        if self._index.execute("SELECT 1 FROM context_tree_index WHERE tree_id = ?", (tree_id,)).fetchone() is not None:
+                            raise ContextError(f"context tree already exists: {tree_id}")
+                        self._index.execute(
+                            "INSERT INTO context_tree_index(tree_id, root_id, database_path, created_at) VALUES (?, ?, ?, ?)",
+                            (tree_id, root_id, str(relative_path), store.tree.created_at.isoformat()),
+                        )
+                    self._cache[tree_id] = _CachedTree(store)
+                    self._cache.move_to_end(tree_id)
+                    hooks = HookSet(tree_id, root_id, _TreeHookPersistence(self, tree_id), _plugins_for_tree(self, tree_id))
+                    self._hook_sets[tree_id] = hooks
+            except BaseException:
                 if store is not None:
                     store.close()
-                if attempted_create:
+                _drop_tree_plugins(self, tree_id)
+                if owns_database_file:
                     self._remove_database_files(database)
                 raise
-            assert store is not None
-            self._cache[tree_id] = _CachedTree(store)
-            self._cache.move_to_end(tree_id)
-            hooks = HookSet(
-                tree_id,
-                root_id,
-                _TreeHookPersistence(self, tree_id),
-                self._plugins,
-            )
-            self._hook_sets[tree_id] = hooks
             try:
-                for registration in initial_hooks:
+                for reg in initial_hooks:
                     hooks.register(
-                        registration.event,
-                        registration.plugin,
-                        plugin_id=registration.plugin_id,
-                        hook_id=registration.hook_id,
-                        root_only=registration.root_only,
-                        matcher=registration.matcher,
-                        failure_policy=registration.failure_policy,
-                        config=registration.config,
-                        enabled=registration.enabled,
+                        reg.event, reg.plugin, plugin_id=reg.plugin_id, hook_id=reg.hook_id,
+                        root_only=reg.root_only, matcher=reg.matcher, failure_policy=reg.failure_policy,
+                        config=reg.config, enabled=reg.enabled,
                     )
                 store.enqueue_initial_root()
                 enqueued = getattr(store._last_deliveries, "count", 1)
-            except Exception:
-                self._hook_sets.pop(tree_id, None)
-                self._cache.pop(tree_id, None)
+            except BaseException:
+                with self._condition:
+                    self._hook_sets.pop(tree_id, None)
+                    self._cache.pop(tree_id, None)
+                _drop_tree_plugins(self, tree_id)
                 hooks.close(cancel_pending=True)
                 store.close()
-                with transaction(self._index):
-                    self._index.execute(
-                        "DELETE FROM context_tree_index WHERE tree_id = ?",
-                        (tree_id,),
-                    )
-                self._remove_database_files(database)
+                with self._condition, transaction(self._index):
+                    self._index.execute("DELETE FROM context_tree_index WHERE tree_id = ?", (tree_id,))
+                if owns_database_file:
+                    self._remove_database_files(database)
                 raise
-            self._evict_locked()
-            tree = store.tree
-        self._publish_change(
-            ContextChange(tree.id, tree.root_id, "mount", tree.created_at),
-            hooks,
-            wake_hooks=enqueued > 0,
-        )
-        log_operation(
-            logger,
-            "context.router",
-            "create_tree",
-            phase="completed",
-            tree_id=tree.id,
-            root_id=tree.root_id,
-            database=database,
-            initial_hook_count=len(initial_hooks),
-        )
+            with self._condition:
+                self._evict_locked()
+                tree = store.tree
+        finally:
+            with self._condition:
+                self._creating.discard(tree_id)
+                self._condition.notify_all()
+        self._publish_change(ContextChange(tree.id, tree.root_id, "mount", tree.created_at), hooks, wake_hooks=enqueued > 0)
         return tree
 
     def get_tree(self, tree_id: str) -> ContextTree:
@@ -935,7 +954,7 @@ class ContextStoreRouter:
             store.enqueue_context_used(usage)
             enqueued = getattr(store._last_deliveries, "count", 1)
         if enqueued > 0:
-            hooks.wake()
+            hooks.wake(known_work=True)
         if logger.isEnabledFor(logging.DEBUG):
             log_operation(
                 logger,
@@ -964,6 +983,7 @@ class ContextStoreRouter:
             self._closed = True
             self._publisher.clear()
             self._hook_sets.clear()
+            _TREE_PLUGINS.pop(self, None)
             idle_ids = [tree_id for tree_id, entry in self._cache.items() if entry.users == 0]
             for tree_id in idle_ids:
                 self._cache.pop(tree_id).store.close()
@@ -978,3 +998,20 @@ class ContextStoreRouter:
             closed_hook_sets=len(hook_sets),
             closed_idle_trees=len(idle_ids),
         )
+
+
+def run_on_tree_db(router: ContextStoreRouter, tree_id: str, fn: Callable[[sqlite3.Connection], Any]) -> Any:
+    """Run a short SQLite operation on the tree's single connection under its lock."""
+    with router._lease(tree_id) as store, store._lock:
+        store._ensure_available()
+        return fn(store._connection)
+
+
+def release_tree(router: ContextStoreRouter, tree_id: str) -> None:
+    """Close tree-local Hooks when a borrowed session detaches from a shared router."""
+    normalized = str(tree_id)
+    with router._condition:
+        hooks = router._hook_sets.pop(normalized, None)
+        _drop_tree_plugins(router, normalized)
+    if hooks is not None:
+        hooks.close(wait=True)

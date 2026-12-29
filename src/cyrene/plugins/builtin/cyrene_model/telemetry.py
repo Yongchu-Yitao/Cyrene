@@ -228,6 +228,7 @@ async def _request_provider(
         "Authorization": f"Bearer {api_key}",
     }
     timeout = httpx.Timeout(10.0, connect=5.0)
+    from cyrene.model.http_clients import default_ssl_context
     from cyrene.platform.network_proxy import configured_proxy_url
 
     proxy_url = configured_proxy_url(opt_in=connection.get("use_proxy") is True)
@@ -235,6 +236,8 @@ async def _request_provider(
         timeout=timeout,
         follow_redirects=False,
         proxy=proxy_url or None,
+        verify=default_ssl_context(),
+        trust_env=False,
     ) as client:
         response = await client.get(endpoint, headers=headers)
         response.raise_for_status()

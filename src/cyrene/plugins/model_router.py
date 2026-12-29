@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -166,9 +166,7 @@ def _split_request_token_components(
             json.dumps(budget_message, ensure_ascii=False, sort_keys=True, default=str)
         )
     if tools:
-        base_total += approx_token_count(
-            json.dumps(tools, ensure_ascii=False, sort_keys=True, default=str)
-        )
+        base_total += sum(approx_token_count(json.dumps(t, ensure_ascii=False, sort_keys=True, default=str)) for t in tools)
     return base_total, image_blocks
 
 
@@ -621,6 +619,22 @@ def _failed_provider_response(value: Mapping[str, Any]) -> dict[str, Any]:
     return snapshot
 
 
+def _clean_llm_event_messages(messages: Sequence[Mapping[str, Any]], stripped: bool) -> list[dict[str, Any]]:
+    from cyrene.observability.context_trace import strip_context_metadata
+
+    if stripped and not any(isinstance(m, Mapping) and "_ctx" in m for m in messages):
+        return list(messages)
+    return strip_context_metadata(messages)
+
+
+def _llm_event_writer_enabled(context: PluginContext, run_context: Mapping[str, Any]) -> bool:
+    writer = context.services.get("runtime_events") or run_context.get("runtime_event_writer") or context.data.get("runtime_event_writer")
+    if not callable(writer):
+        return False
+    accepts = getattr(writer, "accepts_event_type", None)
+    return not callable(accepts) or bool(accepts("llm_call"))
+
+
 async def _publish_llm_event(
     context: PluginContext,
     *,
@@ -637,34 +651,14 @@ async def _publish_llm_event(
     try:
         run_context = context.data.get("run_context")
         run_context = run_context if isinstance(run_context, Mapping) else {}
-        writer = (
-            context.services.get("runtime_events")
-            or run_context.get("runtime_event_writer")
-            or context.data.get("runtime_event_writer")
-        )
-        if not callable(writer):
+        if not _llm_event_writer_enabled(context, run_context):
             return
         from cyrene.core.plugin.context import publish_runtime_event
-        from cyrene.observability.context_trace import (
-            strip_context_metadata,
-            summarize_context_trace,
-        )
+        from cyrene.observability.context_trace import summarize_context_trace
 
-        session_id = str(
-            context.data.get("session_id")
-            or run_context.get("session_id")
-            or context.tree_id
-            or ""
-        )
-        round_id = str(
-            context.data.get("run_id")
-            or run_context.get("round_id")
-            or run_context.get("run_id")
-            or ""
-        )
-        stripped_messages = (
-            list(messages) if messages_stripped else strip_context_metadata(messages)
-        )
+        session_id = str(context.data.get("session_id") or run_context.get("session_id") or context.tree_id or "")
+        round_id = str(context.data.get("run_id") or run_context.get("round_id") or run_context.get("run_id") or "")
+        stripped_messages = _clean_llm_event_messages(messages, messages_stripped)
         event: dict[str, Any] = {
             "type": "llm_call",
             "caller": str(context.data.get("caller") or run_context.get("caller") or "main_agent"),

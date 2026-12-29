@@ -33,9 +33,7 @@ class PluginActivationState:
     @property
     def revision(self) -> int:
         """Monotonic process-local version used by live Agent sessions."""
-
-        with self._lock:
-            return self._revision
+        return self._revision
 
     @staticmethod
     def _normalize(values: Mapping[str, bool]) -> dict[str, bool]:

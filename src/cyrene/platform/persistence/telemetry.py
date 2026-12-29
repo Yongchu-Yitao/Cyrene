@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -14,6 +13,7 @@ from typing import Any, Mapping, Sequence
 import uuid
 
 from cyrene.platform.persistence.schema import LLM_LATENCY_DDL, RUNTIME_TRACE_DDL
+from cyrene.platform.persistence.sqlite_pool import pooled_connection, sqlite_write_lock
 
 _DDL_LOCK = threading.Lock()
 _ENSURED_LATENCY_DBS: set[tuple[str, int, int]] = set()
@@ -51,12 +51,14 @@ def _db_identity(db_path: str) -> tuple[str, int, int] | None:
         return None
 
 
-def _connect_telemetry(db_path: str) -> sqlite3.Connection:
-    db = sqlite3.connect(db_path, timeout=30)
-    db.execute("PRAGMA busy_timeout = 5000")
-    db.execute("PRAGMA synchronous = NORMAL")
-    db.execute("PRAGMA temp_store = MEMORY")
-    return db
+def _telemetry_conn(db_path: str, *, write: bool = False, row_factory: Any = None):
+    return pooled_connection(
+        db_path,
+        timeout=30.0,
+        busy_timeout_ms=5000,
+        row_factory=row_factory,
+        write=write,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,7 +344,7 @@ class TelemetryRepository:
         rows = [RuntimeTraceSpan.from_mapping(event, now).as_row() for event in events]
 
         def _write() -> None:
-            with closing(_connect_telemetry(self.db_path)) as db, db:
+            with sqlite_write_lock(self.db_path), _telemetry_conn(self.db_path, write=True) as db:
                 self._ensure_trace_table_sync(db, self.db_path)
                 db.executemany(
                     """
@@ -358,9 +360,8 @@ class TelemetryRepository:
 
     async def get_trace(self, trace_id: str) -> list[dict[str, Any]]:
         def _read() -> list[dict[str, Any]]:
-            with closing(_connect_telemetry(self.db_path)) as db:
+            with _telemetry_conn(self.db_path, write=False, row_factory=sqlite3.Row) as db:
                 self._ensure_trace_table_sync(db, self.db_path)
-                db.row_factory = sqlite3.Row
                 rows = db.execute(
                     "SELECT * FROM runtime_trace_spans "
                     "WHERE trace_id = ? ORDER BY started_at, span_id",
@@ -401,7 +402,7 @@ class TelemetryRepository:
         ]
 
         def _write() -> None:
-            with closing(_connect_telemetry(self.db_path)) as db, db:
+            with sqlite_write_lock(self.db_path), _telemetry_conn(self.db_path, write=True) as db:
                 if latency_rows:
                     self._ensure_latency_table_sync(db, self.db_path)
                 if trace_rows:
@@ -463,9 +464,8 @@ class TelemetryRepository:
         caller_text = str(caller)
 
         def _read() -> list[dict[str, Any]]:
-            with closing(_connect_telemetry(self.db_path)) as db:
+            with _telemetry_conn(self.db_path, write=False, row_factory=sqlite3.Row) as db:
                 self._ensure_latency_table_sync(db, self.db_path)
-                db.row_factory = sqlite3.Row
                 rows = db.execute(
                     """
                     SELECT phase, COUNT(*) AS requests,
@@ -505,8 +505,7 @@ class TelemetryRepository:
         model_params = (since_iso, model) if model else (since_iso,)
 
         def _read() -> dict[str, Any]:
-            with closing(_connect_telemetry(self.db_path)) as db:
-                db.row_factory = sqlite3.Row
+            with _telemetry_conn(self.db_path, write=False, row_factory=sqlite3.Row) as db:
                 total_row = db.execute(
                     """SELECT COUNT(*) AS requests,
                               COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,

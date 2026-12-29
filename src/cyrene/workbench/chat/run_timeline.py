@@ -53,6 +53,28 @@ def serialize_event_json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+def event_byte_size(event: dict[str, Any], *, eager_serialize: bool = True) -> int:
+    """Return exact wire bytes when streaming, or an O(1) conservative estimate otherwise."""
+    if eager_serialize:
+        raw = serialize_event_json(event)
+        return (len(raw) + 1) if raw.isascii() else (len(raw.encode("utf-8")) + 1)
+    size = 192
+    for key in ("delta", "response", "text", "content", "message", "error"):
+        val = event.get(key)
+        if isinstance(val, str):
+            size += len(val) * 2
+    tl = event.get("timeline")
+    if isinstance(tl, dict):
+        for upd in tl.get("updates") or ():
+            for val in (upd.get("append") or {}).values():
+                if isinstance(val, str):
+                    size += len(val) * 2
+        msgs = tl.get("messages")
+        if msgs:
+            size += sum(len(str(m.get("content") or "")) + len(str(m.get("reasoning") or "")) + 256 for m in msgs)
+    return size
+
+
 def _clone_value(value: Any) -> Any:
     """Fast deep copy for JSON-shaped records with exact deepcopy fallback."""
     t = type(value)
@@ -331,6 +353,21 @@ class RunTimeline:
         # Keep reply/reasoning owners until their own completion. Guidance
         # closes membership only; it does not cancel or split in-flight output.
 
+    def _apply_fast_path(self, kind: str, payload: dict[str, Any], at: str, source: str, event_id: str) -> dict[str, Any] | None:
+        if kind in {"tool.started", "tool.updated", "tool.completed", "tool_call_started", "tool_call_progress", "tool_call_finished", "permission.reviewed"}:
+            return self._changed_patch(self._apply_tool(kind, payload, at, source, event_id))
+        if kind in {"notification.created", "notification"}:
+            nid = str(payload.get("id") or event_id)
+            rec = self._new("notification", at, nid, record_id=nid if payload.get("category") == "hook" else "")
+            rec.update(notificationCard=True, notification=_clone_value(payload), status="completed", intermediate=True, endedAt=at)
+            return self._changed_patch([rec])
+        if kind in {"reasoning_start", "reasoning.started"}:
+            rec = self._reasoning(at, source, new=True)
+            rec["reasoningActive"] = True
+            self._settle_activity(rec, at)
+            return self._changed_patch([rec])
+        return None
+
     def apply(self, event: dict[str, Any]) -> dict[str, Any]:
         event_id = str(event.get("eventId") or event.get("event_id") or "")
         if event_id and event_id in self.seen:
@@ -389,12 +426,13 @@ class RunTimeline:
         if delta_kind and identity in self.records:
             return self._append_text(identity, kind, payload)
         at = str(event.get("timestamp") or event.get("createdAt") or datetime.now(timezone.utc).isoformat())
-        if kind in {"tool.started", "tool.updated", "tool.completed", "tool_call_started", "tool_call_progress", "tool_call_finished", "permission.reviewed"}:
-            return self._changed_patch(self._apply_tool(kind, payload, at, source, event_id))
+        fast = self._apply_fast_path(kind, payload, at, source, event_id)
+        if fast is not None:
+            return fast
         # Known in-place transitions cannot create/close other memberships.
         # Keep the original full comparison for structural creation/replacement.
         local_ids = None
-        if kind in {"reply_done", "message.completed"}:
+        if kind in {"reply_done", "message.completed", "artifact.created", "artifact.updated"}:
             target = self.sources.get(f"message:{source}") if source else self.reply_id
             if target in self.records:
                 local_ids = [target]
@@ -424,18 +462,14 @@ class RunTimeline:
                 record.update(status="completed", endedAt=at)
         elif kind == "intermediate_message":
             self._apply_intermediate(payload, at)
-        elif kind in {"reasoning_start", "reasoning.started", "reasoning_delta", "reasoning.delta", "reasoning_done", "reasoning.completed"}:
-            record = self._reasoning(at, source, new=kind in {"reasoning_start", "reasoning.started"})
+        elif kind in {"reasoning_delta", "reasoning.delta", "reasoning_done", "reasoning.completed"}:
+            record = self._reasoning(at, source, new=False)
             if kind in {"reasoning_delta", "reasoning.delta"}:
                 record["reasoning"] += str(payload.get("delta") or payload.get("text") or "")
-            elif kind in {"reasoning_done", "reasoning.completed"}:
+            else:
                 record["reasoning"] = str(payload.get("response", payload.get("text", record["reasoning"])))
             record["reasoningActive"] = kind not in {"reasoning_done", "reasoning.completed"}
             self._settle_activity(record, at)
-        elif kind in {"notification.created", "notification"}:
-            identity = str(payload.get("id") or event_id)
-            record = self._new("notification", at, identity, record_id=identity if payload.get("category") == "hook" else "")
-            record.update(notificationCard=True, notification=_clone_value(payload), status="completed", intermediate=True, endedAt=at)
         elif kind in {"artifact.created", "artifact.updated"}:
             self._apply_artifact(payload, at, source)
         elif kind == "guidance_received":

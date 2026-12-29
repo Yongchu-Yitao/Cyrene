@@ -1,11 +1,7 @@
 import { workbenchServices } from "../shared/runtime/services.jsx"
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "@xterm/addon-search";
-import { Unicode11Addon } from "@xterm/addon-unicode11";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import { installTerminalShellIntegration } from "./shell-integration.mjs";
 import { installTerminalCursorVisibilitySync } from "./cursor-visibility.mjs";
+import { useXtermRuntime } from "./xterm-runtime.mjs";
 import "@xterm/xterm/css/xterm.css";
 
 var RESIZE_SETTLE_MS = 160;
@@ -292,9 +288,9 @@ function showTerminalExitToast(terminal, onRestart) {
   )) shownTerminalExitNotices.add(key);
 }
 
-function TerminalSessionPane({ terminalId, onState, active }) {
+function TerminalSessionPane({ terminalId, onState, active, xtermMod }) {
   var dataStore = workbenchServices.data();
-  dataStore.useVersion();
+  dataStore.useVersion("shell");
   var pluginModules = Array.isArray(dataStore.state.pluginModules)
     ? dataStore.state.pluginModules : [];
   var codeAvailable = pluginModules.indexOf("code") >= 0;
@@ -322,8 +318,8 @@ function TerminalSessionPane({ terminalId, onState, active }) {
   React.useLayoutEffect(function () {
     var host = hostRef.current;
     if (!codeAvailable || !host || !terminalId) return undefined;
-    // The ref survives a prop change even though this effect replaces xterm.
-    // A new terminal must never inherit another terminal's replay cursor.
+    const { Terminal, FitAddon, SearchAddon, Unicode11Addon, WebLinksAddon } = xtermMod;
+    // Reset replay cursor whenever terminalId changes.
     cursorRef.current = 0;
     setHasContent(false);
     var disposed = false;
@@ -1115,6 +1111,7 @@ function TerminalPane({ terminalId, onState }) {
   var cachedTerminalIdsRef = React.useRef([]);
   var [, setRev] = React.useState(0);
   if (activeTerminalId && cachedTerminalIdsRef.current.indexOf(activeTerminalId) < 0) cachedTerminalIdsRef.current = cachedTerminalIdsRef.current.concat(activeTerminalId);
+  var xtermMod = useXtermRuntime(cachedTerminalIdsRef.current.length > 0);
   React.useEffect(function () {
     function onDeleting(e) {
       var id = String(e && e.detail && e.detail.terminalId || "");
@@ -1125,7 +1122,8 @@ function TerminalPane({ terminalId, onState }) {
     window.addEventListener("workbench:terminal-deleting", onDeleting);
     return function () { window.removeEventListener("workbench:terminal-deleting", onDeleting); };
   }, []);
-  return <React.Fragment>{cachedTerminalIdsRef.current.map(function (id) { return <TerminalSessionPane key={id} terminalId={id} onState={onState} active={id === activeTerminalId} />; })}</React.Fragment>;
+  if (!xtermMod) return null;
+  return <React.Fragment>{cachedTerminalIdsRef.current.map(function (id) { return <TerminalSessionPane key={id} terminalId={id} onState={onState} active={id === activeTerminalId} xtermMod={xtermMod} />; })}</React.Fragment>;
 }
 
 window.CyreneUI.terminal = window.CyreneUI.register("terminal", { Client: TerminalClient, Pane: TerminalPane });

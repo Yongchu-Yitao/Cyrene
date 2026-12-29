@@ -27,7 +27,7 @@ from cyrene.workbench.persistence.store import (
     write_chat_metadata,
     write_document,
 )
-from cyrene.workbench.persistence.schema import connect
+from cyrene.workbench.persistence.schema import connect, sqlite_write_lock
 
 
 def _empty_store() -> dict[str, Any]:
@@ -247,7 +247,7 @@ class ChatRepository:
     ) -> list[dict[str, Any]]:
         """Claim durable public-commit events for idempotent side effects."""
 
-        with self._lock:
+        with self._lock, sqlite_write_lock(self._database()):
             conn = connect(self._database())
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -305,7 +305,7 @@ class ChatRepository:
         return bool(row[0]), bool(row[1])
 
     def complete_commit_event(self, event_id: str, *, reason: str = "") -> None:
-        with self._lock:
+        with self._lock, sqlite_write_lock(self._database()):
             conn = connect(self._database())
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -323,7 +323,7 @@ class ChatRepository:
                 conn.close()
 
     def fail_commit_event(self, event_id: str, error: str) -> None:
-        with self._lock:
+        with self._lock, sqlite_write_lock(self._database()):
             conn = connect(self._database())
             try:
                 conn.execute("BEGIN IMMEDIATE")

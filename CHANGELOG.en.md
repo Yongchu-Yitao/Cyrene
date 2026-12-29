@@ -2,6 +2,38 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.4.3] - 2026-12-29
+
+### Features and interface updates
+
+#### 1. Workbench loading and long conversations
+
+- Improve startup data loading. Load settings, memory, schedules, code editors and terminals when needed to reduce initial waiting and resource use.
+- Prioritize common Chinese interface characters before loading the complete font, retaining full character coverage.
+- Reduce repeated rendering during long conversations, streamed replies, activity cards and browser-status updates. Refine message presentation for smoother reading and chat switching.
+- Defer unnecessary refreshes while hidden and catch up when visible. Reduce unrelated refreshes in Quick Chat and detached panes.
+- Release hidden, idle Quick Chat windows and recreate them when opened, while retaining windows with drafts, attachments or active work. Improve cleanup of inactive browser chat overlays.
+
+#### 2. Boost and external assistants
+
+- Improve concurrent task startup, working-copy preparation and session opening. Preserve successfully started workers when another launch fails, reducing duplicate execution.
+- Improve external-assistant connection reuse, configuration, collaboration messages and process management to reduce repeated startup and concurrency conflicts.
+- Reduce repeated scans when tracking isolated working-copy changes, retaining added, modified, deleted and renamed file results for review and merging.
+- Improve task-context and plugin isolation to reduce configuration leakage, duplicate session creation and continuation errors.
+
+#### 3. Continuous voice and conversation during work
+
+- Improve routing and reply handoff during active work. Parallel conversation can consult relevant history, knowledge, schedules and ongoing tasks, reducing repeated background explanations.
+- Receive and play speech chunks sooner, with improved interruption, playback stopping and cancellation handling to reduce stale or repeated audio.
+- Improve voice activity, pauses and utterance boundaries. Report recognition connection failures and allow subsequent input to recover.
+- Improve playback ordering so completed work follows the current conversation instead of interrupting it.
+
+#### 4. History continuation and daily operation
+
+- Improve context reading, capacity accounting and long-conversation compaction, retaining searchable history references and reducing duplicate context.
+- Reduce repeated reads and writes in memory, model calls, plugin handling and task-message storage to reduce overhead during long or concurrent tasks.
+- Improve task references and conversation restoration, reducing missing task links, repeated context mounts and interference between tasks.
+
 ## [0.9.4.2] - 2026-12-28
 
 ### Features and interface updates

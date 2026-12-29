@@ -128,6 +128,8 @@ def setup_split_context(context: PluginSetupContext) -> None:
             return contribution(content) if previous is not None and previous != content else {}
 
         if not ui_instance_id or not session_id:
+            if context.data.get("boost_group_id") or context.data.get("assistant_owner_session_id"):
+                return {}
             return invalidate(_UNAVAILABLE_CONTEXT)
 
         # Import lazily so the context pack remains loadable for CLI and other

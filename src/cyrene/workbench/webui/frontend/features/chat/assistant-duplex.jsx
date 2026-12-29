@@ -497,10 +497,40 @@ function AssistantDuplexSideAnswerBody({ text, streaming }) {
   return <div className={"wbc-msg-body markdown" + (streaming ? " streaming" : "")} dangerouslySetInnerHTML={{ __html: bodyHtml }} />;
 }
 
-function AssistantDuplexSideAnswerFooter({ sideId, timeLabel, copied, onCopy, onDismiss }) {
+function resolveSideSpeakState(sideId, text, voiceSnapshot) {
+  var status = voiceSnapshot ? voiceSnapshot.status : null;
+  var canSpeak = Boolean(text && status && status.tts_ready && WbcVoice && typeof WbcVoice.speak === "function");
+  if (!canSpeak) return null;
+  var key = "side:" + String(sideId || "");
+  var speaking = voiceSnapshot.activeKey === key;
+  return {
+    key: key,
+    speaking: speaking,
+    label: speaking ? wbcT("workbenchChat.voicePlaybackStop", "Stop reading") : wbcT("workbenchChat.voicePlayback", "Read aloud"),
+  };
+}
+
+function AssistantDuplexSideSpeakButton({ sideId, text, voiceSnapshot }) {
+  var info = resolveSideSpeakState(sideId, text, voiceSnapshot);
+  if (!info) return null;
+  var browserSvc = workbenchServices && typeof workbenchServices.browser === "function" ? workbenchServices.browser() : null;
+  var BrowserIcon = browserSvc ? browserSvc.Icon : null;
+  return <button
+    type="button"
+    className={"wbc-msg-action" + (info.speaking ? " is-speaking" : "")}
+    onClick={function () { WbcVoice.speak(text, info.key); }}
+    title={info.label}
+    aria-label={info.label}
+  >
+    {BrowserIcon ? <BrowserIcon name={info.speaking ? "muted" : "volume"} size={14} /> : null}
+  </button>;
+}
+
+function AssistantDuplexSideAnswerFooter({ sideId, text, timeLabel, copied, onCopy, onDismiss, voiceSnapshot }) {
   var dismissLabel = wbcT("assistant.duplex.dismissSideReply", "Dismiss side reply");
   var icons = WBC_ICONS || {};
   return <div className="wbc-msg-foot">
+    <AssistantDuplexSideSpeakButton sideId={sideId} text={text} voiceSnapshot={voiceSnapshot} />
     <button type="button" className="wbc-msg-action" onClick={onCopy} title={wbcT("workbenchChat.copy", "Copy")}>
       {copied ? icons.check : icons.copy}
     </button>
@@ -513,7 +543,7 @@ function AssistantDuplexSideAnswerFooter({ sideId, timeLabel, copied, onCopy, on
   </div>;
 }
 
-function AssistantDuplexSideExchange({ item, onDismiss }) {
+function AssistantDuplexSideExchange({ item, onDismiss, voiceSnapshot }) {
   var [copied, setCopied] = React.useState(false);
   var timeLabel = React.useMemo(function () {
     return item.createdAt && typeof wbcFormatTime === "function" ? wbcFormatTime(item.createdAt) : "";
@@ -524,6 +554,7 @@ function AssistantDuplexSideExchange({ item, onDismiss }) {
       setTimeout(function () { setCopied(false); }, 1600);
     }).catch(function () {});
   }
+  var replyText = String(item.text || "");
   return <article className="assistant-duplex-side-exchange">
     {item.question ? (
       <div className="wbc-msg user">
@@ -534,9 +565,9 @@ function AssistantDuplexSideExchange({ item, onDismiss }) {
       </div>
     ) : null}
     <div className="wbc-msg assistant">
-      <AssistantDuplexSideAnswerBody text={String(item.text || "")} streaming={Boolean(item.streaming)} />
+      <AssistantDuplexSideAnswerBody text={replyText} streaming={Boolean(item.streaming)} />
       {!item.streaming && (
-        <AssistantDuplexSideAnswerFooter sideId={item.sideId} timeLabel={timeLabel} copied={copied} onCopy={onCopy} onDismiss={onDismiss} />
+        <AssistantDuplexSideAnswerFooter sideId={item.sideId} text={replyText} timeLabel={timeLabel} copied={copied} onCopy={onCopy} onDismiss={onDismiss} voiceSnapshot={voiceSnapshot} />
       )}
     </div>
   </article>;
@@ -545,7 +576,13 @@ function AssistantDuplexSideExchange({ item, onDismiss }) {
 function AssistantDuplexSideReplies({ sideReplies, onDismissSideReply }) {
   var list = Array.isArray(sideReplies) ? sideReplies : [];
   var scrollRef = React.useRef(null);
+  var [voiceSnapshot, setVoiceSnapshot] = React.useState(null);
   var lastTextLen = list.length ? String((list[list.length - 1] && list[list.length - 1].text) || "").length : 0;
+
+  React.useEffect(function () {
+    if (!WbcVoice || typeof WbcVoice.subscribe !== "function") return;
+    return WbcVoice.subscribe(setVoiceSnapshot);
+  }, []);
 
   React.useEffect(function () {
     var node = scrollRef.current;
@@ -561,7 +598,7 @@ function AssistantDuplexSideReplies({ sideReplies, onDismissSideReply }) {
   >
     <div ref={scrollRef} className="assistant-duplex-side-scroll">
       {list.map(function (item) {
-        return <AssistantDuplexSideExchange key={item.sideId} item={item} onDismiss={onDismissSideReply} />;
+        return <AssistantDuplexSideExchange key={item.sideId} item={item} onDismiss={onDismissSideReply} voiceSnapshot={voiceSnapshot} />;
       })}
     </div>
   </section>;

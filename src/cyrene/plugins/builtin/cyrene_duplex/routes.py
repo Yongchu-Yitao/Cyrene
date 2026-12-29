@@ -183,7 +183,7 @@ def register_duplex_routes(router: APIRouter, coordinator: DuplexCoordinator) ->
                     continue
                 exc = task.exception()
                 if exc is not None and not isinstance(exc, (WebSocketDisconnect, asyncio.CancelledError)):
-                    logger.debug("Duplex WS closed with error for %s: %s", chat_id, exc)
+                    logger.warning("Duplex WS closed with error for %s: %s", chat_id, exc)
         except (WebSocketDisconnect, asyncio.CancelledError):
             pass
         finally:

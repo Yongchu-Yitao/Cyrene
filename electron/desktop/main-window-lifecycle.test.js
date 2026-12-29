@@ -3,6 +3,7 @@ const { EventEmitter } = require('node:events');
 const test = require('node:test');
 
 const {
+  createIdleWindowReclaimer,
   createSingleFlight,
   isAbortedNavigation,
   loadWindowUrl,
@@ -104,4 +105,31 @@ test('does not hide an aborted navigation when no replacement page succeeds', as
     loadWindowUrl(win, 'http://127.0.0.1:4242/', { timeoutMs: 5 }),
     (error) => error === aborted,
   );
+});
+
+test('idle window reclaimer cancels on re-open and only reclaims when eligible', async () => {
+  const timers = [];
+  let eligible = false;
+  let reclaimed = 0;
+  const reclaimer = createIdleWindowReclaimer({
+    idleMs: 600,
+    canReclaim: async () => eligible,
+    reclaim: () => { reclaimed += 1; },
+    schedule: (fn, ms) => { const entry = { fn, ms, cleared: false }; timers.push(entry); return entry; },
+    cancel: (entry) => { entry.cleared = true; },
+  });
+  reclaimer.arm();
+  reclaimer.disarm();
+  assert.equal(timers[0].cleared, true);
+  await timers[0].fn();
+  assert.equal(reclaimed, 0);
+
+  reclaimer.arm();
+  await timers[1].fn();
+  assert.equal(reclaimed, 0);
+
+  eligible = true;
+  reclaimer.arm();
+  await timers[2].fn();
+  assert.equal(reclaimed, 1);
 });

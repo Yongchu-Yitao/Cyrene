@@ -57,23 +57,15 @@ from cyrene.workbench.chat.chat_application import (
     utc_now_iso,
 )
 from cyrene.workbench.chat.chat_repository import ChatRepository
-from cyrene.workbench.chat.run_timeline import (
-    RunTimeline,
-    SerializedEventDict as _SerializedEventDict,
-    serialize_event_json as _serialize_event_json,
-)
-from cyrene.workbench.persistence.schema import (
-    REAL_SQLITE_CONNECT as _SCHEMA_REAL_SQLITE_CONNECT,
-    connect as _schema_connect,
-    sqlite_write_lock,
-)
+from cyrene.workbench.chat.run_timeline import RunTimeline, SerializedEventDict as _SerializedEventDict, event_byte_size as _event_byte_size, serialize_event_json as _serialize_event_json
+from cyrene.workbench.persistence.schema import REAL_SQLITE_CONNECT as _SCHEMA_REAL_SQLITE_CONNECT, connect as _schema_connect, sqlite_write_lock
 
 logger = logging.getLogger(__name__)
 
 # How long an attached stream waits for a change before re-checking whether the
 # run has finished. Small enough that termination is snappy, large enough that an
 # idle attached client is not a busy-loop.
-_STREAM_POLL_SECONDS = 0.25
+_STREAM_POLL_SECONDS = 1.0
 # Shared replay history is bounded by count and serialized size. A subscriber
 # behind the retained cursor receives the authoritative timeline snapshot.
 _MAX_BUFFER_EVENTS = 6000
@@ -153,6 +145,17 @@ Settler = Callable[["ChatRun"], Awaitable[None]]
 
 def _ndjson_line(payload: dict[str, Any]) -> str:
     return _serialize_event_json(payload) + "\n"
+
+
+def _attach_run_storage(store: ChatRunEventStore | None, db_path: str, run: ChatRun) -> None:
+    if store is not None:
+        try:
+            store.create(run)
+            run._event_store = store
+        except Exception:
+            logger.exception("Failed to attach durable event log for run %s; continuing with in-memory replay", run.run_id)
+    if db_path:
+        run.inbox.configure_storage(db_path)
 
 
 _DUPLEX_OBSERVED_EVENTS = frozenset({
@@ -1185,8 +1188,7 @@ class ChatRun:
         self.seq += 1
         stored = _SerializedEventDict({"_seq": self.seq, "runId": self.run_id, **_replay_event_payload(event, event_type)})
         self.events.append(stored)
-        raw_json = _serialize_event_json(stored)
-        size = (len(raw_json) + 1) if raw_json.isascii() else (len(raw_json.encode("utf-8")) + 1)
+        size = _event_byte_size(stored, eager_serialize=bool(self.subscribers))
         self._event_sizes.append(size)
         self._buffer_bytes += size
         if self._event_store is not None:
@@ -1674,18 +1676,9 @@ class ChatRunManager:
             attributes={"chat_id": run.chat_id},
         ).start()
         try:
-            if self._event_store is not None:
-                try:
-                    await run.configure_event_store(self._event_store)
-                except Exception:
-                    logger.exception(
-                        "Failed to attach durable event log for run %s; "
-                        "continuing with in-memory replay",
-                        run.run_id,
-                    )
-            if self._db_path:
-                await asyncio.to_thread(run.inbox.configure_storage, self._db_path)
-                if run.inbox.has_guidance_nowait():
+            if self._event_store is not None or self._db_path:
+                await asyncio.to_thread(_attach_run_storage, self._event_store, self._db_path, run)
+                if self._db_path and run.inbox.has_guidance_nowait():
                     run.guidance_channel.notify()
             run.ready.set()
             from cyrene.core.retry import retry_runtime_operation

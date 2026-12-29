@@ -139,7 +139,7 @@ function wbcEffortChipClass(boostActive) {
 function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuidance, onInterrupt, onClientCommand, excludeClientCommands, draftNamespace, autoFocus, clearOnSend, error, errorKind, compact, hideToolsButton = false, placeholder, runningPlaceholder, topOverlay, leadingAttachment, duplexVoiceButton, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail }) {
   var model = WorkbenchChatModel;
   var dataStore = workbenchServices.data();
-  dataStore.useVersion();
+  dataStore.useVersion("shell");
   var pluginModules = Array.isArray(dataStore.state.pluginModules)
     ? dataStore.state.pluginModules : [];
   var composerContextAvailable = pluginModules.indexOf("composer_context") >= 0;

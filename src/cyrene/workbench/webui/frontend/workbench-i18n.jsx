@@ -1,13 +1,52 @@
-import { EXTENSION_TRANSLATIONS } from "./shared/i18n/extension-translations.jsx"
-import { WORKBENCH_TRANSLATIONS_EN } from "./shared/i18n/catalog-en.jsx"
-import { WORKBENCH_TRANSLATIONS_ZH } from "./shared/i18n/catalog-zh.jsx"
 import { WORKBENCH_TOOL_NAME_ALIASES } from "./shared/i18n/tool-name-aliases.jsx"
+
+var __inlineExt = typeof EXTENSION_TRANSLATIONS !== "undefined" ? EXTENSION_TRANSLATIONS : null;
+var __inlineEn = typeof WORKBENCH_TRANSLATIONS_EN !== "undefined" ? WORKBENCH_TRANSLATIONS_EN : null;
+var __inlineZh = typeof WORKBENCH_TRANSLATIONS_ZH !== "undefined" ? WORKBENCH_TRANSLATIONS_ZH : null;
 
 // Workbench-only i18n, independent from global renderer state.
 var WORKBENCH_TRANSLATIONS = {
-  en: { ...EXTENSION_TRANSLATIONS.en, ...WORKBENCH_TRANSLATIONS_EN },
-  zh: { ...EXTENSION_TRANSLATIONS.zh, ...WORKBENCH_TRANSLATIONS_ZH },
+  en: Object.assign({}, __inlineExt && __inlineExt.en, __inlineEn),
+  zh: Object.assign({}, __inlineExt && __inlineExt.zh, __inlineZh),
 };
+var __workbenchLoadedLocales = {
+  en: Boolean(__inlineEn),
+  zh: Boolean(__inlineZh),
+};
+var __workbenchLocalePromises = { en: null, zh: null };
+var __workbenchExtensionPromise = null;
+
+function ensureExtensionTranslations() {
+  if (__inlineExt) return Promise.resolve(__inlineExt);
+  if (!__workbenchExtensionPromise) {
+    __workbenchExtensionPromise = import("./shared/i18n/extension-translations.jsx").then(function (mod) {
+      __inlineExt = mod.EXTENSION_TRANSLATIONS;
+      return __inlineExt;
+    });
+  }
+  return __workbenchExtensionPromise;
+}
+
+function loadWorkbenchLocaleCatalog(lang) {
+  var target = lang === "zh" ? "zh" : "en";
+  if (__workbenchLoadedLocales[target]) return Promise.resolve();
+  if (__workbenchLocalePromises[target]) return __workbenchLocalePromises[target];
+  var loadCore = target === "zh"
+    ? import("./shared/i18n/catalog-zh.jsx").then(function (m) { return m.WORKBENCH_TRANSLATIONS_ZH; })
+    : import("./shared/i18n/catalog-en.jsx").then(function (m) { return m.WORKBENCH_TRANSLATIONS_EN; });
+  __workbenchLocalePromises[target] = Promise.all([ensureExtensionTranslations(), loadCore]).then(function (parts) {
+    var ext = parts[0] && parts[0][target] || {};
+    var core = parts[1] || {};
+    var custom = Object.assign({}, WORKBENCH_TRANSLATIONS[target]);
+    Object.assign(WORKBENCH_TRANSLATIONS[target], ext, core, custom);
+    __workbenchLoadedLocales[target] = true;
+    workbenchI18nVersion += 1;
+    __workbenchI18nSubscribers.forEach(function (fn) { fn(workbenchI18nVersion); });
+  }).catch(function () {
+    __workbenchLocalePromises[target] = null;
+  });
+  return __workbenchLocalePromises[target];
+}
 
 var workbenchI18nLang = "en";
 var workbenchI18nVersion = 0;
@@ -241,6 +280,7 @@ function applyWorkbenchLang(lang, options) {
   options = options || {};
   var changed = workbenchI18nLang !== lang;
   workbenchI18nLang = lang;
+  loadWorkbenchLocaleCatalog(lang);
   var saved;
   if (options.persist !== false) {
     try { localStorage.setItem("cyrene-workbench-lang", lang); } catch (e) {}
@@ -297,6 +337,7 @@ function useWorkbenchI18n() {
   }
   document.documentElement.dataset.workbenchLang = workbenchI18nLang;
   document.documentElement.lang = workbenchI18nLang === "zh" ? "zh-CN" : "en";
+  loadWorkbenchLocaleCatalog(workbenchI18nLang);
 })();
 
 function registerWorkbenchTranslations(translations) {
@@ -380,6 +421,7 @@ window.CyreneUI.i18n = window.CyreneUI.register("i18n", {
   formatDate: workbenchFormatDate,
   formatNumber: workbenchFormatNumber,
   getMissingKeys: function () { return Array.from(__workbenchMissingTranslationKeys); },
+  isCatalogReady: function () { return Boolean(__workbenchLoadedLocales[workbenchI18nLang || "en"]); },
   use: useWorkbenchI18n,
   registerTranslations: registerWorkbenchTranslations,
 });

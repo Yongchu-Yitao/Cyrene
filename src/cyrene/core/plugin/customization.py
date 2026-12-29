@@ -20,9 +20,7 @@ class PluginCustomizationState:
     @property
     def revision(self) -> int:
         """Monotonic process-local version used by live Agent sessions."""
-
-        with self._lock:
-            return self._revision
+        return self._revision
 
     @staticmethod
     def _entry(canonical_name: str, value: Mapping[str, Any]) -> dict[str, Any]:

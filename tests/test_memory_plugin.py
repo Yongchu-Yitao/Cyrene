@@ -215,9 +215,7 @@ def test_memory_pack_rebinds_persisted_hooks_on_reopen(monkeypatch, tmp_path):
     }
     assert set(memory_hooks) == {
         "cyrene-memory-session_start",
-        "cyrene-memory-turn_start",
         "cyrene-memory-context_used",
-        "cyrene-memory-session_end",
         "cyrene-memory-conversation_turn_committed",
         "cyrene-memory-stop",
     }
@@ -226,6 +224,105 @@ def test_memory_pack_rebinds_persisted_hooks_on_reopen(monkeypatch, tmp_path):
     }
     assert reopened._plugins.setup_failures == {}
     reopened.close()
+
+
+def test_memory_service_write_and_archive_flags_and_prefilter(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+
+    from cyrene.core.hook import CONTEXT_USED, CONVERSATION_TURN_COMMITTED, ContextUsed, HookEvent
+    from cyrene.core.plugin import Plugin, PluginPack
+    from cyrene.core.session import AgentSession
+    from cyrene.plugins.builtin.cyrene_memory.service import MEMORY_SERVICE_ID, MemoryService
+
+    main_default = MemoryService(tmp_path, None, "chat", data={})
+    assert main_default.memory_write_enabled is True
+    assert main_default.memory_archive_enabled is True
+
+    subagent = MemoryService(tmp_path, None, "chat", data={}, agent_id="worker")
+    assert subagent.memory_write_enabled is False
+    assert subagent.memory_archive_enabled is False
+
+    disabled = MemoryService(
+        tmp_path,
+        None,
+        "chat",
+        data={
+            "session_id": "chat",
+            "memory_write_enabled": False,
+            "memory_archive_enabled": False,
+        },
+    )
+    assert disabled.memory_write_enabled is False
+    assert disabled.memory_archive_enabled is False
+
+    called = False
+
+    async def fail_process(_self, _event):
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(MemoryService, "_process_committed_turn", fail_process)
+    run(
+        disabled.on_conversation_turn_committed(
+            HookEvent(
+                CONVERSATION_TURN_COMMITTED,
+                "chat",
+                datetime.now(timezone.utc),
+                payload={"status": "completed", "run_id": "r1"},
+                is_root=True,
+            )
+        )
+    )
+    assert called is False
+
+    async def model(_arguments, _context):
+        return {"content": "done", "tool_calls": [], "model": "fake"}
+
+    registry = PluginRegistry()
+    registry.register_pack(plugin_pack, source="test-memory")
+    registry.register_pack(
+        PluginPack(
+            "model",
+            "test model",
+            (Plugin("MiniMax", "fake", {"type": "object"}, model, kind="model"),),
+        ),
+        source="test-model",
+    )
+    data = tmp_path / "data"
+    workspace = tmp_path / "workspace"
+    plugin_directory = tmp_path / "plugin_impl"
+    plugin_directory.mkdir()
+    session = AgentSession(
+        data,
+        workspace,
+        plugin_directory,
+        registry=registry,
+        plugin_context_data={"memory_write_enabled": False},
+    )
+    try:
+        service = session._plugin_service_values[MEMORY_SERVICE_ID]
+        assert service.memory_write_enabled is False
+        hook_plugin = session.hooks._plugins.resolve("cyrene_memory.context_used")
+        prefilter = getattr(hook_plugin, "_cyrene_hook_prefilter")
+        now = datetime.now(timezone.utc)
+        ev = HookEvent(
+            CONTEXT_USED,
+            session.tree.id,
+            now,
+            payload=ContextUsed(
+                tree_id=session.tree.id,
+                node_id="root",
+                tokens=1000,
+                token_limit=4000,
+                usage_ratio=0.25,
+                node_tokens={},
+                time=now,
+            ),
+            is_root=True,
+        )
+        assert prefilter(ev) is False
+    finally:
+        session.close()
 
 
 def test_memory_plugin_does_not_treat_recent_conversation_as_proactive_work(

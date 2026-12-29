@@ -12,6 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from .chat_repository import ChatRepository
+from cyrene.workbench.workspaces.git_worktree_changes import (
+    GitWorktreeBaseline,
+    capture_git_worktree_baseline,
+    finalize_git_worktree_snapshots,
+    is_isolated_git_worktree,
+)
 from cyrene.workbench.workspaces.workspace_changes import (
     WorkspaceSnapshot,
     WorkspaceSnapshotIndex,
@@ -44,6 +50,7 @@ class WorkspaceChangesBaseline:
     run_id: str = ""
     overlapping_run_ids: set[str] = field(default_factory=set)
     released: bool = False
+    git_baseline: GitWorktreeBaseline | None = None
 
 
 class WorkspaceChangeService:
@@ -123,6 +130,8 @@ class WorkspaceChangeService:
             asyncio.get_running_loop()
         except (OSError, RuntimeError):
             return
+        if is_isolated_git_worktree(key):
+            return
         self._index(key).start()
         self._schedule_index_expiry(key)
 
@@ -138,6 +147,10 @@ class WorkspaceChangeService:
         except OSError:
             return WorkspaceChangesBaseline(None)
         normalized_run_id = str(run_id or f"snapshot_{uuid.uuid4().hex}")
+        if is_isolated_git_worktree(key):
+            git_baseline = await asyncio.to_thread(capture_git_worktree_baseline, key)
+            if git_baseline is not None:
+                return WorkspaceChangesBaseline(None, key, normalized_run_id, git_baseline=git_baseline)
         index = self._retain_index(key)
         try:
             snapshot = await index.snapshot(settle=False)
@@ -166,16 +179,20 @@ class WorkspaceChangeService:
         status: str,
         run: Any = None,
     ) -> dict[str, Any] | None:
-        if before is None or before.snapshot is None or before.released:
+        if before is None or (before.snapshot is None and before.git_baseline is None) or before.released:
             return None
         try:
-            after = await self._index(before.workspace_key).snapshot()
+            if before.git_baseline is not None:
+                before_snap, after = await asyncio.to_thread(finalize_git_worktree_snapshots, before.git_baseline)
+            else:
+                before_snap = before.snapshot
+                after = await self._index(before.workspace_key).snapshot()
             overlaps = sorted(before.overlapping_run_ids)
             change_set = await asyncio.to_thread(
                 build_change_set,
                 chat_id=chat_id,
                 run_id=run_id,
-                before=before.snapshot,
+                before=before_snap,
                 after=after,
                 status=status,
                 attribution="overlapping" if overlaps else "exclusive",
@@ -210,13 +227,14 @@ class WorkspaceChangeService:
             return None
         finally:
             before.released = True
-            async with self._lock:
-                active = self._active.get(before.workspace_key)
-                if active is not None:
-                    active.pop(before.run_id, None)
-                    if not active:
-                        self._active.pop(before.workspace_key, None)
-            self._release_index(before.workspace_key)
+            if before.git_baseline is None:
+                async with self._lock:
+                    active = self._active.get(before.workspace_key)
+                    if active is not None:
+                        active.pop(before.run_id, None)
+                        if not active:
+                            self._active.pop(before.workspace_key, None)
+                self._release_index(before.workspace_key)
 
     def sync_generated_files(
         self,

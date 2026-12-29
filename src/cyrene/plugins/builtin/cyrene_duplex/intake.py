@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from uuid import uuid4
 
 from .models import (
@@ -11,43 +10,6 @@ from .models import (
     PlaybackWatermark,
     UtteranceProjection,
 )
-
-_FRAGMENT_LEAD_PATTERNS = frozenset({
-    "等",
-    "等下",
-    "等等",
-    "等一下",
-    "稍等",
-    "先等一下",
-    "先别",
-    "别",
-    "不对",
-    "不是",
-    "错了",
-    "hold on",
-    "wait",
-    "wait a sec",
-    "wait a second",
-    "hold up",
-    "nope",
-})
-
-_PUNCT_STRIP_RE = re.compile(r"[\s，,。\.！!？?、；;：:…~\-]+")
-
-
-def _normalized_phrase(text: str) -> str:
-    return _PUNCT_STRIP_RE.sub(" ", str(text or "").strip().lower()).strip()
-
-
-def is_fragment_lead(text: str) -> bool:
-    """Return True when a short message looks like the first half of a burst."""
-    cleaned = _normalized_phrase(text)
-    if not cleaned:
-        return False
-    compact = cleaned.replace(" ", "")
-    if cleaned in _FRAGMENT_LEAD_PATTERNS or compact in _FRAGMENT_LEAD_PATTERNS:
-        return True
-    return len(compact) <= 3 and any(compact.startswith(lead) for lead in ("等", "先别", "别", "不对"))
 
 
 class IntakeCoalescer:
@@ -122,11 +84,10 @@ class IntakeCoalescer:
         self._buffer.append(item)
 
         if item.modality == "voice_transcript" and not item.is_partial:
-            # Final ASR segment is already endpointed; flush immediately unless fragment.
-            if not is_fragment_lead(item.text):
-                return self.flush(now_ms), 0
+            # Final ASR segment is already endpointed by VAD; flush immediately without text matching.
+            return self.flush(now_ms), 0
 
-        window = self.fragment_window_ms if (is_fragment_lead(item.text) or self._input_active) else self.complete_window_ms
+        window = self.fragment_window_ms if self._input_active else self.complete_window_ms
         self._deadline_ms = min(self._first_at_ms + self.max_window_ms, now_ms + window)
         if window == 0:
             return self.flush(now_ms), 0

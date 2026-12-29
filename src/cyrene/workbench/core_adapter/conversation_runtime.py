@@ -31,8 +31,11 @@ from .bridge import (
 )
 from .chat_runtime import (
     ThreadsafeWorkbenchPublisher,
+    close_shared_context_routers,
     make_background_submitter,
     make_owner_caller,
+    open_bridge_with_shared_router,
+    shared_context_router_for,
     workbench_agent_data_directory,
 )
 from cyrene.localization import app_language
@@ -46,7 +49,7 @@ _ThreadsafeConversationPublisher = ThreadsafeWorkbenchPublisher
 _conversation_data_directory = workbench_agent_data_directory
 
 _IDLE_BRIDGE_TTL_SECONDS = 300.0
-_MAX_IDLE_BRIDGES = 4
+_MAX_IDLE_BRIDGES = 16
 
 
 @dataclass(slots=True)
@@ -71,8 +74,8 @@ class UnfinishedRunError(RuntimeError):
 
 
 def _assistant_context_data(config, personal_assistant):
-    data = {"personal_assistant": personal_assistant, "assistant_home_owner": config.assistant_home_owner}
-    return data
+    from .assistant_profile import assistant_context_data
+    return assistant_context_data(config, personal_assistant)
 
 
 def _accounting_publisher(session_id: str) -> WorkbenchPublisher:
@@ -323,6 +326,10 @@ class ConversationRuntime:
                 raise RuntimeError("cannot reconfigure ConversationRuntime while runs are active")
             self._db_path = str(db_path or "")
         self._close_all_idle_bridges_sync()
+
+    @property
+    def state_root(self) -> Path:
+        return self._state_root()
 
     def _state_root(self, config: ConversationConfig | None = None) -> Path:
         if config is not None and config.data_directory is not None:
@@ -637,7 +644,7 @@ class ConversationRuntime:
         """Delete one conversation tree and every recorded subagent tree."""
 
         self._close_idle_bridge_sync(chat_id)
-        router = ContextStoreRouter(self._state_root() / "context")
+        router = shared_context_router_for(self, self._state_root())
         deleted = False
         visited: set[str] = set()
 
@@ -662,11 +669,8 @@ class ConversationRuntime:
             router.delete_tree(normalized)
             deleted = True
 
-        try:
-            delete_tree(str(chat_id))
-            return deleted
-        finally:
-            router.close()
+        delete_tree(str(chat_id))
+        return deleted
 
     def _chat_lock(self, chat_id: str) -> asyncio.Lock:
         target = str(chat_id)
@@ -927,26 +931,14 @@ class ConversationRuntime:
                 dict(config.model_identity)
             )
 
-        bridge = WorkbenchSessionBridge.open(
-            state_root,
-            config.workspace_dir,
-            plugin_root,
-            registry=registry,
-            load_plugins=load_plugins,
-            model_plugin=MODEL_ROUTER_PLUGIN,
+        bridge = open_bridge_with_shared_router(
+            self, state_root, config.workspace_dir, plugin_root,
+            registry=registry, load_plugins=load_plugins, model_plugin=MODEL_ROUTER_PLUGIN,
             chat_id=str(config.session_id),
-            host_context={
-                "bot": config.bot,
-                "chat_id": config.host_chat_id,
-                "db_path": str(config.db_path or ""),
-                "notify_state": None,
-            },
-            plugin_context_data=plugin_context_data,
-            plugin_services=plugin_services,
-            application_scope=application_host,
-            max_model_calls=config.max_model_calls,
-            extra_direct_tool_names=config.extra_direct_tool_names,
-            resume_on_restore=resume_on_restore,
+            host_context={"bot": config.bot, "chat_id": config.host_chat_id, "db_path": str(config.db_path or ""), "notify_state": None},
+            plugin_context_data=plugin_context_data, plugin_services=plugin_services,
+            application_scope=application_host, max_model_calls=config.max_model_calls,
+            extra_direct_tool_names=config.extra_direct_tool_names, resume_on_restore=resume_on_restore,
         )
 
         if isinstance(bridge, WorkbenchSessionBridge):
@@ -1621,6 +1613,7 @@ class ConversationRuntime:
         if self._idle_close_tasks:
             await cancel_and_wait(tuple(self._idle_close_tasks), timeout=timeout)
             self._idle_close_tasks.clear()
+        await asyncio.to_thread(close_shared_context_routers, self)
 
     async def compact(
         self,

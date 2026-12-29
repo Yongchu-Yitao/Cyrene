@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
@@ -35,10 +34,17 @@ logger = logging.getLogger(__name__)
 
 
 T = TypeVar("T")
-# A Workbench document is merged with the latest committed value before every
-# write. Serialize only the short read/merge/write transactions inside this
-# process. Cross-process contention is handled by SQLite's busy timeout.
-_DOCUMENT_WRITE_LOCK = threading.RLock()
+class _PerDatabaseLockProxy:
+    """Compatibility placeholder; per-database serialization is handled by sqlite_write_lock(db_path)."""
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+
+_DOCUMENT_WRITE_LOCK = _PerDatabaseLockProxy()
 
 
 def _load_row(conn: sqlite3.Connection, key: str) -> Any | None:

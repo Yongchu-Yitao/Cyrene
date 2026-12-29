@@ -65,3 +65,17 @@ def assistant_task_config(config: ConversationConfig) -> ConversationConfig:
             excluded_tool_messages=ASSISTANT_TASK_EXCLUDED_TOOL_MESSAGES,
         ),
     )
+
+
+def assistant_context_data(config: ConversationConfig, personal_assistant: bool) -> dict[str, object]:
+    """Build assistant plugin context data, enabling high-water compaction when duplex is active."""
+    from cyrene.core.context.compaction import DUPLEX_COMPACT_TRIGGER_RATIO
+    from cyrene.core.plugin import application_plugin_service
+
+    data: dict[str, object] = {
+        "personal_assistant": personal_assistant,
+        "assistant_home_owner": config.assistant_home_owner,
+    }
+    if personal_assistant and application_plugin_service("duplex") is not None:
+        data["compaction_trigger_ratio"] = DUPLEX_COMPACT_TRIGGER_RATIO
+    return data

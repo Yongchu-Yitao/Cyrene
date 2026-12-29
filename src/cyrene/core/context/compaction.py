@@ -3,12 +3,46 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 COMPACT_TRIGGER_RATIO = 0.6
+DUPLEX_COMPACT_TRIGGER_RATIO = 0.82
 COMPACT_RECENT_RATIO = 0.3
 COMPACT_BLOCK_PREFIX = "[Compacted earlier context]"
+_MIN_TRIGGER_RATIO = 0.3
+_MAX_TRIGGER_RATIO = 0.92
+
+
+def resolve_compaction_trigger_ratio(plugin_context_data: Mapping[str, Any] | None = None) -> float:
+    """Resolve per-session compaction trigger ratio while keeping 0.60 as default."""
+    if isinstance(plugin_context_data, Mapping):
+        raw = plugin_context_data.get("compaction_trigger_ratio")
+        if raw is not None and raw != "":
+            try:
+                value = float(raw)
+                if value == value:
+                    return max(_MIN_TRIGGER_RATIO, min(_MAX_TRIGGER_RATIO, value))
+            except (TypeError, ValueError):
+                pass
+    return COMPACT_TRIGGER_RATIO
+
+
+def _build_compacted_block(prefix: list[dict[str, Any]]) -> dict[str, Any]:
+    summary = _render_prefix(prefix) or "Earlier context contained only tool results and was omitted."
+    compacted_dialogue = sum(1 for item in prefix if item.get("role") in {"user", "assistant"})
+    recall_anchor = (
+        f"\n[Recall anchor: {compacted_dialogue} earlier messages compacted; exact history remains searchable via search_context.]"
+        if compacted_dialogue > 0
+        else ""
+    )
+    return {
+        "role": "system",
+        "content": f"{COMPACT_BLOCK_PREFIX}\n{summary}{recall_anchor}",
+        "compacted_block": True,
+        "compacted_message_count": len(prefix),
+    }
 _TOKEN_JSON_ENCODE = json.JSONEncoder(
     ensure_ascii=False,
     separators=(",", ":"),
@@ -160,21 +194,20 @@ def compact_messages(
     force: bool = False,
     reserved_tokens: int = 0,
     before_tokens: int | None = None,
+    trigger_ratio: float | None = None,
 ) -> ContextCompaction:
-    """Keep the exact recent 30% and fold the older prefix at 60% usage."""
+    """Keep the exact recent 30% and fold the older prefix at the configured trigger ratio."""
 
     original = [dict(message) for message in messages]
     limit = max(0, int(context_limit or 0))
     reserved = max(0, int(reserved_tokens or 0))
+    ratio = COMPACT_TRIGGER_RATIO if trigger_ratio is None else max(_MIN_TRIGGER_RATIO, min(_MAX_TRIGGER_RATIO, float(trigger_ratio)))
     before = (
         max(0, int(before_tokens))
         if before_tokens is not None
         else messages_token_estimate(original) + reserved
     )
-    if not original or (
-        not force
-        and (not limit or before <= int(limit * COMPACT_TRIGGER_RATIO))
-    ):
+    if not original or (not force and (not limit or before <= int(limit * ratio))):
         return ContextCompaction(tuple(original), before, before, limit, False, False)
 
     from .images import image_references
@@ -213,44 +246,18 @@ def compact_messages(
         after = messages_token_estimate(original) + reserved
         return ContextCompaction(tuple(original), before, after, limit, after < before, False)
 
-    summary = _render_prefix(prefix) or "Earlier context contained only tool results and was omitted."
-    block = {
-        "role": "system",
-        "content": f"{COMPACT_BLOCK_PREFIX}\n{summary}",
-        "compacted_block": True,
-    }
+    block = _build_compacted_block(prefix)
     compacted_messages = [*leading_system, block, *recent]
     after = messages_token_estimate(compacted_messages) + reserved
-    if limit and after > int(limit * COMPACT_TRIGGER_RATIO):
+    if limit and after > int(limit * ratio):
         recent_tool_cap = max(512, int(limit * COMPACT_RECENT_RATIO) // 2)
-        bounded_recent = _bound_oversized_recent_tool_results(
-            recent,
-            max_tool_tokens=recent_tool_cap,
-        )
+        bounded_recent = _bound_oversized_recent_tool_results(recent, max_tool_tokens=recent_tool_cap)
         if bounded_recent != recent:
             compacted_messages = [*leading_system, block, *bounded_recent]
             after = messages_token_estimate(compacted_messages) + reserved
     if after >= before:
-        # The mechanical record intentionally keeps user/assistant text exact.
-        # It can therefore be a little larger than the source when the prefix
-        # contains no bulky tool result.  Return it as a distillation candidate
-        # instead of suppressing compaction before the secondary model sees it.
-        return ContextCompaction(
-            tuple(compacted_messages),
-            before,
-            after,
-            limit,
-            True,
-            True,
-        )
-    return ContextCompaction(
-        tuple(compacted_messages),
-        before,
-        after,
-        limit,
-        True,
-        bool(limit and after > int(limit * COMPACT_TRIGGER_RATIO)),
-    )
+        return ContextCompaction(tuple(compacted_messages), before, after, limit, True, True)
+    return ContextCompaction(tuple(compacted_messages), before, after, limit, True, bool(limit and after > int(limit * ratio)))
 
 
 def replace_compacted_summary(
@@ -274,8 +281,10 @@ __all__ = [
     "COMPACT_RECENT_RATIO",
     "COMPACT_TRIGGER_RATIO",
     "ContextCompaction",
+    "DUPLEX_COMPACT_TRIGGER_RATIO",
     "compact_messages",
     "message_token_estimate",
     "messages_token_estimate",
     "replace_compacted_summary",
+    "resolve_compaction_trigger_ratio",
 ]

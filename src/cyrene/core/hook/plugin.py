@@ -16,8 +16,14 @@ logger = logging.getLogger(__name__)
 class PluginRegistry:
     """Map stable ``plugin_id`` values to executable implementations."""
 
-    def __init__(self, plugins: Mapping[str, HookPlugin] | None = None) -> None:
+    def __init__(
+        self,
+        plugins: Mapping[str, HookPlugin] | None = None,
+        *,
+        parent: PluginRegistry | None = None,
+    ) -> None:
         self._lock = threading.RLock()
+        self._parent = parent
         self._plugins: dict[str, HookPlugin] = {}
         for plugin_id, plugin in (plugins or {}).items():
             self.register(plugin_id, plugin)
@@ -66,6 +72,8 @@ class PluginRegistry:
     def resolve(self, plugin_id: str) -> HookPlugin | None:
         with self._lock:
             plugin = self._plugins.get(str(plugin_id))
+        if plugin is None and self._parent is not None:
+            return self._parent.resolve(plugin_id)
         log_operation(
             logger,
             "hook.plugin_registry",
@@ -82,6 +90,8 @@ class PluginRegistry:
         with self._lock:
             plugin = self._plugins.get(str(plugin_id))
         if plugin is None:
+            if self._parent is not None:
+                return self._parent.is_active(plugin_id, event)
             return True
         prefilter = getattr(plugin, "_cyrene_hook_prefilter", None)
         if not callable(prefilter):

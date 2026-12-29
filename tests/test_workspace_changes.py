@@ -415,3 +415,63 @@ def test_overlapping_change_set_reports_nonexclusive_attribution(tmp_path):
 
     assert change_set["attribution"] == "overlapping"
     assert change_set["overlappingRunIds"] == ["run_second"]
+
+
+def test_isolated_git_worktree_uses_git_status_baseline_without_watcher(tmp_path):
+    from pathlib import Path
+    import subprocess
+    from cyrene.agents.worktree_manager import WorktreeManager
+    from cyrene.workbench.chat.chat_repository import ChatRepository
+    from cyrene.workbench.chat.workspace_change_service import WorkspaceChangeService
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["git", "init", "-b", "main"],
+        ["git", "config", "user.name", "Test"],
+        ["git", "config", "user.email", "test@example.com"],
+    ):
+        subprocess.run(cmd, cwd=str(repo), check=True, capture_output=True)
+    (repo / "keep.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "remove.py").write_text("OLD = True\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+
+    db_path = str(tmp_path / "app.db")
+    repo_store = ChatRepository(db_path)
+    repo_store.insert({"id": "chat_wt", "projectId": "p", "title": "wt", "messages": []})
+    service = WorkspaceChangeService(db_path, repo_store)
+
+    async def run():
+        mgr = WorktreeManager()
+        lease = await mgr.create(str(repo), "grp_fast", "task_1")
+        try:
+            service.prewarm(lease.worktree_path)
+            assert service._indexes == {}
+            baseline = await service.capture(lease.worktree_path, "run_wt")
+            assert baseline.git_baseline is not None
+            assert baseline.snapshot is None
+            assert service._indexes == {}
+            wt = Path(lease.worktree_path)
+            (wt / "keep.py").write_text("VALUE = 2\n", encoding="utf-8")
+            (wt / "created.py").write_text("NEW = 3\n", encoding="utf-8")
+            (wt / "remove.py").unlink()
+            return await service.finalize(
+                chat_id="chat_wt",
+                run_id="run_wt",
+                workspace_dir=lease.worktree_path,
+                before=baseline,
+                status="completed",
+            )
+        finally:
+            await service.shutdown()
+            await mgr.cleanup(lease, delete_branch=True)
+
+    change_set = asyncio.run(run())
+    assert change_set is not None
+    by_path = {item["path"]: item for item in change_set["files"]}
+    assert set(by_path) == {"keep.py", "created.py", "remove.py"}
+    assert by_path["keep.py"]["changeType"] == "modified"
+    assert "-VALUE = 1" in by_path["keep.py"]["diff"] and "+VALUE = 2" in by_path["keep.py"]["diff"]
+    assert by_path["created.py"]["changeType"] == "created"
+    assert by_path["remove.py"]["changeType"] == "deleted"

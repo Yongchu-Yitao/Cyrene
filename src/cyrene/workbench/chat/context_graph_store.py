@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from contextlib import contextmanager
 
-from cyrene.workbench.persistence.schema import connect
+from cyrene.workbench.persistence.schema import connect, sqlite_write_lock
 
 
 class GraphConflict(ValueError):
@@ -86,7 +86,7 @@ class ContextGraphStore:
         encoded = json.dumps(value, ensure_ascii=False)
         if len(encoded) > 4_000_000:
             raise ValueError('Graph metadata is too large')
-        with self.connection() as db:
+        with sqlite_write_lock(self.db_path), self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT revision FROM workbench_context_graph WHERE key=?', (key,)).fetchone()
             revision = row[0] if row else 0

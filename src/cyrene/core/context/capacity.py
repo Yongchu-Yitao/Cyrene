@@ -8,7 +8,11 @@ import threading
 import time
 from pathlib import Path
 
-from .compaction import COMPACT_TRIGGER_RATIO, message_token_estimate, messages_token_estimate
+from .compaction import (
+    message_token_estimate,
+    messages_token_estimate,
+    resolve_compaction_trigger_ratio,
+)
 
 WARNING_RATIO = 0.85
 PUBLIC_BUDGET_RATIO = 0.5
@@ -30,7 +34,8 @@ class ContextCapacityError(ValueError):
 
 
 def threshold(session):
-    return int(session._configured_compaction_limit() * COMPACT_TRIGGER_RATIO)
+    ratio = resolve_compaction_trigger_ratio(getattr(session, "_plugin_context_data", None))
+    return int(session._configured_compaction_limit() * ratio)
 
 
 def snapshot(session, value, suffix):

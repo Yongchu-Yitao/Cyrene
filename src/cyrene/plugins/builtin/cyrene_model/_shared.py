@@ -18,12 +18,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from contextlib import asynccontextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from cyrene.core.observability import log_operation
 from cyrene.core.plugin import Plugin, PluginContext
-from cyrene.model.http_clients import default_ssl_context
+from cyrene.model.http_clients import default_ssl_context, http2_available
 from cyrene.model.status import publish_context_model_status
 from cyrene.model.opencode_go_catalog import (
     opencode_go_supports_temperature,
@@ -55,30 +56,15 @@ class _IPv4FallbackTransport(httpx.AsyncBaseTransport):
     are never replayed.
     """
 
-    def __init__(
-        self,
-        primary: httpx.AsyncBaseTransport | None = None,
-        ipv4: httpx.AsyncBaseTransport | None = None,
-        *,
-        ipv4_limits: httpx.Limits | None = None,
-    ) -> None:
-        self._primary = primary or httpx.AsyncHTTPTransport(verify=default_ssl_context())
+    def __init__(self, primary: httpx.AsyncBaseTransport | None = None, ipv4: httpx.AsyncBaseTransport | None = None, *, ipv4_limits: httpx.Limits | None = None) -> None:
+        self._primary = primary or httpx.AsyncHTTPTransport(verify=default_ssl_context(), http2=http2_available())
         self._ipv4 = ipv4
         self._ipv4_limits = ipv4_limits
 
     def _get_ipv4(self) -> httpx.AsyncBaseTransport:
         if self._ipv4 is None:
-            if self._ipv4_limits is not None:
-                self._ipv4 = httpx.AsyncHTTPTransport(
-                    verify=default_ssl_context(),
-                    limits=self._ipv4_limits,
-                    local_address="0.0.0.0",
-                )
-            else:
-                self._ipv4 = httpx.AsyncHTTPTransport(
-                    verify=default_ssl_context(),
-                    local_address="0.0.0.0",
-                )
+            extra = {"limits": self._ipv4_limits} if self._ipv4_limits is not None else {}
+            self._ipv4 = httpx.AsyncHTTPTransport(verify=default_ssl_context(), local_address="0.0.0.0", http2=http2_available(), **extra)
         return self._ipv4
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -320,9 +306,12 @@ async def _model_client(
                 primary=httpx.AsyncHTTPTransport(
                     verify=default_ssl_context(),
                     limits=MODEL_HTTP_LIMITS,
+                    http2=http2_available(),
                 ),
                 ipv4_limits=MODEL_HTTP_LIMITS,
             )
+        elif http2_available():
+            configured["http2"] = True
         return httpx.AsyncClient(**configured)
 
     async with pool.lease(scope, key, create_client) as client:
@@ -908,6 +897,16 @@ async def complete_model(
     return names.response(result)
 
 
+def _session_routing_hash(context: PluginContext, *, allow_random: bool = True) -> str:
+    rc = context.data.get("run_context")
+    sid = context.data.get("session_id") or (rc.get("session_id") if isinstance(rc, Mapping) else "") or context.tree_id
+    return hashlib.sha256(str(sid).encode("utf-8")).hexdigest() if sid else (uuid.uuid4().hex if allow_random else "")
+
+
+def _is_official_openai_host(base_url: str) -> bool:
+    return (urlsplit(str(base_url or "")).hostname or "").lower() == "api.openai.com"
+
+
 async def _complete_model_wire(
     arguments: dict[str, Any],
     context: PluginContext,
@@ -1012,21 +1011,10 @@ async def _complete_model_wire(
             headers["Authorization"] = f"Bearer {api_key}"
 
     if provider.id == "opencode_go":
-        # Go requires a stable routing identity across turns and tool calls.
-        # Hash local IDs so arbitrary Unicode and private identifiers stay local.
-        run_context = context.data.get("run_context")
-        run_context = run_context if isinstance(run_context, Mapping) else {}
-        session_id = (
-            context.data.get("session_id")
-            or run_context.get("session_id")
-            or context.tree_id
-        )
-        routing_id = (
-            hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()
-            if session_id else uuid.uuid4().hex
-        )
-        # This also updates prepared.headers for native protocol requests.
-        headers["x-opencode-session"] = f"ses_cyrene_{routing_id}"
+        headers["x-opencode-session"] = f"ses_cyrene_{_session_routing_hash(context)}"
+    elif provider.id == "openai" and "prompt_cache_key" not in payload and _is_official_openai_host(base_url):
+        if session_hash := _session_routing_hash(context, allow_random=False):
+            payload["prompt_cache_key"] = f"cyrene_{session_hash[:48]}"
 
     preferred_endpoint = str(_candidate(context).get("preferred_endpoint") or "")
     ordered_endpoints = list(endpoints)

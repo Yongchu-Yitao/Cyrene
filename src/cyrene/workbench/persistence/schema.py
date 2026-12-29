@@ -159,9 +159,6 @@ _INBOX_DURABLE_RETENTION_DAYS = 30
 _AGENT_RUN_EVENTS_RETENTION_DAYS = 7
 
 _SCHEMA_LOCK = threading.Lock()
-_WRITE_LOCKS_GUARD = threading.Lock()
-_WRITE_LOCKS: dict[str, threading.RLock] = {}
-
 _SCHEMA_READY: set[str] = set()
 _SCHEMA_RAW_PATHS: dict[str, str] = {}
 
@@ -385,18 +382,9 @@ atexit.register(close_pooled_connections)
 
 def sqlite_write_lock(db_path: str | Path) -> threading.RLock:
     """Return one process-local RLock per SQLite database file to prevent BUSY retries."""
-    raw = str(db_path)
-    key = _SCHEMA_RAW_PATHS.get(raw)
-    if key is None:
-        key = str(Path(db_path).expanduser().resolve())
-    with _WRITE_LOCKS_GUARD:
-        lock = _WRITE_LOCKS.get(key)
-        if lock is None:
-            if len(_WRITE_LOCKS) >= 256:
-                _WRITE_LOCKS.clear()
-            lock = threading.RLock()
-            _WRITE_LOCKS[key] = lock
-        return lock
+    from cyrene.platform.persistence.sqlite_pool import sqlite_write_lock as _platform_write_lock
+
+    return _platform_write_lock(db_path)
 
 
 def _add_missing_columns(

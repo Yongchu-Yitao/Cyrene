@@ -4,7 +4,7 @@ import { homeInsertionIndex } from "./home-timeline.mjs"
 import { WbcInlinePluginView } from "./inline-plugin-view.jsx"
 import { legacyCardReply } from "./markdown-card-references.mjs"
 import { WbcInlineCard } from "./assistant-cards.jsx"
-import { snapshotStaticMessage, equalAssistantProps } from "./message-memo.mjs"
+import { currentMessageRenderEnv, equalActivityGroupProps, equalAssistantProps, equalUserProps, snapshotStaticMessage, snapshotStaticUserMessage } from "./message-memo.mjs"
 import { createDisclosureSubscriptions, subscribeDisclosureUpdates } from "./disclosure-subscriptions.mjs"
 import { wbcProjectTranscript } from "./runtime-timeline.jsx"
 import { presentConversationMessages } from "./message-presentation.mjs"
@@ -691,7 +691,21 @@ function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessag
     </div>
   );
 }
-
+function wbcMessageRenderEnv(includeBrowser) {
+  var i18n = workbenchServices && typeof workbenchServices.i18n === "function" ? workbenchServices.i18n() : null;
+  var browser = includeBrowser && workbenchServices && typeof workbenchServices.browser === "function" ? workbenchServices.browser() : null;
+  if (typeof currentMessageRenderEnv === "function" && i18n) return currentMessageRenderEnv(i18n, browser);
+  var now = new Date(), lang = i18n ? (typeof i18n.getVersion === "function" ? i18n.getVersion() : i18n.getLang()) : "en";
+  return { calendarDay: now.toDateString(), zoneOffset: now.getTimezoneOffset(), languageVersion: lang, browserIcon: browser ? browser.Icon : null };
+}
+var WbcOriginalUserMessage = WbcUserMessage;
+var WbcMemoUserMessage = React.memo(WbcUserMessage, equalUserProps);
+function WbcUserMessageBoundary(props) {
+  var snapshot = typeof snapshotStaticUserMessage === "function" ? snapshotStaticUserMessage(props.msg) : null;
+  var env = wbcMessageRenderEnv(false);
+  return <WbcMemoUserMessage {...props} msg={snapshot || props.msg} staticMessage={!!snapshot}
+    calendarDay={env.calendarDay} zoneOffset={env.zoneOffset} languageVersion={env.languageVersion} />;
+}
 
 function WbcModelStatusMessage({ msg }) {
   var status = msg && msg.modelStatus && typeof msg.modelStatus === "object"
@@ -1366,15 +1380,12 @@ function WbcGoalMilestoneMessage({ msg, chatId }) {
 }
 
 function WbcAssistantMessageBoundary(props) {
-  var snapshot = props.liveRuntime ? null : snapshotStaticMessage(props.msg);
-  // Date/zone can change even when a historical message does not. Keep the
-  // same time-label refresh opportunities as an ordinary parent render.
-  var now = new Date();
-  var i18n = workbenchServices.i18n();
+  var snapshot = !props.liveRuntime && typeof snapshotStaticMessage === "function"
+    ? snapshotStaticMessage(props.msg) : null;
+  var env = wbcMessageRenderEnv(true);
   return <WbcMemoAssistantMessage {...props} msg={snapshot || props.msg}
-    staticMessage={!!snapshot} calendarDay={now.toDateString()} zoneOffset={now.getTimezoneOffset()}
-    languageVersion={typeof i18n.getVersion === "function" ? i18n.getVersion() : i18n.getLang()}
-    browserIcon={workbenchServices.browser().Icon} />;
+    staticMessage={!!snapshot} calendarDay={env.calendarDay} zoneOffset={env.zoneOffset}
+    languageVersion={env.languageVersion} browserIcon={env.browserIcon} />;
 }
 var WbcMemoAssistantMessage = React.memo(WbcAssistantMessage, equalAssistantProps);
 
@@ -1718,11 +1729,13 @@ function WbcActivityGroup({ group }) {
     </div>
   );
 }
+var WbcMemoActivityGroup = React.memo(WbcActivityGroup, equalActivityGroupProps);
+function WbcActivityGroupBoundary(props) {
+  var env = wbcMessageRenderEnv(false);
+  return <WbcMemoActivityGroup {...props} languageVersion={env.languageVersion} />;
+}
 
-// Network deltas and visual frames are separate concerns. Token arrival only
-// updates a ref; one animation-frame scheduler publishes the newest buffered
-// text at a bounded cadence, so fast providers cannot force React/layout work
-// for every token and slow providers remain responsive.
+// Buffer network deltas and publish visual frames at a bounded cadence.
 var WBC_LIVE_FRAME_INTERVAL_MS = 48;
 
 function wbcUseBufferedLiveText(text, flush) {
@@ -1794,8 +1807,9 @@ function WbcTranscript({ messages, runtime, onOpenFile, onOpenBoost, chatId, pen
     if (message.activityGroup) return <WbcThreadItem key={message.id}><WbcActivityGroup group={message} /></WbcThreadItem>;
     if (message.notificationCard) return <WbcThreadItem key={message.id}><WbcAgentNotification notice={message.notification} /></WbcThreadItem>;
     if (message.modelStatusCard) return <WbcThreadItem key={message.id}><WbcModelStatusMessage msg={message} /></WbcThreadItem>;
+    var UserMessageComponent = WbcUserMessage === WbcOriginalUserMessage ? WbcUserMessageBoundary : WbcUserMessage;
     return <WbcThreadItem key={message.id ?? message.historyOrdinal}>{message.role === "user"
-      ? <WbcUserMessage msg={message} onOpenFile={onOpenFile} />
+      ? <UserMessageComponent msg={message} onOpenFile={onOpenFile} />
       : <WbcAssistantMessageBoundary msg={message} onOpenFile={onOpenFile} chatId={chatId || runtime?.chatId} />}</WbcThreadItem>;
   })}</React.Fragment>;
 }
@@ -1839,10 +1853,7 @@ function WbcRuntimeTranscript({ runtime, onOpenFile }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Composer
-// ---------------------------------------------------------------------------
-
+// Default Composer constants & localStorage draft helpers.
 var WBC_DRAFT_PREFIX = "cyrene-wbc-draft-";
 var WBC_ATTACH_PREFIX = "cyrene-wbc-attach-";
 var WBC_WORKSPACE_PREFIX = "cyrene-wbc-workspace-";
@@ -1851,15 +1862,9 @@ var WBC_NATIVE_FIELD_SIZING = typeof CSS !== "undefined"
   && typeof CSS.supports === "function"
   && CSS.supports("field-sizing", "content");
 
-function wbcIsPersistableChatId(id) {
-  return !!id;
-}
+function wbcIsPersistableChatId(id) { return !!id; }
 
-// The optional `ns` prefix isolates a surface's drafts/attachments/workspace
-// from the main chat's (the quick-chat window shares localStorage with the main
-// window, so it passes a namespace to avoid clobbering an in-progress draft for
-// the same chat id). The persistability gate still tests the raw chat id, so a
-// brand-new chat (id "") is never stored regardless of namespace.
+// Optional `ns` isolates quick-chat drafts/attachments from main chat.
 function wbcLoadDraft(id, ns) {
   if (!wbcIsPersistableChatId(id)) return "";
   try { return localStorage.getItem(WBC_DRAFT_PREFIX + (ns || "") + id) || ""; } catch (e) { return ""; }
@@ -1867,37 +1872,24 @@ function wbcLoadDraft(id, ns) {
 
 function wbcSaveDraft(id, text, ns) {
   if (!wbcIsPersistableChatId(id)) return;
-  try {
-    if (text) localStorage.setItem(WBC_DRAFT_PREFIX + (ns || "") + id, text);
-    else localStorage.removeItem(WBC_DRAFT_PREFIX + (ns || "") + id);
-  } catch (e) {}
+  try { if (text) localStorage.setItem(WBC_DRAFT_PREFIX + (ns || "") + id, text); else localStorage.removeItem(WBC_DRAFT_PREFIX + (ns || "") + id); } catch (e) {}
 }
 
 function wbcSyncLegacyComposerHeight(textarea, text, compact) {
   if (!textarea) return;
-  if (!String(text || "")) {
-    textarea.style.height = compact ? "32px" : "44px";
-    return;
-  }
+  if (!String(text || "")) { textarea.style.height = compact ? "32px" : "44px"; return; }
   textarea.style.height = "auto";
   textarea.style.height = Math.min(textarea.scrollHeight, 180) + "px";
 }
 
 function wbcLoadAttachments(id, ns) {
   if (!wbcIsPersistableChatId(id)) return [];
-  try {
-    var raw = localStorage.getItem(WBC_ATTACH_PREFIX + (ns || "") + id);
-    var parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (e) { return []; }
+  try { var parsed = JSON.parse(localStorage.getItem(WBC_ATTACH_PREFIX + (ns || "") + id) || "[]"); return Array.isArray(parsed) ? parsed : []; } catch (e) { return []; }
 }
 
 function wbcSaveAttachments(id, list, ns) {
   if (!wbcIsPersistableChatId(id)) return;
-  try {
-    if (list && list.length) localStorage.setItem(WBC_ATTACH_PREFIX + (ns || "") + id, JSON.stringify(list));
-    else localStorage.removeItem(WBC_ATTACH_PREFIX + (ns || "") + id);
-  } catch (e) {}
+  try { if (list && list.length) localStorage.setItem(WBC_ATTACH_PREFIX + (ns || "") + id, JSON.stringify(list)); else localStorage.removeItem(WBC_ATTACH_PREFIX + (ns || "") + id); } catch (e) {}
 }
 
 function wbcWorkspaceContextKey(chatId, projectId) {
@@ -1917,4 +1909,4 @@ function wbcSaveWorkspaceOverride(key, path, ns) {
   } catch (e) {}
 }
 
-export { WbcTranscript, WBC_DRAFT_SAVE_DELAY_MS, WBC_NATIVE_FIELD_SIZING, WbcActivityGroup, WbcAgentNotification, WbcAssistantMessageBoundary as WbcAssistantMessage, WbcContinuationIndicator, WbcErrorNotice, WbcLiveActivityCard, WbcLiveMessage, WbcModelStatusMessage, WbcQuestionPrompt, WbcRuntimeTranscript, WbcUserMessage, wbcGroupConsecutiveActivityMessages, wbcIsActivityMessage, wbcLoadAttachments, wbcLoadDraft, wbcLoadWorkspaceOverride, wbcSaveAttachments, wbcSaveDraft, wbcSaveWorkspaceOverride, wbcSyncLegacyComposerHeight, wbcWorkspaceContextKey }
+export { WbcTranscript, WBC_DRAFT_SAVE_DELAY_MS, WBC_NATIVE_FIELD_SIZING, WbcActivityGroup, WbcActivityGroupBoundary, WbcAgentNotification, WbcAssistantMessageBoundary as WbcAssistantMessage, WbcContinuationIndicator, WbcErrorNotice, WbcLiveActivityCard, WbcLiveMessage, WbcModelStatusMessage, WbcQuestionPrompt, WbcRuntimeTranscript, WbcUserMessageBoundary as WbcUserMessage, wbcGroupConsecutiveActivityMessages, wbcIsActivityMessage, wbcLoadAttachments, wbcLoadDraft, wbcLoadWorkspaceOverride, wbcSaveAttachments, wbcSaveDraft, wbcSaveWorkspaceOverride, wbcSyncLegacyComposerHeight, wbcWorkspaceContextKey }

@@ -1,4 +1,4 @@
-"""Parallel conversational Talk Channel (SideResponder) for speaking while main work runs."""
+"""Parallel conversational Talk Channel (SideResponder) with Append-Only KV prefix & recall."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from typing import Any
 from cyrene.localization import localized
 
 from .models import TaskLedgerEntry
+from .recall_tools import RecallToolResult, ScheduleReader, TalkRecallRegistry
+from .runtime_state import TalkPrefixSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -17,23 +19,106 @@ SideModelCallable = Callable[..., Awaitable[str]]
 SideDeltaCallback = Callable[[str], Awaitable[None] | None]
 
 
-class SideResponder:
-    """Parallel conversational channel that keeps talking while work runs uninterrupted.
+def build_frozen_talk_snapshot(
+    *,
+    context_snapshot: Mapping[str, Any],
+    active_tasks: Sequence[TaskLedgerEntry],
+    ongoing_work: Mapping[str, Any] | None = None,
+) -> str:
+    """Build a stable JSON snapshot frozen once per work cycle for KV-cache prefix reuse."""
+    recent = [
+        {"role": item.get("role"), "content": str(item.get("content") or "")[:500]}
+        for item in (context_snapshot.get("recent_messages") or ())[-6:]
+        if isinstance(item, Mapping)
+    ]
+    tasks = [
+        {"title": t.title, "status": t.status, "milestone": t.last_milestone}
+        for t in list(active_tasks)[:6]
+    ]
+    work_summary = None
+    if isinstance(ongoing_work, Mapping) and ongoing_work:
+        work_summary = {
+            "request": str(ongoing_work.get("request") or "")[:240],
+            "active_tools": list(ongoing_work.get("active_tools") or ())[:6],
+            "used_tools": bool(ongoing_work.get("used_tools")),
+        }
+    payload = {
+        "recent_conversation": recent,
+        "ongoing_work": work_summary,
+        "active_background_tasks": tasks,
+    }
+    return "[Shared context snapshot]\n" + json.dumps(payload, ensure_ascii=False)
 
-    Works both when the main assistant delegates to background tasks AND when the
-    main assistant is executing direct tools (e.g. WebSearch, Read, card.create)
-    without creating a background task. Never mutates TaskContexts, never writes
-    files, and never rejects pending permission or clarification prompts.
-    """
+
+def _live_delta_envelope(
+    *,
+    question: str,
+    active_tasks: Sequence[TaskLedgerEntry],
+    pending_question: Mapping[str, Any] | None,
+    schedules: list[dict[str, Any]],
+    ongoing_work: Mapping[str, Any] | None,
+    recall_result: RecallToolResult | None,
+) -> str:
+    delta: dict[str, Any] = {}
+    if isinstance(ongoing_work, Mapping) and ongoing_work:
+        tail = str(ongoing_work.get("output_tail") or "")[-260:]
+        tools = list(ongoing_work.get("active_tools") or ())[:6]
+        if tail or tools:
+            delta["work_progress"] = {"active_tools": tools, "output_tail": tail}
+    if active_tasks:
+        delta["active_tasks_now"] = [
+            {"title": t.title, "status": t.status, "milestone": t.last_milestone}
+            for t in list(active_tasks)[:6]
+        ]
+    if isinstance(pending_question, Mapping) and pending_question:
+        delta["pending_user_prompt"] = {
+            "kind": pending_question.get("kind"),
+            "text": str(pending_question.get("text") or "")[:300],
+        }
+    if schedules:
+        delta["schedules"] = schedules
+    if recall_result is not None and recall_result.ok:
+        delta["recalled_data"] = recall_result.as_dict()
+    if not delta:
+        return question
+    return f"[Live state update]\n{json.dumps(delta, ensure_ascii=False)}\n\n{question}"
+
+
+async def _invoke_side_model(
+    model_call: SideModelCallable,
+    messages: list[dict[str, str]],
+    *,
+    on_delta: SideDeltaCallback | None,
+    on_reset: Callable[[], Awaitable[None] | None] | None,
+) -> str:
+    if not (callable(on_delta) or callable(on_reset)):
+        return str(await model_call(messages) or "").strip()
+    try:
+        return str(await model_call(messages, on_delta=on_delta, on_reset=on_reset) or "").strip()
+    except TypeError:
+        try:
+            return str(await model_call(messages, on_delta=on_delta) or "").strip()
+        except TypeError:
+            return str(await model_call(messages) or "").strip()
+
+
+class SideResponder:
+    """Parallel conversational channel with Append-Only KV prefix and read-only recall."""
 
     def __init__(
         self,
         *,
         model_call: SideModelCallable | None = None,
-        schedule_reader: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None,
+        schedule_reader: ScheduleReader | None = None,
+        recall_registry: TalkRecallRegistry | None = None,
     ) -> None:
         self._model_call = model_call
-        self._schedule_reader = schedule_reader
+        if recall_registry is not None:
+            self.recall_registry = recall_registry
+        elif schedule_reader is not None:
+            self.recall_registry = TalkRecallRegistry(schedule_reader=schedule_reader)
+        else:
+            self.recall_registry = TalkRecallRegistry()
 
     async def respond(
         self,
@@ -44,6 +129,9 @@ class SideResponder:
         pending_question: Mapping[str, Any] | None = None,
         side_history: Sequence[Mapping[str, Any]] = (),
         ongoing_work: Mapping[str, Any] | None = None,
+        prefix_snapshot: TalkPrefixSnapshot | None = None,
+        recall_result: RecallToolResult | None = None,
+        session_id: str = "assistant_global",
         on_delta: SideDeltaCallback | None = None,
         on_reset: Callable[[], Awaitable[None] | None] | None = None,
         voice_mode: bool = False,
@@ -52,13 +140,6 @@ class SideResponder:
         if not text:
             return ""
         schedules: list[dict[str, Any]] = []
-        if self._schedule_reader is not None and any(
-            cue in text.lower() for cue in ("日程", "安排", "会议", "几点", "开会", "schedule", "meeting", "calendar")
-        ):
-            try:
-                schedules = list(await self._schedule_reader())[:8]
-            except Exception:
-                logger.debug("SideResponder schedule read failed", exc_info=True)
 
         if self._model_call is not None:
             messages = self._build_prompt(
@@ -69,25 +150,26 @@ class SideResponder:
                 schedules=schedules,
                 side_history=side_history,
                 ongoing_work=ongoing_work,
+                prefix_snapshot=prefix_snapshot,
+                recall_result=recall_result,
                 voice_mode=voice_mode,
             )
             try:
-                if callable(on_delta) or callable(on_reset):
-                    try:
-                        answer = str(
-                            await self._model_call(messages, on_delta=on_delta, on_reset=on_reset) or ""
-                        ).strip()
-                    except TypeError:
-                        try:
-                            answer = str(await self._model_call(messages, on_delta=on_delta) or "").strip()
-                        except TypeError:
-                            answer = str(await self._model_call(messages) or "").strip()
-                else:
-                    answer = str(await self._model_call(messages) or "").strip()
+                answer = await _invoke_side_model(
+                    self._model_call,
+                    messages,
+                    on_delta=on_delta,
+                    on_reset=on_reset,
+                )
                 if answer:
                     return answer
             except Exception:
                 logger.warning("SideResponder model call failed; using deterministic summary", exc_info=True)
+
+        if recall_result is None and self.recall_registry.has_schedule_reader:
+            res = await self.recall_registry.execute("list_schedules", "", session_id=session_id, limit=8)
+            if res.ok and isinstance(res.data, list):
+                schedules = list(res.data)
 
         return self._deterministic_fallback(
             question=text,
@@ -96,6 +178,7 @@ class SideResponder:
             pending_question=pending_question,
             schedules=schedules,
             ongoing_work=ongoing_work,
+            recall_result=recall_result,
         )
 
     @staticmethod
@@ -108,46 +191,10 @@ class SideResponder:
         schedules: list[dict[str, Any]],
         side_history: Sequence[Mapping[str, Any]] = (),
         ongoing_work: Mapping[str, Any] | None = None,
+        prefix_snapshot: TalkPrefixSnapshot | None = None,
+        recall_result: RecallToolResult | None = None,
         voice_mode: bool = False,
     ) -> list[dict[str, str]]:
-        recent = [
-            {
-                "role": item.get("role"),
-                "content": str(item.get("content") or "")[:500],
-            }
-            for item in (context_snapshot.get("recent_messages") or ())[-6:]
-            if isinstance(item, Mapping)
-        ]
-        tasks = [
-            {
-                "title": t.title,
-                "status": t.status,
-                "milestone": t.last_milestone,
-            }
-            for t in active_tasks[:6]
-        ]
-        work_summary = None
-        if isinstance(ongoing_work, Mapping) and ongoing_work:
-            work_summary = {
-                "request": str(ongoing_work.get("request") or "")[:240],
-                "active_tools": list(ongoing_work.get("active_tools") or ())[:6],
-                "used_tools": bool(ongoing_work.get("used_tools")),
-                "progress_tail": str(ongoing_work.get("output_tail") or "")[-260:],
-            }
-        context_payload = {
-            "recent_conversation": recent,
-            "ongoing_work": work_summary,
-            "active_background_tasks": tasks,
-            "pending_user_prompt": (
-                {
-                    "kind": pending_question.get("kind"),
-                    "text": str(pending_question.get("text") or "")[:300],
-                }
-                if isinstance(pending_question, Mapping) and pending_question
-                else None
-            ),
-            "schedules": schedules,
-        }
         voice_note = (
             " Voice conversation is active: keep replies natural, spoken, concise (2-4 short sentences), "
             "and avoid markdown tables or heavy bullet lists."
@@ -168,12 +215,18 @@ class SideResponder:
             "If the user asks for something that requires new external tool work, briefly say you can handle "
             "it right after the current work wraps up (or ask if they want to switch over)."
         )
+        frozen_content = (
+            prefix_snapshot.frozen_snapshot_json
+            if prefix_snapshot is not None and prefix_snapshot.frozen_snapshot_json
+            else build_frozen_talk_snapshot(
+                context_snapshot=context_snapshot,
+                active_tasks=active_tasks,
+                ongoing_work=ongoing_work,
+            )
+        )
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system},
-            {
-                "role": "user",
-                "content": "[Shared context snapshot]\n" + json.dumps(context_payload, ensure_ascii=False),
-            },
+            {"role": "user", "content": frozen_content},
             {
                 "role": "assistant",
                 "content": "Understood. I will keep chatting naturally in first person while ongoing work continues undisturbed.",
@@ -188,7 +241,15 @@ class SideResponder:
                 messages.append({"role": "user", "content": req[:600]})
             if rep:
                 messages.append({"role": "assistant", "content": rep[:800]})
-        messages.append({"role": "user", "content": question})
+        user_turn = _live_delta_envelope(
+            question=question,
+            active_tasks=active_tasks,
+            pending_question=pending_question,
+            schedules=schedules,
+            ongoing_work=ongoing_work,
+            recall_result=recall_result,
+        )
+        messages.append({"role": "user", "content": user_turn})
         return messages
 
     @staticmethod
@@ -200,7 +261,15 @@ class SideResponder:
         pending_question: Mapping[str, Any] | None,
         schedules: list[dict[str, Any]],
         ongoing_work: Mapping[str, Any] | None = None,
+        recall_result: RecallToolResult | None = None,
     ) -> str:
+        if recall_result is not None and recall_result.ok and recall_result.data:
+            summary_json = json.dumps(recall_result.data, ensure_ascii=False)[:280]
+            return localized(
+                "From earlier records: {data}. (Your ongoing work is still running.)",
+                "查到相关记录：{data}。（手头的活还在继续跑）",
+                data=summary_json,
+            )
         if schedules:
             default_label = localized("Schedule", "日程")
             items = [
@@ -240,8 +309,12 @@ class SideResponder:
                 "收到「{question}」，手头的事还在继续，咱们可以边聊边等。",
                 question=question[:60],
             )
-        return localized(
-            "Got it: \"{question}\".",
-            "收到「{question}」。",
-            question=question[:60],
-        )
+        return localized("Got it: \"{question}\".", "收到「{question}」。", question=question[:60])
+
+
+__all__ = [
+    "SideDeltaCallback",
+    "SideModelCallable",
+    "SideResponder",
+    "build_frozen_talk_snapshot",
+]

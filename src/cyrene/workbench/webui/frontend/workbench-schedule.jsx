@@ -1421,7 +1421,12 @@ import {
     };
   }
 
-  window.CyreneUI.schedule = window.CyreneUI.register("schedule", {
-    Page: WorkbenchSchedulePage,
-  });
+  __exportedSchedulePage = WorkbenchSchedulePage;
+  if (!window.CyreneUI.has("schedule")) {
+    window.CyreneUI.schedule = window.CyreneUI.register("schedule", {
+      Page: WorkbenchSchedulePage,
+    });
+  }
 })();
+var __exportedSchedulePage;
+export default __exportedSchedulePage;

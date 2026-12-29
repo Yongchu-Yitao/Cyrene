@@ -171,6 +171,72 @@ def test_append_only_reference_snapshots_preserve_message_prefix(kind):
     assert after[-1] == {'role': 'user', 'content': f'{kind} v2'}
 
 
+def test_task_context_switch_leaves_behind_inactive_cards_and_old_times_while_preserving_prefix():
+    from datetime import datetime, timezone
+    from cyrene.core.context.projection import project_model_messages
+    from cyrene.core.context.tasks import STATE_KEY
+    from cyrene.core.context.tree import ContextNode
+
+    stamp = datetime.now(timezone.utc)
+
+    def node(key, role, content, **fields):
+        return ContextNode(key, 'tree', None, dict(role=role, content=content, **fields), stamp, stamp)
+
+    state = {
+        'active': 'ctx_b',
+        'documents': {
+            'ctx_a': {'body': [], 'title': 'Task A', 'summary': 'done', 'covered': [], 'unloaded_nodes': ['a1']},
+            'ctx_b': {'body': [], 'title': 'Task B', 'summary': '', 'covered': [], 'unloaded_nodes': []},
+        },
+    }
+    root = node('root', 'system', 'base', **{STATE_KEY: state})
+    # Task A accumulated old cards, old timestamps, and the session-wide work device.
+    u_a1 = node('u_a1', 'user', 'task A turn 1', task_context_id='ctx_a', run_id='r_a1')
+    dev1 = node('dev1', 'context', '[Assistant work device]\n{"device_id":"local"}',
+                context_kind='assistant_work_device', context_lifecycle='reference', run_id='r_a1')
+    t_a1 = node('t_a1', 'context', '<current_time>t1</current_time>',
+                context_kind='current_time', context_lifecycle='reference', run_id='r_a1')
+    c_a1 = node('c_a1', 'context', '[Current assistant cards]\n{"context_id": "ctx_a", "cards": ["OLD_A_1"]}',
+                context_kind='assistant_cards', context_lifecycle='reference', run_id='r_a1')
+    c_a2 = node('c_a2', 'context', '[Current assistant cards]\n{"context_id": "ctx_a", "cards": ["OLD_A_2"]}',
+                context_kind='assistant_cards', context_lifecycle='reference', run_id='r_a1')
+    c_null = node('c_null', 'context', '[Current assistant cards]\n{"context_id": null, "cards": ["IDLE_NULL_CARD"]}',
+                  context_kind='assistant_cards', context_lifecycle='reference', run_id='r_b1')
+    a1 = node('a1', 'assistant', 'reply A', task_context_id='ctx_a', run_id='r_a1')
+    t_a2 = node('t_a2', 'context', '<current_time>t2</current_time>',
+                context_kind='current_time', context_lifecycle='reference', run_id='r_a2')
+    # Now active is Task B across two consecutive turns!
+    u_b1 = node('u_b1', 'user', 'task B turn 1', task_context_id='ctx_b', run_id='r_b1')
+    c_b1 = node('c_b1', 'context', '[Current assistant cards]\n{"context_id": "ctx_b", "cards": ["B_CARD_1"]}',
+                context_kind='assistant_cards', context_lifecycle='reference', run_id='r_b1')
+    a_b1 = node('a_b1', 'assistant', 'reply B1', task_context_id='ctx_b', run_id='r_b1')
+
+    path_b1 = [root, u_a1, dev1, t_a1, c_a1, c_a2, a1, t_a2, c_null, u_b1, c_b1, a_b1]
+    msgs_b1 = project_model_messages(path_b1)
+    rendered_b1 = str(msgs_b1)
+
+    # Task A's old cards, null-context idle cards, & earlier timestamp MUST NOT leak into Task B!
+    assert 'OLD_A_1' not in rendered_b1
+    assert 'OLD_A_2' not in rendered_b1
+    assert 'IDLE_NULL_CARD' not in rendered_b1
+    assert '<current_time>t1</current_time>' not in rendered_b1
+    # Latest session-wide work device, latest baseline time, and Task B's own card MUST stay visible!
+    assert '"device_id":"local"' in rendered_b1
+    assert '<current_time>t2</current_time>' in rendered_b1
+    assert 'B_CARD_1' in rendered_b1
+
+    # On Turn 2 within Task B, appending a new time & card snapshot preserves 100% of Turn 1's prefix!
+    u_b2 = node('u_b2', 'user', 'task B turn 2', task_context_id='ctx_b', run_id='r_b2')
+    t_b2 = node('t_b2', 'context', '<current_time>t3</current_time>',
+                context_kind='current_time', context_lifecycle='reference', run_id='r_b2')
+    c_b2 = node('c_b2', 'context', '[Current assistant cards]\n{"context_id": "ctx_b", "cards": ["B_CARD_2"]}',
+                context_kind='assistant_cards', context_lifecycle='reference', run_id='r_b2')
+    msgs_b2 = project_model_messages([*path_b1, u_b2, t_b2, c_b2])
+    assert msgs_b2[:len(msgs_b1)] == msgs_b1
+    assert msgs_b2[-2]['content'] == '<current_time>t3</current_time>'
+    assert 'B_CARD_2' in msgs_b2[-1]['content']
+
+
 def test_replaceable_reference_still_supersedes_prior_snapshot():
     from datetime import datetime, timezone
     from cyrene.core.context.projection import project_model_messages

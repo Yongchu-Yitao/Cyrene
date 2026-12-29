@@ -107,7 +107,46 @@ async function loadWindowUrl(win, url, { timeoutMs = 30000 } = {}) {
   }
 }
 
+function createIdleWindowReclaimer({
+  idleMs = 10 * 60 * 1000,
+  canReclaim,
+  reclaim,
+  schedule = setTimeout,
+  cancel = clearTimeout,
+} = {}) {
+  let timer = null;
+  let token = 0;
+
+  function disarm() {
+    token += 1;
+    if (timer !== null) {
+      cancel(timer);
+      timer = null;
+    }
+  }
+
+  function arm() {
+    disarm();
+    const expected = token;
+    timer = schedule(async () => {
+      timer = null;
+      if (expected !== token) return;
+      let eligible = false;
+      try {
+        eligible = (await canReclaim()) === true;
+      } catch (_) {
+        eligible = false;
+      }
+      if (eligible && expected === token) reclaim();
+    }, idleMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+  }
+
+  return { arm, disarm };
+}
+
 module.exports = {
+  createIdleWindowReclaimer,
   createSingleFlight,
   isAbortedNavigation,
   loadWindowUrl,

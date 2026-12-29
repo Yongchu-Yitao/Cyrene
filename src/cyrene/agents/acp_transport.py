@@ -54,6 +54,7 @@ DEFAULT_SHUTDOWN_GRACE_SECONDS = 5.0
 DEFAULT_KILL_GRACE_SECONDS = 3.0
 _MAX_PROTOCOL_ERRORS = 8
 _NOTIFICATION_QUEUE_MAX = 10_000
+_EOF_SENTINEL: dict[str, Any] = {"__cyrene_eof__": True}
 
 # Allowlisted base environment variables passed to external ACP child processes.
 # Cyrene credentials are never inherited. External ACPs authenticate natively
@@ -136,9 +137,21 @@ def build_safe_env(
 def _dump_model(model: Any) -> dict[str, Any]:
     if hasattr(model, "model_dump"):
         return model.model_dump(by_alias=True, exclude_none=True)
-    if isinstance(model, dict):
-        return dict(model)
-    return {}
+    return dict(model) if isinstance(model, dict) else {}
+
+
+def _dump_session_update(update: Any) -> dict[str, Any]:
+    if (isinstance(update, (acp_schema.AgentMessageChunk, acp_schema.AgentThoughtChunk))
+            and update.message_id is None and update.field_meta is None
+            and isinstance(update.content, acp_schema.TextContentBlock)
+            and update.content.annotations is None and update.content.field_meta is None):
+        return {"sessionUpdate": update.session_update, "content": {"type": "text", "text": update.content.text}}
+    return _dump_model(update)
+
+
+def _signal_queue_eof(q: asyncio.Queue[dict[str, Any]]) -> None:
+    with contextlib.suppress(asyncio.QueueFull):
+        q.put_nowait(_EOF_SENTINEL)
 
 
 def _cyrene_version() -> str:
@@ -297,15 +310,11 @@ class CyreneAcpClient:
         return None
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
-        frame = {
+        self._transport._queue_notification({
             "jsonrpc": "2.0",
             "method": ACP_METHOD_SESSION_UPDATE,
-            "params": {
-                "sessionId": str(session_id or ""),
-                "update": _dump_model(update),
-            },
-        }
-        self._transport._queue_notification(frame)
+            "params": {"sessionId": str(session_id or ""), "update": _dump_session_update(update)},
+        })
 
     async def request_permission(
         self,
@@ -805,41 +814,16 @@ class AcpStdioTransport:
         )
         return _dump_model(resp)
 
-    async def set_config_option(
-        self,
-        *,
-        session_id: str,
-        config_id: str,
-        value: str | bool,
-    ) -> dict[str, Any]:
+    async def set_config_option(self, *, session_id: str, config_id: str, value: str | bool) -> dict[str, Any]:
         self._ensure_running()
         assert self.connection is not None
-        resp = await self._call_sdk(
-            "session/set_config_option",
-            self.connection.set_config_option(
-                config_id=str(config_id),
-                session_id=str(session_id),
-                value=value,
-            ),
-        )
+        resp = await self._call_sdk("session/set_config_option", self.connection.set_config_option(config_id=str(config_id), session_id=str(session_id), value=value))
         return _dump_model(resp)
 
-    async def prompt(
-        self,
-        *,
-        session_id: str,
-        blocks: list[Any],
-    ) -> dict[str, Any]:
+    async def prompt(self, *, session_id: str, blocks: list[Any]) -> dict[str, Any]:
         self._ensure_running()
         assert self.connection is not None
-        resp = await self._call_sdk(
-            "session/prompt",
-            self.connection.prompt(
-                session_id=str(session_id),
-                prompt=blocks,
-            ),
-            timeout=0,
-        )
+        resp = await self._call_sdk("session/prompt", self.connection.prompt(session_id=str(session_id), prompt=blocks), timeout=0)
         return _dump_model(resp)
 
     async def cancel(self, *, session_id: str) -> None:
@@ -847,11 +831,7 @@ class AcpStdioTransport:
         assert self.connection is not None
         self.client.cancel_all_permissions()
         self.client.cancel_all_elicitations()
-        await self._call_sdk(
-            "session/cancel",
-            self.connection.cancel(session_id=str(session_id)),
-            timeout=10.0,
-        )
+        await self._call_sdk("session/cancel", self.connection.cancel(session_id=str(session_id)), timeout=10.0)
 
     async def request(
         self,
@@ -913,6 +893,9 @@ class AcpStdioTransport:
                     )
                 except (asyncio.TimeoutError, asyncio.QueueEmpty):
                     return discarded
+                if frame is _EOF_SENTINEL:
+                    requests.append(frame)
+                    return discarded
                 if frame_kind(frame) == "request":
                     requests.append(frame)
                     if len(requests) >= self.notification_limit:
@@ -932,9 +915,8 @@ class AcpStdioTransport:
                 if self._terminal_error is not None:
                     raise self._terminal_error
                 return
-            try:
-                frame = await asyncio.wait_for(self._notifications.get(), timeout=0.5)
-            except asyncio.TimeoutError:
+            frame = await self._notifications.get()
+            if frame is _EOF_SENTINEL:
                 continue
             yield frame
 
@@ -956,6 +938,7 @@ class AcpStdioTransport:
             return
         self._terminal_error = error
         self._closed = True
+        _signal_queue_eof(self._notifications)
         self.client.cancel_all_permissions()
         self.client.cancel_all_elicitations()
         if self.connection is not None:
@@ -1032,6 +1015,7 @@ class AcpStdioTransport:
                 retryable=True,
             )
         self._closed = True
+        _signal_queue_eof(self._notifications)
         self.client.cancel_all_permissions()
         self.client.cancel_all_elicitations()
 
@@ -1067,6 +1051,7 @@ class AcpStdioTransport:
     async def _do_close(self) -> None:
         self._closing = True
         self._closed = True
+        _signal_queue_eof(self._notifications)
         self.client.cancel_all_permissions()
         self.client.cancel_all_elicitations()
         if self.connection is not None:
@@ -1128,18 +1113,10 @@ class AcpStdioTransport:
 
 
 __all__ = [
-    "AcpStdioTransport",
-    "AcpTransportError",
-    "CyreneAcpClient",
-    "DEFAULT_INITIALIZE_TIMEOUT_SECONDS",
-    "DEFAULT_KILL_GRACE_SECONDS",
-    "DEFAULT_MAX_FRAME_BYTES",
-    "DEFAULT_REQUEST_TIMEOUT_SECONDS",
-    "DEFAULT_SHUTDOWN_GRACE_SECONDS",
-    "DEFAULT_STDERR_LIMIT_BYTES",
-    "PermissionEvaluator",
-    "SAFE_BASE_ENV_KEYS",
-    "build_safe_env",
-    "is_valid_bare_command",
-    "safe_proxy_environment",
+    "AcpStdioTransport", "AcpTransportError", "CyreneAcpClient",
+    "DEFAULT_INITIALIZE_TIMEOUT_SECONDS", "DEFAULT_KILL_GRACE_SECONDS",
+    "DEFAULT_MAX_FRAME_BYTES", "DEFAULT_REQUEST_TIMEOUT_SECONDS",
+    "DEFAULT_SHUTDOWN_GRACE_SECONDS", "DEFAULT_STDERR_LIMIT_BYTES",
+    "PermissionEvaluator", "SAFE_BASE_ENV_KEYS", "build_safe_env",
+    "is_valid_bare_command", "safe_proxy_environment",
 ]

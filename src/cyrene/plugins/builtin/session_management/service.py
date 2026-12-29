@@ -225,7 +225,7 @@ class SessionManagementService:
                 self.store.reserve(key, fingerprint)
                 if operation == "session_create":
                     await locks.enter_async_context(self.target_lock(target))
-                    owner_chat = self.host.chat(owner) or {}
+                    owner_chat = self.host.chat_metadata(owner) or {}
                     task_workspace = str(args.get("workspace_path") or owner_chat.get("workspaceOverride") or workspace or "").strip()
                     if not owner_chat.get("workDevice"):
                         from cyrene.workbench.chat.chat_application import normalize_workspace_override
@@ -248,7 +248,7 @@ class SessionManagementService:
                     await asyncio.to_thread(self.host.create, owner, target, args["title"], task_workspace, **create_kwargs)
                     self.store.register(target, owner, origin_context_id=origin_context_id)
                     result = {"session_id": target, "status": "idle",
-                              "work_device": (self.host.chat(target) or {}).get("workDevice") or {"device_id": "local"}}
+                              "work_device": (self.host.chat_metadata(target) or {}).get("workDevice") or {"device_id": "local"}}
                     if args.get("message") or args.get("files"):
                         message = await self._enqueue(owner, target, args, key, workspace)
                         result.update(message)
@@ -261,7 +261,7 @@ class SessionManagementService:
                         raise
                 self.store.save(key, fingerprint, result)
                 from cyrene.workbench.chat.chat_events import publish_chat_changed
-                chat = self.host.chat(target) or self.host.chat(owner) or {}
+                chat = self.host.chat_metadata(target) or self.host.chat_metadata(owner) or {}
                 await self._emit_lifecycle_event(
                     operation,
                     owner,
@@ -279,8 +279,8 @@ class SessionManagementService:
 
     async def _command_existing(self, owner, target, operation, args, key, workspace):
         if operation in {"session_send_message", "session_answer_question"}:
-            selected = work_device(self.host.chat(owner))
-            original = work_device(self.host.chat(target))
+            selected = work_device(self.host.chat_metadata(owner))
+            original = work_device(self.host.chat_metadata(target))
             if selected["device_id"] != original["device_id"]:
                 return {
                     "session_id": target,
@@ -625,7 +625,7 @@ class SessionManagementService:
         return remaining
 
     def delivery_failed(self, row, error, *, finish_update=False):
-        owner = self.host.chat(row["owner"])
+        owner = self.host.chat_metadata(row["owner"])
         notice = ("delivery_failure_" + row["id"], row["owner"], row["target"], {
             "owner_version": self.host.version(owner),
             "event": {"status": "failed", "phase": "delivery", "session_id": row["target"],

@@ -906,50 +906,31 @@ class ContextTreeStore:
             self._ensure_available()
             version = self._sync_node_cache_locked()
             try:
+                cached_parent_tokens = self._path_tokens_cache.get(str(parent_id))
+                mounted_tokens: list[tuple[str, int]] = []
                 with transaction(self._connection):
-                    parent = self._require_node_row(str(parent_id), include_value=False)
-                    running_tokens = int(parent["path_token_count"] or 0)
+                    running_tokens = (
+                        cached_parent_tokens
+                        if cached_parent_tokens is not None
+                        else int(self._require_node_row(str(parent_id), include_value=False)["path_token_count"] or 0)
+                    )
                     for nid, pid, node_value, encoded, self_tokens, created_at, timestamp in prepared:
                         running_tokens += self_tokens
+                        mounted_tokens.append((nid, running_tokens))
                         self._connection.execute(
-                            """
-                            INSERT INTO context_nodes(
-                                node_id, parent_id, value_json, self_token_count,
-                                path_token_count, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                nid,
-                                pid,
-                                encoded,
-                                self_tokens,
-                                running_tokens,
-                                timestamp,
-                                timestamp,
-                            ),
+                            "INSERT INTO context_nodes(node_id, parent_id, value_json, self_token_count, "
+                            "path_token_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (nid, pid, encoded, self_tokens, running_tokens, timestamp, timestamp),
                         )
                         self._enqueue_change(
-                            ContextChange(
-                                self._tree.id,
-                                nid,
-                                "mount",
-                                created_at,
-                                parent_id=pid,
-                            ),
-                            data_version=version,
-                            node_value=node_value,
-                            has_node_value=True,
+                            ContextChange(self._tree.id, nid, "mount", created_at, parent_id=pid),
+                            data_version=version, node_value=node_value, has_node_value=True,
                         )
                 cached_nodes: list[ContextNode] = []
-                for nid, pid, value, encoded, _self_tokens, created_at, _timestamp in prepared:
-                    cached_node = self._make_readonly_node(
-                        nid,
-                        pid,
-                        clone_decoded_json(value, encoded),
-                        created_at,
-                        created_at,
-                    )
+                for (nid, pid, value, encoded, _self_tokens, created_at, _ts), (_tnid, total_tokens) in zip(prepared, mounted_tokens):
+                    cached_node = self._make_readonly_node(nid, pid, clone_decoded_json(value, encoded), created_at, created_at)
                     self._put_cached_node_locked(cached_node)
+                    self._path_tokens_cache[nid] = total_tokens
                     if self._children_cache is not None:
                         self._children_cache.setdefault(pid, []).append(nid)
                     cached_nodes.append(cached_node)
@@ -1175,7 +1156,6 @@ class ContextTreeStore:
                     self._working_root_cache = cached_root
                 else:
                     self._node_cache.pop(node_id, None)
-                    self._children_cache = None
                     self._working_root_cache = self._make_readonly_node(
                         node_id,
                         None,

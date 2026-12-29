@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from cyrene.core.hook import PRE_TOOL_USE, TURN_START, HookEvent
+from cyrene.core.context.graph_reads import latest_context_mount
+from cyrene.core.hook import PRE_TOOL_USE, TURN_START, HookEvent, with_hook_prefilter
 from cyrene.core.plugin import Plugin, PluginInputValidationError, PluginPack, PluginSetupContext, application_plugin_service
 from cyrene.core.plugin.execution import current_plugin_execution
 from cyrene.plugins.native_runtime import run_context_value
 
-from .guard import review_worker_tool
+from .guard import WRITE_TOOL_NAMES, review_worker_tool
 from .prompts import commander_prompt, worker_prompt
 from .routes import register_routes
 from .service import BoostGroupService, DEFAULT_MAX_CONCURRENCY, MAX_CONCURRENCY, MIN_CONCURRENCY
@@ -128,6 +129,28 @@ def _make_tool(name: str, description: str, properties: dict, required: list[str
     )
 
 
+def _is_write_tool_event(event: HookEvent) -> bool:
+    payload = event.payload if isinstance(event.payload, Mapping) else {}
+    tool = payload.get("tool") if isinstance(payload, Mapping) else {}
+    return isinstance(tool, Mapping) and str(tool.get("name") or "") in WRITE_TOOL_NAMES
+
+
+def _bind_or_register(context: PluginSetupContext, existing: set[str], event_name: str, cb, hook_id: str, plugin_id: str, policy: str, root_only: bool) -> None:
+    if hook_id in existing:
+        context.hooks.bind_plugin(plugin_id, cb, replace=True)
+    else:
+        context.hooks.register(event_name, cb, hook_id=hook_id, plugin_id=plugin_id, root_only=root_only, failure_policy=policy)
+
+
+def _unchanged_branch_mount(context: PluginSetupContext, event: HookEvent, kind: str, content: str) -> bool:
+    payload = event.payload if isinstance(event.payload, Mapping) else {}
+    user_node_id = str(payload.get("user_node_id") or "").strip()
+    if not user_node_id:
+        return False
+    prev = latest_context_mount(context.tree, context.tree_id, user_node_id, kind=kind, newest_created=True, root_id=context.root_id)
+    return prev is not None and str(prev.get("content") or "") == content
+
+
 def setup(context: PluginSetupContext) -> None:
     """Mount Boost worker prompt + file-ownership guard, or commander prompt when Boost is active."""
     if context.agent_id != "main":
@@ -140,51 +163,45 @@ def setup(context: PluginSetupContext) -> None:
     if not session_id:
         return
 
-    # 1. Worker session: mount assignment prompt + soft file-ownership guard
+    # 1. Worker session: mount assignment prompt + prefiltered file-ownership guard
     worker_task = svc.store.find_task_by_session(session_id)
     if worker_task is not None:
         group_id = worker_task["group_id"]
         task_key = worker_task["task_key"]
 
-        async def mount_worker_prompt(_event: HookEvent) -> dict[str, str]:
-            group = svc.store.get_group_snapshot(group_id)
-            task = svc.store.get_task(group_id, task_key)
+        async def mount_worker_prompt(event: HookEvent) -> dict[str, str]:
+            group = svc.store.get_group_snapshot(group_id, include_messages=False)
+            task = next((t for t in (group or {}).get("tasks", ()) if t["task_key"] == task_key), None)
             if not group or not task:
                 return {}
+            text = worker_prompt(group, task)
+            if _unchanged_branch_mount(context, event, "boost_worker_assignment", text):
+                return {}
             return {
-                "context": worker_prompt(group, task),
+                "context": text,
                 "context_position": "system",
                 "context_kind": "boost_worker_assignment",
                 "context_source": "cyrene_boost",
             }
 
         async def guard_write(event: HookEvent) -> Mapping[str, object]:
-            group = svc.store.get_group_snapshot(group_id)
-            task = svc.store.get_task(group_id, task_key)
-            if not group or not task:
-                return {"decision": "allow"}
             payload = event.payload if isinstance(event.payload, Mapping) else {}
             tool = payload.get("tool") if isinstance(payload, Mapping) else {}
-            tool = tool if isinstance(tool, Mapping) else {}
+            tool_name = str(tool.get("name") or "") if isinstance(tool, Mapping) else ""
+            if tool_name not in WRITE_TOOL_NAMES:
+                return {"decision": "allow"}
+            group = svc.store.get_group_snapshot(group_id, include_messages=False)
+            task = next((t for t in (group or {}).get("tasks", ()) if t["task_key"] == task_key), None)
+            if not group or not task:
+                return {"decision": "allow"}
             arguments = tool.get("arguments")
             arguments = arguments if isinstance(arguments, Mapping) else {}
-            return review_worker_tool(group, task, str(tool.get("name") or ""), arguments, context.workspace)
+            return review_worker_tool(group, task, tool_name, arguments, context.workspace)
 
+        prefiltered_guard = with_hook_prefilter(guard_write, _is_write_tool_event)
         existing = {h.id for h in context.hooks.list()}
-        for event_name, cb, hook_id, plugin_id, policy, root_only in (
-            (TURN_START, mount_worker_prompt, "cyrene-boost-worker-prompt", "cyrene_boost.worker.prompt", "open", True),
-            (PRE_TOOL_USE, guard_write, "cyrene-boost-worker-file-guard", "cyrene_boost.worker.file_guard", "block", False),
-        ):
-            if hook_id in existing:
-                context.hooks.unregister(hook_id)
-            context.hooks.register(
-                event_name,
-                cb,
-                hook_id=hook_id,
-                plugin_id=plugin_id,
-                root_only=root_only,
-                failure_policy=policy,
-            )
+        _bind_or_register(context, existing, TURN_START, mount_worker_prompt, "cyrene-boost-worker-prompt", "cyrene_boost.worker.prompt", "open", True)
+        _bind_or_register(context, existing, PRE_TOOL_USE, prefiltered_guard, "cyrene-boost-worker-file-guard", "cyrene_boost.worker.file_guard", "block", False)
         return
 
     # 2. Commander session: mount Boost commander instructions on TurnStart when boost_active or active groups exist
@@ -192,7 +209,7 @@ def setup(context: PluginSetupContext) -> None:
     plugin_id = "cyrene_boost.commander.prompt"
     existing = {h.id for h in context.hooks.list()}
     boost_active = bool(context.data.get("boost_active"))
-    active_groups = svc.store.list_groups_for_owner(session_id, active_only=True)
+    active_groups = svc.store.list_groups_for_owner(session_id, active_only=True, include_messages=False)
     if not boost_active and not active_groups:
         if hook_id in existing:
             context.hooks.unregister(hook_id)
@@ -201,10 +218,10 @@ def setup(context: PluginSetupContext) -> None:
     is_pa = bool(context.data.get("personal_assistant"))
     allow_external = bool(context.data.get("boost_allow_external_agents"))
 
-    async def mount_commander_prompt(_event: HookEvent) -> dict[str, str]:
+    async def mount_commander_prompt(event: HookEvent) -> dict[str, str]:
         from cyrene.agents.executor_pool import list_executors
 
-        groups = svc.store.list_groups_for_owner(session_id, active_only=True)
+        groups = svc.store.list_groups_for_owner(session_id, active_only=True, include_messages=False)
         group_allows = any(bool(g.get("allow_external_agents")) for g in groups)
         effective_allow = allow_external or group_allows
         executors = (
@@ -212,28 +229,22 @@ def setup(context: PluginSetupContext) -> None:
             if effective_allow
             else []
         )
+        text = commander_prompt(
+            is_personal_assistant=is_pa,
+            active_groups=groups,
+            allow_external_agents=effective_allow,
+            available_executors=executors,
+        )
+        if _unchanged_branch_mount(context, event, "boost_commander_policy", text):
+            return {}
         return {
-            "context": commander_prompt(
-                is_personal_assistant=is_pa,
-                active_groups=groups,
-                allow_external_agents=effective_allow,
-                available_executors=executors,
-            ),
+            "context": text,
             "context_position": "system",
             "context_kind": "boost_commander_policy",
             "context_source": "cyrene_boost",
         }
 
-    if hook_id in existing:
-        context.hooks.unregister(hook_id)
-    context.hooks.register(
-        TURN_START,
-        mount_commander_prompt,
-        hook_id=hook_id,
-        plugin_id=plugin_id,
-        root_only=True,
-        failure_policy="open",
-    )
+    _bind_or_register(context, existing, TURN_START, mount_commander_prompt, hook_id, plugin_id, "open", True)
 
 
 def application_setup(context) -> None:

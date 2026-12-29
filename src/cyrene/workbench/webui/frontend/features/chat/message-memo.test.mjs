@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {snapshotStaticMessage,equalAssistantProps} from './message-memo.mjs';
+import {
+ equalActivityGroupProps,
+ equalAssistantProps,
+ equalUserProps,
+ snapshotStaticMessage,
+ snapshotStaticUserMessage,
+} from './message-memo.mjs';
 
 test('static snapshots detect in-place scalar edits and never observe getters',()=>{
  const message={id:'a',role:'assistant',content:'before',status:'completed'};
@@ -21,19 +27,37 @@ test('memoization preserves callback, calendar, timezone and every scalar field 
 });
 
 test('production usage and model metadata are isolated snapshots and can be memoized',()=>{
- const message={id:'a',role:'assistant',content:'body',usage:{prompt_tokens:100,completion_tokens:50,total_tokens:150},latestRequestUsage:{total_tokens:150},modelIdentity:{provider:'test',model:'test-model'}};
+ const message={id:'a',role:'assistant',content:'body',usage:{prompt_tokens:100,completion_tokens:50,total_tokens:150},latestRequestUsage:{total_tokens:150},modelIdentity:{provider:'test',model:'test-model'},speakerAgent:{displayName:'Sub'},trace:[],referenceAttachments:[]};
  const props=msg=>({msg,staticMessage:true});
  const first=snapshotStaticMessage(message);
  assert.ok(first);
  assert.equal(equalAssistantProps(props(first),props(snapshotStaticMessage(message))),true);
- for(const [field,key,value] of [['usage','total_tokens',151],['latestRequestUsage','total_tokens',152],['modelIdentity','model','new-model']]){
+ for(const [field,key,value] of [['usage','total_tokens',151],['latestRequestUsage','total_tokens',152],['modelIdentity','model','new-model'],['speakerAgent','displayName','Other']]){
   const before=snapshotStaticMessage(message);message[field][key]=value;
   assert.notEqual(before[field][key],value);
   assert.equal(equalAssistantProps(props(before),props(snapshotStaticMessage(message))),false);
  }
+ message.trace.push({kind:'tool'});
+ assert.equal(snapshotStaticMessage(message),null);
+ message.trace=[];
  const before=snapshotStaticMessage(message);delete message.usage.prompt_tokens;
  assert.equal(equalAssistantProps(props(before),props(snapshotStaticMessage(message))),false);
  assert.equal(equalAssistantProps(props(before),props(snapshotStaticMessage({...message,usage:null}))),false);
+});
+test('user messages and completed activity groups memoize safely and detect mutations',()=>{
+ const user={id:'u1',role:'user',content:'hi',createdAt:'2026-09-20T00:00:00Z',attachments:[{id:'f1',name:'a.txt',url:'/a'}]};
+ const u1=snapshotStaticUserMessage(user);
+ assert.ok(u1);
+ assert.equal(equalUserProps({msg:u1,staticMessage:true,canEdit:true},{msg:snapshotStaticUserMessage(user),staticMessage:true,canEdit:true}),true);
+ user.attachments[0].name='b.txt';
+ assert.equal(equalUserProps({msg:u1,staticMessage:true,canEdit:true},{msg:snapshotStaticUserMessage(user),staticMessage:true,canEdit:true}),false);
+ assert.equal(snapshotStaticUserMessage({id:'u2',role:'user',voiceState:'listening'}),null);
+
+ const act={id:'act1',activityCard:true,status:'completed'};
+ const g1={group:{id:'g1',active:false,durationMs:120,activities:[act]},languageVersion:1};
+ assert.equal(equalActivityGroupProps(g1,{group:{id:'g1',active:false,durationMs:120,activities:[act]},languageVersion:1}),true);
+ assert.equal(equalActivityGroupProps(g1,{group:{id:'g1',active:true,durationMs:null,activities:[act]},languageVersion:1}),false);
+ assert.equal(equalActivityGroupProps(g1,{group:{id:'g1',active:false,durationMs:120,activities:[{...act}]},languageVersion:1}),false);
 });
 test('metadata getters, arrays and richer records retain the ordinary render path',()=>{
  let reads=0;const usage={};Object.defineProperty(usage,'total_tokens',{enumerable:true,get(){reads++;return 1;}});

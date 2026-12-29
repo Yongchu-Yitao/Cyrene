@@ -182,6 +182,7 @@ class BrowserSessions {
         previous.hideAllAgentCursors();
         previous.visible = false;
         previous.syncAttachedView();
+        if (previous.tabPicker && typeof previous.tabPicker.dispose === 'function') previous.tabPicker.dispose();
       }
       this.activeBrowserSessionId = sessionId;
     }
@@ -195,6 +196,7 @@ class BrowserSessions {
   hideAllBrowserSessions() {
     for (const manager of this.browserTabManagers.values()) {
       manager.setBounds({ visible: false });
+      if (manager.tabPicker && typeof manager.tabPicker.dispose === 'function') manager.tabPicker.dispose();
     }
   }
 

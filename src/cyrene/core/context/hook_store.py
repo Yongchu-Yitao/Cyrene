@@ -22,6 +22,42 @@ _CORE_TRANSITION_PLUGIN_ID = "cyrene.core.session.transition"
 _PROBE_TIME = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
+class _ContextChangeProbe:
+    __slots__ = ("action",)
+
+    def __init__(self, action: str) -> None:
+        self.action = action
+
+
+def _context_change_prefilter_event(
+    action: str,
+    is_root: bool,
+    node_value: Any,
+    event: HookEvent | None,
+) -> HookEvent:
+    runtime = {"node_value": node_value}
+    if event is None:
+        return HookEvent(
+            "ContextChange",
+            "",
+            _PROBE_TIME,
+            payload=_ContextChangeProbe(action),
+            is_root=is_root,
+            runtime=runtime,
+        )
+    if event.runtime is not None:
+        return event
+    return HookEvent(
+        event.name,
+        event.tree_id,
+        event.time,
+        payload=event.payload,
+        node_id=event.node_id,
+        is_root=event.is_root,
+        runtime=runtime,
+    )
+
+
 class TreeHookStore:
     """Persist Hooks using the owning ContextTreeStore connection and lock."""
 
@@ -107,6 +143,7 @@ class TreeHookStore:
             return ()
         is_mutating = action == "mount" or action == "update"
         mapping_value = node_value if isinstance(node_value, Mapping) else None
+        prefilter_event: HookEvent | None = None
         matched: list[str] = []
         for hook_id, root_only, plugin_id in bindings:
             if root_only and not is_root:
@@ -128,8 +165,12 @@ class TreeHookStore:
                     or mapping_value.get("trigger_model") is not True
                 ):
                     continue
-            elif event is not None and self._plugin_active is not None:
-                if not self._plugin_active(plugin_id, event):
+            elif self._plugin_active is not None:
+                if prefilter_event is None:
+                    prefilter_event = _context_change_prefilter_event(
+                        action, is_root, node_value, event
+                    )
+                if not self._plugin_active(plugin_id, prefilter_event):
                     continue
             matched.append(hook_id)
         return tuple(matched)

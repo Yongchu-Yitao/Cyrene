@@ -327,3 +327,44 @@ def test_shrunk_giant_tool_result_does_not_falsely_trigger_compaction(tmp_path, 
         assert "context_mounts" not in user_node.value
     finally:
         session.close()
+
+
+def test_duplex_high_water_compaction_ratio_and_recall_anchor(monkeypatch):
+    from cyrene.core.context.compaction import (
+        COMPACT_TRIGGER_RATIO,
+        DUPLEX_COMPACT_TRIGGER_RATIO,
+        resolve_compaction_trigger_ratio,
+    )
+    from cyrene.workbench.core_adapter.assistant_profile import assistant_context_data
+    from cyrene.workbench.core_adapter.conversation_runtime import ConversationConfig
+    import cyrene.core.plugin as core_plugin
+
+    assert resolve_compaction_trigger_ratio(None) == COMPACT_TRIGGER_RATIO
+    assert resolve_compaction_trigger_ratio({"compaction_trigger_ratio": 0.82}) == DUPLEX_COMPACT_TRIGGER_RATIO
+    assert resolve_compaction_trigger_ratio({"compaction_trigger_ratio": 0.99}) == 0.92
+    assert resolve_compaction_trigger_ratio({"compaction_trigger_ratio": 0.1}) == 0.3
+
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "old " * 2_000},
+        {"role": "assistant", "content": "old response"},
+        {"role": "tool", "content": "bulky " * 4_000},
+        {"role": "user", "content": "latest question"},
+    ]
+    before = messages_token_estimate(messages)
+    # 72% utilization: compacts under default 60%, stays uncompacted under duplex 82% (preserving KV cache!).
+    limit_72 = max(1, int(before / 0.72))
+    assert compact_messages(messages, context_limit=limit_72).compacted is True
+    assert compact_messages(messages, context_limit=limit_72, trigger_ratio=DUPLEX_COMPACT_TRIGGER_RATIO).compacted is False
+
+    # 86% utilization: triggers under duplex 82% and embeds the search_context recall anchor.
+    limit_86 = max(1, int(before / 0.86))
+    high_result = compact_messages(messages, context_limit=limit_86, trigger_ratio=DUPLEX_COMPACT_TRIGGER_RATIO)
+    assert high_result.compacted is True
+    compacted_block = next(m for m in high_result.messages if m.get("compacted_block") is True)
+    assert "search_context" in compacted_block["content"]
+
+    cfg = ConversationConfig(session_id="assistant_global", workspace_dir=".", db_path="test.db")
+    monkeypatch.setattr(core_plugin, "application_plugin_service", lambda name: object() if name == "duplex" else None)
+    assert assistant_context_data(cfg, True)["compaction_trigger_ratio"] == DUPLEX_COMPACT_TRIGGER_RATIO
+    assert "compaction_trigger_ratio" not in assistant_context_data(cfg, False)

@@ -402,6 +402,22 @@ test("user speaking immediately stops active assistant audio and new agent reply
   assert.equal(createdSources[1].started, true);
   assert.equal(createdSources[1].stopped, false);
 
+  // 2b. Deferred work TTS arriving with queue_mode="append" at the SAME audio_epoch MUST queue behind
+  //     the active side reply instead of cutting it off, then play seamlessly after onended!
+  player.onAudioMeta({
+    generation: 1, seq: 3, audio_epoch: 2, queue_mode: "append", utterance_id: "utt_deferred_1", segment_id: 0,
+  });
+  player.onBinaryAudio(packDuplexBinaryFrame({
+    kind: BINARY_FRAME_AUDIO_DOWN, generation: 1, utteranceHash: 33, seq: 3, payload: new Uint8Array([9, 10, 11, 12]),
+  }).buffer);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(createdSources[1].stopped, false);
+  assert.equal(createdSources.length, 2);
+  createdSources[1].onended();
+  assert.equal(createdSources.length, 3);
+  assert.equal(createdSources[2].started, true);
+  assert.equal(createdSources[2].stopped, false);
+
   // 3. User starts speaking while new reply is playing -> VAD calls interruptSpeaking() immediately & sends client.barge_in!
   let now = 20000;
   const vadJson = [];
@@ -422,8 +438,8 @@ test("user speaking immediately stops active assistant audio and new agent reply
     now += 100;
     vad.onAudioChunk(loud);
   }
-  assert.equal(createdSources[1].stopped, true);
-  assert.ok(createdSources[1].stopAt > fakeContext.currentTime); // scheduled after smooth fade-out
+  assert.equal(createdSources[2].stopped, true);
+  assert.ok(createdSources[2].stopAt > fakeContext.currentTime); // scheduled after smooth fade-out
   assert.ok(fadeRamps.length >= 2);
   assert.equal(speakingState, false);
   assert.ok(vadJson.some((f) => f.type === "client.barge_in" && f.reason === "user_speaking"));
@@ -498,4 +514,109 @@ test("playDuplexChime synthesizes ascending open cue and initialCooldownMs preve
   }
   assert.equal(states.length, 1);
   assert.equal(states[0].phase, "listening");
+});
+
+test("adaptive speech-band VAD discriminates human voice band from rumble/hiss and supports AEC threshold", async () => {
+  const vadMod = await import("./assistant-duplex-vad.mjs");
+  const sampleRate = 16000;
+  const makeSine = (freqHz, amp, len = 1600) => {
+    const out = new Float32Array(len);
+    for (let i = 0; i < len; i += 1) {
+      out[i] = amp * Math.sin((2 * Math.PI * freqHz * i) / sampleRate);
+    }
+    return out;
+  };
+
+  const detector = vadMod.createAdaptiveSpeechDetector({ sampleRate });
+  // 1. Speech-band 1kHz signal is classified as voiced with strong band ratio.
+  const voiceRes = detector.classifyFrame(makeSine(1000, 0.08), { speaking: false });
+  assert.equal(voiceRes.voiced, true);
+  assert.ok(voiceRes.bandRatio > 0.6);
+
+  // 2. Low-frequency 50Hz desk hum is rejected despite non-zero energy.
+  detector.reset();
+  const humRes = detector.classifyFrame(makeSine(50, 0.08), { speaking: false });
+  assert.equal(humRes.voiced, false);
+
+  // 3. High-frequency 7.4kHz hiss (excessive ZCR) is rejected.
+  detector.reset();
+  const hissRes = detector.classifyFrame(makeSine(7400, 0.08), { speaking: false });
+  assert.equal(hissRes.voiced, false);
+
+  // 4. AEC reference routing allows gentler speaking-time barge-in than non-AEC playback.
+  detector.reset();
+  const gentleBarge = makeSine(1000, 0.045); // RMS ~0.0318 (above 0.028 AEC gate, below 0.036 non-AEC gate)
+  assert.equal(detector.classifyFrame(gentleBarge, { speaking: true, aecRouted: false }).voiced, false);
+  detector.reset();
+  assert.equal(detector.classifyFrame(gentleBarge, { speaking: true, aecRouted: true }).voiced, true);
+
+  // 4b. macOS 48kHz realistic male / soft speech (120-130Hz F0 + formants) MUST pass VAD reliably
+  //     while 48kHz 50Hz desk hum and 7.4kHz hiss are still rejected.
+  const det48 = vadMod.createAdaptiveSpeechDetector({ sampleRate: 48000 });
+  const make48 = (fn) => {
+    const buf = new Float32Array(2048);
+    for (let i = 0; i < buf.length; i += 1) buf[i] = fn(i / 48000);
+    return buf;
+  };
+  const maleVowel48 = make48((t) => 0.026 * Math.sin(2 * Math.PI * 120 * t) + 0.010 * Math.sin(2 * Math.PI * 500 * t) + 0.005 * Math.sin(2 * Math.PI * 1200 * t));
+  assert.equal(det48.classifyFrame(maleVowel48, { speaking: false }).voiced, true);
+  det48.reset();
+  const softSpeech48 = make48((t) => 0.020 * Math.sin(2 * Math.PI * 130 * t) + 0.012 * Math.sin(2 * Math.PI * 650 * t));
+  assert.equal(det48.classifyFrame(softSpeech48, { speaking: false }).voiced, true);
+  det48.reset();
+  const barge48 = make48((t) => 0.038 * Math.sin(2 * Math.PI * 130 * t) + 0.022 * Math.sin(2 * Math.PI * 700 * t));
+  assert.equal(det48.classifyFrame(barge48, { speaking: true, aecRouted: true }).voiced, true);
+  det48.reset();
+  assert.equal(det48.classifyFrame(make48((t) => 0.08 * Math.sin(2 * Math.PI * 50 * t)), { speaking: false }).voiced, false);
+  det48.reset();
+  assert.equal(det48.classifyFrame(make48((t) => 0.08 * Math.sin(2 * Math.PI * 7400 * t)), { speaking: false }).voiced, false);
+
+  // 5. Worklet capture code compiles syntactically and fallback attaches cleanly when AudioWorklet is absent.
+  assert.ok(vadMod.buildDuplexCaptureWorkletCode(1024).includes("cyrene-duplex-capture-processor"));
+  let disconnected = false;
+  const fakeCtx = {
+    destination: {},
+    createMediaStreamSource: () => ({ connect() {}, disconnect() { disconnected = true; } }),
+    createScriptProcessor: () => ({ connect() {}, disconnect() {}, onaudioprocess: null }),
+    createGain: () => ({ gain: { value: 0 }, connect() {}, disconnect() {} }),
+  };
+  const cap = await vadMod.attachDuplexAudioCapture(fakeCtx, {}, () => {});
+  assert.equal(cap.mode, "script_processor");
+  cap.detach();
+  assert.equal(disconnected, true);
+
+  // 6. AEC-aware playback output routes via MediaStreamAudioDestinationNode when available,
+  //    and dynamically flips aecRouted to false if audioEl.play() rejects asynchronously.
+  let connectedToDest = false;
+  const fallbackRoute = vadMod.connectAecAwarePlaybackOutput(
+    { destination: "DIRECT_DEST" },
+    { connect(target) { connectedToDest = target === "DIRECT_DEST"; } }
+  );
+  assert.equal(fallbackRoute.aecRouted, false);
+  assert.equal(connectedToDest, true);
+
+  const prevAudio = globalThis.Audio;
+  try {
+    globalThis.Audio = function FakeAudio() {
+      this.play = () => Promise.reject(new Error("autoplay blocked"));
+      this.pause = () => {};
+    };
+    const targets = [];
+    const route = vadMod.connectAecAwarePlaybackOutput(
+      {
+        destination: "FALLBACK_DEST",
+        createMediaStreamDestination: () => ({ stream: {} }),
+      },
+      {
+        connect(t) { targets.push(t); },
+        disconnect() {},
+      }
+    );
+    assert.equal(route.aecRouted, true);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(route.aecRouted, false);
+    assert.ok(targets.includes("FALLBACK_DEST"));
+  } finally {
+    globalThis.Audio = prevAudio;
+  }
 });

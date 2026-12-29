@@ -128,7 +128,7 @@ function buildRightColumnCloseAction(side, owner, pinnedCards, pinnedPlacement, 
 function WorkbenchChatPage({ active, project, modelOverride, railOverride, isolated, assistantBrowserRequest, onAssistantBrowserOpened, requestedChatId, requestedChatRevision, protectedChatId, renderConversation, companionRightPane, hideConversationPanel, workspaceContent, onActivateWorkspace, newChatRequestId, pinnedSessions, onActiveChatChange, onActiveChatIdChange, onChatsChange, onWorkspaceTabsChange, workspaceTabRequest, onWorkspaceTabRequestHandled, navCollapsed, onToggleNavCollapsed, collapseControl, moduleDock }) {
   workbenchServices.i18n().use();
   var dataStore = workbenchServices.data();
-  dataStore.useVersion();
+  dataStore.useVersion("shell");
   var pluginModules = Array.isArray(dataStore.state.pluginModules)
     ? dataStore.state.pluginModules : [];
   var codeAvailable = pluginModules.indexOf("code") >= 0;

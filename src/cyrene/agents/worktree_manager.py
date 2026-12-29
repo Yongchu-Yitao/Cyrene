@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _REPO_LOCKS: dict[str, asyncio.Lock] = {}
+_EXCLUDED_REPOS: set[str] = set()
+_PRUNED_GROUPS: set[tuple[str, str]] = set()
 
 
 def _repo_lock(repo_root: str) -> asyncio.Lock:
@@ -132,6 +134,8 @@ def find_git_repo_root(workspace_path: str | Path) -> str | None:
 
 def _ensure_git_exclude(repo_root: str) -> None:
     """Add ``.cyrene/worktrees/`` to ``.git/info/exclude`` idempotently."""
+    if repo_root in _EXCLUDED_REPOS:
+        return
     common_dir = _run_git(["rev-parse", "--git-common-dir"], cwd=repo_root)
     if common_dir.returncode != 0 or not common_dir.stdout.strip():
         return
@@ -146,6 +150,7 @@ def _ensure_git_exclude(repo_root: str) -> None:
     if entry not in lines:
         prefix = "" if not existing or existing.endswith("\n") else "\n"
         exclude_path.write_text(existing + prefix + entry + "\n", encoding="utf-8")
+    _EXCLUDED_REPOS.add(repo_root)
 
 
 def _create_worktree_sync(
@@ -154,9 +159,11 @@ def _create_worktree_sync(
     task_key: str,
     *,
     base_ref: str = "HEAD",
+    repo_root: str | None = None,
+    base_commit: str = "",
 ) -> WorktreeLease:
-    repo_root = find_git_repo_root(workspace_path)
-    if not repo_root:
+    resolved_root = repo_root or find_git_repo_root(workspace_path)
+    if not resolved_root:
         return WorktreeLease(
             is_isolated=False,
             workspace_path=str(workspace_path),
@@ -164,22 +171,23 @@ def _create_worktree_sync(
             group_id=group_id,
             task_key=task_key,
         )
-    _ensure_git_exclude(repo_root)
-    base_proc = _run_git(["rev-parse", "--verify", base_ref], cwd=repo_root)
-    if base_proc.returncode != 0:
-        return WorktreeLease(
-            is_isolated=False,
-            workspace_path=str(workspace_path),
-            worktree_path=str(workspace_path),
-            repo_root=repo_root,
-            group_id=group_id,
-            task_key=task_key,
-        )
-    base_commit = base_proc.stdout.strip()
+    _ensure_git_exclude(resolved_root)
+    if not base_commit:
+        base_proc = _run_git(["rev-parse", "--verify", base_ref], cwd=resolved_root)
+        if base_proc.returncode != 0:
+            return WorktreeLease(
+                is_isolated=False,
+                workspace_path=str(workspace_path),
+                worktree_path=str(workspace_path),
+                repo_root=resolved_root,
+                group_id=group_id,
+                task_key=task_key,
+            )
+        base_commit = base_proc.stdout.strip()
     safe_group = _safe_segment(group_id, "group")
     safe_task = _safe_segment(task_key, "task")
     branch_name = f"cyrene/swarm/{safe_group}/{safe_task}"
-    wt_dir = Path(repo_root) / ".cyrene" / "worktrees" / safe_group / safe_task
+    wt_dir = Path(resolved_root) / ".cyrene" / "worktrees" / safe_group / safe_task
     wt_dir.parent.mkdir(parents=True, exist_ok=True)
 
     # Reuse if this exact worktree already exists (e.g., retry or restart).
@@ -188,20 +196,23 @@ def _create_worktree_sync(
             is_isolated=True,
             workspace_path=str(workspace_path),
             worktree_path=str(wt_dir),
-            repo_root=repo_root,
+            repo_root=resolved_root,
             branch_name=branch_name,
             base_commit=base_commit,
             group_id=group_id,
             task_key=task_key,
         )
 
-    # Prune stale worktree metadata and recreate cleanly.
-    _run_git(["worktree", "prune"], cwd=repo_root)
-    branch_exists = _run_git(["show-ref", "--verify", f"refs/heads/{branch_name}"], cwd=repo_root).returncode == 0
-    if branch_exists:
-        proc = _run_git(["worktree", "add", str(wt_dir), branch_name], cwd=repo_root)
-    else:
-        proc = _run_git(["worktree", "add", "-b", branch_name, str(wt_dir), base_commit], cwd=repo_root)
+    # Prune stale worktree metadata at most once per (repo_root, group_id).
+    prune_key = (resolved_root, safe_group)
+    if prune_key not in _PRUNED_GROUPS:
+        _run_git(["worktree", "prune"], cwd=resolved_root)
+        if len(_PRUNED_GROUPS) >= 256:
+            _PRUNED_GROUPS.clear()
+        _PRUNED_GROUPS.add(prune_key)
+    proc = _run_git(["worktree", "add", "-b", branch_name, str(wt_dir), base_commit], cwd=resolved_root)
+    if proc.returncode != 0 and "already exists" in proc.stderr:
+        proc = _run_git(["worktree", "add", str(wt_dir), branch_name], cwd=resolved_root)
     if proc.returncode != 0:
         logger.warning(
             "Failed to create Git worktree %s (%s); falling back to shared workspace",
@@ -212,7 +223,7 @@ def _create_worktree_sync(
             is_isolated=False,
             workspace_path=str(workspace_path),
             worktree_path=str(workspace_path),
-            repo_root=repo_root,
+            repo_root=resolved_root,
             group_id=group_id,
             task_key=task_key,
         )
@@ -220,7 +231,7 @@ def _create_worktree_sync(
         is_isolated=True,
         workspace_path=str(workspace_path),
         worktree_path=str(wt_dir),
-        repo_root=repo_root,
+        repo_root=resolved_root,
         branch_name=branch_name,
         base_commit=base_commit,
         group_id=group_id,
@@ -422,7 +433,51 @@ class WorktreeManager:
                 group_id,
                 task_key,
                 base_ref=base_ref,
+                repo_root=repo_root,
             )
+
+    async def create_batch(
+        self,
+        workspace_path: str,
+        group_id: str,
+        task_keys: list[str],
+        *,
+        base_ref: str = "HEAD",
+    ) -> dict[str, WorktreeLease]:
+        """Allocate multiple isolated worktrees sharing one git root/HEAD resolution."""
+        if not task_keys:
+            return {}
+        repo_root = await asyncio.to_thread(find_git_repo_root, workspace_path)
+        if not repo_root:
+            return {
+                key: WorktreeLease(
+                    is_isolated=False,
+                    workspace_path=str(workspace_path),
+                    worktree_path=str(workspace_path),
+                    group_id=group_id,
+                    task_key=key,
+                )
+                for key in task_keys
+            }
+
+        def _batch_sync() -> dict[str, WorktreeLease]:
+            _ensure_git_exclude(repo_root)
+            base_proc = _run_git(["rev-parse", "--verify", base_ref], cwd=repo_root)
+            base_commit = base_proc.stdout.strip() if base_proc.returncode == 0 else ""
+            return {
+                key: _create_worktree_sync(
+                    workspace_path,
+                    group_id,
+                    key,
+                    base_ref=base_ref,
+                    repo_root=repo_root,
+                    base_commit=base_commit,
+                )
+                for key in task_keys
+            }
+
+        async with _repo_lock(repo_root):
+            return await asyncio.to_thread(_batch_sync)
 
     async def merge(self, lease: WorktreeLease, *, commit_message: str = "") -> MergeResult:
         if not lease.is_isolated or not lease.repo_root:

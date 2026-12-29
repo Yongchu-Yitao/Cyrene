@@ -7,10 +7,16 @@ import {
   packDuplexBinaryFrame,
   unpackDuplexBinaryFrame,
 } from "./assistant-duplex-state.mjs"
+import {
+  attachDuplexAudioCapture,
+  connectAecAwarePlaybackOutput,
+  createAdaptiveSpeechDetector,
+} from "./assistant-duplex-vad.mjs"
 
 var DUPLEX_TARGET_SAMPLE_RATE = 16000;
 var DUPLEX_VAD_RMS = 0.015;
 var DUPLEX_VAD_RMS_SPEAKING = 0.036;
+var DUPLEX_VAD_RMS_SPEAKING_AEC = 0.028;
 var DUPLEX_VAD_PEAK = 0.09;
 var DUPLEX_VAD_PEAK_SPEAKING = 0.16;
 var DUPLEX_VAD_MIN_SPEECH_MS = 180;
@@ -108,8 +114,9 @@ function setPlayerGainDucked(gainNode, context, ducked) {
   catch (_) { gainNode.gain.value = target; }
 }
 
-function shouldPreemptQueuedReply(st, audioEpoch, utteranceId) {
+function shouldPreemptQueuedReply(st, audioEpoch, utteranceId, queueMode) {
   if (audioEpoch > st.activeAudioEpoch) return true;
+  if (queueMode === "append") return false;
   return Boolean(utteranceId && st.activeUtteranceId && utteranceId !== st.activeUtteranceId && audioEpoch >= st.activeAudioEpoch);
 }
 
@@ -134,10 +141,18 @@ function stopSourceWithFade(context, source, sourceGain, fadeSec) {
   try { source.stop(); } catch (_) {}
 }
 
+function attachPlaybackOutput(context, gainNode) {
+  if (typeof connectAecAwarePlaybackOutput === "function") {
+    return connectAecAwarePlaybackOutput(context, gainNode);
+  }
+  gainNode.connect(context.destination);
+  return { aecRouted: false, cleanup: function () {} };
+}
+
 function createDownlinkAudioPlayer(context, { sendJson, onSpeakingChange }) {
   var gainNode = context.createGain();
   gainNode.gain.value = 1.0;
-  gainNode.connect(context.destination);
+  var outputRoute = attachPlaybackOutput(context, gainNode);
   var st = {
     minGeneration: 1, minAudioEpoch: 0, activeGeneration: 1, activeAudioEpoch: 0,
     activeUtteranceId: "", activeSource: null, activeSourceGain: null, activeMeta: null, activeStartedAt: 0,
@@ -192,12 +207,13 @@ function createDownlinkAudioPlayer(context, { sendJson, onSpeakingChange }) {
     var meta = st.metaByKey.get(key) || { generation: parsed.generation, segment_id: parsed.seq };
     st.metaByKey.delete(key);
     var audioEpoch = Number(meta.audio_epoch || 0), utteranceId = String(meta.utterance_id || "");
+    var queueMode = String(meta.queue_mode || "");
     if (audioEpoch < st.minAudioEpoch) return;
     var copy = parsed.payload.buffer.slice(parsed.payload.byteOffset, parsed.payload.byteOffset + parsed.payload.byteLength);
     if (context.state === "suspended") context.resume().catch(function () {});
     context.decodeAudioData(copy).then(function (audioBuffer) {
       if (parsed.generation < st.minGeneration || audioEpoch < st.minAudioEpoch) return;
-      if (shouldPreemptQueuedReply(st, audioEpoch, utteranceId)) {
+      if (shouldPreemptQueuedReply(st, audioEpoch, utteranceId, queueMode)) {
         st.minAudioEpoch = Math.max(st.minAudioEpoch, audioEpoch);
         st.queue = st.queue.filter(function (q) { return q.audioEpoch >= st.minAudioEpoch && (!utteranceId || q.utteranceId === utteranceId); });
         stopCurrentSource(true, 0.16);
@@ -219,15 +235,15 @@ function createDownlinkAudioPlayer(context, { sendJson, onSpeakingChange }) {
     st.minAudioEpoch = Math.max(st.minAudioEpoch, st.activeAudioEpoch) + 1;
     st.queue = []; stopCurrentSource(true, 0.18); st.activeUtteranceId = ""; setSpeaking(false); setDucked(false);
   }
-
+  function stopAll() { flushBelow(st.minGeneration + 1000, st.minAudioEpoch + 1000); outputRoute.cleanup(); }
+  function getLatestWatermark() {
+    return st.activeMeta ? buildPlaybackWatermark(st.activeMeta, st.minGeneration, (context.currentTime - st.activeStartedAt) * 1000) : st.latestWatermark;
+  }
   return {
-    isPlaying: function () { return st.playing; },
-    onAudioMeta: function (meta) { storeAudioMeta(st.metaByKey, meta); },
-    onBinaryAudio: onBinaryAudio, flushBelow: flushBelow, interruptSpeaking: interruptSpeaking, setDucked: setDucked,
-    getLatestWatermark: function () {
-      return st.activeMeta ? buildPlaybackWatermark(st.activeMeta, st.minGeneration, (context.currentTime - st.activeStartedAt) * 1000) : st.latestWatermark;
-    },
-    stopAll: function () { flushBelow(st.minGeneration + 1000, st.minAudioEpoch + 1000); },
+    isPlaying: function () { return st.playing; }, isAecRouted: function () { return Boolean(outputRoute.aecRouted); },
+    onAudioMeta: function (meta) { storeAudioMeta(st.metaByKey, meta); }, onBinaryAudio: onBinaryAudio,
+    flushBelow: flushBelow, interruptSpeaking: interruptSpeaking, setDucked: setDucked,
+    getLatestWatermark: getLatestWatermark, stopAll: stopAll,
   };
 }
 
@@ -328,12 +344,38 @@ function playDuplexChime(context, kind) {
   } catch (_) {}
 }
 
+function classifyChunkVoiced(detector, samples, speaking, isAecRouted) {
+  var aecRouted = typeof isAecRouted === "function" ? Boolean(isAecRouted()) : false;
+  if (detector) return detector.classifyFrame(samples, { speaking: speaking, aecRouted: aecRouted }).voiced;
+  return isFrameVoiced(measureFrameEnergy(samples), speaking);
+}
+
+function advanceIdleVadState(st, pcm16, voiced, durationMs, speaking, now, startUtterance) {
+  if (now < st.cooldownUntil) { st.speechMs = 0; st.preroll = []; return; }
+  if (st.pendingRecognitionId) { updateHoldingPreroll(st, pcm16, voiced, durationMs); return; }
+  st.preroll.push(pcm16);
+  if (st.preroll.length > DUPLEX_PREROLL_CHUNKS) st.preroll.shift();
+  st.speechMs = voiced ? (st.speechMs + durationMs) : Math.max(0, st.speechMs - durationMs);
+  var thresholdMs = speaking ? DUPLEX_VAD_MIN_SPEECH_MS_SPEAKING : DUPLEX_VAD_MIN_SPEECH_MS;
+  if (st.speechMs >= thresholdMs) startUtterance(now);
+}
+
 function createUplinkVadProcessor({
-  sourceRate, getGeneration, isSpeaking, sendBinary, sendJson,
+  sourceRate, getGeneration, isSpeaking, isAecRouted, sendBinary, sendJson,
   setDucked, interruptSpeaking, getLatestWatermark, onUtteranceState, nowFn, initialCooldownMs,
 }) {
   var getNow = typeof nowFn === "function" ? nowFn : Date.now;
   var initialHold = Math.max(0, Number(initialCooldownMs) || 0);
+  var detector = typeof createAdaptiveSpeechDetector === "function"
+    ? createAdaptiveSpeechDetector({
+        sampleRate: sourceRate,
+        rmsThreshold: DUPLEX_VAD_RMS,
+        rmsSpeakingThreshold: DUPLEX_VAD_RMS_SPEAKING,
+        rmsSpeakingAecThreshold: DUPLEX_VAD_RMS_SPEAKING_AEC,
+        peakThreshold: DUPLEX_VAD_PEAK,
+        peakSpeakingThreshold: DUPLEX_VAD_PEAK_SPEAKING,
+      })
+    : null;
   var st = {
     preroll: [], speechMs: 0, silenceMs: 0, utteranceMs: 0,
     activeSpeech: false, activeRequestId: "", activeUtteranceHash: 0, bargeInSpeaking: false,
@@ -391,15 +433,11 @@ function createUplinkVadProcessor({
     if (st.pendingRecognitionId && now >= st.pendingRecognitionUntil) onRecognitionSettled(st.pendingRecognitionId);
     var pcm16 = resampleFloatToPcm16(samples, sourceRate, DUPLEX_TARGET_SAMPLE_RATE);
     var durationMs = (samples.length * 1000) / Math.max(8000, sourceRate);
-    var speaking = isSpeaking(), voiced = isFrameVoiced(measureFrameEnergy(samples), speaking);
+    var speaking = isSpeaking();
+    var voiced = classifyChunkVoiced(detector, samples, speaking, isAecRouted);
 
     if (!st.activeSpeech) {
-      if (now < st.cooldownUntil) { st.speechMs = 0; st.preroll = []; return; }
-      if (st.pendingRecognitionId) { updateHoldingPreroll(st, pcm16, voiced, durationMs); return; }
-      st.preroll.push(pcm16);
-      if (st.preroll.length > DUPLEX_PREROLL_CHUNKS) st.preroll.shift();
-      st.speechMs = voiced ? (st.speechMs + durationMs) : Math.max(0, st.speechMs - durationMs);
-      if (st.speechMs >= (speaking ? DUPLEX_VAD_MIN_SPEECH_MS_SPEAKING : DUPLEX_VAD_MIN_SPEECH_MS)) startUtterance(now);
+      advanceIdleVadState(st, pcm16, voiced, durationMs, speaking, now, startUtterance);
       return;
     }
 
@@ -425,16 +463,13 @@ function startDuplexVoiceEngine({ sendBinary, sendJson, getGeneration, onSpeakin
 
   return navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  }).then(function (stream) {
+  }).then(async function (stream) {
     var player = createDownlinkAudioPlayer(context, { sendJson: sendJson, onSpeakingChange: onSpeakingChange });
-    var source = context.createMediaStreamSource(stream);
-    var processor = context.createScriptProcessor(2048, 1, 1);
-    var silent = context.createGain();
-    silent.gain.value = 0;
     var vad = createUplinkVadProcessor({
       sourceRate: context.sampleRate,
       getGeneration: getGeneration,
       isSpeaking: player.isPlaying,
+      isAecRouted: player.isAecRouted,
       sendBinary: sendBinary,
       sendJson: sendJson,
       setDucked: player.setDucked,
@@ -443,12 +478,7 @@ function startDuplexVoiceEngine({ sendBinary, sendJson, getGeneration, onSpeakin
       onUtteranceState: onUtteranceState,
       initialCooldownMs: 750,
     });
-    processor.onaudioprocess = function (event) {
-      vad.onAudioChunk(new Float32Array(event.inputBuffer.getChannelData(0)));
-    };
-    source.connect(processor);
-    processor.connect(silent);
-    silent.connect(context.destination);
+    var capture = await attachDuplexAudioCapture(context, stream, vad.onAudioChunk);
     playDuplexChime(context, "open");
 
     var stopped = false;
@@ -469,8 +499,7 @@ function startDuplexVoiceEngine({ sendBinary, sendJson, getGeneration, onSpeakin
       publishMicLevels(null);
       player.stopAll();
       if (releaseLease) { releaseLease(true); releaseLease = null; }
-      processor.onaudioprocess = null;
-      try { source.disconnect(); processor.disconnect(); silent.disconnect(); } catch (_) {}
+      if (capture && typeof capture.detach === "function") capture.detach();
       stream.getTracks().forEach(function (track) { track.stop(); });
       playDuplexChime(context, "close");
       setTimeout(function () { context.close().catch(function () {}); }, 820);

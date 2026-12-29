@@ -71,11 +71,12 @@ def scope_turn_suffixes(path, selected):
     return result
 
 
-_APPEND_ONLY_REFERENCE_KINDS = frozenset({
+APPEND_ONLY_REFERENCE_KINDS = frozenset({
     "current_time",
     "assistant_cards",
     "assistant_work_device",
 })
+_APPEND_ONLY_REFERENCE_KINDS = APPEND_ONLY_REFERENCE_KINDS
 
 
 def selected_context_node_ids(
@@ -221,8 +222,7 @@ def _project_prepared_messages(
     root_value = root_val if (type(root_val) is dict or isinstance(root_val, Mapping)) else {}
     base_system_content = str(root_value.get("content") or "")
     encode_json = _JSON_ENCODE
-    has_obs = bool(observation_services)
-    last_response = last_model_response_index(path) if has_obs else -1
+    obs_after = last_model_response_index(path) if observation_services else len(path)
     has_user_turn = any(
         (type(n.value) is dict or isinstance(n.value, Mapping))
         and n.value.get("role") == "user"
@@ -255,7 +255,7 @@ def _project_prepared_messages(
                             msg["reasoning_details"] = clone_json_value(reasoning)
                     messages.append(msg)
                     continue
-                if kind == "tool_results" and not has_obs:
+                if kind == "tool_results" and index <= obs_after:
                     for cid, rname, content_str in entry[1]:
                         messages.append(
                             {
@@ -355,7 +355,7 @@ def _project_prepared_messages(
             results = value.get("results")
             observations: list[dict[str, Any]] = []
             encoded_results_list: list[tuple[str, str, str]] | None = (
-                [] if (not has_obs and getattr(node, "_store_readonly", False) and not node._proj_cache) else None
+                [] if (index <= obs_after and getattr(node, "_store_readonly", False) and not node._proj_cache) else None
             )
             for result in results if isinstance(results, list) else ():
                 if type(result) is not dict and not isinstance(result, Mapping):
@@ -419,7 +419,7 @@ def _project_prepared_messages(
                     encoded_results_list = None
                 # Older tool results already carry their artifact references.
                 # Do not re-materialize MCP images or live desktop frames.
-                if has_obs and index > last_response:
+                if index > obs_after:
                     observation = None
                     # Application services may contribute a managed multimodal
                     # result adapter. The first service that recognizes this

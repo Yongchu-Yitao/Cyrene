@@ -8,6 +8,7 @@ import sqlite3
 import threading
 
 from cyrene.platform.database_notifications import database_revision, notify_database_commit
+from cyrene.platform.persistence.sqlite_pool import pooled_connection
 import time
 
 _INITIALIZED_SM_DBS_LOCK = threading.Lock()
@@ -94,26 +95,25 @@ class Store:
                 _INITIALIZED_SM_DBS.add(identity)
 
     @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute("PRAGMA busy_timeout = 5000")
-            db.execute("PRAGMA synchronous = NORMAL")
-            db.execute("PRAGMA temp_store = MEMORY")
-            with db:
-                yield db
-            if db.total_changes:
+    def connect(self, *, write: bool = True):
+        with pooled_connection(
+            self.path,
+            timeout=10.0,
+            busy_timeout_ms=5000,
+            row_factory=sqlite3.Row,
+            write=write,
+        ) as db:
+            changes_before = db.total_changes if write else 0
+            yield db
+            if write and db.total_changes > changes_before:
                 notify_database_commit(self.path)
-        finally:
-            db.close()
 
     def is_managed_session(self, target):
         rev = database_revision(self.path)
         with self._cache_lock:
             if self._session_ids_rev == rev:
                 return target in self._session_ids
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             ids = frozenset(row[0] for row in db.execute("SELECT id FROM sessions"))
         with self._cache_lock:
             if database_revision(self.path) == rev:
@@ -122,7 +122,7 @@ class Store:
         return target in ids
 
     def remote_sessions(self):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             # Include paused queues: the peer may have accepted an input whose
             # receipt was lost. Local sessions never have a remote snapshot.
             return [dict(row) for row in db.execute("""
@@ -130,7 +130,7 @@ class Store:
                 ON r.target=s.id AND r.node=''""")]
 
     def remote_snapshot(self, target, node=""):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute("SELECT document FROM remote_task_snapshots WHERE target=? AND node=?", (target, node)).fetchone()
         return json.loads(row[0]) if row else {}
 
@@ -144,11 +144,11 @@ class Store:
                 db.execute("INSERT INTO remote_task_snapshots VALUES (?,?,?) ON CONFLICT(target,node) DO UPDATE SET document=excluded.document WHERE coalesce(json_extract(remote_task_snapshots.document, '$.result.status'), '') NOT IN ('completed','failed','cancelled','awaiting_user')", (target, checkpoint_node, encoded))
 
     def queued_ids(self, target):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             return [r[0] for r in db.execute("SELECT id FROM messages WHERE target=? AND status='queued' ORDER BY seq", (target,))]
 
     def replay(self, key, fingerprint):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute("SELECT * FROM effects WHERE key=?", (key,)).fetchone()
         if row:
             if row["fingerprint"] != fingerprint:
@@ -172,23 +172,23 @@ class Store:
             )
 
     def origin_context_id(self, target):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute("SELECT origin_context_id FROM sessions WHERE id=?", (target,)).fetchone()
         return str(row["origin_context_id"] or "") if row else ""
 
     def wake_context(self, wake_id):
         if not wake_id:
             return ""
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute("SELECT context FROM assistant_wakes WHERE id=?", (wake_id,)).fetchone()
         return str(row["context"] or "") if row else ""
 
     def sessions(self, owner):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             return [dict(r) for r in db.execute("SELECT * FROM sessions WHERE owner=? ORDER BY rowid", (owner,))]
 
     def owned(self, owner, target):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute("SELECT * FROM sessions WHERE id=? AND owner=?", (target, owner)).fetchone()
         if not row:
             raise ValueError("Task is not owned by this assistant")
@@ -201,7 +201,7 @@ class Store:
                 db.execute("UPDATE messages SET status='cancelled' WHERE target=? AND status='queued'", (target,))
 
     def latest_message(self, target):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute(
                 "SELECT id,status,error FROM messages WHERE target=? ORDER BY seq DESC LIMIT 1", (target,)
             ).fetchone()
@@ -221,18 +221,18 @@ class Store:
                 db.execute("UPDATE messages SET next_attempt=? WHERE target=? AND status='queued'", (retry_at, target))
 
     def message(self, message_id):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
         return dict(row) if row else None
 
     def has_pending(self):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             return db.execute("""SELECT 1 FROM messages m JOIN sessions s
                 ON s.id=m.target AND s.owner=m.owner WHERE m.status='queued' AND s.paused=0
                 UNION ALL SELECT 1 FROM notifications WHERE delivered=0 LIMIT 1""").fetchone() is not None
 
     def pending(self, target=None, *, exclude=()):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             return [
                 dict(r)
                 for r in db.execute(
@@ -258,11 +258,11 @@ class Store:
                 self._insert_notification(db, *notification)
 
     def pending_count(self, target):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             return db.execute("SELECT count(*) FROM messages WHERE target=? AND status='queued'", (target,)).fetchone()[0]
 
     def delivery_error(self, target):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute("SELECT id,status,error FROM messages WHERE target=? AND error<>'' ORDER BY seq DESC LIMIT 1", (target,)).fetchone()
         return dict(row) if row else None
 
@@ -271,7 +271,7 @@ class Store:
             db.execute("UPDATE messages SET next_attempt=? WHERE id=?", (until if until is not None else time.time() + 2, message_id))
 
     def session(self, target):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute("SELECT * FROM sessions WHERE id=?", (target,)).fetchone()
         return dict(row) if row else None
 
@@ -285,7 +285,7 @@ class Store:
                    (event_id, owner, target, json.dumps(payload, ensure_ascii=False)))
 
     def notifications(self):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             return [dict(r) for r in db.execute("SELECT * FROM notifications WHERE delivered=0 ORDER BY rowid")]
 
     def acknowledge(self, event_id):
@@ -293,7 +293,7 @@ class Store:
             db.execute("UPDATE notifications SET delivered=1 WHERE id=?", (event_id,))
 
     def presentation(self, target):
-        with self.connect() as db:
+        with self.connect(write=False) as db:
             row = db.execute("SELECT document FROM task_presentation WHERE task_id=?", (target,)).fetchone()
         return json.loads(row[0]) if row else {}
 

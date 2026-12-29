@@ -11,38 +11,17 @@ from typing import Any
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from cyrene.workbench.chat.chat_attachment_service import (
-    attachment_model_prompt,
-    attachment_path_map,
-    image_inputs,
-    validate_attachment_model,
-)
+from cyrene.workbench.chat.chat_attachment_service import attachment_model_prompt, attachment_path_map, image_inputs, validate_attachment_model
 from cyrene.localization import localized
 from cyrene.workbench.chat import chat_groups
 from cyrene.workbench.persistence.document_merge import plain as _clone_json
 from cyrene.workbench.chat.chat_events import publish_chat_changed
-from cyrene.workbench.chat.chat_external_turn_service import (
-    ExternalAgentTurnApplicationService,
-    ExternalTurnDependencies,
-    ExternalTurnProjection,
-)
-from cyrene.workbench.chat.chat_reply_finalization_service import (
-    ChatReplyFinalizationApplicationService,
-    ChatReplyFinalizationDependencies,
-    ChatReplyFinalizationRequest,
-)
+from cyrene.workbench.chat.chat_external_turn_service import ExternalAgentTurnApplicationService, ExternalTurnDependencies, ExternalTurnProjection
+from cyrene.workbench.chat.chat_reply_finalization_service import ChatReplyFinalizationApplicationService, ChatReplyFinalizationDependencies, ChatReplyFinalizationRequest
 from cyrene.workbench.chat.chat_usage import runtime_model_message_fields, generation_message_fields
-from cyrene.workbench.chat.chat_run_lifecycle_service import (
-    ChatRunDispatchResult,
-    ChatRunLifecycleApplicationService,
-    ChatRunLifecycleDependencies,
-    ChatRunLifecycleRequest,
-)
+from cyrene.workbench.chat.chat_run_lifecycle_service import ChatRunDispatchResult, ChatRunLifecycleApplicationService, ChatRunLifecycleDependencies, ChatRunLifecycleRequest
 from cyrene.workbench.chat.chat_runs import ChatRun
-from cyrene.workbench.chat.chat_send_preferences_service import (
-    ChatSendPreferencesApplicationService,
-    VoiceCommandAttention,
-)
+from cyrene.workbench.chat.chat_send_preferences_service import ChatSendPreferencesApplicationService, VoiceCommandAttention
 from cyrene.workbench.chat.chat_session_naming_service import (
     ChatSessionNamingApplicationService,
     ChatSessionNamingDependencies,
@@ -60,6 +39,12 @@ from cyrene.workbench.http.workbench.chat_routes.shared import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _maybe_chat_memory_snapshot(service: Any, chat: dict[str, Any]) -> Any:
+    if not service.chat_short_term_memory_active(chat) and not service.chat_project_memory_active(chat):
+        return chat.get("projectMemorySnapshot")
+    return service.ensure_chat_memory_snapshot(chat)
 
 
 def _composer_context_service():
@@ -967,8 +952,7 @@ class _SendOperation:
         from cyrene.workbench.application.commands import command_system_prompt
 
         memory_snapshot = await asyncio.to_thread(
-            self.service.ensure_chat_memory_snapshot,
-            self.chat,
+            _maybe_chat_memory_snapshot, self.service, self.chat,
         )
         turn_system_extras = [
             command_system_prompt(self.turn.input.command),

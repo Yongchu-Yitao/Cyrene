@@ -154,10 +154,9 @@ def _lease_router(context_directory: Path) -> Iterator[Any]:
                     pass
 
 
+lease_context_router = _lease_router
 class ConversationNotFoundError(LookupError):
     pass
-
-
 class ConversationContextUpdateError(ValueError):
     pass
 
@@ -1705,12 +1704,11 @@ class ConversationContextQueryService:
         model_name = str(chat.get("lastModel") or configured)
         selection = str(chat.get("modelSelectionId") or configured).strip()
         agent_state = await self._agent_state(chat_id)
-        return self._agent_summary(
+        return await asyncio.to_thread(
+            self._agent_summary,
             agent_state,
             model_name=model_name,
-            ctx_limit=self.context_limit(
-                _agent_context_limit_key(agent_state, selection)
-            ),
+            ctx_limit=self.context_limit(_agent_context_limit_key(agent_state, selection)),
         )
 
     async def compact(self, chat_id: str) -> dict[str, Any]:
@@ -1720,11 +1718,9 @@ class ConversationContextQueryService:
         selection = str(chat.get("modelSelectionId") or configured).strip()
         state = await self._agent_state(chat_id)
         ctx_limit = self.context_limit(_agent_context_limit_key(state, selection))
-        before_tokens = self._agent_summary(
-            state,
-            model_name=model_name,
-            ctx_limit=ctx_limit,
-        )["ctxUsed"]
+        before_tokens = (await asyncio.to_thread(
+            self._agent_summary, state, model_name=model_name, ctx_limit=ctx_limit,
+        ))["ctxUsed"]
         if self.compact_agent is None:
             return {
                 "ok": False,
@@ -1737,11 +1733,9 @@ class ConversationContextQueryService:
             }
         result = dict(await self.compact_agent(str(chat_id), int(ctx_limit)))
         after_state = await self._agent_state(chat_id)
-        after_tokens = self._agent_summary(
-            after_state,
-            model_name=model_name,
-            ctx_limit=ctx_limit,
-        )["ctxUsed"]
+        after_tokens = (await asyncio.to_thread(
+            self._agent_summary, after_state, model_name=model_name, ctx_limit=ctx_limit,
+        ))["ctxUsed"]
         return {
             "ok": bool(result.get("ok", True)),
             "compacted": bool(result.get("compacted")),
@@ -1770,7 +1764,8 @@ class ConversationContextQueryService:
         chat_id: str,
     ) -> dict[str, Any]:
         chat = await self._chat(chat_id)
-        return self._agent_blocks(chat, await self._agent_state(chat_id))
+        state = await self._agent_state(chat_id)
+        return await asyncio.to_thread(self._agent_blocks, chat, state)
 
     async def update_system_prompt(
         self,

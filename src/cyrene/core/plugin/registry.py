@@ -24,7 +24,6 @@ from cyrene.path_policy import user_data_dir
 from ..observability import log_operation
 from ..plugin_boundary import PLUGIN_BOUNDARY_ERRORS
 from .source import (
-    has_python_source as _has_python_source,
     python_source_signature as _python_source_signature,
 )
 from .activation import (
@@ -153,29 +152,6 @@ def default_plugin_impl_directory() -> Path:
     return (user_data_dir() / "plugin_impl").resolve()
 
 
-def _contains_python_source(directory: Path) -> bool:
-    """Ignore empty/cache-only folders left after a managed pack is retired."""
-
-    try:
-        return _has_python_source(directory)
-    except OSError:
-        # Let the normal loader surface an actionable failure for unreadable
-        # directories instead of silently hiding them.
-        return True
-
-
-def _contribution_signature(entry: Path, catalog: Path | bytes) -> str:
-    """Include shared catalog changes in each contribution's reload key."""
-
-    digest = hashlib.sha256((_python_source_signature(entry) or "").encode("ascii"))
-    if isinstance(catalog, (bytes, bytearray)):
-        if catalog:
-            digest.update(catalog)
-    elif catalog.is_file():
-        digest.update(catalog.read_bytes())
-    return digest.hexdigest()
-
-
 @lru_cache(maxsize=1024)
 def _humanize_identity(identity: str) -> str:
     """Turn a stable Plugin identifier into a readable fallback label."""
@@ -264,29 +240,21 @@ class PluginRegistry:
     @property
     def revision(self) -> int:
         """Monotonic version of registrations owned by this registry."""
-
-        with self._lock:
-            return self._revision
+        return self._revision
 
     @property
     def directory_revision(self) -> int:
         """Monotonic version of editable-directory load attempts."""
-
-        with self._lock:
-            return self._directory_revision
+        return self._directory_revision
 
     @property
     def sync_token(self) -> tuple[int, int, int, int]:
         """Return every version a live Agent session must reconcile."""
-
-        with self._lock:
-            revision = self._revision
-            directory_revision = self._directory_revision
         return (
-            revision,
-            directory_revision,
-            self._activation.revision,
-            self._customizations.revision,
+            self._revision,
+            self._directory_revision,
+            self._activation._revision,
+            self._customizations._revision,
         )
 
     def _bump_revision_locked(self) -> None:

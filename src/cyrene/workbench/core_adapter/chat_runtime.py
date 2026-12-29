@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import inspect
+import threading
+import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeAlias
 
+from cyrene.core.context import ContextStoreRouter
 from cyrene.core.permission import runtime_permission_mode
 from cyrene.core.plugin import application_plugin_scope, default_plugin_impl_directory
 from cyrene.plugins.model_router import MODEL_ROUTER_PLUGIN
@@ -18,6 +21,47 @@ from .bridge import WorkbenchChatResult, WorkbenchSessionBridge
 from cyrene.localization import app_language
 
 _FINAL_REPLY_EVENTS = frozenset({"reply_start", "reply_delta", "reply_done"})
+_REAL_BRIDGE_OPEN = WorkbenchSessionBridge.open.__func__
+_SHARED_ROUTERS_LOCK = threading.Lock()
+_SHARED_ROUTERS: weakref.WeakKeyDictionary[Any, dict[str, ContextStoreRouter]] = weakref.WeakKeyDictionary()
+
+
+def shared_context_router_for(runtime: Any, state_root: Path) -> ContextStoreRouter:
+    context_dir = (Path(state_root) / "context").expanduser().resolve()
+    key = str(context_dir)
+    with _SHARED_ROUTERS_LOCK:
+        routers = _SHARED_ROUTERS.get(runtime)
+        if routers is None:
+            routers = {}
+            _SHARED_ROUTERS[runtime] = routers
+        router = routers.get(key)
+        if router is not None and not getattr(router, "_closed", False):
+            return router
+        router = ContextStoreRouter(context_dir, max_open_trees=64)
+        routers[key] = router
+        return router
+
+
+def close_shared_context_routers(runtime: Any) -> None:
+    with _SHARED_ROUTERS_LOCK:
+        routers = _SHARED_ROUTERS.pop(runtime, None)
+    for router in (routers or {}).values():
+        try:
+            router.close()
+        except Exception:
+            pass
+
+
+def open_bridge_with_shared_router(
+    runtime: Any,
+    state_root: Path,
+    workspace_dir: str,
+    plugin_root: Path,
+    **kwargs: Any,
+) -> WorkbenchSessionBridge:
+    if getattr(WorkbenchSessionBridge.open, "__func__", None) is _REAL_BRIDGE_OPEN:
+        kwargs["store"] = shared_context_router_for(runtime, state_root)
+    return WorkbenchSessionBridge.open(state_root, workspace_dir, plugin_root, **kwargs)
 
 PublishCallable: TypeAlias = Callable[[dict[str, Any]], Any | Awaitable[Any]]
 

@@ -182,85 +182,60 @@ def normalize_session_config_options(raw: Any) -> list[dict[str, Any]]:
     return result
 
 
+def _mcp_env_vars(raw_env: Any) -> list[acp_schema.EnvVariable]:
+    if isinstance(raw_env, dict):
+        return [acp_schema.EnvVariable(name=str(k), value=str(v)) for k, v in raw_env.items()]
+    if isinstance(raw_env, list):
+        return [acp_schema.EnvVariable(name=str(e["name"]), value=str(e.get("value") or "")) for e in raw_env if isinstance(e, dict) and e.get("name")]
+    return []
+
+
+def _dict_to_official_mcp_server(item: dict[str, Any], *, http_ok: bool, sse_ok: bool) -> tuple[str, Any] | None:
+    transport = str(item.get("type") or item.get("transport") or "stdio").strip().lower()
+    name = str(item.get("name") or "").strip()
+    if not name:
+        return None
+    if transport in {"http", "sse"}:
+        allowed = http_ok if transport == "http" else sse_ok
+        url = str(item.get("url") or "").strip() if allowed else ""
+        if not url:
+            return None
+        headers = [acp_schema.HttpHeader(name=str(h["name"]), value=str(h["value"])) for h in (item.get("headers") or []) if isinstance(h, dict) and h.get("name")]
+        cls = acp_schema.HttpMcpServer if transport == "http" else acp_schema.SseMcpServer
+        return name, cls(name=name, type=transport, url=url, headers=headers)
+    command = str(item.get("command") or "").strip()
+    if not command:
+        return None
+    return name, acp_schema.McpServerStdio(name=name, command=command, args=[str(a) for a in (item.get("args") or [])], env=_mcp_env_vars(item.get("env")))
+
+
 def build_official_mcp_servers(
     raw_servers: list[Any] | None,
     agent_capabilities: dict[str, Any] | None = None,
 ) -> list[Any]:
-    """Convert raw MCP server specs into official ACP SDK MCP server models.
-
-    Filters HTTP/SSE transports against the agent's negotiated
-    ``mcpCapabilities`` while always permitting ``stdio`` (required by ACP v1).
-    """
+    """Convert raw MCP server specs into official ACP SDK MCP server models."""
     if not isinstance(raw_servers, list):
         return []
-    mcp_caps = (
-        agent_capabilities.get("mcpCapabilities")
-        if isinstance(agent_capabilities, dict)
-        and isinstance(agent_capabilities.get("mcpCapabilities"), dict)
-        else {}
-    )
+    mcp_caps = agent_capabilities.get("mcpCapabilities") if isinstance(agent_capabilities, dict) and isinstance(agent_capabilities.get("mcpCapabilities"), dict) else {}
     http_ok = bool(mcp_caps.get("http") is True)
     sse_ok = bool(mcp_caps.get("sse") is True)
     result: list[Any] = []
+    seen_names: set[str] = set()
     for item in raw_servers:
         if isinstance(item, (acp_schema.McpServerStdio, acp_schema.HttpMcpServer, acp_schema.SseMcpServer)):
-            if isinstance(item, acp_schema.HttpMcpServer) and not http_ok:
+            if (isinstance(item, acp_schema.HttpMcpServer) and not http_ok) or (isinstance(item, acp_schema.SseMcpServer) and not sse_ok):
                 continue
-            if isinstance(item, acp_schema.SseMcpServer) and not sse_ok:
+            item_name = str(getattr(item, "name", "") or "").strip()
+            if item_name and item_name in seen_names:
                 continue
+            if item_name:
+                seen_names.add(item_name)
             result.append(item)
-            continue
-        if not isinstance(item, dict):
-            continue
-        transport = str(item.get("type") or item.get("transport") or "stdio").strip().lower()
-        name = str(item.get("name") or "").strip()
-        if not name:
-            continue
-        if transport == "http":
-            if not http_ok:
-                continue
-            url = str(item.get("url") or "").strip()
-            if not url:
-                continue
-            headers = [
-                acp_schema.HttpHeader(name=str(h["name"]), value=str(h["value"]))
-                for h in (item.get("headers") or [])
-                if isinstance(h, dict) and h.get("name")
-            ]
-            result.append(acp_schema.HttpMcpServer(name=name, type="http", url=url, headers=headers))
-        elif transport == "sse":
-            if not sse_ok:
-                continue
-            url = str(item.get("url") or "").strip()
-            if not url:
-                continue
-            headers = [
-                acp_schema.HttpHeader(name=str(h["name"]), value=str(h["value"]))
-                for h in (item.get("headers") or [])
-                if isinstance(h, dict) and h.get("name")
-            ]
-            result.append(acp_schema.SseMcpServer(name=name, type="sse", url=url, headers=headers))
-        else:
-            command = str(item.get("command") or "").strip()
-            if not command:
-                continue
-            args = [str(a) for a in (item.get("args") or [])]
-            raw_env = item.get("env") or []
-            env_vars: list[acp_schema.EnvVariable] = []
-            if isinstance(raw_env, dict):
-                env_vars = [
-                    acp_schema.EnvVariable(name=str(k), value=str(v))
-                    for k, v in raw_env.items()
-                ]
-            elif isinstance(raw_env, list):
-                env_vars = [
-                    acp_schema.EnvVariable(name=str(e["name"]), value=str(e.get("value") or ""))
-                    for e in raw_env
-                    if isinstance(e, dict) and e.get("name")
-                ]
-            result.append(
-                acp_schema.McpServerStdio(name=name, command=command, args=args, env=env_vars)
-            )
+        elif isinstance(item, dict):
+            built = _dict_to_official_mcp_server(item, http_ok=http_ok, sse_ok=sse_ok)
+            if built is not None and built[0] not in seen_names:
+                seen_names.add(built[0])
+                result.append(built[1])
     return result
 
 
@@ -616,6 +591,7 @@ class AcpStdioDriver:
             session_key=session_key,
             cwd=str(request.workspace_path or "").strip() or None,
             keep_warm=bool(request.keep_warm),
+            validated=True,
         )
         transport.permission_evaluator = request.permission_evaluator
         return AcpConnection(
@@ -1258,6 +1234,7 @@ async def run_external_agent_turn(
     terminal_payload: dict[str, Any] = {}
     prompt_task: asyncio.Task[Any] | None = None
     event_task: asyncio.Task[dict[str, Any]] | None = None
+    cancel_task: asyncio.Task[bool] | None = None
     event_iterator: AsyncIterator[dict[str, Any]] | None = None
     force_close_transport = False
 
@@ -1311,6 +1288,7 @@ async def run_external_agent_turn(
 
         event_iterator = connection.events()
         event_task = asyncio.create_task(anext(event_iterator))
+        cancel_task = asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
         cancelled = False
 
         while True:
@@ -1321,7 +1299,7 @@ async def run_external_agent_turn(
             turn_done = False
 
             while not turn_done:
-                waiting = {t for t in (prompt_task, event_task) if t is not None}
+                waiting = {t for t in (prompt_task, event_task, None if cancelled else cancel_task) if t is not None}
                 if not waiting:
                     turn_done = True
                     break
@@ -1350,22 +1328,13 @@ async def run_external_agent_turn(
                     except AcpTransportError as exc:
                         force_close_transport = True
                         status = "failed"
-                        terminal_payload = {
-                            "runId": run_id,
-                            "failureKind": exc.kind,
-                            "error": str(exc),
-                        }
+                        terminal_payload = {"runId": run_id, "failureKind": exc.kind, "error": str(exc)}
                         await publish(
                             event_envelope(
-                                type="run.failed",
-                                payload=terminal_payload,
-                                agent_id=connection.agent_id,
-                                installation_id=connection.installation_id,
-                                chat_id=chat_id,
-                                run_id=run_id,
-                                session_id=connection.session_id,
-                                actor_id=effective_actor,
-                                parent_run_id=parent_run_id,
+                                type="run.failed", payload=terminal_payload,
+                                agent_id=connection.agent_id, installation_id=connection.installation_id,
+                                chat_id=chat_id, run_id=run_id, session_id=connection.session_id,
+                                actor_id=effective_actor, parent_run_id=parent_run_id,
                             )
                         )
                         prompt_task = None
@@ -1374,7 +1343,7 @@ async def run_external_agent_turn(
                     prompt_task = None
                     # Drain any trailing session/update notifications already flushed by the agent.
                     await asyncio.sleep(0)
-                    while event_task is not None:
+                    while event_task is not None and (event_task.done() or connection.transport.notifications_pending):
                         try:
                             event = await asyncio.wait_for(asyncio.shield(event_task), timeout=0.05)
                         except asyncio.TimeoutError:
@@ -1392,6 +1361,7 @@ async def run_external_agent_turn(
                             event_task = None
                             break
                         event_task = asyncio.create_task(anext(event_iterator))
+                        await asyncio.sleep(0)
                     turn_done = True
 
                 if cancel_event is not None and cancel_event.is_set() and not cancelled:
@@ -1447,14 +1417,12 @@ async def run_external_agent_turn(
                 logger.warning("ACP graceful cancel failed for %s", run_id, exc_info=True)
         raise
     finally:
-        if event_task is not None and not event_task.done():
-            event_task.cancel()
-            await asyncio.gather(event_task, return_exceptions=True)
+        for task in (cancel_task, event_task, prompt_task):
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         if event_iterator is not None:
             await event_iterator.aclose()
-        if prompt_task is not None and not prompt_task.done():
-            prompt_task.cancel()
-            await asyncio.gather(prompt_task, return_exceptions=True)
         _unregister_active_connection(chat_id, effective_actor, connection)
         await connection.close(force_close_transport=force_close_transport)
 

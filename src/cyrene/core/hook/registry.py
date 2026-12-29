@@ -185,6 +185,74 @@ class _Barrier:
 WorkItem = str | _DispatchRequest | _PreToolRequest | _PreToolBatchRequest | _Barrier
 
 
+async def _run_pre_tool_non_permission(
+    hook_set: Any, calls: tuple[Any, ...], contexts: list[list[dict[str, str]]] | None,
+) -> list[dict[str, Any] | BaseException]:
+    async def _one(idx: int, name: str, arguments: Mapping[str, Any], stamp: datetime, permission: Mapping[str, Any] | None) -> dict[str, Any] | BaseException:
+        try:
+            return await hook_set._run_pre_tool(
+                name, arguments, stamp, permission=permission,
+                contexts=contexts[idx] if contexts is not None else None,
+                skip_plugin_ids=frozenset({"core.permission"}), _prepared=True,
+            )
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            return exc
+
+    if len(calls) > 1:
+        return list(await asyncio.gather(*(_one(i, *call) for i, call in enumerate(calls))))
+    return [await _one(0, *calls[0])] if calls else []
+
+
+async def _deliver_one_persisted(
+    hook_set: Any,
+    delivery: Any,
+    debug_enabled: bool,
+    *,
+    before_non_ok: Callable[[], None] | None = None,
+) -> str:
+    if hook_set._plugins.resolve(delivery.hook.plugin_id) is None:
+        if before_non_ok is not None:
+            before_non_ok()
+        hook_set._persistence.block(delivery.sequence, f"Plugin is not registered: {delivery.hook.plugin_id}")
+        log_operation(
+            logger, "hook.set", "deliver_persisted", phase="blocked", level=logging.WARNING,
+            tree_id=hook_set.tree_id, sequence=delivery.sequence, hook_id=delivery.hook.id,
+            plugin_id=delivery.hook.plugin_id, event=delivery.event.name, reason="plugin_not_registered",
+        )
+        return "blocked"
+    try:
+        await hook_set._call(delivery.hook, delivery.event)
+    except asyncio.CancelledError:
+        if before_non_ok is not None:
+            before_non_ok()
+        hook_set._persistence.release(delivery.sequence)
+        log_operation(
+            logger, "hook.set", "deliver_persisted", phase="cancelled", level=logging.WARNING,
+            tree_id=hook_set.tree_id, sequence=delivery.sequence, hook_id=delivery.hook.id,
+            plugin_id=delivery.hook.plugin_id, event=delivery.event.name, released=True,
+        )
+        raise
+    except PLUGIN_BOUNDARY_ERRORS as exc:
+        if before_non_ok is not None:
+            before_non_ok()
+        hook_set._persistence.fail(delivery.sequence, str(exc))
+        log_operation(
+            logger, "hook.set", "deliver_persisted", phase="failed", level=logging.ERROR, exc_info=True,
+            tree_id=hook_set.tree_id, sequence=delivery.sequence, hook_id=delivery.hook.id,
+            plugin_id=delivery.hook.plugin_id, event=delivery.event.name, message="Hook Plugin failed", error=exc,
+        )
+        return "failed"
+    if debug_enabled:
+        log_operation(
+            logger, "hook.set", "deliver_persisted", phase="completed",
+            tree_id=hook_set.tree_id, sequence=delivery.sequence, hook_id=delivery.hook.id,
+            plugin_id=delivery.hook.plugin_id, event=delivery.event.name, attempts=delivery.attempts,
+        )
+    return "completed"
+
+
 class HookSet:
     """Persistent Hooks owned and serially executed by one context tree.
 
@@ -941,26 +1009,11 @@ class HookSet:
                     self._plugins.is_active(hook.plugin_id, probe)
                     for hook in non_permission_hooks
                 )
-            results: list[dict[str, Any] | BaseException] = []
-            if not has_non_permission:
-                for _name, arguments, _time, _permission in calls:
-                    results.append(dict(arguments))
-            else:
-                for index, (name, arguments, time, permission) in enumerate(calls):
-                    try:
-                        results.append(await self._run_pre_tool(
-                            name,
-                            arguments,
-                            time,
-                            permission=permission,
-                            contexts=contexts[index] if contexts is not None else None,
-                            skip_plugin_ids=frozenset({"core.permission"}),
-                            _prepared=True,
-                        ))
-                    except asyncio.CancelledError:
-                        raise
-                    except BaseException as exc:
-                        results.append(exc)
+            results: list[dict[str, Any] | BaseException] = (
+                [dict(arguments) for _name, arguments, _time, _permission in calls]
+                if not has_non_permission
+                else await _run_pre_tool_non_permission(self, calls, contexts)
+            )
 
             grouped: dict[str, tuple[Hook, list[int]]] = {}
             for index, ((name, _arguments, time, permission), current) in enumerate(
@@ -1089,222 +1142,68 @@ class HookSet:
 
     async def _drain_persisted(self) -> None:
         await self._prepare_dispatch()
-        processed = 0
-        failed = 0
-        blocked = 0
+        processed = failed = blocked = 0
         debug_enabled = logger.isEnabledFor(logging.DEBUG)
         if debug_enabled:
-            log_operation(
-                logger,
-                "hook.set",
-                "drain_persisted",
-                phase="started",
-                tree_id=self.tree_id,
-            )
+            log_operation(logger, "hook.set", "drain_persisted", phase="started", tree_id=self.tree_id)
         claim_batch = getattr(self._persistence, "claim_batch", None)
         complete_batch = getattr(self._persistence, "complete_batch", None)
-        complete_and_claim_batch = getattr(
-            self._persistence, "complete_batch_and_claim_batch", None
-        )
+        complete_and_claim_batch = getattr(self._persistence, "complete_batch_and_claim_batch", None)
         release_batch = getattr(self._persistence, "release_batch", None)
-        if (
-            callable(claim_batch)
-            and callable(complete_batch)
-            and callable(complete_and_claim_batch)
-            and callable(release_batch)
-        ):
+        if callable(claim_batch) and callable(complete_batch) and callable(complete_and_claim_batch) and callable(release_batch):
             batch = claim_batch(64)
             while batch:
                 batch_mutation_seq = self._mutation_seq
                 completed_seqs: list[int] = []
                 interrupted_for_reclaim = False
+
+                def _flush_completed() -> None:
+                    if completed_seqs:
+                        complete_batch(completed_seqs)
+                        completed_seqs.clear()
+
                 for idx, delivery in enumerate(batch):
                     if idx > 0 and self._mutation_seq != batch_mutation_seq:
-                        if completed_seqs:
-                            complete_batch(completed_seqs)
-                            completed_seqs.clear()
+                        _flush_completed()
                         release_batch([item.sequence for item in batch[idx:]])
                         interrupted_for_reclaim = True
                         break
-                    if self._plugins.resolve(delivery.hook.plugin_id) is None:
-                        if completed_seqs:
-                            complete_batch(completed_seqs)
-                            completed_seqs.clear()
-                        blocked += 1
-                        self._persistence.block(
-                            delivery.sequence,
-                            f"Plugin is not registered: {delivery.hook.plugin_id}",
-                        )
-                        log_operation(
-                            logger,
-                            "hook.set",
-                            "deliver_persisted",
-                            phase="blocked",
-                            level=logging.WARNING,
-                            tree_id=self.tree_id,
-                            sequence=delivery.sequence,
-                            hook_id=delivery.hook.id,
-                            plugin_id=delivery.hook.plugin_id,
-                            event=delivery.event.name,
-                            reason="plugin_not_registered",
-                        )
-                        continue
                     try:
-                        await self._call(delivery.hook, delivery.event)
+                        outcome = await _deliver_one_persisted(self, delivery, debug_enabled, before_non_ok=_flush_completed)
                     except asyncio.CancelledError:
-                        if completed_seqs:
-                            complete_batch(completed_seqs)
-                            completed_seqs.clear()
                         if idx + 1 < len(batch):
                             release_batch([item.sequence for item in batch[idx + 1 :]])
-                        self._persistence.release(delivery.sequence)
-                        log_operation(
-                            logger,
-                            "hook.set",
-                            "deliver_persisted",
-                            phase="cancelled",
-                            level=logging.WARNING,
-                            tree_id=self.tree_id,
-                            sequence=delivery.sequence,
-                            hook_id=delivery.hook.id,
-                            plugin_id=delivery.hook.plugin_id,
-                            event=delivery.event.name,
-                            released=True,
-                        )
                         raise
-                    except PLUGIN_BOUNDARY_ERRORS as exc:
-                        if completed_seqs:
-                            complete_batch(completed_seqs)
-                            completed_seqs.clear()
-                        failed += 1
-                        self._persistence.fail(delivery.sequence, str(exc))
-                        log_operation(
-                            logger,
-                            "hook.set",
-                            "deliver_persisted",
-                            phase="failed",
-                            level=logging.ERROR,
-                            exc_info=True,
-                            tree_id=self.tree_id,
-                            sequence=delivery.sequence,
-                            hook_id=delivery.hook.id,
-                            plugin_id=delivery.hook.plugin_id,
-                            event=delivery.event.name,
-                            message="Hook Plugin failed",
-                            error=exc,
-                        )
-                    else:
+                    if outcome == "completed":
                         processed += 1
                         completed_seqs.append(delivery.sequence)
-                        if debug_enabled:
-                            log_operation(
-                                logger,
-                                "hook.set",
-                                "deliver_persisted",
-                                phase="completed",
-                                tree_id=self.tree_id,
-                                sequence=delivery.sequence,
-                                hook_id=delivery.hook.id,
-                                plugin_id=delivery.hook.plugin_id,
-                                event=delivery.event.name,
-                                attempts=delivery.attempts,
-                            )
-                if interrupted_for_reclaim:
-                    batch = claim_batch(64)
-                else:
-                    batch = complete_and_claim_batch(completed_seqs, 64)
+                    elif outcome == "blocked":
+                        blocked += 1
+                    else:
+                        failed += 1
+                batch = claim_batch(64) if interrupted_for_reclaim else complete_and_claim_batch(completed_seqs, 64)
         else:
             complete_and_claim = getattr(self._persistence, "complete_and_claim_next", None)
             delivery = self._persistence.claim_next()
             while delivery is not None:
-                if self._plugins.resolve(delivery.hook.plugin_id) is None:
-                    blocked += 1
-                    self._persistence.block(
-                        delivery.sequence,
-                        f"Plugin is not registered: {delivery.hook.plugin_id}",
-                    )
-                    log_operation(
-                        logger,
-                        "hook.set",
-                        "deliver_persisted",
-                        phase="blocked",
-                        level=logging.WARNING,
-                        tree_id=self.tree_id,
-                        sequence=delivery.sequence,
-                        hook_id=delivery.hook.id,
-                        plugin_id=delivery.hook.plugin_id,
-                        event=delivery.event.name,
-                        reason="plugin_not_registered",
-                    )
-                    delivery = self._persistence.claim_next()
-                    continue
-                try:
-                    await self._call(delivery.hook, delivery.event)
-                except asyncio.CancelledError:
-                    self._persistence.release(delivery.sequence)
-                    log_operation(
-                        logger,
-                        "hook.set",
-                        "deliver_persisted",
-                        phase="cancelled",
-                        level=logging.WARNING,
-                        tree_id=self.tree_id,
-                        sequence=delivery.sequence,
-                        hook_id=delivery.hook.id,
-                        plugin_id=delivery.hook.plugin_id,
-                        event=delivery.event.name,
-                        released=True,
-                    )
-                    raise
-                except PLUGIN_BOUNDARY_ERRORS as exc:
-                    failed += 1
-                    self._persistence.fail(delivery.sequence, str(exc))
-                    log_operation(
-                        logger,
-                        "hook.set",
-                        "deliver_persisted",
-                        phase="failed",
-                        level=logging.ERROR,
-                        exc_info=True,
-                        tree_id=self.tree_id,
-                        sequence=delivery.sequence,
-                        hook_id=delivery.hook.id,
-                        plugin_id=delivery.hook.plugin_id,
-                        event=delivery.event.name,
-                        message="Hook Plugin failed",
-                        error=exc,
-                    )
-                    delivery = self._persistence.claim_next()
-                else:
+                outcome = await _deliver_one_persisted(self, delivery, debug_enabled)
+                if outcome == "completed":
                     processed += 1
-                    if debug_enabled:
-                        log_operation(
-                            logger,
-                            "hook.set",
-                            "deliver_persisted",
-                            phase="completed",
-                            tree_id=self.tree_id,
-                            sequence=delivery.sequence,
-                            hook_id=delivery.hook.id,
-                            plugin_id=delivery.hook.plugin_id,
-                            event=delivery.event.name,
-                            attempts=delivery.attempts,
-                        )
                     if callable(complete_and_claim):
                         delivery = complete_and_claim(delivery.sequence)
                     else:
                         self._persistence.complete(delivery.sequence)
                         delivery = self._persistence.claim_next()
+                else:
+                    if outcome == "blocked":
+                        blocked += 1
+                    else:
+                        failed += 1
+                    delivery = self._persistence.claim_next()
         if debug_enabled:
             log_operation(
-                logger,
-                "hook.set",
-                "drain_persisted",
-                phase="completed",
-                tree_id=self.tree_id,
-                processed=processed,
-                failed=failed,
-                blocked=blocked,
+                logger, "hook.set", "drain_persisted", phase="completed",
+                tree_id=self.tree_id, processed=processed, failed=failed, blocked=blocked,
             )
 
     def _worker_main(self) -> None:
@@ -1438,24 +1337,18 @@ class HookSet:
                 thread=threading.current_thread().name,
             )
 
-    def wake(self) -> None:
+    def wake(self, *, known_work: bool = False) -> None:
         """Schedule all pending persistent deliveries in sequence order."""
-
         with self._lock:
             if self._closed or self._wake_enqueued:
                 return
-            if not self._persistence.has_work():
+            if not known_work and not self._persistence.has_work():
                 return
             self._ensure_worker_locked()
             self._wake_enqueued = True
             self._enqueue_work_locked("wake")
-        log_operation(
-            logger,
-            "hook.set",
-            "wake",
-            phase="queued",
-            tree_id=self.tree_id,
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            log_operation(logger, "hook.set", "wake", phase="queued", tree_id=self.tree_id)
 
     async def dispatch(self, event: HookEvent, *, checkpoint=None) -> tuple[Any, ...]:
         if event.tree_id != self.tree_id:

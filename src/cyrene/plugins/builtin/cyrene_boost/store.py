@@ -9,6 +9,8 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from cyrene.platform.persistence.sqlite_pool import pooled_connection
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -27,29 +29,35 @@ def _json_loads(raw: str | None, default: Any) -> Any:
         return default
 
 
+def _enable_wal(path: Path) -> None:
+    conn = sqlite3.connect(str(path), timeout=30.0)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    finally:
+        conn.close()
+
+
 class BoostStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        _enable_wal(self.path)
         self._init_schema()
 
     @contextmanager
-    def _conn(self):
-        conn = sqlite3.connect(str(self.path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA foreign_keys=ON")
+    def _conn(self, *, write: bool = True):
+        with pooled_connection(
+            self.path,
+            timeout=30.0,
+            busy_timeout_ms=5000,
+            row_factory=sqlite3.Row,
+            foreign_keys=True,
+            write=write,
+        ) as conn:
             yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def _init_schema(self) -> None:
-        with self._conn() as conn:
+        with self._conn(write=True) as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS boost_groups (
@@ -180,7 +188,7 @@ class BoostStore:
                     conn.execute(f"ALTER TABLE boost_tasks ADD COLUMN {col_name} {col_def}")
 
     def replay_receipt(self, key: str, fingerprint: str) -> dict[str, Any] | None:
-        with self._conn() as conn:
+        with self._conn(write=False) as conn:
             row = conn.execute(
                 "SELECT fingerprint, response_json FROM boost_receipts WHERE receipt_key = ?",
                 (key,),
@@ -479,7 +487,7 @@ class BoostStore:
         return {"group_id": group_id, "version": version, "text": text, "updated_by": updated_by, "created_at": now}
 
     def latest_constraint(self, group_id: str) -> dict[str, Any] | None:
-        with self._conn() as conn:
+        with self._conn(write=False) as conn:
             row = conn.execute(
                 "SELECT * FROM boost_constraints WHERE group_id = ? ORDER BY version DESC LIMIT 1",
                 (group_id,),
@@ -487,12 +495,12 @@ class BoostStore:
             return dict(row) if row is not None else None
 
     def get_group(self, group_id: str) -> dict[str, Any] | None:
-        with self._conn() as conn:
+        with self._conn(write=False) as conn:
             row = conn.execute("SELECT * FROM boost_groups WHERE group_id = ?", (group_id,)).fetchone()
             return self._group_dict(row) if row is not None else None
 
     def get_task(self, group_id: str, task_key: str) -> dict[str, Any] | None:
-        with self._conn() as conn:
+        with self._conn(write=False) as conn:
             row = conn.execute(
                 "SELECT * FROM boost_tasks WHERE group_id = ? AND task_key = ?",
                 (group_id, task_key),
@@ -502,7 +510,7 @@ class BoostStore:
     def find_task_by_session(self, session_id: str) -> dict[str, Any] | None:
         if not session_id:
             return None
-        with self._conn() as conn:
+        with self._conn(write=False) as conn:
             row = conn.execute(
                 "SELECT * FROM boost_tasks WHERE session_id = ? LIMIT 1",
                 (session_id,),
@@ -536,7 +544,7 @@ class BoostStore:
                 )
 
     def list_pending_wakeups(self, group_id: str) -> list[dict[str, Any]]:
-        with self._conn() as conn:
+        with self._conn(write=False) as conn:
             rows = conn.execute(
                 """
                 SELECT request_id, group_id, message, attempts, last_error, created_at, updated_at
@@ -565,7 +573,7 @@ class BoostStore:
             return int(cur.rowcount or 0)
 
     def active_group_ids(self) -> list[str]:
-        with self._conn() as conn:
+        with self._conn(write=False) as conn:
             return [row[0] for row in conn.execute(
                 "SELECT group_id FROM boost_groups WHERE status IN ('running','blocked')"
             )]
@@ -577,7 +585,7 @@ class BoostStore:
         active_only: bool = False,
         include_messages: bool = True,
     ) -> list[dict[str, Any]]:
-        with self._conn() as conn:
+        with self._conn(write=False) as conn:
             if active_only:
                 rows = conn.execute(
                     """
@@ -604,7 +612,7 @@ class BoostStore:
         return snapshots
 
     def get_group_snapshot(self, group_id: str, *, include_messages: bool = True) -> dict[str, Any] | None:
-        with self._conn() as conn:
+        with self._conn(write=False) as conn:
             g_row = conn.execute("SELECT * FROM boost_groups WHERE group_id = ?", (group_id,)).fetchone()
             if g_row is None:
                 return None

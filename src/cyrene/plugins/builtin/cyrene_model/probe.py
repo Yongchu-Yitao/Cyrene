@@ -185,6 +185,15 @@ async def _complete(
     if plugin is None:
         raise ValueError("Selected model Provider Plugin is not available")
     active_runtime = runtime or application_model_runtime(registry)
+    from cyrene.core.plugin import application_plugin_service
+
+    probe_services: dict[str, Any] = {
+        "model_connection": connection,
+        "model_profile": profile,
+    }
+    http_pool = application_plugin_service("model_http_clients")
+    if http_pool is not None:
+        probe_services["model_http_clients"] = http_pool
     outcome = await active_runtime.call(
         plugin.name,
         {
@@ -206,10 +215,7 @@ async def _complete(
                     "provider": provider_id,
                 },
             },
-            services={
-                "model_connection": connection,
-                "model_profile": profile,
-            },
+            services=probe_services,
         ),
     )
     if not outcome.success:

@@ -7,17 +7,25 @@ import sqlite3
 import threading
 from contextlib import suppress
 from pathlib import Path
+from ..context.router import run_on_tree_db
 
 
 class HookActionStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, router=None, tree_id: str = ""):
         self.path = path
+        self._router = router
+        self._tree_id = str(tree_id or "")
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
         self._conn_ino: int | None = None
         self._table_exists: bool | None = None
         self._table_check_version: int | None = None
         self._known_empty_version: int | None = None
+
+    def _run_shared(self, fn):
+        if self._router is not None and self._tree_id:
+            return self._router.run_on_tree_db(self._tree_id, fn)
+        return None
 
     def _close_conn_locked(self) -> None:
         conn = self._conn
@@ -89,49 +97,50 @@ class HookActionStore:
         self._table_check_version = version
         return exists
 
-    def record(self, entries):
-        if not entries:
-            return []
-        with self._lock:
-            db = self._connection_locked(create=True)
-            assert db is not None
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                db.execute(
-                    """CREATE TABLE IF NOT EXISTS user_hook_actions (
-                    id TEXT PRIMARY KEY, target TEXT NOT NULL, body TEXT NOT NULL,
-                    run TEXT NOT NULL, time TEXT NOT NULL, consumer TEXT)"""
+    def _record_on_db(self, db: sqlite3.Connection, entries):
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS user_hook_actions (
+                id TEXT PRIMARY KEY, target TEXT NOT NULL, body TEXT NOT NULL,
+                run TEXT NOT NULL, time TEXT NOT NULL, consumer TEXT)"""
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_hook_messages_run "
+                "ON user_hook_actions(run) WHERE target='message'"
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_hook_actions_target_consumer "
+                "ON user_hook_actions(target, consumer)"
+            )
+            fresh = []
+            for key, target, body, run, time in entries:
+                row = db.execute(
+                    "INSERT OR IGNORE INTO user_hook_actions VALUES(?,?,?,?,?,NULL)",
+                    (key, target, json.dumps(body, ensure_ascii=False), run, time),
                 )
-                db.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_hook_messages_run "
-                    "ON user_hook_actions(run) WHERE target='message'"
-                )
-                db.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_hook_actions_target_consumer "
-                    "ON user_hook_actions(target, consumer)"
-                )
-                fresh = []
-                for key, target, body, run, time in entries:
-                    row = db.execute(
-                        "INSERT OR IGNORE INTO user_hook_actions VALUES(?,?,?,?,?,NULL)",
-                        (key, target, json.dumps(body, ensure_ascii=False), run, time),
-                    )
-                    if row.rowcount:
-                        fresh.append((key, target, body, run, time))
-                db.execute("COMMIT")
-            except Exception:
-                with suppress(sqlite3.OperationalError):
-                    db.execute("ROLLBACK")
-                raise
-            self._table_exists = True
-            self._known_empty_version = None
-            return fresh
+                if row.rowcount:
+                    fresh.append((key, target, body, run, time))
+            db.execute("COMMIT")
+        except Exception:
+            with suppress(sqlite3.OperationalError):
+                db.execute("ROLLBACK")
+            raise
+        self._table_exists = True
+        self._known_empty_version = None
+        return fresh
 
-    def take(self, target, consumer):
-        with self._lock:
-            db = self._connection_locked(create=False)
-            if db is None:
+    def _take_on_db(self, db: sqlite3.Connection, target, consumer, *, shared: bool = False):
+        if shared:
+            if self._table_exists is False:
                 return []
+            if self._table_exists is None:
+                self._table_exists = (
+                    db.execute("SELECT 1 FROM sqlite_master WHERE name='user_hook_actions'").fetchone() is not None
+                )
+                if not self._table_exists:
+                    return []
+        else:
             version = self._data_version_locked(db)
             if not self._has_table_locked(db, version):
                 return []
@@ -139,57 +148,93 @@ class HookActionStore:
                 return [
                     json.loads(row[0])
                     for row in db.execute(
-                        "SELECT body FROM user_hook_actions "
-                        "WHERE target=? AND consumer=? ORDER BY rowid",
+                        "SELECT body FROM user_hook_actions WHERE target=? AND consumer=? ORDER BY rowid",
                         (target, consumer),
                     )
                 ]
-            has_unconsumed = (
-                db.execute(
-                    "SELECT 1 FROM user_hook_actions WHERE consumer IS NULL LIMIT 1"
-                ).fetchone()
-                is not None
-            )
-            if not has_unconsumed:
+        has_unconsumed = (
+            db.execute("SELECT 1 FROM user_hook_actions WHERE consumer IS NULL LIMIT 1").fetchone() is not None
+        )
+        if not has_unconsumed:
+            if not shared:
                 self._known_empty_version = version
-                return [
-                    json.loads(row[0])
-                    for row in db.execute(
-                        "SELECT body FROM user_hook_actions "
-                        "WHERE target=? AND consumer=? ORDER BY rowid",
-                        (target, consumer),
-                    )
-                ]
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                db.execute(
-                    "UPDATE user_hook_actions SET consumer=? WHERE target=? AND consumer IS NULL",
-                    (consumer, target),
-                )
-                rows = db.execute(
+            return [
+                json.loads(row[0])
+                for row in db.execute(
                     "SELECT body FROM user_hook_actions WHERE target=? AND consumer=? ORDER BY rowid",
                     (target, consumer),
-                ).fetchall()
-                db.execute("COMMIT")
-            except Exception:
-                with suppress(sqlite3.OperationalError):
-                    db.execute("ROLLBACK")
-                raise
-            self._known_empty_version = None
-            return [json.loads(row[0]) for row in rows]
+                )
+            ]
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.execute(
+                "UPDATE user_hook_actions SET consumer=? WHERE target=? AND consumer IS NULL",
+                (consumer, target),
+            )
+            rows = db.execute(
+                "SELECT body FROM user_hook_actions WHERE target=? AND consumer=? ORDER BY rowid",
+                (target, consumer),
+            ).fetchall()
+            db.execute("COMMIT")
+        except Exception:
+            with suppress(sqlite3.OperationalError):
+                db.execute("ROLLBACK")
+            raise
+        self._known_empty_version = None
+        return [json.loads(row[0]) for row in rows]
 
-    def messages(self, *, run_id=None):
-        with self._lock:
-            db = self._connection_locked(create=False)
-            if db is None:
+    def _messages_on_db(self, db: sqlite3.Connection, *, run_id=None, shared: bool = False):
+        if shared:
+            if self._table_exists is False:
                 return []
+            if self._table_exists is None:
+                self._table_exists = (
+                    db.execute("SELECT 1 FROM sqlite_master WHERE name='user_hook_actions'").fetchone() is not None
+                )
+                if not self._table_exists:
+                    return []
+        else:
             version = self._data_version_locked(db)
             if not self._has_table_locked(db, version):
                 return []
-            selection = "SELECT id,run,time,body FROM user_hook_actions WHERE target='message'"
-            if run_id is not None:
-                selection += " AND run=?"
-            rows = db.execute(
-                selection + " ORDER BY rowid", () if run_id is None else (run_id,)
-            ).fetchall()
-            return [(key, run, time, json.loads(body)) for key, run, time, body in rows]
+        selection = "SELECT id,run,time,body FROM user_hook_actions WHERE target='message'"
+        if run_id is not None:
+            selection += " AND run=?"
+        rows = db.execute(selection + " ORDER BY rowid", () if run_id is None else (run_id,)).fetchall()
+        return [(key, run, time, json.loads(body)) for key, run, time, body in rows]
+
+    def record(self, entries):
+        if not entries:
+            return []
+        with self._lock:
+            if self._router is not None and self._tree_id:
+                return run_on_tree_db(self._router, self._tree_id, lambda db: self._record_on_db(db, entries))
+            db = self._connection_locked(create=True)
+            assert db is not None
+            return self._record_on_db(db, entries)
+
+    def take(self, target, consumer):
+        with self._lock:
+            if self._router is not None and self._tree_id:
+                if self._table_exists is False:
+                    return []
+                return run_on_tree_db(
+                    self._router, self._tree_id, lambda db: self._take_on_db(db, target, consumer, shared=True)
+                )
+            db = self._connection_locked(create=False)
+            if db is None:
+                return []
+            return self._take_on_db(db, target, consumer, shared=False)
+
+    def messages(self, *, run_id=None):
+        with self._lock:
+            if self._router is not None and self._tree_id:
+                if self._table_exists is False:
+                    return []
+                return run_on_tree_db(
+                    self._router, self._tree_id, lambda db: self._messages_on_db(db, run_id=run_id, shared=True)
+                )
+            db = self._connection_locked(create=False)
+            if db is None:
+                return []
+            return self._messages_on_db(db, run_id=run_id, shared=False)

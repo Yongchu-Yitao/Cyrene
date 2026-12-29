@@ -10,12 +10,18 @@ from cyrene.plugins.builtin.cyrene_duplex.barrier import SideEffectBarrier
 from cyrene.plugins.builtin.cyrene_duplex.coordinator import DuplexCoordinator
 from cyrene.plugins.builtin.cyrene_duplex.deliver import DeliverArbiter
 from cyrene.plugins.builtin.cyrene_duplex.models import DuplexInput
+from cyrene.plugins.builtin.cyrene_duplex.recall_tools import TalkRecallRegistry
 from cyrene.plugins.builtin.cyrene_duplex.side_responder import SideResponder
 from cyrene.plugins.builtin.cyrene_duplex.store import DuplexStore
+from cyrene.plugins.builtin.cyrene_duplex.voice_adapters import (
+    ApiVoiceCapabilities,
+    CyreneApiVoiceEgress,
+    pcm16_to_wav_bytes,
+)
 
 from .clock import VirtualClock
 from .doubles import FakeAudioClient, SimAuditLog, SimDuplexHostPort
-from .invariants import check_invariants
+from .invariants import check_invariants, compute_slo_metrics
 
 ASSISTANT_ID = "assistant_global"
 
@@ -111,8 +117,9 @@ async def run_s03_side_effect_barrier_blocks_superseded_tool(tmp_path: Path) -> 
     coord.on_main_stream_started(ASSISTANT_ID, utterance_id="u1", run_id="run1")
     gen_before = coord.current_generation(ASSISTANT_ID)
 
-    # Simulate a fragment burst that activates the barrier at t=100, tool attempts commit at t=180,
-    # and user completes the pivot at t=260 (within the 350ms micro-barrier!).
+    # Simulate typing activity activating the coalescing window at t=90, fragment at t=100,
+    # tool attempt at t=180, and user completing the pivot at t=260 (within the 350ms micro-barrier!).
+    clock.schedule_at(90, lambda: coord.on_input_activity(ASSISTANT_ID, active=True, modality="typing"))
     clock.schedule_at(100, lambda: coord.admit_input(DuplexInput("r_frag", ASSISTANT_ID, "等等", received_at_ms=100)))
     clock.schedule_at(
         260,
@@ -146,8 +153,11 @@ async def run_s04_burst_fragment_coalescing(tmp_path: Path) -> None:
     coord.on_main_stream_started(ASSISTANT_ID, utterance_id="u1", run_id="run1")
     coord.on_main_stream_delta(ASSISTANT_ID, "正在生成浅灰主题页面")
 
-    clock.schedule_at(0, lambda: coord.admit_input(DuplexInput("b1", ASSISTANT_ID, "等下", received_at_ms=0)))
+    # Rapid typing burst coalesces purely via input_activity + time window (zero keyword matching).
+    clock.schedule_at(0, lambda: coord.on_input_activity(ASSISTANT_ID, active=True, modality="typing"))
+    clock.schedule_at(10, lambda: coord.admit_input(DuplexInput("b1", ASSISTANT_ID, "等下", received_at_ms=10)))
     clock.schedule_at(450, lambda: coord.admit_input(DuplexInput("b2", ASSISTANT_ID, "把主题改成蓝色", received_at_ms=450)))
+    clock.schedule_at(460, lambda: coord.on_input_activity(ASSISTANT_ID, active=False, modality="typing"))
     await clock.run_until(1600)
 
     decided = [e for e in audit.events if e["type"] == "arbitration.decided"]
@@ -363,3 +373,261 @@ async def run_s10_run_seal_race_promotion_and_restart_recovery(tmp_path: Path) -
     assert len(audit2.delivered_batches) == 1
     # Re-triggering does NOT double-deliver!
     assert await coord2.try_release_deliveries(ASSISTANT_ID, force_flush=True) is None
+
+
+async def run_s11_semantic_only_no_keyword_shortcut_and_ui_tier0(tmp_path: Path) -> None:
+    """S11: All natural language routes to semantic LLM (zero keyword shortcuts); UI actions stay 0ms Tier-0."""
+    tier1_seen: list[str] = []
+
+    async def semantic_tier1(unit, _ctx):
+        tier1_seen.append(unit.merged_text)
+        if unit.merged_text == "别说了":
+            return {
+                "decision": "PREEMPT_STOP",
+                "interrupt_main_turn": False,
+                "cancel_target_tasks": False,
+                "keep_pending_question": True,
+                "confidence": 0.96,
+                "reason_code": "mute_speech_keep_working",
+            }
+        if unit.merged_text == "嗯好":
+            return {
+                "decision": "IGNORE",
+                "interrupt_main_turn": False,
+                "keep_pending_question": True,
+                "confidence": 0.95,
+                "reason_code": "semantic_backchannel",
+            }
+        return {
+            "decision": "PREEMPT_STOP",
+            "interrupt_main_turn": True,
+            "cancel_target_tasks": False,
+            "keep_pending_question": False,
+            "confidence": 0.97,
+            "reason_code": "semantic_cancel_work",
+        }
+
+    clock, store, audit, host, coord, _ = make_sim_harness(
+        tmp_path,
+        tier1_classifier=semantic_tier1,
+        complete_window_ms=0,
+    )
+    host.status_by_session[ASSISTANT_ID] = "running"
+    coord.on_main_stream_started(ASSISTANT_ID, utterance_id="u_s11", run_id="run_s11")
+    coord.on_main_stream_delta(ASSISTANT_ID, "正在详细汇报分析过程...")
+
+    # 1. Natural language ("别说了", "嗯好") MUST go through semantic LLM (no unreliable keyword bypass!).
+    r_mute = await coord.admit_input(
+        DuplexInput("r_mute", ASSISTANT_ID, "别说了", modality="voice_transcript", received_at_ms=clock.now_ms)
+    )
+    assert r_mute["decision"]["decision"] == "PREEMPT_STOP"
+    assert r_mute["decision"]["tier"] == "tier1"
+    assert r_mute["decision"]["interrupt_main_turn"] is False
+    assert audit.model_cancel_count == 0
+
+    r_ok = await coord.admit_input(
+        DuplexInput("r_ok", ASSISTANT_ID, "嗯好", modality="text", received_at_ms=clock.now_ms)
+    )
+    assert r_ok["decision"]["decision"] == "IGNORE"
+    assert r_ok["decision"]["tier"] == "tier1"
+    assert audit.model_cancel_count == 0
+    assert tier1_seen == ["别说了", "嗯好"]
+
+    # 2. Deterministic UI stop_all action settles in 0ms on Tier-0 without invoking LLM.
+    r_ui_stop = await coord.admit_input(
+        DuplexInput("r_ui_stop", ASSISTANT_ID, "", modality="ui_action", action="stop_all", received_at_ms=clock.now_ms)
+    )
+    assert r_ui_stop["decision"]["decision"] == "PREEMPT_STOP"
+    assert r_ui_stop["decision"]["tier"] == "tier0"
+    assert r_ui_stop["decision"]["interrupt_main_turn"] is True
+    assert audit.model_cancel_count == 1
+    assert tier1_seen == ["别说了", "嗯好"]
+
+    slo = compute_slo_metrics(audit, expected_cancels=1)
+    assert slo.max_tier0_stop_ms == 0
+    assert slo.false_interruption_count == 0
+    assert check_invariants(store=store, audit=audit) == []
+
+
+async def run_s12_unified_single_pass_talk_arbiter_and_kv_prefix_stability(tmp_path: Path) -> None:
+    """S12: Single-pass streaming Talk-Arbiter settles decision on Line 1, streams Line 2+, and freezes KV prefix."""
+    import asyncio
+    import struct
+
+    clock = VirtualClock(1000)
+    store = DuplexStore(tmp_path / "duplex.sqlite3")
+    audit = SimAuditLog()
+    host = SimDuplexHostPort(clock, audit)
+    caps = ApiVoiceCapabilities(
+        voice_duplex=True, voice_policy="api_only", asr_ready=True, tts_ready=True,
+        asr_provider="deepseek", tts_provider="minimax",
+    )
+    fake_wav = pcm16_to_wav_bytes(struct.pack("<400h", *([600] * 400)), sample_rate=16000)
+    seen_prompts: list[list[dict[str, str]]] = []
+    barrier_released_mid_stream = False
+
+    async def unified_stream(messages, *, on_delta=None, **_kwargs):
+        nonlocal barrier_released_mid_stream
+        seen_prompts.append(messages)
+        turn = len(seen_prompts)
+        header = '{"decision":"SIDE_REPLY","interrupt_main_turn":false,"target_task_ids":[],"cancel_target_tasks":false,"keep_pending_question":true,"confidence":0.95,"reason_code":"parallel_chat"}\n'
+        body_a = f"第{turn}轮："
+        body_b = "澳洲行程我先陪你聊，手头任务还在跑。"
+        if callable(on_delta):
+            maybe = on_delta(header)
+            if asyncio.iscoroutine(maybe):
+                await maybe
+            # Barrier MUST already be released right after Line-1 header, BEFORE body finishes!
+            barrier_released_mid_stream = not coord.barrier.has_pending(ASSISTANT_ID)
+            for chunk in (body_a, body_b):
+                maybe = on_delta(chunk)
+                if asyncio.iscoroutine(maybe):
+                    await maybe
+        return header + body_a + body_b
+
+    async def forbidden_tier1(_unit, _ctx):
+        raise AssertionError("Separate Tier-1 call must not run when unified single-pass succeeds")
+
+    coord = DuplexCoordinator(
+        store,
+        host,
+        arbitrator=ParallelArbitrator(tier1_classifier=forbidden_tier1),
+        side_responder=SideResponder(),
+        unified_stream_call=unified_stream,
+        voice_egress=CyreneApiVoiceEgress(synthesize_fn=lambda _: fake_wav, capabilities_fn=lambda: caps),
+        voice_capabilities_fn=lambda: caps,
+        now_ms_fn=lambda: clock.now_ms,
+        schedule_fn=clock.schedule,
+        complete_window_ms=0,
+    )
+    host.bind(coord)
+
+    await coord.set_voice_mode(ASSISTANT_ID, enabled=True, wake_agent=False)
+    await coord.admit_input(DuplexInput("w0", ASSISTANT_ID, "整理年度复盘报告", received_at_ms=1000))
+    coord.on_main_tool_started(ASSISTANT_ID, "WebSearch", run_id="run_s12")
+
+    for idx, prompt in enumerate(("顺便聊下墨尔本咖啡？", "那悉尼歌剧院值得去吗？", "签证大概要多久？"), start=1):
+        res = await coord.admit_input(
+            DuplexInput(f"s12_{idx}", ASSISTANT_ID, prompt, modality="voice_transcript", received_at_ms=1000 + idx * 100)
+        )
+        assert res["decision"]["decision"] == "SIDE_REPLY"
+
+    await asyncio.sleep(0.05)
+    assert barrier_released_mid_stream is True
+    assert len(seen_prompts) == 3
+    # Every assistant turn in multi-turn side_history preserves the Line-1 JSON + Line-2 body schema!
+    for prompt_msgs in seen_prompts[1:]:
+        hist_assistant = [m["content"] for m in prompt_msgs[3:] if m["role"] == "assistant"]
+        assert hist_assistant
+        assert all(c.startswith('{"decision":"SIDE_REPLY"') and "\n" in c for c in hist_assistant)
+    # Append-only frozen KV prefix: messages[0:3] are 100% byte-identical across all 3 turns!
+    prefix_hits = sum(1 for p in seen_prompts[1:] if p[0:3] == seen_prompts[0][0:3])
+    slo = compute_slo_metrics(audit, kv_prefix_hits=prefix_hits, kv_prefix_total=len(seen_prompts) - 1)
+    assert slo.kv_prefix_hit_ratio == 1.0
+    assert slo.false_interruption_count == 0
+    assert len(slo.talk_first_token_latencies_ms) == 3
+    assert check_invariants(store=store, audit=audit) == []
+    await coord.shutdown()
+
+
+async def run_s13_talk_recall_micro_tool_timeout_and_isolation(tmp_path: Path) -> None:
+    """S13: Talk Channel recall_context grounds answers without touching TaskContexts/approval cards, and honors 1.5s timeout."""
+    import asyncio
+
+    clock = VirtualClock(1000)
+    store = DuplexStore(tmp_path / "duplex.sqlite3")
+    audit = SimAuditLog()
+    host = SimDuplexHostPort(clock, audit)
+    host.status_by_session[ASSISTANT_ID] = "awaiting_user"
+    host.active_context_by_session[ASSISTANT_ID] = "ctx_main"
+    host.pending_question_by_session[ASSISTANT_ID] = {
+        "id": "perm_s13",
+        "kind": "destructive_confirmation",
+        "text": "允许覆盖配置吗？",
+    }
+
+    recall_calls: list[tuple[str, str]] = []
+
+    def fake_context_search(session_id: str, query: str, limit: int) -> dict[str, Any]:
+        recall_calls.append((session_id, query))
+        return {"contexts": [{"context_id": "ctx_old", "title": "预算讨论", "matches": [{"snippet": "Q3 预算上限是 50 万"}]}]}
+
+    async def hanging_knowledge(_query: str, _limit: int) -> list[dict[str, Any]]:
+        await asyncio.sleep(5.0)
+        return []
+
+    registry = TalkRecallRegistry(
+        store=store,
+        context_searcher=fake_context_search,
+        knowledge_searcher=hanging_knowledge,
+        timeout_s=0.05,
+    )
+
+    # 1. Verify hard timeout on slow micro-tool degrades gracefully.
+    timed_out = await registry.execute("quick_knowledge", "慢查询", session_id=ASSISTANT_ID)
+    assert timed_out.ok is False and timed_out.timed_out is True
+
+    # 2. Unified Talk-Arbiter emits a Line-1 recall directive -> grounded SideResponder reply.
+    async def unified_with_recall(_messages, *, on_delta=None, **_kwargs):
+        header = '{"decision":"SIDE_REPLY","interrupt_main_turn":false,"keep_pending_question":true,"confidence":0.94,"reason_code":"recall_needed","recall":{"tool":"recall_context","query":"预算"}}\n'
+        if callable(on_delta):
+            maybe = on_delta(header)
+            if asyncio.iscoroutine(maybe):
+                await maybe
+        return header
+
+    async def grounded_side_model(messages, **_kwargs):
+        assert "50 万" in messages[-1]["content"]
+        return "之前聊过，Q3 预算上限是 50 万。"
+
+    coord = DuplexCoordinator(
+        store,
+        host,
+        side_responder=SideResponder(model_call=grounded_side_model, recall_registry=registry),
+        unified_stream_call=unified_with_recall,
+        now_ms_fn=lambda: clock.now_ms,
+        complete_window_ms=0,
+    )
+    host.bind(coord)
+
+    res = await coord.admit_input(DuplexInput("r_recall", ASSISTANT_ID, "刚才说的预算上限是多少来着？", received_at_ms=1100))
+    assert res["decision"]["decision"] == "SIDE_REPLY"
+    assert recall_calls == [(ASSISTANT_ID, "预算")]
+    assert any("50 万" in item["text"] for item in audit.side_replies)
+    violations = check_invariants(
+        store=store,
+        audit=audit,
+        expect_permission_preserved=True,
+        live_pending_question=host.live_pending_question(ASSISTANT_ID),
+        initial_context_id="ctx_main",
+        final_context_id=host.active_context_by_session[ASSISTANT_ID],
+    )
+    assert violations == [], violations
+
+
+async def run_s14_multi_turn_talk_work_audio_handoff_slo(tmp_path: Path) -> None:
+    """S14: Interleaved Talk turns + 2 background tasks + mute-only + deferred work handoff pass invariants & SLO."""
+    clock, store, audit, host, coord, _ = make_sim_harness(tmp_path, complete_window_ms=0, coalesce_window_ms=400)
+    host.status_by_session[ASSISTANT_ID] = "running"
+    coord.on_task_lifecycle("session_create", ASSISTANT_ID, "bg_1", {"title": "数据汇总"})
+    coord.on_task_lifecycle("session_create", ASSISTANT_ID, "bg_2", {"title": "生成图表"})
+    coord.on_main_tool_started(ASSISTANT_ID, "WebSearch", run_id="run_s14")
+
+    # Talk while work runs -> zero cancels.
+    r1 = await coord.admit_input(DuplexInput("s14_talk1", ASSISTANT_ID, "顺便问下三点有什么日程？", received_at_ms=100))
+    assert r1["decision"]["decision"] == "SIDE_REPLY"
+    r2 = await coord.admit_input(DuplexInput("s14_talk2", ASSISTANT_ID, "那我先喝杯咖啡等你", received_at_ms=200))
+    assert r2["decision"]["decision"] == "SIDE_REPLY"
+
+    # Both background tasks finish while main finishes -> coalesced single delivery on quiet gap.
+    await coord.handle_task_event(ASSISTANT_ID, "bg_1", {"status": "completed", "title": "数据汇总"}, event_id="ev_bg1")
+    await coord.handle_task_event(ASSISTANT_ID, "bg_2", {"status": "completed", "title": "生成图表"}, event_id="ev_bg2")
+    host.status_by_session[ASSISTANT_ID] = "idle"
+    coord.on_main_stream_finished(ASSISTANT_ID, run_id="run_s14", final_text="主任务完成。")
+    await clock.run_until(1500)
+
+    assert len(audit.delivered_batches) == 1
+    assert set(audit.delivered_batches[0]["task_ids"]) == {"bg_1", "bg_2"}
+    slo = compute_slo_metrics(audit, expected_cancels=0)
+    assert slo.false_interruption_count == 0
+    assert check_invariants(store=store, audit=audit) == []

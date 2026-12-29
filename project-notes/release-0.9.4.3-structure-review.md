@@ -1,0 +1,11 @@
+# 0.9.4.3 structural review
+
+Reviewed lazy workbench loading, scoped refreshes, task and plugin isolation, shared model connections, Boost scheduling, Git worktree changes and continuous voice. Dedicated scheduling, talk, audio, runtime-state, recall and work-bridge modules reduce coordinator ownership. Record exact measured scope increases; global limits and runtime behavior are unchanged for validation.
+
+| Scope | Metric | Before | After |
+| --- | --- | --- | --- |
+| `src/cyrene/core/context/router.py` | module_lines | 1000 | 1017 |
+| `src/cyrene/core/session_fastpath.py::_can_append_inline_messages` | decisions | 20 | 31 |
+| `src/cyrene/plugins/builtin/cyrene_boost/scheduling.py::_launch_one_task` | lines | 99 | 106 |
+| `src/cyrene/plugins/builtin/cyrene_memory/service.py::MemoryService` | methods | 32 | 33 |
+| `src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime` | methods | 37 | 38 |

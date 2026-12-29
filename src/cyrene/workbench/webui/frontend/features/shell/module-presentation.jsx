@@ -117,6 +117,22 @@ function wbResolveActiveKeys(isChat, isCyrene, activeChatId, assistantContext, s
   return { activeSessionKey: activeSessionKey, activeTabKey: activeTabKey };
 }
 
+function useIdleSettingsPageUnmount(isSettings, mountedPages, setMountedPages) {
+  useEffect(function () {
+    if (isSettings || !mountedPages.settings) return undefined;
+    var timer = setTimeout(function () {
+      if (typeof document !== "undefined" && document.querySelector('.wb-settings-editor-dialog, [role="dialog"]')) return;
+      setMountedPages(function (previous) {
+        if (!previous.settings) return previous;
+        var next = Object.assign({}, previous);
+        delete next.settings;
+        return next;
+      });
+    }, 60000);
+    return function () { clearTimeout(timer); };
+  }, [isSettings, mountedPages.settings, setMountedPages]);
+}
+
 function useWorkbenchModulePresentation(
   fullPage,
   setFullPage,
@@ -159,6 +175,7 @@ function useWorkbenchModulePresentation(
       return Object.assign({}, previous, { [fullPage]: true });
     });
   }, [fullPage, isModulePage]);
+  useIdleSettingsPageUnmount(isSettings, mountedPages, setMountedPages);
 
   var activeDestination = isSettings ? null : isSchedule ? "schedule"
     : isKnowledge ? "knowledge"

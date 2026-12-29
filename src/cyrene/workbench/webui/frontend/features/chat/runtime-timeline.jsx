@@ -105,11 +105,7 @@ function wbcFormatProcessingDuration(value) {
 function wbcConfirmOptimisticMessage(previous, confirmed) {
   var prior = previous || {};
   var next = { ...prior, ...(confirmed || {}), optimistic: false };
-  // The server timestamp is authoritative for persistence, but it is produced
-  // after the request reaches Python. Replacing the optimistic timestamp with
-  // it while the run is live can move the user's turn below the already-mounted
-  // thinking placeholder. Keep the client timestamp as this render's stable
-  // causal anchor; the next durable reload naturally uses the server timestamp.
+  // Keep client timestamp stable during live render; durable reload uses server time.
   if (prior.optimistic && prior.createdAt) {
     next.serverCreatedAt = String((confirmed && (confirmed.createdAt || confirmed.created_at)) || "");
     next.createdAt = prior.createdAt;
@@ -131,10 +127,7 @@ function wbcReconcileLiveUserMessages(messages, liveUserMessages) {
       var sameRequest = liveRequestId
         && String(current.clientRequestId || "") === liveRequestId;
       var sameMessage = liveId && String(current.id || "") === liveId;
-      // A pending-question answer is persisted before its resumed run finishes.
-      // Its optimistic and durable entries have different message ids and no
-      // clientRequestId, so a hydration while that run is live must correlate
-      // them through the question they both answer.
+      // Correlate pending-question answers through answerToQuestionId.
       var sameQuestionAnswer = liveQuestionId
         && String(current.answerToQuestionId || "") === liveQuestionId;
       if (sameRequest || sameMessage || sameQuestionAnswer) {
@@ -244,9 +237,7 @@ function wbcPreserveLiveTimelineAnchors(previousChat, hydratedChat, runtime) {
 }
 
 function wbcMergeChronologicalMessages(messages, additions) {
-  // Runtime segments are discovered independently from persisted guidance.
-  // Merge them by event time so steering stays where it happened instead of
-  // forcing every user message above all assistant output.
+  // Merge independent runtime and persisted streams chronologically.
   var timeCache = wbcMergeChronologicalMessages._timeCache
     || (wbcMergeChronologicalMessages._timeCache = typeof WeakMap === "function" ? new WeakMap() : null);
   function timeMs(entry) {
@@ -256,7 +247,7 @@ function wbcMergeChronologicalMessages(messages, additions) {
       var cached = timeCache.get(entry);
       if (cached && cached.at === at) return cached.ms;
     }
-    var ms = at ? Date.parse(String(at)) : NaN;
+    var ms = at ? wbcParseIsoMs(String(at)) : NaN;
     if (timeCache) timeCache.set(entry, { at: at, ms: ms });
     return ms;
   }
@@ -482,6 +473,17 @@ function wbcApplyTimeline(runtime, patch) {
     timeline: { ...patch, messages: messages } };
 }
 
+var wbcIsoTimeCache = new Map();
+function wbcParseIsoMs(raw) {
+  if (!raw) return NaN;
+  var cached = wbcIsoTimeCache.get(raw);
+  if (cached !== undefined) return cached;
+  var ms = Date.parse(raw);
+  if (wbcIsoTimeCache.size >= 4096) wbcIsoTimeCache.clear();
+  wbcIsoTimeCache.set(raw, ms);
+  return ms;
+}
+
 // Private fast path for the final projection of ordinary JSON message data.
 // Preserve the legacy merge for correlation, unusual records and small inputs.
 // No sorting, mutation, cross-render cache, or changes to message identity.
@@ -526,7 +528,7 @@ function wbcTryMergeOrderedMessages(messages, additions) {
           if (value === invalid || (value !== undefined && value !== '' && value !== false && value !== null)) return null;
         }
       }
-      const parsed = Date.parse(at || legacyAt || '');
+      const parsed = wbcParseIsoMs(at || legacyAt || '');
       if (!Number.isFinite(parsed) || (i && parsed < result[i - 1])) return null;
       result[i] = parsed;
     }
@@ -593,12 +595,16 @@ function wbcShowInitialProcessing(runtime) {
     && !runtime.text && !(runtime.activities || []).length && !(runtime.segments || []).length;
 }
 
+function wbcIndexMessagesById(list) {
+  var map = new Map();
+  for (var i = 0; i < list.length; i++) map.set(list[i].id, list[i]);
+  return map;
+}
+
 function wbcProjectTranscript(messages, runtime) {
   var durable = wbcReconcileLiveUserMessages(messages || [], runtime && runtime.userMessages);
   if (!runtime) return wbcRespectTurnAnchors(durable);
   if (!runtime.timeline) {
-    // A local send already owns a run, before the server can acknowledge it.
-    // Show feedback next to the optimistic user message during that wait.
     if (wbcShowInitialProcessing(runtime)) {
       durable.push({ id: "runtime_continuation_" + String(runtime.chatId || "chat"),
         role: "assistant", runtimeContinuation: true, runtimeInitial: true });
@@ -609,23 +615,21 @@ function wbcProjectTranscript(messages, runtime) {
   var liveIds = new Set(patch.messages.map(function (message) { return message.id; }));
   (patch.removedMessageIds || []).forEach(function (id) { liveIds.add(id); });
   var liveActivityIndex = wbcLiveActivityIndex(patch.messages);
-  var saved = new Map(durable.map(function (message) { return [message.id, message]; }));
+  var saved = wbcIndexMessagesById(durable);
   var records = patch.messages.map(function (message) {
     var historical = saved.get(message.id);
-    return historical && Number(historical.timelineRevision || 0) > Number(message.timelineRevision || 0) ? historical : { ...historical, ...message };
+    if (!historical) return message;
+    return Number(historical.timelineRevision || 0) > Number(message.timelineRevision || 0) ? historical : { ...historical, ...message };
   });
   var merged = wbcMergeProjectedMessages(durable.filter(function (message) {
     if (liveIds.has(message.id)) return false;
     return !wbcActivityOverlapsLive(message, liveActivityIndex);
   }), records);
-  // Use the reconciled records that are actually rendered, including a newer
-  // checkpoint. A visible live activity or streaming reply already signals
-  // progress; the continuation is only a fallback for an otherwise quiet run.
+  // Use reconciled rendered records; continuation is only for quiet running gaps.
   var busy = records.some(function (message) {
     return message.status === "running" && (message.activityCard || String(message.content || "").trim().length > 0);
   });
-  // A visible reply remains on screen while its run is being saved. Re-evaluate
-  // the fallback when guidance, an intermediate reply, or another activity arrives.
+  // Re-evaluate fallback when guidance, intermediate reply, or activity arrives.
   var last = records[records.length - 1];
   var hasCompletedReply = last && last.role === "assistant" && last.status === "completed"
     && !last.intermediate && !last.activityCard && !last.notificationCard

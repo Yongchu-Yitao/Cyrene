@@ -930,3 +930,49 @@ def reset_zipvoice_tts() -> None:
 def reset_tts() -> None:
     reset_kokoro_tts()
     reset_zipvoice_tts()
+
+
+async def transcribe_api_async(payload: bytes, *, client: Any = None) -> dict[str, Any]:
+    """Async Keep-Alive cloud API ASR preserving existing DeepSeek contract."""
+    with _VOICE_PROFILE_LOCK:
+        settings = _settings()
+    if settings["asr_provider"] != "deepseek":
+        raise RuntimeError("Cloud API ASR is not configured")
+    return await deepseek.transcribe_async(payload, client=client)
+
+
+async def synthesize_api_stream_async(
+    text: str,
+    *,
+    client: Any = None,
+    cancel_event: Any = None,
+):
+    """Async cancelable cloud API TTS stream preserving DeepSeek & MiniMax support."""
+    content = normalize_tts_text(text)
+    if not content:
+        raise ValueError("text is required")
+    if len(content) > MAX_TTS_CHARS:
+        raise ValueError(f"text must be {MAX_TTS_CHARS} characters or shorter")
+    with _VOICE_PROFILE_LOCK:
+        settings = _settings()
+        selected_model, tts_provider = _resolved_tts_model(settings)
+    if tts_provider == "deepseek":
+        wav = await deepseek.synthesize_async(
+            content,
+            settings.get("deepseek_voice_id", "stella"),
+            client=client,
+        )
+        yield wav, 24_000
+        return
+    if tts_provider == "minimax":
+        voice_id = settings.get("minimax_voice_id") or minimax_tts.DEFAULT_VOICE_ID
+        async for chunk in minimax_tts.synthesize_stream_async(
+            content,
+            model=selected_model,
+            voice_id=voice_id,
+            client=client,
+            cancel_event=cancel_event,
+        ):
+            yield chunk, minimax_tts.DEFAULT_SAMPLE_RATE
+        return
+    raise RuntimeError("Cloud API TTS is not configured")

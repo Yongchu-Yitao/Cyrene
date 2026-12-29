@@ -15,6 +15,7 @@ import logging
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 import uuid
 from typing import Any, Awaitable, Callable
@@ -262,14 +263,27 @@ def _codex_isolation_workspace() -> Path:
     return Path(_ISOLATED_CODEX_WORKSPACE.name)
 
 
+_HOST_SKILLS_OVERRIDE_CACHE: tuple[str, int, str] | None = None
+
+
 def _disabled_host_skills_override() -> str:
     """Build a non-persistent command-line override for every host skill."""
+    global _HOST_SKILLS_OVERRIDE_CACHE
     codex_home = Path(
         os.environ.get("CODEX_HOME") or (Path.home() / ".codex")
     ).expanduser()
     skills_root = codex_home / "skills"
     if not skills_root.is_dir():
         return ""
+    try:
+        root_key = str(skills_root.resolve())
+        mtime_ns = skills_root.stat().st_mtime_ns
+    except OSError:
+        root_key = str(skills_root)
+        mtime_ns = -1
+    cached = _HOST_SKILLS_OVERRIDE_CACHE
+    if cached is not None and cached[0] == root_key and cached[1] == mtime_ns:
+        return cached[2]
     skill_files = sorted(
         {
             path.resolve()
@@ -279,15 +293,24 @@ def _disabled_host_skills_override() -> str:
         key=str,
     )
     if not skill_files:
+        _HOST_SKILLS_OVERRIDE_CACHE = (root_key, mtime_ns, "")
         return ""
     entries = ",".join(
         f"{{path={json.dumps(str(path))},enabled=false}}"
         for path in skill_files
     )
-    return f"skills.config=[{entries}]"
+    result = f"skills.config=[{entries}]"
+    _HOST_SKILLS_OVERRIDE_CACHE = (root_key, mtime_ns, result)
+    return result
 
 
-def _codex_sdk_config(cli_path: Path) -> CodexConfig:
+def _build_codex_sdk_config(
+    cli_path: Path,
+    *,
+    enable_image_generation: bool,
+    client_name: str,
+    client_title: str,
+) -> CodexConfig:
     isolation_root = _codex_isolation_workspace()
     overrides = [
         "features.respect_system_proxy=true",
@@ -299,8 +322,9 @@ def _codex_sdk_config(cli_path: Path) -> CodexConfig:
         "features.unified_exec=false",
         "features.browser_use=false",
         "features.computer_use=false",
-        "features.image_generation=false",
+        f"features.image_generation={'true' if enable_image_generation else 'false'}",
         "features.multi_agent=false",
+        *(("tools.view_image=false",) if enable_image_generation else ()),
         "tools.web_search=false",
         "include_permissions_instructions=false",
         "include_apps_instructions=false",
@@ -315,53 +339,32 @@ def _codex_sdk_config(cli_path: Path) -> CodexConfig:
     if skills_override:
         overrides.append(skills_override)
     return CodexConfig(
-        # Cyrene owns the Codex runtime: a downloaded, verified binary whose
-        # version is managed independently of PATH/ChatGPT.app installs.
         codex_bin=str(cli_path),
         config_overrides=tuple(overrides),
         cwd=str(isolation_root),
-        client_name="cyrene",
-        client_title="Cyrene",
+        client_name=client_name,
+        client_title=client_title,
         client_version="1",
         experimental_api=True,
     )
 
 
+def _codex_sdk_config(cli_path: Path) -> CodexConfig:
+    return _build_codex_sdk_config(
+        cli_path,
+        enable_image_generation=False,
+        client_name="cyrene",
+        client_title="Cyrene",
+    )
+
+
 def _codex_image_sdk_config(cli_path: Path) -> CodexConfig:
     """Return an isolated SDK runtime that may use only image generation."""
-    isolation_root = _codex_isolation_workspace()
-    overrides = [
-        "features.respect_system_proxy=true",
-        "features.plugins=false",
-        "features.apps=false",
-        "features.shell_tool=false",
-        "features.unified_exec=false",
-        "features.browser_use=false",
-        "features.computer_use=false",
-        "features.image_generation=true",
-        "features.multi_agent=false",
-        "tools.view_image=false",
-        "tools.web_search=false",
-        "include_permissions_instructions=false",
-        "include_apps_instructions=false",
-        "include_collaboration_mode_instructions=false",
-        "include_environment_context=false",
-        (
-            "model_instructions_file="
-            + json.dumps(str(isolation_root / "CYRENE_PROVIDER.md"))
-        ),
-    ]
-    skills_override = _disabled_host_skills_override()
-    if skills_override:
-        overrides.append(skills_override)
-    return CodexConfig(
-        codex_bin=str(cli_path),
-        config_overrides=tuple(overrides),
-        cwd=str(isolation_root),
+    return _build_codex_sdk_config(
+        cli_path,
+        enable_image_generation=True,
         client_name="cyrene-image-generation",
         client_title="Cyrene Image Generation",
-        client_version="1",
-        experimental_api=True,
     )
 
 
@@ -446,10 +449,10 @@ class CodexAppServer:
     def __init__(self) -> None:
         self._client: AsyncCodexClient | None = None
         self._client_loop: asyncio.AbstractEventLoop | None = None
-        self._start_lock = asyncio.Lock()
+        self._client_lock = threading.Lock()
         self._image_client: AsyncCodexClient | None = None
         self._image_client_loop: asyncio.AbstractEventLoop | None = None
-        self._image_start_lock = asyncio.Lock()
+        self._image_client_lock = threading.Lock()
         self._limits_cache: tuple[float, dict[str, Any]] | None = None
         self._limits_refresh_task: asyncio.Task[dict[str, Any]] | None = None
         self._models_cache: list[dict[str, Any]] = []
@@ -465,7 +468,7 @@ class CodexAppServer:
 
         When the installed (latest) CLI fails to speak the SDK's protocol, the
         SDK-pinned runtime is downloaded and the spawn retried exactly once.
-        Callers run this outside _start_lock so the fallback download never
+        Callers run this outside the client lock so the fallback download never
         holds the lock across its multi-minute duration.
         """
         cli_path = _require_cli()
@@ -483,15 +486,11 @@ class CodexAppServer:
             return client
 
     async def _ensure_started(self) -> None:
-        current_loop = asyncio.get_running_loop()
-        if self._client is not None and self._client_loop is current_loop:
-            return
+        # AsyncCodexClient delegates to a loop-agnostic synchronous CodexClient
+        # via asyncio.to_thread, so concurrent Boost/Subagent event loops safely
+        # multiplex turns over one shared warm app-server without restarting it.
         if self._client is not None:
-            await self.close()
-        # A first-run or pinned-fallback download can take minutes. Probing
-        # and downloading happen outside _start_lock; concurrent starts join
-        # the single in-flight download, and the lock only guards assignment
-        # (the losing client is discarded).
+            return
         await codex_cli.wait_for_inflight_download()
         try:
             client = await self._start_client(_codex_sdk_config)
@@ -499,13 +498,17 @@ class CodexAppServer:
             self._client_start_error = str(exc)
             raise
         self._client_start_error = None
-        async with self._start_lock:
-            if self._client is not None and self._client_loop is current_loop:
-                await client.close()
-                return
-            self._client = client
-            self._client_loop = current_loop
-            logger.info("Codex SDK runtime started [system_proxy=true]")
+        discard_new = False
+        with self._client_lock:
+            if self._client is not None:
+                discard_new = True
+            else:
+                self._client = client
+                self._client_loop = asyncio.get_running_loop()
+        if discard_new:
+            await client.close()
+            return
+        logger.info("Codex SDK runtime started [system_proxy=true]")
 
     async def _ready_client(self) -> AsyncCodexClient:
         await self._ensure_started()
@@ -514,16 +517,8 @@ class CodexAppServer:
         return self._client
 
     async def _ensure_image_started(self) -> None:
-        current_loop = asyncio.get_running_loop()
-        if (
-            self._image_client is not None
-            and self._image_client_loop is current_loop
-        ):
-            return
         if self._image_client is not None:
-            await self._close_image_client()
-        # Same lock discipline as _ensure_started: probing and any pinned
-        # fallback download run outside _image_start_lock.
+            return
         await codex_cli.wait_for_inflight_download()
         try:
             client = await self._start_client(_codex_image_sdk_config)
@@ -531,16 +526,17 @@ class CodexAppServer:
             self._client_start_error = str(exc)
             raise
         self._client_start_error = None
-        async with self._image_start_lock:
-            if (
-                self._image_client is not None
-                and self._image_client_loop is current_loop
-            ):
-                await client.close()
-                return
-            self._image_client = client
-            self._image_client_loop = current_loop
-            logger.info("Codex image-generation SDK runtime started")
+        discard_new = False
+        with self._image_client_lock:
+            if self._image_client is not None:
+                discard_new = True
+            else:
+                self._image_client = client
+                self._image_client_loop = asyncio.get_running_loop()
+        if discard_new:
+            await client.close()
+            return
+        logger.info("Codex image-generation SDK runtime started")
 
     async def _ready_image_client(self) -> AsyncCodexClient:
         await self._ensure_image_started()

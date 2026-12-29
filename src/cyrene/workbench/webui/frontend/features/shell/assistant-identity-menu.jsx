@@ -40,7 +40,7 @@ export function AssistantIdentityMenu({ surfaceRef, sessionId, gripActions, grip
       grip: gripRef.current, slot: slot.current, panel: panel.current }));
   }
   const [logo, setLogo] = React.useState(null), [height, setHeight] = React.useState(null);
-  const data = workbenchServices.data(); data.useVersion(); const modules = data.state.pluginModules || [];
+  const data = workbenchServices.data(); data.useVersion("shell"); const modules = data.state.pluginModules || [];
   // The owning conversation assigns surfaceRef after child layout effects.
   // Wait for that ref on initial/cached mounts, as the original grip did.
   React.useEffect(() => {

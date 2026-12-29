@@ -93,29 +93,47 @@ class ResponseStreamGuard:
         self.callback = callback
         self.text = _TextGuard()
         self.validated_text: str | None = None
+        self._streamed_chunks: list[str] = []
+        self._saw_deltas = False
+
+    def _reset_state(self) -> None:
+        self.text = _TextGuard()
+        self.validated_text = None
+        self._streamed_chunks.clear()
+        self._saw_deltas = False
 
     async def __call__(self, event):
         kind = event.get("type")
         try:
             if kind in {"reply_start", "stream_cancelled"}:
-                self.text = _TextGuard()
-                self.validated_text = None
+                self._reset_state()
             elif kind == "reply_delta":
-                delta = self.text.feed(str(event.get("delta") or ""))
+                raw_delta = str(event.get("delta") or "")
+                delta = self.text.feed(raw_delta)
+                self._saw_deltas = True
                 if not delta:
                     return
-                event = {**event, "delta": delta}
+                self._streamed_chunks.append(delta)
+                if delta != raw_delta:
+                    event = {**event, "delta": delta}
             elif kind == "reply_done":
                 response = event.get("response")
-                validate_response_text(response)
                 tail = self.text.finish()
+                if tail:
+                    self._streamed_chunks.append(tail)
+                already_validated = (
+                    self._saw_deltas
+                    and isinstance(response, str)
+                    and "".join(self._streamed_chunks) == response
+                )
+                if not already_validated:
+                    validate_response_text(response)
                 if isinstance(response, str):
                     self.validated_text = response
                 if tail:
                     await self.callback({"type": "reply_delta", "delta": tail})
         except ModelCallError:
-            self.text = _TextGuard()
-            self.validated_text = None
+            self._reset_state()
             # Retract already streamed prose/history; this attempt is not an
             # answer and must not leave an apparently successful partial reply.
             await self.callback({"type": "stream_cancelled"})

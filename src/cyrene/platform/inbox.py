@@ -39,6 +39,8 @@ _INBOX_LOCK = threading.RLock()
 # _NO_MSG_CACHE: path_str -> dir_mtime_ns (dir exists with zero msg_*.json files)
 _UNREAD_CACHE: dict[str, tuple[int, int, int, int]] = {}
 _NO_MSG_CACHE: dict[str, int] = {}
+# path_str -> (dir_mtime_ns, unread_mtime_ns, unread_size, next_seq, unread_count, dedup_map)
+_INBOX_STATE_CACHE: dict[str, tuple[int, int, int, int, int, dict[str, dict]]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -116,10 +118,63 @@ def _invalidate_cache(inbox_dir: Path | None = None) -> None:
     if inbox_dir is None:
         _UNREAD_CACHE.clear()
         _NO_MSG_CACHE.clear()
+        _INBOX_STATE_CACHE.clear()
         return
     key = str(inbox_dir)
     _UNREAD_CACHE.pop(key, None)
     _NO_MSG_CACHE.pop(key, None)
+    _INBOX_STATE_CACHE.pop(key, None)
+
+
+def _cached_inbox_state(inbox_dir: Path) -> tuple[int, int, dict[str, dict]] | None:
+    key = str(inbox_dir)
+    cached = _INBOX_STATE_CACHE.get(key)
+    if cached is None:
+        return None
+    try:
+        dir_st = os.stat(key)
+        unread_st = os.stat(os.path.join(key, ".unread"))
+    except OSError:
+        _INBOX_STATE_CACHE.pop(key, None)
+        return None
+    if cached[0] == dir_st.st_mtime_ns and cached[1] == unread_st.st_mtime_ns and cached[2] == unread_st.st_size:
+        return cached[3], cached[4], cached[5]
+    _INBOX_STATE_CACHE.pop(key, None)
+    return None
+
+
+def _record_inbox_state(inbox_dir: Path, next_seq: int, unread_count: int, dedup_map: dict[str, dict]) -> None:
+    key = str(inbox_dir)
+    try:
+        dir_st = os.stat(key)
+        unread_st = os.stat(os.path.join(key, ".unread"))
+    except OSError:
+        _INBOX_STATE_CACHE.pop(key, None)
+        return
+    if len(_INBOX_STATE_CACHE) >= 256:
+        _INBOX_STATE_CACHE.clear()
+    _INBOX_STATE_CACHE[key] = (dir_st.st_mtime_ns, unread_st.st_mtime_ns, unread_st.st_size, next_seq, unread_count, dedup_map)
+
+
+def _next_seq_from_records(records: list[tuple[Path, dict]]) -> int:
+    max_num = 0
+    for path, _message in records:
+        try:
+            num = int(path.stem.split("_")[1])
+            if num > max_num:
+                max_num = num
+        except (IndexError, ValueError):
+            continue
+    return max_num + 1
+
+
+def _build_dedup_map(records: list[tuple[Path, dict]]) -> dict[str, dict]:
+    dedup_map: dict[str, dict] = {}
+    for _path, message in records:
+        dkey = str(message.get("dedup_key") or "")
+        if dkey and dkey not in dedup_map:
+            dedup_map[dkey] = message
+    return dedup_map
 
 
 def _record_unread_cache(inbox_dir: Path, count: int) -> None:
@@ -331,6 +386,37 @@ def ensure_inbox(agent_name: str, session_id: str = "") -> Path:
     return path
 
 
+def _resolve_dedup_hit(
+    inbox_dir: Path,
+    to_agent: str,
+    session_id: str,
+    existing: dict,
+    existing_records: list[tuple[Path, dict]] | None,
+    next_seq: int,
+    unread_count: int,
+    dedup_map: dict[str, dict],
+) -> str:
+    existing_id = str(existing.get("message_id") or "")
+    if not existing_id:
+        raise RuntimeError("deduplicated inbox message has no message_id")
+    if existing.get("delivery_ready") is False:
+        existing["delivery_ready"] = True
+        existing["read"] = False
+        _write_message(inbox_dir / f"{existing_id}.json", existing)
+        unread_count += 1
+        try:
+            _write_unread(to_agent, unread_count, session_id)
+        except Exception:
+            _INBOX_STATE_CACHE.pop(str(inbox_dir), None)
+        else:
+            _record_inbox_state(inbox_dir, next_seq, unread_count, dedup_map)
+        _record_unread_cache(inbox_dir, unread_count)
+    elif existing_records is not None:
+        _sync_unread_counter(to_agent, existing_records, session_id)
+        _record_inbox_state(inbox_dir, next_seq, unread_count, dedup_map)
+    return existing_id
+
+
 async def send_message(
     from_agent: str,
     to_agent: str,
@@ -342,82 +428,57 @@ async def send_message(
     session_id: str = "",
     dedup_key: str = "",
 ) -> str:
-    """Send a message to *to_agent*'s inbox.
-
-    *msg_type* should be one of ``"message"``, ``"task_result"``,
-    ``"question"``, ``"progress"``, ``"finding"``, or ``"ack"``.
-
-    *priority* can be ``"normal"`` or ``"high"``.
-
-    *in_reply_to* is the message_id of the message being replied to (for threading).
-
-    *dedup_key*, when set, makes retrying the same logical delivery idempotent.
-
-    Returns the generated ``message_id``.
-    """
+    """Send a message to *to_agent*'s inbox and return the generated message_id."""
     try:
         with _INBOX_LOCK:
-            ensure_inbox(to_agent, session_id)
-            existing_records = _ensure_read_states(to_agent, session_id)
-            _sync_unread_counter(to_agent, existing_records, session_id)
-            existing = _message_for_dedup_key(
-                to_agent,
-                str(dedup_key or ""),
-                session_id,
-            )
+            inbox_dir = ensure_inbox(to_agent, session_id)
+            norm_dedup = str(dedup_key or "")
+            cached_state = _cached_inbox_state(inbox_dir)
+            if cached_state is not None:
+                next_seq, unread_count, dedup_map = cached_state
+                existing = dedup_map.get(norm_dedup) if norm_dedup else None
+                existing_records = None
+            else:
+                existing_records = _ensure_read_states(to_agent, session_id)
+                dedup_map = _build_dedup_map(existing_records)
+                existing = dedup_map.get(norm_dedup) if norm_dedup else None
+                next_seq = _next_seq_from_records(existing_records)
+                unread_count = sum(1 for _p, m in existing_records if m.get("read") is not True)
+
             if existing is not None:
-                existing_id = str(existing.get("message_id") or "")
-                if not existing_id:
-                    raise RuntimeError("deduplicated inbox message has no message_id")
-                if existing.get("delivery_ready") is False:
-                    existing["delivery_ready"] = True
-                    existing["read"] = False
-                    path = _inbox_path(to_agent, session_id) / f"{existing_id}.json"
-                    _write_message(path, existing)
-                    _sync_unread_counter(
-                        to_agent,
-                        _ensure_read_states(to_agent, session_id),
-                        session_id,
-                    )
-                return existing_id
-            msg_id = _next_msg_id(to_agent, session_id)
-            # Auto-generate a one-line summary for display in flow diagrams
-            summary = content[:120].replace("\n", " ").strip()
-            if len(content) > 120:
-                summary += "..."
+                return _resolve_dedup_hit(inbox_dir, to_agent, session_id, existing, existing_records, next_seq, unread_count, dedup_map)
+
+            msg_id = f"msg_{next_seq:03d}"
+            summary = content[:120].replace("\n", " ").strip() + ("..." if len(content) > 120 else "")
             message = {
-                "message_id": msg_id,
-                "from": from_agent,
-                "to": to_agent,
-                "type": msg_type,
-                "content": content,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "summary": summary,
-                "priority": priority,
-                "delivery_ready": True,
-                "read": False,
+                "message_id": msg_id, "from": from_agent, "to": to_agent, "type": msg_type,
+                "content": content, "timestamp": datetime.now(timezone.utc).isoformat(),
+                "summary": summary, "priority": priority, "delivery_ready": True, "read": False,
             }
             if round_id:
                 message["round_id"] = round_id
             if in_reply_to:
                 message["in_reply_to"] = in_reply_to
-            if dedup_key:
-                message["dedup_key"] = str(dedup_key)
-            msg_path = _inbox_path(to_agent, session_id) / f"{msg_id}.json"
-            _write_message(msg_path, message)
-            _sync_unread_counter(
-                to_agent,
-                _ensure_read_states(to_agent, session_id),
-                session_id,
-            )
-        logger.info(
-            "Message %s sent from %s to %s (type=%s priority=%s)",
-            msg_id, from_agent, to_agent, msg_type, priority,
-        )
+            if norm_dedup:
+                message["dedup_key"] = norm_dedup
+            _write_message(inbox_dir / f"{msg_id}.json", message)
+            new_unread = unread_count + 1
+            write_ok = True
+            try:
+                _write_unread(to_agent, new_unread, session_id)
+            except Exception:
+                write_ok = False
+            _NO_MSG_CACHE.pop(str(inbox_dir), None)
+            _record_unread_cache(inbox_dir, new_unread)
+            if norm_dedup:
+                dedup_map[norm_dedup] = message
+            if write_ok:
+                _record_inbox_state(inbox_dir, next_seq + 1, new_unread, dedup_map)
+            else:
+                _INBOX_STATE_CACHE.pop(str(inbox_dir), None)
+        logger.info("Message %s sent from %s to %s (type=%s priority=%s)", msg_id, from_agent, to_agent, msg_type, priority)
     except Exception:
-        logger.exception(
-            "Failed to send message from %s to %s", from_agent, to_agent,
-        )
+        logger.exception("Failed to send message from %s to %s", from_agent, to_agent)
         msg_id = ""
     return msg_id
 
@@ -470,6 +531,7 @@ async def mark_all_read(agent_name: str, session_id: str = "") -> None:
                 message["read"] = True
                 _write_message(path, message)
         _sync_unread_counter(agent_name, records, session_id)
+        _INBOX_STATE_CACHE.pop(str(_inbox_path(agent_name, session_id)), None)
 
 
 async def mark_read_count(agent_name: str, count: int = 1, session_id: str = "") -> None:
@@ -493,6 +555,7 @@ async def mark_read_count(agent_name: str, count: int = 1, session_id: str = "")
             _write_message(path, message)
             remaining -= 1
         _sync_unread_counter(agent_name, records, session_id)
+        _INBOX_STATE_CACHE.pop(str(_inbox_path(agent_name, session_id)), None)
 
 
 async def clear_inbox(agent_name: str, session_id: str = "") -> None:
@@ -562,6 +625,7 @@ async def read_messages(agent_name: str, mark_read: bool = True, session_id: str
                     message["read"] = True
                     _write_message(path, message)
             _sync_unread_counter(agent_name, records, session_id)
+            _INBOX_STATE_CACHE.pop(str(_inbox_path(agent_name, session_id)), None)
 
     return messages
 

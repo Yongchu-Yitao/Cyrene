@@ -153,7 +153,7 @@ function DiffViewerContent({ binary, diffText, expandedFolds, hideHunkHeaders, h
 
   function DiffViewerPanel(props) {
     var dataStore = workbenchServices.data();
-    dataStore.useVersion();
+    dataStore.useVersion("shell");
     var pluginModules = Array.isArray(dataStore.state.pluginModules)
       ? dataStore.state.pluginModules : [];
     var codeAvailable = pluginModules.indexOf("code") >= 0;

@@ -1,5 +1,6 @@
 """Shared CJK-aware approximate token counting."""
 from functools import lru_cache
+import hashlib
 import re
 from typing import Any
 
@@ -7,6 +8,8 @@ from typing import Any
 # runs so structured output is not billed 1 token per punctuation mark, while
 # keeping non-ASCII non-whitespace characters (CJK, emoji, etc.) at 1 token.
 _TOKEN_RUNS = re.compile(r"([\x21-\x7e]+)|([^\s\x21-\x7e]+)")
+_LARGE_TOKEN_CACHE: dict[tuple[int, bytes], int] = {}
+_LARGE_TOKEN_CACHE_LIMIT = 256
 
 
 def approx_token_count(text: Any) -> int:
@@ -19,7 +22,17 @@ def approx_token_count(text: Any) -> int:
     # Bound entry count and retained payload size while covering long sessions.
     if len(source) <= 16384:
         return _cached_token_count(source)
-    return _count_token_runs(source)
+    # Cache large repeated texts (system prompts, large Read outputs) by compact
+    # digest so repeated turns never rescan >16 KiB blobs or retain full strings.
+    key = (len(source), hashlib.blake2b(source.encode("utf-8", "surrogatepass"), digest_size=16).digest())
+    cached = _LARGE_TOKEN_CACHE.get(key)
+    if cached is not None:
+        return cached
+    count = _count_token_runs(source)
+    if len(_LARGE_TOKEN_CACHE) >= _LARGE_TOKEN_CACHE_LIMIT:
+        _LARGE_TOKEN_CACHE.clear()
+    _LARGE_TOKEN_CACHE[key] = count
+    return count
 
 
 def _count_token_runs(source: str) -> int:

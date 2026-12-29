@@ -41,16 +41,6 @@ _OFFICIAL_VERSIONED_OPENAI_CHAT_HOSTS = frozenset({
     "api.minimaxi.com",
 })
 
-_OPENCODE_GO_ANTHROPIC_MODEL_PREFIXES = (
-    "minimax-",
-    "qwen3.",
-)
-_OPENCODE_GO_RESPONSES_MODEL_PREFIXES = (
-    "gpt-",
-    "grok-",
-    "muse-",
-)
-
 
 @dataclass(frozen=True, slots=True)
 class PreparedRequest:
@@ -626,14 +616,16 @@ def _anthropic_content(content: Any) -> list[dict[str, Any]]:
     return result
 
 
-def _anthropic_messages(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+def _anthropic_messages(messages: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
     system_parts: list[str] = []
     converted: list[dict[str, Any]] = []
     tool_names: dict[str, str] = {}
     for message in messages:
         role = str(message.get("role") or "user")
         if role in {"system", "developer"}:
-            system_parts.append(str(message.get("content") or ""))
+            text = str(message.get("content") or "")
+            if text:
+                system_parts.append(text)
             continue
         if role == "assistant":
             content = _anthropic_content(message.get("content"))
@@ -669,48 +661,35 @@ def _anthropic_messages(messages: list[dict[str, Any]]) -> tuple[str, list[dict[
         user_content = _anthropic_content(message.get("content"))
         if user_content:
             converted.append({"role": "user", "content": user_content})
-    return "\n\n".join(part for part in system_parts if part), converted
+    return system_parts, converted
 
 
 def _with_anthropic_cache_breakpoint(block: dict[str, Any]) -> dict[str, Any]:
-    """Return one Anthropic content block marked as an explicit cache boundary."""
-
     return {**block, "cache_control": {"type": "ephemeral"}}
 
 
+def _mark_message_tail_cache(message: dict[str, Any]) -> dict[str, Any]:
+    content = message.get("content")
+    return {**message, "content": [*content[:-1], _with_anthropic_cache_breakpoint(content[-1])]} if content else message
+
+
 def _anthropic_cached_prompt(
-    system: str,
+    system: str | list[str],
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]],
 ) -> tuple[str | list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Place cache breakpoints on protocol content blocks, never at request root."""
-
-    if tools:
-        cached_tools = [*tools[:-1], _with_anthropic_cache_breakpoint(tools[-1])]
-    else:
-        cached_tools = []
-
-    cached_system: str | list[dict[str, Any]] = system
-    if system:
-        cached_system = [
-            _with_anthropic_cache_breakpoint({"type": "text", "text": system})
-        ]
-
-    if messages and messages[-1].get("content"):
-        last_message = messages[-1]
-        last_content = last_message["content"]
-        cached_messages = [
-            *messages[:-1],
-            {
-                **last_message,
-                "content": [
-                    *last_content[:-1],
-                    _with_anthropic_cache_breakpoint(last_content[-1]),
-                ],
-            },
-        ]
-    else:
-        cached_messages = list(messages)
+    cached_tools = [*tools[:-1], _with_anthropic_cache_breakpoint(tools[-1])] if tools else []
+    system_blocks = [system] if isinstance(system, str) and system else ([p for p in system if p] if isinstance(system, list) else [])
+    cached_system: str | list[dict[str, Any]] = (
+        [_with_anthropic_cache_breakpoint({"type": "text", "text": system_blocks[0]}), *({"type": "text", "text": p} for p in system_blocks[1:])]
+        if system_blocks else ""
+    )
+    cached_messages = list(messages)
+    if cached_messages and cached_messages[-1].get("content"):
+        cached_messages[-1] = _mark_message_tail_cache(cached_messages[-1])
+        if len(cached_messages) >= 6 and cached_messages[-3].get("content"):
+            cached_messages[-3] = _mark_message_tail_cache(cached_messages[-3])
     return cached_system, cached_messages, cached_tools
 
 
@@ -775,6 +754,23 @@ def _gemini_parts(content: Any) -> list[dict[str, Any]]:
     return result
 
 
+def _append_gemini_tool_response(contents: list[dict[str, Any]], name: str, raw: Any) -> None:
+    try:
+        response = json.loads(raw) if isinstance(raw, str) else raw
+    except json.JSONDecodeError:
+        response = {"result": str(raw or "")}
+    if not isinstance(response, dict):
+        response = {"result": response}
+    part = {"functionResponse": {"name": name, "response": response}}
+    if contents and contents[-1].get("role") == "user" and all(
+        isinstance(item, dict) and "functionResponse" in item
+        for item in contents[-1].get("parts") or []
+    ):
+        contents[-1]["parts"].append(part)
+    else:
+        contents.append({"role": "user", "parts": [part]})
+
+
 def _gemini_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     system_parts: list[dict[str, Any]] = []
     contents: list[dict[str, Any]] = []
@@ -787,14 +783,7 @@ def _gemini_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any
         if role == "tool":
             call_id = str(message.get("tool_call_id") or "")
             name = call_names.get(call_id) or str(message.get("name") or "tool")
-            raw = message.get("content")
-            try:
-                response = json.loads(raw) if isinstance(raw, str) else raw
-            except json.JSONDecodeError:
-                response = {"result": str(raw or "")}
-            if not isinstance(response, dict):
-                response = {"result": response}
-            contents.append({"role": "user", "parts": [{"functionResponse": {"name": name, "response": response}}]})
+            _append_gemini_tool_response(contents, name, message.get("content"))
             continue
         parts = _gemini_parts(message.get("content"))
         if role == "assistant":

@@ -145,6 +145,24 @@ def agent_child_path(installation: dict[str, Any]) -> str:
     )
 
 
+def _make_which_fn(
+    installation: dict[str, Any],
+    command: str,
+    path_env: str | None,
+    custom_which: Callable[[str], str | None] | None,
+) -> Callable[[str], str | None]:
+    if custom_which is not None:
+        return custom_which
+    managed_path = str(installation.get("managed_path") or "").strip()
+
+    def _resolve(name: str) -> str | None:
+        if managed_path and name == command and Path(managed_path).is_file():
+            return managed_path
+        return shutil.which(name, path=path_env)
+
+    return _resolve
+
+
 class AcpProcessManager:
     """Multi-instance warm ACP stdio process pool keyed by ``(installation_id, session_key)``."""
 
@@ -158,6 +176,7 @@ class AcpProcessManager:
     ) -> None:
         self._entries: dict[tuple[str, str], _PoolEntry] = {}
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._lock_refs: dict[tuple[str, str], int] = {}
         self._global_lock = asyncio.Lock()
         self._transport_factory = transport_factory or AcpStdioTransport
         self._which_fn = which_fn
@@ -345,11 +364,10 @@ class AcpProcessManager:
                     victim = idle_entries.pop(0)
                     self._entries.pop(victim.pool_key, None)
                     to_close.append(victim)
-        for entry in to_close:
-            try:
-                await entry.transport.close()
-            except Exception:
-                logger.warning("Failed closing evicted ACP transport %s", entry.pool_key, exc_info=True)
+            for key in [k for k, lk in self._locks.items() if k not in self._entries and not lk.locked()]:
+                self._locks.pop(key, None)
+        if to_close:
+            await asyncio.gather(*(entry.transport.close() for entry in to_close), return_exceptions=True)
         return len(to_close)
 
     async def get_transport(
@@ -359,6 +377,7 @@ class AcpProcessManager:
         session_key: str = "default",
         env: dict[str, str] | None = None,
         cwd: str | None = None,
+        validated: bool = False,
     ) -> AcpStdioTransport:
         """Return or spawn a transport for ``(installation_id, session_key)``."""
         installation_id = str(installation.get("installation_id") or "")
@@ -372,7 +391,8 @@ class AcpProcessManager:
             )
         normalized_session = str(session_key or "default").strip() or "default"
         pool_key = (installation_id, normalized_session)
-        self.validate_installation(installation)
+        if not validated:
+            self.validate_installation(installation)
         args = self.resolve_args(installation)
         command = str(installation.get("command") or "").strip()
         child_env = build_safe_env(
@@ -401,49 +421,54 @@ class AcpProcessManager:
 
         await self.evict_idle(force_to_limit=True)
 
+        stale_entry: _PoolEntry | None = None
         async with self._global_lock:
             entry = self._entries.get(pool_key)
-            if (
-                entry is not None
-                and not entry.transport.is_closed
-                and entry.signature == signature
-            ):
+            if entry is not None and not entry.transport.is_closed and entry.signature == signature:
                 entry.last_used_at = time.monotonic()
                 return entry.transport
             if entry is not None:
-                self._entries.pop(pool_key, None)
-                try:
-                    await entry.transport.close()
-                except Exception:
-                    logger.exception("Failed to replace stale ACP transport for %s", pool_key)
-            managed_path = str(installation.get("managed_path") or "").strip()
-            which_fn = self._which_fn
-            if which_fn is None:
-                def which_fn(name: str) -> str | None:
-                    if managed_path and name == command and Path(managed_path).is_file():
-                        return managed_path
-                    return shutil.which(name, path=child_env.get("PATH"))
+                stale_entry = self._entries.pop(pool_key, None)
 
-            transport = self._transport_factory(
-                command,
-                args,
-                env=child_env,
-                cwd=cwd,
-                which_fn=which_fn,
-            )
-            await transport.start()
-            new_entry = _PoolEntry(
-                pool_key=pool_key,
-                installation_id=installation_id,
-                session_key=normalized_session,
-                transport=transport,
-                signature=signature,
-                lock=self._locks.setdefault(pool_key, asyncio.Lock()),
-                in_use=False,
-                last_used_at=time.monotonic(),
-            )
-            self._entries[pool_key] = new_entry
-            return transport
+        if stale_entry is not None:
+            try:
+                await stale_entry.transport.close()
+            except Exception:
+                logger.exception("Failed to replace stale ACP transport for %s", pool_key)
+
+        transport = self._transport_factory(
+            command,
+            args,
+            env=child_env,
+            cwd=cwd,
+            which_fn=_make_which_fn(installation, command, child_env.get("PATH"), self._which_fn),
+        )
+        await transport.start()
+
+        winner: AcpStdioTransport | None = None
+        async with self._global_lock:
+            raced = self._entries.get(pool_key)
+            if raced is not None and not raced.transport.is_closed and raced.signature == signature:
+                raced.last_used_at = time.monotonic()
+                winner = raced.transport
+            else:
+                self._entries[pool_key] = _PoolEntry(
+                    pool_key=pool_key, installation_id=installation_id, session_key=normalized_session,
+                    transport=transport, signature=signature,
+                    lock=self._locks.setdefault(pool_key, asyncio.Lock()),
+                    in_use=False, last_used_at=time.monotonic(),
+                )
+        if winner is not None:
+            await self._safe_close(transport)
+            return winner
+        return transport
+
+    @staticmethod
+    async def _safe_close(transport: AcpStdioTransport) -> None:
+        try:
+            await transport.close()
+        except Exception:
+            pass
 
     async def acquire_transport(
         self,
@@ -453,6 +478,7 @@ class AcpProcessManager:
         env: dict[str, str] | None = None,
         cwd: str | None = None,
         keep_warm: bool = True,
+        validated: bool = False,
     ) -> tuple[AcpStdioTransport, Callable[[], Awaitable[None]]]:
         """Lease a transport exclusively for ``(installation_id, session_key)``.
 
@@ -464,21 +490,30 @@ class AcpProcessManager:
         installation_id = str(installation.get("installation_id") or "")
         normalized_session = str(session_key or "default").strip() or "default"
         pool_key = (installation_id, normalized_session)
-        lock = self._locks.setdefault(pool_key, asyncio.Lock())
-        await lock.acquire()
+        lock = self._locks.get(pool_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[pool_key] = lock
+        self._lock_refs[pool_key] = self._lock_refs.get(pool_key, 0) + 1
+        try:
+            await lock.acquire()
+        except BaseException:
+            self._release_pool_lock(pool_key, lock, held=False)
+            raise
         try:
             transport = await self.get_transport(
                 installation,
                 session_key=normalized_session,
                 env=env,
                 cwd=cwd,
+                validated=validated,
             )
             entry = self._entries.get(pool_key)
             if entry is not None:
                 entry.in_use = True
                 entry.last_used_at = time.monotonic()
         except BaseException:
-            lock.release()
+            self._release_pool_lock(pool_key, lock, held=True)
             raise
 
         released = False
@@ -496,15 +531,35 @@ class AcpProcessManager:
                 if force_close or not keep_warm or transport.is_closed:
                     await self.release_session(installation_id, normalized_session)
             finally:
-                if lock.locked():
-                    lock.release()
+                self._release_pool_lock(pool_key, lock, held=True)
 
         return transport, release_lease
+
+    def _evict_unused_lock(self, pool_key: tuple[str, str]) -> None:
+        lock = self._locks.get(pool_key)
+        if lock is not None and self._lock_refs.get(pool_key, 0) <= 0 and pool_key not in self._entries and not lock.locked():
+            self._locks.pop(pool_key, None)
+            self._lock_refs.pop(pool_key, None)
+
+    def _release_pool_lock(self, pool_key: tuple[str, str], lock: asyncio.Lock, *, held: bool) -> None:
+        try:
+            if held and lock.locked():
+                lock.release()
+        finally:
+            if self._locks.get(pool_key) is lock:
+                remaining = self._lock_refs.get(pool_key, 1) - 1
+                if remaining <= 0:
+                    self._lock_refs.pop(pool_key, None)
+                    if pool_key not in self._entries and not lock.locked():
+                        self._locks.pop(pool_key, None)
+                else:
+                    self._lock_refs[pool_key] = remaining
 
     async def release_session(self, installation_id: str, session_key: str) -> None:
         """Close and forget one specific ``(installation_id, session_key)`` transport."""
         pool_key = (str(installation_id or ""), str(session_key or "default").strip() or "default")
         entry = self._entries.pop(pool_key, None)
+        self._evict_unused_lock(pool_key)
         if entry is not None:
             try:
                 await entry.transport.close()
@@ -514,11 +569,10 @@ class AcpProcessManager:
     async def release(self, installation_id: str) -> None:
         """Close and forget all transports belonging to one installation."""
         target = str(installation_id or "")
-        entries = [
-            self._entries.pop(key)
-            for key in list(self._entries)
-            if key[0] == target
-        ]
+        popped_keys = [key for key in list(self._entries) if key[0] == target]
+        entries = [self._entries.pop(key) for key in popped_keys]
+        for key in popped_keys:
+            self._evict_unused_lock(key)
         if not entries:
             return
         results = await asyncio.gather(
@@ -533,7 +587,8 @@ class AcpProcessManager:
         """Gracefully shut down every managed transport."""
         entries = list(self._entries.values())
         self._entries.clear()
-        self._locks.clear()
+        for key in list(self._locks):
+            self._evict_unused_lock(key)
         if not entries:
             return
         results = await asyncio.gather(

@@ -13,6 +13,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from copy import copy
 from .serialization import clone_json_value
+from .task_references import capacity_context_matches, visible_task_reference_ids
 from datetime import datetime, timezone
 from dataclasses import is_dataclass, replace as dataclass_replace
 from pathlib import Path
@@ -395,20 +396,6 @@ def task_messages(path, state, context_id, *, live=False, observation_services=(
     return messages
 
 
-def capacity_context_matches(value, active):
-    """Keep capacity notices scoped to their active task."""
-    if value.get("role") != "context":
-        return True
-    kind = str(value.get("context_kind", ""))
-    if kind.startswith("task_capacity."):
-        return kind == f"task_capacity.{active}"
-    if kind.startswith("task_catalog_capacity."):
-        return kind in {
-            f"task_catalog_capacity.{active}.30",
-            f"task_catalog_capacity.{active}.50",
-            f"task_catalog_capacity.{active}.count",
-        }
-    return True
 
 
 def _restore_reflected_image_references(original):
@@ -451,10 +438,9 @@ def project_tasks(path, state, *, observation_services=(), _prepared=False):
     archived = archived_calls(path, doc)
     owners = user_owners(path, state)
     carried = carried_clarifications(state)
-    # Keep the whole current request's management handshake, including failures
-    # before a switch. Otherwise the model can repeat an already completed
-    # multi-step transition when the successful load hides its earlier steps.
     request_start = current_request_start(path)
+    visible_refs = visible_task_reference_ids(
+        path, active=active, doc=doc, owners=owners, archived=archived, request_start=request_start)
     selected = []
     included_calls = {}
     clone_tool_values = bool(observation_services)
@@ -462,7 +448,7 @@ def project_tasks(path, state, *, observation_services=(), _prepared=False):
         # Discard inactive payloads before copying the model-visible values.
         value = _record_value(node, records, active, owners, covered)
         role = value.get("role")
-        if not capacity_context_matches(value, active):
+        if not capacity_context_matches(value, active, node.id, visible_refs):
             continue
         if role == "context_reflection" and not value.get("task_context_id"):
             for record in value.get("public_nodes", []):

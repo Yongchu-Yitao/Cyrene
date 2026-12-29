@@ -17,6 +17,8 @@ import re
 from typing import Any
 import wave
 
+import httpx
+
 from cyrene.core.plugin import application_plugin_service
 
 from .models import SpokenSegment
@@ -191,8 +193,16 @@ def _default_api_tts_synthesize(text: str) -> bytes:
     return bytes(voice_service.synthesize(text))
 
 
+def _make_keepalive_http_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(90.0, connect=10.0),
+        follow_redirects=False,
+        limits=httpx.Limits(max_keepalive_connections=8, max_connections=16),
+    )
+
+
 class CyreneApiVoiceIngress:
-    """API-only cloud ASR ingress backed by cyrene_voice's cloud ASR provider."""
+    """API-only cloud ASR ingress backed by cyrene_voice's existing cloud ASR provider."""
 
     def __init__(
         self,
@@ -201,11 +211,18 @@ class CyreneApiVoiceIngress:
         capabilities_fn: Callable[[], ApiVoiceCapabilities] | None = None,
         silence_gate: SilenceGate | None = None,
     ) -> None:
+        self._custom_transcribe_fn = transcribe_fn
         self._transcribe_fn = transcribe_fn or _default_api_asr_transcribe
         self._capabilities_fn = capabilities_fn or resolve_api_voice_capabilities
         self.silence_gate = silence_gate or SilenceGate()
         self._pcm_buffers: dict[tuple[str, int], bytearray] = {}
         self._sample_rates: dict[tuple[str, int], int] = {}
+        self._http_client: httpx.AsyncClient | None = None
+
+    def _client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = _make_keepalive_http_client()
+        return self._http_client
 
     @property
     def provider_id(self) -> str:
@@ -268,7 +285,7 @@ class CyreneApiVoiceIngress:
         if not caps.asr_ready:
             return None
         wav_bytes = pcm16_to_wav_bytes(bytes(buf), sample_rate=rate, channels=1)
-        result = await asyncio.to_thread(self._transcribe_fn, wav_bytes)
+        result = await self._transcribe_wav(wav_bytes)
         if not isinstance(result, Mapping) or result.get("silence_only") is True:
             return None
         text = str(result.get("text") or "").strip()
@@ -281,13 +298,38 @@ class CyreneApiVoiceIngress:
             provider=str(result.get("model") or caps.asr_provider or "api"),
         )
 
+    async def _reset_http_client(self) -> None:
+        client = self._http_client
+        self._http_client = None
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+
+    async def _transcribe_wav(self, wav_bytes: bytes) -> dict[str, Any]:
+        if self._custom_transcribe_fn is None:
+            voice_service = application_plugin_service("voice")
+            async_fn = getattr(voice_service, "transcribe_api_async", None) if voice_service is not None else None
+            if callable(async_fn):
+                try:
+                    return dict(await async_fn(wav_bytes, client=self._client()))
+                except Exception:
+                    # Stale Keep-Alive sockets can drop after idle gaps; refresh client and retry once.
+                    await self._reset_http_client()
+                    return dict(await async_fn(wav_bytes, client=self._client()))
+        return await asyncio.to_thread(self._transcribe_fn, wav_bytes)
+
     async def close(self) -> None:
         self._pcm_buffers.clear()
         self._sample_rates.clear()
+        if self._http_client is not None and not self._http_client.is_closed:
+            await self._http_client.aclose()
+        self._http_client = None
 
 
 class CyreneApiVoiceEgress:
-    """Cancellation-friendly API-only cloud TTS egress backed by cyrene_voice."""
+    """Cancellation-friendly Keep-Alive cloud TTS egress preserving DeepSeek & MiniMax."""
 
     def __init__(
         self,
@@ -295,10 +337,17 @@ class CyreneApiVoiceEgress:
         synthesize_fn: Callable[[str], bytes] | None = None,
         capabilities_fn: Callable[[], ApiVoiceCapabilities] | None = None,
     ) -> None:
+        self._custom_synthesize_fn = synthesize_fn
         self._synthesize_fn = synthesize_fn or _default_api_tts_synthesize
         self._capabilities_fn = capabilities_fn or resolve_api_voice_capabilities
         self._min_generation: int = 1
         self._active_cancels: dict[int, list[asyncio.Event]] = {}
+        self._http_client: httpx.AsyncClient | None = None
+
+    def _client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = _make_keepalive_http_client()
+        return self._http_client
 
     @property
     def provider_id(self) -> str:
@@ -325,7 +374,18 @@ class CyreneApiVoiceEgress:
             return
         self._active_cancels.setdefault(int(generation), []).append(cancel_event)
         try:
-            wav_bytes = await asyncio.to_thread(self._synthesize_fn, spoken)
+            async for chunk in self._iter_audio_chunks(
+                spoken,
+                segment=segment,
+                generation=int(generation),
+                utterance_id=utterance_id,
+                cancel_event=cancel_event,
+            ):
+                if generation < self._min_generation or cancel_event.is_set():
+                    return
+                yield chunk
+        except asyncio.CancelledError:
+            raise
         except Exception:
             logger.warning("Cloud API TTS synthesis failed for segment %s", segment.segment_id, exc_info=True)
             return
@@ -334,17 +394,66 @@ class CyreneApiVoiceEgress:
             if entries and cancel_event in entries:
                 entries.remove(cancel_event)
 
-        if generation < self._min_generation or cancel_event.is_set() or not wav_bytes:
+    async def _iter_audio_chunks(
+        self,
+        spoken: str,
+        *,
+        segment: SpokenSegment,
+        generation: int,
+        utterance_id: str,
+        cancel_event: asyncio.Event,
+    ) -> AsyncIterator[AudioChunk]:
+        if self._custom_synthesize_fn is None:
+            voice_service = application_plugin_service("voice")
+            stream_fn = getattr(voice_service, "synthesize_api_stream_async", None) if voice_service is not None else None
+            if callable(stream_fn):
+                chunk_seq = 0
+                stream = stream_fn(spoken, client=self._client(), cancel_event=cancel_event)
+                cancel_waiter = asyncio.create_task(cancel_event.wait())
+                try:
+                    while not cancel_event.is_set() and generation >= self._min_generation:
+                        next_task = asyncio.create_task(stream.__anext__())
+                        done, _ = await asyncio.wait((next_task, cancel_waiter), return_when=asyncio.FIRST_COMPLETED)
+                        if cancel_waiter in done:
+                            next_task.cancel()
+                            await asyncio.gather(next_task, return_exceptions=True)
+                            return
+                        try:
+                            payload, sample_rate = next_task.result()
+                        except StopAsyncIteration:
+                            return
+                        if not payload:
+                            continue
+                        is_wav = payload[:4] == b"RIFF" and payload[8:12] == b"WAVE"
+                        yield AudioChunk(
+                            generation=generation,
+                            utterance_id=utterance_id,
+                            segment_id=segment.segment_id,
+                            chunk_seq=chunk_seq,
+                            sample_rate=_wav_sample_rate(payload) if is_wav else int(sample_rate or 32000),
+                            pcm_or_wav=payload,
+                            duration_ms=_wav_duration_ms(payload) if is_wav else 0,
+                            is_final_chunk=False,
+                        )
+                        chunk_seq += 1
+                finally:
+                    cancel_waiter.cancel()
+                    await asyncio.gather(cancel_waiter, return_exceptions=True)
+                    if hasattr(stream, "aclose"):
+                        await stream.aclose()
+                return
+
+        wav_bytes = await asyncio.to_thread(self._synthesize_fn, spoken)
+        if not wav_bytes or generation < self._min_generation or cancel_event.is_set():
             return
-        duration_ms = _wav_duration_ms(wav_bytes)
         yield AudioChunk(
-            generation=int(generation),
+            generation=generation,
             utterance_id=utterance_id,
             segment_id=segment.segment_id,
             chunk_seq=0,
             sample_rate=_wav_sample_rate(wav_bytes),
             pcm_or_wav=wav_bytes,
-            duration_ms=duration_ms,
+            duration_ms=_wav_duration_ms(wav_bytes),
             is_final_chunk=True,
         )
 
@@ -363,6 +472,9 @@ class CyreneApiVoiceEgress:
 
     async def close(self) -> None:
         await self.abort_below_generation(self._min_generation + 10_000)
+        if self._http_client is not None and not self._http_client.is_closed:
+            await self._http_client.aclose()
+        self._http_client = None
 
 
 def _wav_sample_rate(wav_bytes: bytes) -> int:

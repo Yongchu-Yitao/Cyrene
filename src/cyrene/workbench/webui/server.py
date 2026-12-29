@@ -46,7 +46,11 @@ class NoCacheStaticFiles(StaticFiles):
         response = super().file_response(full_path, stat_result, scope, status_code)
         normalized_path = str(full_path).replace("\\", "/")
         query = scope.get("query_string") or b""
-        if "/compiled/chunks/" in normalized_path or _HASHED_QUERY_VERSION_RE.search(query):
+        if (
+            "/compiled/chunks/" in normalized_path
+            or "/katex/fonts/" in normalized_path
+            or _HASHED_QUERY_VERSION_RE.search(query)
+        ):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         else:
             response.headers["Cache-Control"] = "no-cache"
@@ -79,6 +83,13 @@ class _SelectiveGZipMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        client_host = (scope.get("client") or ("", 0))[0]
+        if client_host in {"127.0.0.1", "::1"} and str(scope.get("path") or "").startswith("/static/"):
+            # Loopback transfers happen in kernel memory (>10 GB/s); skipping
+            # dynamic Python gzip + Chromium gunzip on large static bundles
+            # lowers both startup latency and CPU usage.
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)

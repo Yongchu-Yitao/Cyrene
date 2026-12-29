@@ -117,7 +117,7 @@ class ExternalAgentTurnApplicationService:
                     allow_external_agents=bool(allow_external_agents or boost_commander),
                     trigger_run_id=run.run_id,
                 )
-                mcp_servers.append(await bridge.build_mcp_server_spec(mcp_scope))
+                mcp_servers.extend((await bridge.build_http_mcp_server_spec(mcp_scope), await bridge.build_mcp_server_spec(mcp_scope)))
             except Exception:
                 mcp_servers = []
 

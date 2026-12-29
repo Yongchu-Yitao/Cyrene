@@ -15,6 +15,10 @@ from typing import Any
 
 from cyrene.platform import settings_store
 
+_REAL_SETTINGS_GET = settings_store.get
+_EXECUTION_LIMITS_CACHE: tuple[int, Any] | None = None
+_DISCUSSION_LIMITS_CACHE: tuple[int, Any] | None = None
+
 
 EXECUTION_MODE = "execution"
 DISCUSSION_MODE = "discussion"
@@ -80,6 +84,21 @@ class ExecutionLimits:
 
     @classmethod
     def current(cls) -> "ExecutionLimits":
+        global _EXECUTION_LIMITS_CACHE
+        if settings_store.get is _REAL_SETTINGS_GET:
+            rev = settings_store.get_revision()
+            cached = _EXECUTION_LIMITS_CACHE
+            if cached is not None and cached[0] == rev:
+                return cached[1]
+            limits = cls(
+                max_tool_calls=_integer_setting("subagent_execution_max_tool_calls", 200, 1, 5000),
+                max_wall_seconds=_integer_setting("subagent_execution_max_wall_seconds", 1800, 30, 86400),
+                checkpoint_calls=_integer_setting("subagent_execution_checkpoint_calls", 20, 1, 500),
+                max_cost_usd=_number_setting("subagent_execution_max_cost_usd", 5.0, 0.0, 1000.0),
+                max_context_tokens=_integer_setting("subagent_execution_max_context_tokens", 0, 0, 4_000_000),
+            )
+            _EXECUTION_LIMITS_CACHE = (rev, limits)
+            return limits
         return cls(
             max_tool_calls=_integer_setting(
                 "subagent_execution_max_tool_calls", 200, 1, 5000
@@ -120,6 +139,37 @@ class DiscussionLimits:
 
     @classmethod
     def current(cls, per_agent_override: int | None = None) -> "DiscussionLimits":
+        global _DISCUSSION_LIMITS_CACHE
+        if settings_store.get is _REAL_SETTINGS_GET:
+            rev = settings_store.get_revision()
+            cached = _DISCUSSION_LIMITS_CACHE
+            if cached is not None and cached[0] == rev:
+                base = cached[1]
+            else:
+                base = cls(
+                    max_rounds=_integer_setting("subagent_discussion_max_rounds", 5, 1, 50),
+                    max_messages_per_agent=_integer_setting("subagent_discussion_max_messages_per_agent", 4, 1, 50),
+                    max_total_messages=_integer_setting("subagent_discussion_max_total_messages", 20, 1, 500),
+                    max_message_chars=_integer_setting("subagent_discussion_max_message_chars", 2000, 100, 20000),
+                    max_wall_seconds=_integer_setting("subagent_discussion_max_wall_seconds", 600, 30, 86400),
+                    max_tool_calls=_integer_setting("subagent_discussion_max_tool_calls", 50, 1, 1000),
+                    no_new_info_rounds=_integer_setting("subagent_discussion_no_new_info_rounds", 2, 1, 20),
+                )
+                _DISCUSSION_LIMITS_CACHE = (rev, base)
+            if per_agent_override is None:
+                return base
+            capped = min(base.max_messages_per_agent, max(1, min(50, int(per_agent_override))))
+            if capped == base.max_messages_per_agent:
+                return base
+            return cls(
+                max_rounds=base.max_rounds,
+                max_messages_per_agent=capped,
+                max_total_messages=base.max_total_messages,
+                max_message_chars=base.max_message_chars,
+                max_wall_seconds=base.max_wall_seconds,
+                max_tool_calls=base.max_tool_calls,
+                no_new_info_rounds=base.no_new_info_rounds,
+            )
         configured_per_agent = _integer_setting(
             "subagent_discussion_max_messages_per_agent", 4, 1, 50
         )

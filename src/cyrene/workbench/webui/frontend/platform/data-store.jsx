@@ -77,19 +77,40 @@ const DATA = {
   },
 };
 
-// Force a React re-render when fresh data lands.
+// Force a React re-render when fresh data lands, scoped by optional data slice.
 let __dataVersion = 0;
 const __dataSubscribers = new Set();
-function bumpData() {
+const __sliceVersions = { shell: 0, browser: 0, "shell+browser": 0, sessions: 0, status: 0, dashboard: 0, map: 0 };
+const __sliceSubscribers = {
+  shell: new Set(), browser: new Set(), "shell+browser": new Set(),
+  sessions: new Set(), status: new Set(), dashboard: new Set(), map: new Set(),
+};
+
+function notifySlice(name) {
+  __sliceVersions[name] += 1;
+  const version = __sliceVersions[name];
+  __sliceSubscribers[name].forEach((fn) => fn(version));
+}
+
+function bumpData(slice) {
   __dataVersion += 1;
   __dataSubscribers.forEach((fn) => fn(__dataVersion));
+  if (!slice) {
+    Object.keys(__sliceVersions).forEach(notifySlice);
+    return;
+  }
+  if (__sliceSubscribers[slice]) notifySlice(slice);
+  if (slice === "shell" || slice === "browser") notifySlice("shell+browser");
 }
-function useDataVersion() {
-  const [v, setV] = React.useState(__dataVersion);
+
+function useDataVersion(slice) {
+  const bucket = slice && __sliceSubscribers[slice] ? __sliceSubscribers[slice] : __dataSubscribers;
+  const initial = slice && __sliceSubscribers[slice] ? __sliceVersions[slice] : __dataVersion;
+  const [v, setV] = React.useState(initial);
   React.useEffect(() => {
-    __dataSubscribers.add(setV);
-    return () => __dataSubscribers.delete(setV);
-  }, []);
+    bucket.add(setV);
+    return () => bucket.delete(setV);
+  }, [bucket]);
   return v;
 }
 
@@ -108,47 +129,63 @@ function updateBrowserForChat(chatId, apply) {
   return next;
 }
 
+const SUPPORTED_TIMEZONES = [
+  "Pacific/Honolulu", "America/Los_Angeles", "America/Denver",
+  "America/Chicago", "America/New_York", "America/Sao_Paulo",
+  "UTC", "Europe/London", "Europe/Paris", "Africa/Cairo",
+  "Asia/Dubai", "Asia/Kolkata", "Asia/Bangkok", "Asia/Shanghai",
+  "Asia/Tokyo", "Australia/Sydney", "Pacific/Auckland",
+];
+
+function readStoredTimezone() {
+  try {
+    const stored = localStorage.getItem("cyrene-timezone") || "";
+    if (SUPPORTED_TIMEZONES.includes(stored)) return stored;
+  } catch (error) {}
+  return "Asia/Shanghai";
+}
+
+function applyBootstrapSettings(settings, fallbackTz) {
+  if (!settings || typeof settings !== "object") return fallbackTz;
+  if (window.CyreneUI && window.CyreneUI.performanceMode && typeof window.CyreneUI.performanceMode.apply === "function") {
+    window.CyreneUI.performanceMode.apply(settings.performance_mode === true);
+  }
+  const savedTimezone = String(settings.timezone || "");
+  if (!SUPPORTED_TIMEZONES.includes(savedTimezone)) return fallbackTz;
+  try { localStorage.setItem("cyrene-timezone", savedTimezone); } catch (error) {}
+  return savedTimezone;
+}
+
+function applyBootstrapPayload(fresh) {
+  if (fresh.user) DATA.user = fresh.user;
+  if (fresh.assistantName) DATA.assistantName = fresh.assistantName;
+  if (fresh.localDeviceName) DATA.localDeviceName = fresh.localDeviceName;
+  if (fresh.appVersion) DATA.appVersion = fresh.appVersion;
+  if (Array.isArray(fresh.pluginModules)) DATA.pluginModules = fresh.pluginModules.slice();
+  if (fresh.dashboard) DATA.dashboard = fresh.dashboard;
+  if (Array.isArray(fresh.sessions)) DATA.sessions = fresh.sessions;
+  if (fresh.status) DATA.status = fresh.status;
+  if (fresh.settings) DATA.settings = { ...DATA.settings, ...fresh.settings };
+  if (fresh.onboarding) DATA.onboarding = fresh.onboarding;
+}
+
 async function bootstrapData() {
   try {
-    const supportedTimezones = [
-      "Pacific/Honolulu", "America/Los_Angeles", "America/Denver",
-      "America/Chicago", "America/New_York", "America/Sao_Paulo",
-      "UTC", "Europe/London", "Europe/Paris", "Africa/Cairo",
-      "Asia/Dubai", "Asia/Kolkata", "Asia/Bangkok", "Asia/Shanghai",
-      "Asia/Tokyo", "Australia/Sydney", "Pacific/Auckland",
-    ];
-    let tz = "Asia/Shanghai";
-    try {
-      const storedTimezone = localStorage.getItem("cyrene-timezone") || "";
-      if (supportedTimezones.includes(storedTimezone)) tz = storedTimezone;
-    } catch (error) {}
-    try {
-      const settingsResponse = await fetch("/api/settings/config");
-      if (settingsResponse.ok) {
-        const settings = await settingsResponse.json();
-        if (window.CyreneUI && window.CyreneUI.performanceMode && typeof window.CyreneUI.performanceMode.apply === "function") {
-          window.CyreneUI.performanceMode.apply(settings.performance_mode === true);
-        }
-        const savedTimezone = String(settings.timezone || "");
-        if (supportedTimezones.includes(savedTimezone)) {
-          tz = savedTimezone;
-          try { localStorage.setItem("cyrene-timezone", savedTimezone); } catch (error) {}
-        }
-      }
-    } catch (error) {}
-    const r = await fetch("/api/ui-data?tz=" + encodeURIComponent(tz));
+    const initialTz = readStoredTimezone();
+    const [settingsResponse, initialUiResponse] = await Promise.all([
+      fetch("/api/settings/config").catch(() => null),
+      fetch("/api/ui-data?tz=" + encodeURIComponent(initialTz)),
+    ]);
+    let resolvedTz = initialTz;
+    if (settingsResponse && settingsResponse.ok) {
+      const settings = await settingsResponse.json().catch(() => null);
+      resolvedTz = applyBootstrapSettings(settings, initialTz);
+    }
+    const r = resolvedTz === initialTz
+      ? initialUiResponse
+      : await fetch("/api/ui-data?tz=" + encodeURIComponent(resolvedTz));
     if (!r.ok) throw new Error("ui-data fetch failed: " + r.status);
-    const fresh = await r.json();
-    if (fresh.user) DATA.user = fresh.user;
-    if (fresh.assistantName) DATA.assistantName = fresh.assistantName;
-    if (fresh.localDeviceName) DATA.localDeviceName = fresh.localDeviceName;
-    if (fresh.appVersion) DATA.appVersion = fresh.appVersion;
-    if (Array.isArray(fresh.pluginModules)) DATA.pluginModules = fresh.pluginModules.slice();
-    if (fresh.dashboard) DATA.dashboard = fresh.dashboard;
-    if (Array.isArray(fresh.sessions)) DATA.sessions = fresh.sessions;
-    if (fresh.status) DATA.status = fresh.status;
-    if (fresh.settings) DATA.settings = { ...DATA.settings, ...fresh.settings };
-    if (fresh.onboarding) DATA.onboarding = fresh.onboarding;
+    applyBootstrapPayload(await r.json());
     bumpData();
   } catch (e) {
     console.warn("Cyrene: failed to load /api/ui-data, using fallback data", e);
@@ -213,7 +250,7 @@ async function refreshSessions(includeStatus = false) {
       DATA.sessions = sessions;
       if (prev !== next) changed = true;
     }
-    if (changed) bumpData();
+    if (changed) bumpData("sessions");
   } catch (e) { /* swallow */ } finally {
     if (__sessionsRequestController === controller) __sessionsRequestController = null;
     if (__statusRequestController === controller) __statusRequestController = null;
@@ -236,7 +273,7 @@ async function refreshStatus() {
     if (!r.ok) return;
     const status = await r.json();
     if (seq !== __statusRequestSeq) return;
-    if (applyStatus(status)) bumpData();
+    if (applyStatus(status)) bumpData("status");
   } catch (e) { /* swallow */ } finally {
     if (__statusRequestController === controller) __statusRequestController = null;
   }
@@ -259,7 +296,7 @@ async function refreshDashboard() {
     if (dashboard) {
       const prev = JSON.stringify(DATA.dashboard);
       DATA.dashboard = dashboard;
-      if (prev !== JSON.stringify(dashboard)) bumpData();
+      if (prev !== JSON.stringify(dashboard)) bumpData("dashboard");
     }
   } catch (e) { /* swallow */ } finally {
     if (__dashboardRequestController === controller) __dashboardRequestController = null;
@@ -341,7 +378,7 @@ function applyMapEvent(data) {
   DATA.map = DATA.map || {};
   DATA.map.pins = data.pins || [];
   DATA.map.routes = data.routes || [];
-  bumpData();
+  bumpData("map");
 }
 
 function applyBrowserFrameEvent(data) {
@@ -366,7 +403,7 @@ function applyBrowserFrameEvent(data) {
       roundId: data.round_id || "", userWindow: false,
     });
   });
-  bumpData();
+  bumpData("browser");
 }
 
 function applyBrowserTakeoverEvent(data) {
@@ -384,7 +421,7 @@ function applyBrowserTakeoverEvent(data) {
     updateBrowserForChat(chatId, function (state) {
       Object.assign(state, { active: true, url: data.url || state.url || "", roundId: data.round_id || "", takeover: takeover });
     });
-    bumpData();
+    bumpData("browser");
   } else if (data.type === "browser_takeover_cancelled" && DATA.browser) {
     const chatId = browserEventChatId(data);
     DATA.browser.takeover = { pending: false };
@@ -393,8 +430,46 @@ function applyBrowserTakeoverEvent(data) {
       state.takeover = { pending: false };
       state.userWindow = false;
     });
-    bumpData();
+    bumpData("browser");
   }
+}
+
+function isCompactDataSurface() {
+  try {
+    const s = new URLSearchParams((window.location && window.location.search) || "").get("surface");
+    return s === "quick-chat" || s === "detached-pane";
+  } catch (e) {
+    return false;
+  }
+}
+
+let __hiddenSessionsDeferred = false;
+let __hiddenDashboardDeferred = false;
+function flushHiddenRefreshes() {
+  if (__eventsClosed || (typeof document !== "undefined" && document.hidden)) return;
+  if (__hiddenSessionsDeferred) {
+    __hiddenSessionsDeferred = false;
+    scheduleRealtimeRefresh();
+  }
+  if (__hiddenDashboardDeferred) {
+    __hiddenDashboardDeferred = false;
+    scheduleDashboardRefresh();
+  }
+}
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", flushHiddenRefreshes);
+}
+
+function triggerBackgroundRefreshes() {
+  const hidden = typeof document !== "undefined" && document.hidden === true;
+  const compact = isCompactDataSurface();
+  if (hidden) {
+    __hiddenSessionsDeferred = true;
+    if (!compact) __hiddenDashboardDeferred = true;
+    return;
+  }
+  scheduleRealtimeRefresh();
+  if (!compact) scheduleDashboardRefresh();
 }
 
 function handleUiEventMessage(ev) {
@@ -403,8 +478,7 @@ function handleUiEventMessage(ev) {
     if (data.type === "heartbeat" || handleDesktopNotification(data)) return;
     if (!UI_EVENTS.publish(data)) return;
     if (REALTIME_REFRESH_EVENTS.has(data.type)) {
-      scheduleRealtimeRefresh();
-      scheduleDashboardRefresh();
+      triggerBackgroundRefreshes();
     }
     applyMapEvent(data);
     applyBrowserFrameEvent(data);
@@ -472,6 +546,9 @@ function disposeDataStore() {
 }
 
 function disposePageData() {
+  if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+    document.removeEventListener("visibilitychange", flushHiddenRefreshes);
+  }
   disposeDataStore();
 }
 window.addEventListener("beforeunload", disposePageData, { once: true });

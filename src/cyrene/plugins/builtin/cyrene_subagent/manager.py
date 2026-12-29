@@ -14,7 +14,7 @@ from copy import deepcopy
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from cyrene.core.context import NodeNotFoundError
+from cyrene.core.context import ContextStoreRouter, NodeNotFoundError
 from cyrene.core.plugin import (
     PluginInputValidationError,
     plugin_session_state,
@@ -48,6 +48,32 @@ _MAIN_ALIASES = frozenset(
 )
 _ACTIVE_MANAGERS_LOCK = threading.RLock()
 _ACTIVE_MANAGERS: weakref.WeakValueDictionary[str, Any] = weakref.WeakValueDictionary()
+
+
+def _select_inbox_batch(messages: list[dict[str, Any]], *, is_owner: bool) -> list[dict[str, Any]]:
+    first = messages[0]
+    if not is_owner or len(messages) == 1 or str(first.get("type") or "") != "result":
+        return [first]
+    round_id = str(first.get("round_id") or "")
+    batch = [first]
+    for msg in messages[1:]:
+        if str(msg.get("type") or "") != "result" or str(msg.get("round_id") or "") != round_id:
+            break
+        batch.append(msg)
+    return batch
+
+
+def _inbox_batch_metadata(batch: list[dict[str, Any]]) -> dict[str, Any]:
+    first = batch[0]
+    meta: dict[str, Any] = {
+        "source": "agent_inbox", "message_id": str(first.get("message_id") or ""),
+        "from_agent": str(first.get("from") or ""), "message_type": str(first.get("type") or "message"),
+        "message": deepcopy(first),
+    }
+    if len(batch) > 1:
+        meta["message_ids"] = [str(m.get("message_id") or "") for m in batch]
+        meta["messages"] = [deepcopy(m) for m in batch]
+    return meta
 
 
 class SubagentManager:
@@ -179,38 +205,20 @@ class SubagentManager:
                 )
             if not isinstance(root.value, Mapping):
                 raise TypeError("AgentSession root context must be a mapping")
-            records = {
-                agent_id: record.as_dict()
-                for agent_id, record in sorted(self._records.items())
-            }
-            public_records = {
-                agent_id: record.public_dict()
-                for agent_id, record in sorted(self._records.items())
-            }
+            records = {agent_id: record.as_dict() for agent_id, record in sorted(self._records.items())}
+            public_records = {agent_id: record.public_dict() for agent_id, record in sorted(self._records.items())}
+            history_slice = [dict(item) for item in self._history[-500:]]
+            discussions_snapshot = {key: state.as_dict() for key, state in sorted(self._discussions.items())}
             value = with_plugin_session_state(
                 root.value,
                 _PACK_ID,
                 {
-                    "records": records,
-                    "history": [dict(item) for item in self._history[-500:]],
-                    "discussions": {
-                        key: state.as_dict()
-                        for key, state in sorted(self._discussions.items())
-                    },
-                    "child_context_ids": [
-                        record.tree_id
-                        for record in self._records.values()
-                        if record.tree_id
-                    ],
+                    "records": records, "history": history_slice, "discussions": discussions_snapshot,
+                    "child_context_ids": [r.tree_id for r in self._records.values() if r.tree_id],
                     "public_snapshot": {
                         "subagents": public_records,
-                        "subagent_history": [
-                            dict(item) for item in self._history[-500:]
-                        ],
-                        "subagent_discussions": {
-                            key: state.as_dict()
-                            for key, state in sorted(self._discussions.items())
-                        },
+                        "subagent_history": history_slice,
+                        "subagent_discussions": discussions_snapshot,
                     },
                 },
             )
@@ -351,6 +359,7 @@ class SubagentManager:
             agent_id=record.agent_id,
             parent_agent_id=record.parent_agent_id,
             load_plugins=False,
+            store=self.owner.store if isinstance(self.owner.store, ContextStoreRouter) else None,
         )
         unsubscribe = child.subscribe(
             lambda event, agent_id=record.agent_id: self._on_child_event(
@@ -688,15 +697,22 @@ class SubagentManager:
         """Account for tool execution without inspecting arguments or output."""
         if tool_name == "quit":
             return
+        should_persist = False
         with self._lock:
             record = self._records.get(str(agent_id))
             if record is None:
                 return
+            before_reason = record.finalization_reason
             record.metrics.tool_calls += 1
             record.metrics.lease_tool_calls += 1
             self._update_resource_finalization(record)
             record.touch()
-        self._persist()
+            should_persist = (
+                record.finalization_reason != before_reason
+                or record.metrics.lease_tool_calls % 5 == 0
+            )
+        if should_persist:
+            self._persist()
 
     def observe_context(self, agent_id: str, tokens: int, token_limit: int) -> None:
         changed = False
@@ -1241,24 +1257,25 @@ class SubagentManager:
         messages = await read_unread_messages(agent_id, session_id=self.session_id)
         if not messages:
             return False
-        message = messages[0]
-        message_id = str(message.get("message_id") or "")
-        if not message_id:
+        batch = _select_inbox_batch(messages, is_owner=(agent_id == self.owner.agent_id))
+        message = batch[0]
+        message_ids = [str(m.get("message_id") or "") for m in batch]
+        if not all(message_ids):
             raise RuntimeError(f"Inbox message for {agent_id} has no message_id")
         node_id = self._stable_node_id(
             "agent_inbox",
             self.session_id,
             agent_id,
-            message_id,
+            ",".join(message_ids),
         )
         try:
             session.store.get_node(session.tree.id, node_id)
         except NodeNotFoundError:
             pass
         else:
-            await mark_read_count(agent_id, 1, session_id=self.session_id)
+            await mark_read_count(agent_id, len(batch), session_id=self.session_id)
             return True
-        rendered = self._render_message(message)
+        rendered = "\n\n---\n\n".join(self._render_message(m) for m in batch)
         if agent_id == self.owner.agent_id:
             run_id = str(message.get("round_id") or self.owner.current_run_id or "")
         else:
@@ -1281,20 +1298,14 @@ class SubagentManager:
                     )
                     else session.permission_user_request
                 ),
-                metadata={
-                    "source": "agent_inbox",
-                    "message_id": message_id,
-                    "from_agent": str(message.get("from") or ""),
-                    "message_type": str(message.get("type") or "message"),
-                    "message": deepcopy(message),
-                },
+                metadata=_inbox_batch_metadata(batch),
             )
         except RunTerminatedError:
             # Keep the message in the inbox audit, but acknowledge it without
             # creating a new context node or reactivating the participant.
-            await mark_read_count(agent_id, 1, session_id=self.session_id)
+            await mark_read_count(agent_id, len(batch), session_id=self.session_id)
             return True
-        await mark_read_count(agent_id, 1, session_id=self.session_id)
+        await mark_read_count(agent_id, len(batch), session_id=self.session_id)
         if agent_id != self.owner.agent_id:
             with self._lock:
                 record = self._records[agent_id]

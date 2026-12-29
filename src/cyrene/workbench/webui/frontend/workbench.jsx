@@ -121,7 +121,7 @@ function useWorkbenchAssistantBridge(fullPage, setFullPage, rememberOpenedSessio
 
 function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onboardingAppearance }) {
   var dataStore = workbenchServices.data();
-  dataStore.useVersion();
+  dataStore.useVersion("shell+browser");
   var dataState = dataStore.state;
   var pluginModules = Array.isArray(dataState.pluginModules) ? dataState.pluginModules : [];
   var enabledModules = ["schedule", "work", "cyrene", "knowledge", "memory"].filter(function (module) {

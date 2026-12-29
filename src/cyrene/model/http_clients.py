@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 import ssl
 import threading
@@ -13,11 +14,17 @@ from typing import Callable, Hashable
 import httpx
 
 logger = logging.getLogger(__name__)
-MODEL_KEEPALIVE_SECONDS = 60.0
+MODEL_KEEPALIVE_SECONDS = 90.0
 MODEL_HTTP_LIMITS = httpx.Limits(
-    max_connections=16, max_keepalive_connections=4,
+    max_connections=64, max_keepalive_connections=32,
     keepalive_expiry=MODEL_KEEPALIVE_SECONDS,
 )
+_HTTP2_AVAILABLE = importlib.util.find_spec("h2") is not None
+
+
+def http2_available() -> bool:
+    """Return whether httpx HTTP/2 multiplexing support (h2) is installed."""
+    return _HTTP2_AVAILABLE
 
 _SSL_CONTEXT_LOCK = threading.Lock()
 _DEFAULT_SSL_CONTEXT: ssl.SSLContext | None = None

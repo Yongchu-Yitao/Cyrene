@@ -283,6 +283,7 @@ class _ToolboxHandler:
                     registered.plugin.name,
                     normalization.arguments,
                     schema,
+                    validator_cache=registered.plugin._validator_cache,
                 )
             except PluginInputValidationError:
                 continue

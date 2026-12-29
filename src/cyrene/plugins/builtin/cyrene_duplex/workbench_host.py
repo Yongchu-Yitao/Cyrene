@@ -115,9 +115,10 @@ async def tier1_model_classifier(
     return _extract_json_object(raw)
 
 
-async def side_model_responder(
+async def _run_streaming_fast_model(
     messages: list[dict[str, str]],
     *,
+    caller: str,
     on_delta: Callable[[str], Any] | None = None,
     on_reset: Callable[[], Any] | None = None,
 ) -> str:
@@ -141,8 +142,37 @@ async def side_model_responder(
     return await call_duplex_fast_model(
         messages,
         session_id=ASSISTANT_ID,
-        caller="cyrene_duplex_side_responder",
+        caller=caller,
         model_stream=_stream_sink if (callable(on_delta) or callable(on_reset)) else None,
+    )
+
+
+async def side_model_responder(
+    messages: list[dict[str, str]],
+    *,
+    on_delta: Callable[[str], Any] | None = None,
+    on_reset: Callable[[], Any] | None = None,
+) -> str:
+    return await _run_streaming_fast_model(
+        messages,
+        caller="cyrene_duplex_side_responder",
+        on_delta=on_delta,
+        on_reset=on_reset,
+    )
+
+
+async def unified_talk_arbiter_stream(
+    messages: list[dict[str, str]],
+    *,
+    on_delta: Callable[[str], Any] | None = None,
+    on_reset: Callable[[], Any] | None = None,
+) -> str:
+    """Single-pass streaming Talk-Arbiter backed by Cyrene's low-effort fast model gateway."""
+    return await _run_streaming_fast_model(
+        messages,
+        caller="cyrene_duplex_talk_arbiter",
+        on_delta=on_delta,
+        on_reset=on_reset,
     )
 
 
@@ -163,6 +193,124 @@ async def read_assistant_schedules() -> list[dict[str, Any]]:
     else:
         items = []
     return [dict(item) for item in items if isinstance(item, Mapping)][:8]
+
+
+async def search_assistant_knowledge(query: str, limit: int = 5) -> list[dict[str, Any]]:
+    """Read-only knowledge quick lookup reusing cyrene_knowledge service."""
+    service = application_plugin_service("knowledge")
+    if service is None:
+        return []
+    search_fn = getattr(service, "search_workbench", None)
+    if not callable(search_fn):
+        return []
+    hits = await search_fn(str(query or "").strip(), max(1, min(int(limit or 5), 8)))
+    if not isinstance(hits, list):
+        return []
+    return [
+        {
+            "title": str(item.get("title") or ""),
+            "snippet": str(item.get("snippet") or "")[:240],
+            "project": str(item.get("projectName") or ""),
+        }
+        for item in hits[:limit]
+        if isinstance(item, Mapping)
+    ]
+
+
+def search_assistant_context_read_only(
+    state_root_getter: Callable[[], Any],
+    session_id: str,
+    query: str,
+    limit: int = 6,
+) -> dict[str, Any]:
+    """Lock-free read-only search over the session's ContextTree reusing core search_context."""
+    from pathlib import Path
+    from cyrene.core.context.errors import TreeNotFoundError
+    from cyrene.core.context.graph_reads import graph_snapshot
+    from cyrene.core.context.paths import context_path, select_context_leaf
+    from cyrene.core.context.router import ContextStoreRouter
+    from cyrene.core.context.search import search_context
+    from cyrene.core.context.tasks import STATE_KEY
+
+    cleaned = str(query or "").strip()
+    if not cleaned:
+        return {"contexts": []}
+    root = state_root_getter()
+    if not root:
+        return {"contexts": []}
+    with ContextStoreRouter(Path(root) / "context") as router:
+        try:
+            nodes, committed = graph_snapshot(router, str(session_id or ASSISTANT_ID))
+        except TreeNotFoundError:
+            return {"contexts": []}
+        if not nodes:
+            return {"contexts": []}
+        leaf = select_context_leaf(nodes, committed)
+        path = context_path(nodes, leaf.id)
+    root_val = path[0].value if path and isinstance(path[0].value, Mapping) else {}
+    state = root_val.get(STATE_KEY) if isinstance(root_val.get(STATE_KEY), Mapping) else None
+    if not state or "documents" not in state:
+        return {"contexts": []}
+    return search_context(state, path, {"query": cleaned[:200], "limit": max(1, min(int(limit or 6), 12))})
+
+
+async def _collect_managed_task_rows(sm: Any, session_id: str) -> list[Mapping[str, Any]]:
+    list_fn = getattr(sm, "list", None)
+    if callable(list_fn):
+        listing = list_fn(session_id)
+        if asyncio.iscoroutine(listing):
+            listing = await listing
+        sessions = listing.get("sessions") if isinstance(listing, Mapping) else None
+        return [item for item in sessions if isinstance(item, Mapping)] if isinstance(sessions, list) else []
+    store = getattr(sm, "store", None)
+    sessions_fn = getattr(store, "sessions", None)
+    if not callable(sessions_fn):
+        return []
+    pres_fn = getattr(store, "presentation", None)
+    rows: list[Mapping[str, Any]] = []
+    for rec in list(sessions_fn(session_id) or ())[:8]:
+        if not isinstance(rec, Mapping):
+            continue
+        tid = str(rec.get("id") or "")
+        pres = pres_fn(tid) if callable(pres_fn) else {}
+        pres_map = pres if isinstance(pres, Mapping) else {}
+        rows.append({
+            "session_id": tid,
+            "title": str(pres_map.get("title") or ""),
+            "status": "stopped" if rec.get("paused") else "running",
+            "presentation": pres_map,
+        })
+    return rows
+
+
+def _format_managed_task_item(row: Mapping[str, Any], query_lower: str) -> dict[str, str] | None:
+    tid = str(row.get("session_id") or row.get("id") or "")
+    title = str(row.get("title") or "")
+    if query_lower and query_lower not in title.lower() and query_lower not in tid.lower():
+        return None
+    pres = row.get("presentation") if isinstance(row.get("presentation"), Mapping) else {}
+    summary = str(pres.get("summary") or pres.get("status_text") or row.get("summary") or "")
+    return {
+        "task_id": tid,
+        "title": title[:80],
+        "status": str(row.get("status") or ""),
+        "summary": summary[:200],
+    }
+
+
+async def inspect_assistant_task_read_only(
+    sm_getter: Callable[[], Any],
+    session_id: str,
+    task_query: str = "",
+) -> dict[str, Any]:
+    """Read-only background task inspection via session_management without mutating state."""
+    sm = sm_getter()
+    if sm is None:
+        return {}
+    rows = await _collect_managed_task_rows(sm, session_id)
+    query_lower = str(task_query or "").strip().lower()
+    items = [item for row in rows[:8] if (item := _format_managed_task_item(row, query_lower)) is not None]
+    return {"managed_tasks": items}
 
 
 class WorkbenchDuplexHostPort:

@@ -1605,6 +1605,7 @@ html[data-theme="dark"] .wbc-browser-window.maximized .wbc-browser-window-action
   min-width: 0;
   display: flex;
   flex-direction: column;
+  contain: style;
   padding-inline-start: var(--wbc-browser-avoid-start, 0px);
   padding-inline-end: var(--wbc-browser-avoid-end, 0px);
 }

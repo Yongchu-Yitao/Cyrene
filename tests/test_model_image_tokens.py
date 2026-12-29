@@ -60,7 +60,7 @@ def test_text_and_tool_budgets_still_enforce_context_limits():
     messages = [{"role": "user", "content": "长文本。" * 2000}]
     tools = [{"type": "function", "function": {"name": "lookup", "description": "Find data"}}]
     expected = 4 + approx_token_count(json.dumps(messages[0], ensure_ascii=False, sort_keys=True))
-    expected += approx_token_count(json.dumps(tools, ensure_ascii=False, sort_keys=True))
+    expected += sum(approx_token_count(json.dumps(tool, ensure_ascii=False, sort_keys=True)) for tool in tools)
     assert request_token_estimate(messages, tools) == expected
     candidate = {"model": "text-model", "context_limit": 1000}
     with pytest.raises(ValueError, match="exceeds all configured context windows"):

@@ -9,8 +9,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from cyrene.core.hook import CONTEXT_USED, POST_TOOL_USE, PRE_TOOL_USE, TURN_START, HookEvent
+from cyrene.core.hook import CONTEXT_USED, POST_TOOL_USE, PRE_TOOL_USE, TURN_START, HookEvent, with_hook_prefilter
 from cyrene.core.plugin import PluginSetupContext
+
+from .contracts import ExecutionLimits
+
+
+def _needs_context_budget_check(event: HookEvent) -> bool:
+    usage = event.payload
+    tokens = int(getattr(usage, "tokens", 0) or 0)
+    token_limit = int(getattr(usage, "token_limit", 0) or 0)
+    configured = ExecutionLimits.current().max_context_tokens
+    effective = configured or max(0, token_limit)
+    return bool(effective and tokens >= effective)
 
 
 def setup_child_runtime(context: PluginSetupContext, manager: object) -> None:
@@ -24,7 +35,7 @@ def setup_child_runtime(context: PluginSetupContext, manager: object) -> None:
             "context": manager.mode_context(agent_id),
             "context_kind": "subagent_runtime_policy",
             "context_source": "cyrene_subagent",
-            "position": "system",
+            "context_position": "system",
         }
 
     async def review_tool(event: HookEvent) -> Mapping[str, object]:
@@ -51,6 +62,8 @@ def setup_child_runtime(context: PluginSetupContext, manager: object) -> None:
             int(getattr(usage, "tokens", 0) or 0),
             int(getattr(usage, "token_limit", 0) or 0),
         )
+
+    observe_context = with_hook_prefilter(observe_context, _needs_context_budget_check)
 
     registrations = (
         (

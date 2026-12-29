@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from cyrene.core.plugin import Plugin, PluginPack
 from cyrene.core.plugin.execution import current_plugin_execution
 from cyrene.plugins.native_runtime import run_context_value
@@ -131,8 +132,32 @@ def _tool(name, description, properties, required=(), read_only=False):
     )
 
 
+def _is_notifiable_context_change(event) -> bool:
+    if getattr(event, "is_root", False):
+        return False
+    if getattr(event.payload, "action", "") == "delete":
+        return False
+    runtime = getattr(event, "runtime", None)
+    value = runtime.get("node_value") if isinstance(runtime, Mapping) else None
+    if value is None:
+        return True
+    if not isinstance(value, Mapping):
+        return False
+    if value.get("cancelled") is True or value.get("error") is True:
+        return True
+    role = value.get("role")
+    if role == "assistant":
+        return value.get("session_end_complete") is True or value.get("answer_complete") is True
+    if role in {"context_compaction", "context_reflection"}:
+        return value.get("resume_model") is not True
+    if role == "tool_results" and value.get("trigger_model") is False:
+        pending = value.get("pending_question")
+        return isinstance(pending, Mapping) and str(pending.get("status") or "awaiting_user") == "awaiting_user"
+    return False
+
+
 def setup(context):
-    from cyrene.core.hook import CONTEXT_CHANGE
+    from cyrene.core.hook import CONTEXT_CHANGE, with_hook_prefilter
 
     service = context.services.get("session_management")
     if service is None or context.agent_id != "main":
@@ -149,6 +174,8 @@ def setup(context):
     async def changed(event):
         if getattr(event.payload, "action", "") != "delete":
             await service.capture_notification(target, event.node_id)
+
+    changed = with_hook_prefilter(changed, _is_notifiable_context_change)
 
     if hook_id in {h.id for h in context.hooks.list()}:
         context.hooks.bind_plugin(plugin_id, changed, replace=True)

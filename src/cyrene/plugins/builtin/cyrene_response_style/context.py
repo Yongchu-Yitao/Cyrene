@@ -35,6 +35,9 @@ def style_prompt():
 def setup_response_style(context: PluginSetupContext) -> None:
     if context.agent_id != "main":
         return
+    # Mount conversational response style only for main chats / Boost commanders.
+    if context.data.get("boost_group_id") or context.data.get("assistant_owner_session_id"):
+        return
 
     async def mount(_event):
         return {"context": style_prompt(), "context_position": "system",

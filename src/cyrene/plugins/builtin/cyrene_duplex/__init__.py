@@ -14,15 +14,20 @@ from cyrene.workbench.projects.assistant import ASSISTANT_ID
 
 from .arbitrator import ParallelArbitrator
 from .coordinator import DuplexCoordinator
+from .recall_tools import TalkRecallRegistry
 from .routes import register_duplex_routes
 from .side_responder import SideResponder
 from .store import DuplexStore
 from .voice_adapters import CyreneApiVoiceEgress, CyreneApiVoiceIngress
 from .workbench_host import (
     WorkbenchDuplexHostPort,
+    inspect_assistant_task_read_only,
     read_assistant_schedules,
+    search_assistant_context_read_only,
+    search_assistant_knowledge,
     side_model_responder,
     tier1_model_classifier,
+    unified_talk_arbiter_stream,
 )
 
 logger = logging.getLogger(__name__)
@@ -166,23 +171,45 @@ def setup(context: PluginSetupContext) -> None:
         )
 
 
+def _build_recall_registry(store: DuplexStore, chat_application_port, sm_getter) -> TalkRecallRegistry:
+    def _state_root():
+        port = chat_application_port()
+        runtime = getattr(getattr(port, "run_manager", None), "conversation_runtime", None)
+        if runtime is None:
+            return None
+        root = getattr(runtime, "state_root", None)
+        if root is not None:
+            return root() if callable(root) else root
+        state_root_fn = getattr(runtime, "_state_root", None)
+        return state_root_fn() if callable(state_root_fn) else None
+
+    return TalkRecallRegistry(
+        store=store,
+        context_searcher=lambda sid, query, limit: search_assistant_context_read_only(_state_root, sid, query, limit),
+        knowledge_searcher=search_assistant_knowledge,
+        schedule_reader=read_assistant_schedules,
+        task_inspector=lambda sid, query: inspect_assistant_task_read_only(sm_getter, sid, query),
+    )
+
+
 def application_setup(context: PluginApplicationContext) -> None:
     from cyrene.platform.settings_service import PluginSettingsContribution, plugin_setting_spec
     from cyrene.workbench.application.app_services import chat_application_port
 
     store = DuplexStore(context.data_directory / "plugin_data" / "cyrene_duplex" / "duplex.sqlite3")
-    host = WorkbenchDuplexHostPort(
-        chat_application_port,
-        lambda: application_plugin_service("session_management"),
-    )
+    def sm_getter():
+        return application_plugin_service("session_management")
+    host = WorkbenchDuplexHostPort(chat_application_port, sm_getter)
+    recall_registry = _build_recall_registry(store, chat_application_port, sm_getter)
     coordinator = DuplexCoordinator(
         store,
         host,
         arbitrator=ParallelArbitrator(tier1_classifier=tier1_model_classifier, tier1_timeout_s=4.0),
         side_responder=SideResponder(
             model_call=side_model_responder,
-            schedule_reader=read_assistant_schedules,
+            recall_registry=recall_registry,
         ),
+        unified_stream_call=unified_talk_arbiter_stream,
         voice_ingress=CyreneApiVoiceIngress(),
         voice_egress=CyreneApiVoiceEgress(),
     )

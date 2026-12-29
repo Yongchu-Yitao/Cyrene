@@ -22,7 +22,11 @@ class WorkbenchHost:
         return self.port().service.repository.get(session_id)
 
     def chat_metadata(self, session_id):
-        return self.port().service.repository.get_metadata(session_id)
+        repo = self.port().service.repository
+        getter = getattr(repo, "get_metadata", None)
+        if callable(getter):
+            return getter(session_id)
+        return self.chat(session_id)
 
     def create(
         self,
@@ -176,7 +180,7 @@ class WorkbenchHost:
 
     def status(self, session_id):
         port = self.port()
-        chat = self.chat(session_id)
+        chat = self.chat_metadata(session_id)
         if not chat:
             return "deleted"
         run = port.run_manager.get(session_id)
@@ -208,7 +212,7 @@ class WorkbenchHost:
 
         port = self.port()
         with session_admission(port.service.repository._database(), target):
-            chat = self.chat(target)
+            chat = self.chat_metadata(target)
             if not chat or chat.get("kind") != KIND or chat.get(OWNER) != owner:
                 raise ValueError("Target no longer belongs to this assistant")
             if self.version(chat) != payload["version"]:
@@ -225,7 +229,7 @@ class WorkbenchHost:
                 await self._settle_interrupted(target)
             is_project_boost = False
             if chat.get("boostGroupId"):
-                owner_chat = self.chat(owner) or {}
+                owner_chat = self.chat_metadata(owner) or {}
                 is_project_boost = owner_chat.get("kind") != "personal-assistant"
             if is_project_boost:
                 text = (
@@ -331,14 +335,15 @@ class WorkbenchHost:
         return stopped
 
     def blocks(self, target):
-        from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
+        from cyrene.core.context import TreeNotFoundError
         from cyrene.core.context.graph_reads import graph_snapshot
         from cyrene.core.context.paths import context_path, select_context_leaf
         from cyrene.core.context.tasks import STATE_KEY, task_messages
+        from cyrene.workbench.chat.conversation_context_service import lease_context_router
 
         port = self.port()
         try:
-            with ContextStoreRouter(port.context.conversation_context.agent_states.context_directory) as router:
+            with lease_context_router(port.context.conversation_context.agent_states.context_directory) as router:
                 nodes, committed = graph_snapshot(router, target)
         except TreeNotFoundError:
             return {"revision": "", "blocks": []}
@@ -370,14 +375,15 @@ class WorkbenchHost:
 
     def latest_result(self, target, node_id=None):
         """Read a terminal reply from its branch, optionally pinned to a receipt."""
-        from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
+        from cyrene.core.context import TreeNotFoundError
         from cyrene.core.context.graph_reads import graph_snapshot
         from cyrene.core.context.paths import context_path, select_context_leaf
+        from cyrene.workbench.chat.conversation_context_service import lease_context_router
         from cyrene.workbench.core_adapter.checkpoint import context_checkpoint_from_nodes
 
         port = self.port()
         try:
-            with ContextStoreRouter(port.context.conversation_context.agent_states.context_directory) as router:
+            with lease_context_router(port.context.conversation_context.agent_states.context_directory) as router:
                 nodes, _ = graph_snapshot(router, target)
         except TreeNotFoundError:
             return {"status": "not_found", "revision": "", "content": ""}
@@ -402,12 +408,13 @@ class WorkbenchHost:
         return result
 
     def notification(self, target, node_id):
-        from cyrene.core.context import ContextStoreRouter, NodeNotFoundError, TreeNotFoundError
+        from cyrene.core.context import NodeNotFoundError, TreeNotFoundError
+        from cyrene.workbench.chat.conversation_context_service import lease_context_router
         from cyrene.workbench.core_adapter.conversation_runtime import context_checkpoint_from_nodes
 
         port = self.port()
         try:
-            with ContextStoreRouter(port.context.conversation_context.agent_states.context_directory) as router:
+            with lease_context_router(port.context.conversation_context.agent_states.context_directory) as router:
                 path = router.get_path(target, node_id)
             checkpoint = context_checkpoint_from_nodes(path) or {}
         except (TreeNotFoundError, NodeNotFoundError):

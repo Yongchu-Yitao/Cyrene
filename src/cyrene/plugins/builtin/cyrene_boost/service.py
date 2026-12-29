@@ -19,6 +19,7 @@ from cyrene.platform import settings_store
 from cyrene.workbench.chat.chat_events import publish_chat_changed
 
 from .reconciliation import latest_input, worker_evidence
+from .scheduling import launch_ready_tasks
 from .stopping import ACTIVE, cancel_task, stop_workers, stopping_group
 from .store import BoostStore, utc_now_iso
 
@@ -208,8 +209,9 @@ class BoostGroupService:
         return self._sm().host.port()
 
     def _owner_chat(self, owner_session_id: str) -> dict[str, Any]:
-        sm = self._sm()
-        chat = sm.host.chat(owner_session_id)
+        host = self._sm().host
+        getter = getattr(host, "chat_metadata", None)
+        chat = getter(owner_session_id) if callable(getter) else host.chat(owner_session_id)
         if not chat:
             raise ValueError(f"Owner session not found: {owner_session_id}")
         return chat
@@ -513,7 +515,7 @@ class BoostGroupService:
         return str(fallback_workspace or "").strip()
 
     def _ensure_no_other_active_group(self, owner_session_id: str, *, exclude_group_id: str = "") -> None:
-        active_groups = self.store.list_groups_for_owner(owner_session_id, active_only=True)
+        active_groups = self.store.list_groups_for_owner(owner_session_id, active_only=True, include_messages=False)
         conflict = next(
             (g for g in active_groups if str(g.get("group_id") or "") != str(exclude_group_id or "")),
             None,
@@ -748,7 +750,7 @@ class BoostGroupService:
 
     async def _schedule_locked(self, group_id: str, *, effect_prefix: str = "sched") -> list[str]:
         """Promote ready DAG tasks and start queued tasks up to effective_concurrency."""
-        group = self.store.get_group_snapshot(group_id)
+        group = self.store.get_group_snapshot(group_id, include_messages=False)
         if not group or group["status"] in {"cancelled", "completed"} or stopping_group(group):
             return []
 
@@ -757,158 +759,33 @@ class BoostGroupService:
         completed_keys = {t["task_key"] for t in tasks if t["status"] == "completed"}
 
         # 1. Promote waiting_deps -> queued when all upstream deps are completed
-        newly_ready: list[dict[str, Any]] = []
+        newly_ready_keys: set[str] = set()
         for t in tasks:
             if t["is_self_work"] or t["status"] != "waiting_deps":
                 continue
             if all(dep in completed_keys for dep in t["depends_on"]):
                 self.store.update_task(group_id, t["task_key"], status="queued")
                 t["status"] = "queued"
-                newly_ready.append(t)
+                newly_ready_keys.add(t["task_key"])
 
-        # 2. Count active non-self-work workers
-        running_count = self._active_delegated_count(tasks)
-        if running_count >= self._refresh_cap_locked(group):
+        # 2. Select all queued tasks that fit in remaining concurrency slots
+        cap = self._refresh_cap_locked(group)
+        available = cap - self._active_delegated_count(tasks)
+        if available <= 0:
             return []
-
-        started_keys: list[str] = []
-        active_constraint = group.get("active_constraint")
-        constraint_ver = int(active_constraint["version"]) if active_constraint else 0
-        sm = self._sm()
-
-        for t in tasks:
-            if t["is_self_work"] or t["status"] != "queued":
-                continue
-            if running_count >= self._refresh_cap_locked(group):
-                break
-
-            queued_resume_msg = str(t["usage"].get("pending_resume_message") or "").strip()
-
-            # Assemble kickoff prompt with upstream summaries & latest @all constraint
-            parts = [queued_resume_msg or t["brief"] or t["goal"]]
-            if t["depends_on"]:
-                upstream_notes = []
-                for dep_key in t["depends_on"]:
-                    dep = by_key.get(dep_key)
-                    if dep and dep.get("latest_summary"):
-                        upstream_notes.append(f"- {dep['name']} ({dep_key}): {dep['latest_summary']}")
-                if upstream_notes:
-                    parts.append("Upstream completed results:\n" + "\n".join(upstream_notes))
-            if active_constraint:
-                parts.append(f"Active shared constraint (@all v{constraint_ver}): {active_constraint['text']}")
-            message = "\n\n".join(p for p in parts if p)
-
-            if t["session_id"]:
-                await self._record_resume_baseline(group_id, t["task_key"], t["session_id"])
-                res = await sm.command(
-                    group["owner_session_id"],
-                    "session_send_message",
-                    {
-                        "session_id": t["session_id"],
-                        "message": message,
-                        "agent_message_kind": BOOST_WORKER_MESSAGE_KIND,
-                    },
-                    f"{effect_prefix}:resume:{t['task_key']}:{t['retry_count']}:{_digest(message)[:8]}",
-                    group["workspace_path"],
-                )
-                try:
-                    _assert_command_delivered(res, f"resume task '{t['name']}'")
-                except ValueError as exc:
-                    self.store.update_task(
-                        group_id,
-                        t["task_key"],
-                        status="failed",
-                        error=str(exc)[:1000],
-                    )
-                    self._sync_group_status_locked(group_id)
-                    continue
-                session_id = t["session_id"]
-            else:
-                task_workspace = group["workspace_path"]
-                inspect_of = str(t.get("inspect_worktree_of") or "").strip()
-                worktree_updates: dict[str, Any] = {}
-                if inspect_of and inspect_of in by_key and by_key[inspect_of].get("worktree_path"):
-                    task_workspace = by_key[inspect_of]["worktree_path"]
-                elif t.get("worktree_path"):
-                    task_workspace = t["worktree_path"]
-                elif (
-                    configured_worktree_isolation_enabled()
-                    and t.get("role") in {"api", "ui", "general", "metrics"}
-                    and group.get("workspace_path")
-                    and (group.get("work_device") or {}).get("device_id", "local") == "local"
-                ):
-                    lease = await get_worktree_manager().create(
-                        group["workspace_path"],
-                        group_id,
-                        t["task_key"],
-                    )
-                    if lease.is_isolated:
-                        task_workspace = lease.worktree_path
-                        worktree_updates = {
-                            "worktree_path": lease.worktree_path,
-                            "branch_name": lease.branch_name,
-                            "base_commit": lease.base_commit,
-                            "merge_status": "isolated",
-                        }
-                        self.store.update_task(group_id, t["task_key"], **worktree_updates)
-                        t.update(worktree_updates)
-
-                create_args: dict[str, Any] = {
-                    "title": f"[{group['title']}] {t['name']}"[:80],
-                    "workspace_path": task_workspace,
-                    "message": message,
-                    "permission_mode": group["permission_mode"],
-                    "reasoning_effort": group["reasoning_effort"],
-                    "boost_group_id": group_id,
-                    "boost_task_key": t["task_key"],
-                }
-                if t.get("executor_id"):
-                    create_args["executor_id"] = t["executor_id"]
-                if isinstance(t.get("agent_binding"), dict) and t["agent_binding"]:
-                    create_args["agent_binding"] = t["agent_binding"]
-                if t.get("permission_policy"):
-                    create_args["permission_policy"] = t["permission_policy"]
-
-                res = await sm.command(
-                    group["owner_session_id"],
-                    "session_create",
-                    create_args,
-                    f"{effect_prefix}:start:{group_id}:{t['task_key']}:{t.get('executor_id', 'cyrene')}",
-                    task_workspace,
-                )
-                _assert_command_delivered(res, f"start task '{t['name']}'")
-                session_id = str((res or {}).get("session_id") or "")
-                if not session_id:
-                    raise ValueError(f"Failed creating worker session for task '{t['name']}'")
-
-            task_updates: dict[str, Any] = {
-                "session_id": session_id,
-                "status": self._admission_status(res),
-                "error": "",
-                "constraint_version_applied": constraint_ver,
-            }
-            if queued_resume_msg:
-                current = self.store.get_task(group_id, t["task_key"])
-                usage = dict(current["usage"])
-                usage.pop("pending_resume_message", None)
-                task_updates["usage"] = usage
-            self.store.update_task(group_id, t["task_key"], **task_updates)
-            started_keys.append(t["task_key"])
-            running_count += 1
-
-            if t in newly_ready:
-                self.store.append_message(
-                    group_id,
-                    message_id=f"boost_msg_{_digest([group_id, 'handoff', t['task_key'], utc_now_iso()])[:16]}",
-                    sender_kind="commander",
-                    sender_key="commander",
-                    sender_name=self._commander_label(group["owner_kind"]),
-                    msg_kind="handoff",
-                    target_keys=[t["task_key"]],
-                    content=f"上游依赖已就绪，启动 @{t['name']}。",
-                    receipt_text=f"已唤醒「{t['name']}」",
-                )
-
+        candidates = [t for t in tasks if not t["is_self_work"] and t["status"] == "queued"][:available]
+        started_keys = await launch_ready_tasks(
+            self,
+            group,
+            candidates,
+            by_key=by_key,
+            newly_ready_keys=newly_ready_keys,
+            effect_prefix=effect_prefix,
+            isolation_enabled=configured_worktree_isolation_enabled(),
+            digest_fn=_digest,
+            assert_delivered_fn=_assert_command_delivered,
+            worker_message_kind=BOOST_WORKER_MESSAGE_KIND,
+        )
         self._sync_group_status_locked(group_id)
         return started_keys
 
@@ -1901,7 +1778,7 @@ class BoostGroupService:
         wake_owner: bool = True,
     ) -> dict[str, Any] | None:
         group_id = task["group_id"]
-        group = self.store.get_group_snapshot(group_id)
+        group = self.store.get_group_snapshot(group_id, include_messages=False)
         if not group:
             return None
         if group["status"] in {"completed", "cancelled"}:
@@ -2193,15 +2070,26 @@ class BoostGroupService:
             return group
         host = getattr(sm, "host", None)
         healed = False
-        workers = group["tasks"] if callable(getattr(host, "checkpoint", None)) else ()
-        for task in workers:
+        workers = [
+            t for t in (group["tasks"] if callable(getattr(host, "checkpoint", None)) else ())
+            if t.get("session_id") and not t["is_self_work"] and t["status"] in ACTIVE | {"failed", "queued"}
+        ]
+        evidences = (
+            await asyncio.gather(
+                *(asyncio.to_thread(worker_evidence, sm, task) for task in workers),
+                return_exceptions=True,
+            )
+            if len(workers) > 1
+            else ([await asyncio.to_thread(worker_evidence, sm, workers[0])] if workers else [])
+        )
+        for task, event in zip(workers, evidences):
             sid = task.get("session_id")
-            if not sid or task["is_self_work"] or task["status"] not in ACTIVE | {"failed", "queued"}:
+            if isinstance(event, Exception):
+                logger.warning("Boost reconcile failed for %s (%s)", task["task_key"], sid, exc_info=event)
+                continue
+            if not event:
                 continue
             try:
-                event = await asyncio.to_thread(worker_evidence, sm, task)
-                if not event:
-                    continue
                 async with self._get_lock():
                     # An answer, retry, or terminal notification may have
                     # arrived while the worker's checkpoint was being read.
@@ -2265,7 +2153,9 @@ class BoostGroupService:
         port = self._port()
         owner_id = group["owner_session_id"]
         group_id = group["group_id"]
-        chat = self._sm().host.chat(owner_id)
+        host = self._sm().host
+        meta_getter = getattr(host, "chat_metadata", None)
+        chat = meta_getter(owner_id) if callable(meta_getter) else host.chat(owner_id)
         if not chat:
             self.store.save_pending_wakeup(group_id, request_id, message, error="owner chat unavailable")
             return False

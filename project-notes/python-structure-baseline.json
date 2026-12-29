@@ -1029,7 +1029,7 @@
     "decisions": 24
   },
   "src/cyrene/plugins/builtin/cyrene_memory/service.py::MemoryService": {
-    "methods": 32
+    "methods": 33
   },
   "src/cyrene/plugins/builtin/cyrene_memory/service.py::MemoryService._committed_learning_context": {
     "decisions": 30
@@ -1877,7 +1877,7 @@
     "decisions": 38
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime": {
-    "methods": 37
+    "methods": 38
   },
   "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService": {
     "methods": 39
@@ -2406,5 +2406,14 @@
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator._execute_side_reply": {
     "lines": 184,
     "decisions": 21
+  },
+  "src/cyrene/core/context/router.py": {
+    "module_lines": 1017
+  },
+  "src/cyrene/core/session_fastpath.py::_can_append_inline_messages": {
+    "decisions": 31
+  },
+  "src/cyrene/plugins/builtin/cyrene_boost/scheduling.py::_launch_one_task": {
+    "lines": 106
   }
 }

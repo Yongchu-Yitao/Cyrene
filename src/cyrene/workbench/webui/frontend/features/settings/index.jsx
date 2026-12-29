@@ -1,30 +1,27 @@
-export { RemotePanel, RemotePeerCard } from "./remote.jsx"
-export { GeneralPanel } from "./general.jsx"
-export { SearchPanel } from "./search.jsx"
-export { ChannelsPanel } from "./channels.jsx"
-const AgentSettings = React.lazy(() => import("./agents.jsx"));
-export function AgentsPanel(props) {
-  return <React.Suspense fallback={<span className="wb-spinner small" role="status"/>}>
-    <AgentSettings {...props}/>
-  </React.Suspense>;
+function lazyPanel(load) {
+  const Component = React.lazy(load);
+  return function LazySettingsPanel(props) {
+    return <React.Suspense fallback={<span className="wb-spinner small" role="status"/>}>
+      <Component {...props}/>
+    </React.Suspense>;
+  };
 }
-const ExternalAgentSettings = React.lazy(() => import("./external-agents.jsx"));
-export function ExternalAgentsPanel(props) {
-  return <React.Suspense fallback={<span className="wb-spinner small" role="status"/>}>
-    <ExternalAgentSettings {...props}/>
-  </React.Suspense>;
+
+export const RemotePanel = lazyPanel(() => import("./remote.jsx").then(m => ({ default: m.RemotePanel })));
+export const GeneralPanel = lazyPanel(() => import("./general.jsx").then(m => ({ default: m.GeneralPanel })));
+export const SearchPanel = lazyPanel(() => import("./search.jsx").then(m => ({ default: m.SearchPanel })));
+export const ChannelsPanel = lazyPanel(() => import("./channels.jsx").then(m => ({ default: m.ChannelsPanel })));
+export const AgentsPanel = lazyPanel(() => import("./agents.jsx"));
+export const ExternalAgentsPanel = lazyPanel(() => import("./external-agents.jsx"));
+export const AppearancePanel = lazyPanel(() => import("./appearance.jsx").then(m => ({ default: m.AppearancePanel })));
+export const CapabilitiesPanel = lazyPanel(() => import("./capabilities.jsx"));
+export const DataPanel = lazyPanel(() => import("./data.jsx").then(m => ({ default: m.DataPanel })));
+export function requestDataPanelStorage(...args) {
+  return import("./data.jsx").then(m => m.requestDataPanelStorage(...args));
 }
-export { AppearancePanel } from "./appearance.jsx"
-const VoiceSettings = React.lazy(() => import("./capabilities.jsx"));
-export function CapabilitiesPanel(props) {
-  return <React.Suspense fallback={<span className="wb-spinner small" role="status"/>}>
-    <VoiceSettings {...props}/>
-  </React.Suspense>;
-}
-export { DataPanel, requestDataPanelStorage } from "./data.jsx"
-export { AboutPanel } from "./about.jsx"
-export { PluginRegistryPanel } from "./custom-plugins.jsx"
-export { HooksPanel } from "./plugin-center-cli-hooks.jsx"
+export const AboutPanel = lazyPanel(() => import("./about.jsx").then(m => ({ default: m.AboutPanel })));
+export const PluginRegistryPanel = lazyPanel(() => import("./custom-plugins.jsx").then(m => ({ default: m.PluginRegistryPanel })));
+export const HooksPanel = lazyPanel(() => import("./plugin-center-cli-hooks.jsx").then(m => ({ default: m.HooksPanel })));
 export { ShortcutsPanel } from "./shortcuts.jsx"
-export { BudgetPanel } from "./budget.jsx"
-export { MediaPanel } from "./media.jsx"
+export const BudgetPanel = lazyPanel(() => import("./budget.jsx").then(m => ({ default: m.BudgetPanel })));
+export const MediaPanel = lazyPanel(() => import("./media.jsx").then(m => ({ default: m.MediaPanel })));

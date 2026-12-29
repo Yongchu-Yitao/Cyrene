@@ -761,37 +761,25 @@ class WorkbenchSessionBridge:
         max_model_calls: int | None = None,
         extra_direct_tool_names: Sequence[str] = (),
         resume_on_restore: bool = True,
+        store: Any = None,
     ) -> WorkbenchSessionBridge:
         resolved_services = dict(plugin_services or {})
         if "model_protocol_trace" not in resolved_services:
-            protocol_trace = create_model_protocol_trace(
-                data_directory,
-                session_id=str(chat_id),
-            )
+            protocol_trace = create_model_protocol_trace(data_directory, session_id=str(chat_id))
             if protocol_trace is not None:
                 resolved_services["model_protocol_trace"] = protocol_trace
-                logger.warning(
-                    "Raw model protocol tracing is enabled; the dedicated "
-                    "owner-only trace may contain private conversation content."
-                )
+                logger.warning("Raw model protocol tracing is enabled; the dedicated owner-only trace may contain private conversation content.")
         event_stream = _SessionEventStream()
         return cls(
             AgentSession(
-                data_directory,
-                workspace,
-                plugin_directory,
-                registry=registry,
-                load_plugins=load_plugins,
-                model_plugin=model_plugin,
-                tree_id=str(chat_id),
-                host_context=host_context,
-                plugin_context_data=plugin_context_data,
-                plugin_services=resolved_services,
-                application_scope=application_scope,
-                max_model_calls=max_model_calls,
+                data_directory, workspace, plugin_directory,
+                registry=registry, load_plugins=load_plugins, model_plugin=model_plugin,
+                tree_id=str(chat_id), host_context=host_context,
+                plugin_context_data=plugin_context_data, plugin_services=resolved_services,
+                application_scope=application_scope, max_model_calls=max_model_calls,
                 extra_direct_tool_names=extra_direct_tool_names,
-                event_listener=event_stream.receive,
-                resume_on_restore=resume_on_restore,
+                event_listener=event_stream.receive, resume_on_restore=resume_on_restore,
+                store=store,
             ),
             event_stream=event_stream,
         )

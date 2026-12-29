@@ -286,6 +286,11 @@ def _ensure_closed_hook_failure_policy(connection: sqlite3.Connection) -> None:
 
 
 def ensure_index_schema(connection: sqlite3.Connection) -> None:
+    if int(connection.execute("PRAGMA user_version").fetchone()[0]) == 1:
+        if connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'context_tree_index'"
+        ).fetchone():
+            return
     mode = connection.execute("PRAGMA journal_mode").fetchone()
     if not mode or str(mode[0]).lower() != "wal":
         connection.execute("PRAGMA journal_mode = WAL")
@@ -299,3 +304,4 @@ def ensure_index_schema(connection: sqlite3.Connection) -> None:
         )
         """
     )
+    connection.execute("PRAGMA user_version = 1")

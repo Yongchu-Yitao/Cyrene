@@ -276,7 +276,7 @@ def _match_target_tasks(text: str, active_tasks: tuple[TaskLedgerEntry, ...], ac
     return (active_tasks[0].task_id,)
 
 
-def _coerce_tier1_decision(raw: ArbitrationDecision | Mapping[str, Any] | None) -> ArbitrationDecision | None:
+def coerce_tier1_decision(raw: ArbitrationDecision | Mapping[str, Any] | None) -> ArbitrationDecision | None:
     if isinstance(raw, ArbitrationDecision):
         return raw
     if not isinstance(raw, Mapping):
@@ -305,7 +305,10 @@ def _coerce_tier1_decision(raw: ArbitrationDecision | Mapping[str, Any] | None) 
     )
 
 
-def _apply_safety_guards(
+_coerce_tier1_decision = coerce_tier1_decision
+
+
+def apply_safety_guards(
     unit: ArbitrationUnit,
     context: ArbitrationContext,
     result: ArbitrationDecision,
@@ -394,6 +397,118 @@ def _apply_safety_guards(
     return result
 
 
+_apply_safety_guards = apply_safety_guards
+
+
+def _classify_tier0_ui_action(unit: ArbitrationUnit, context: ArbitrationContext) -> ArbitrationDecision | None:
+    action = str(unit.action or "").strip().lower()
+    if action in {"approve", "deny", "answer"}:
+        return ArbitrationDecision(
+            decision=SteeringDecision.ANSWER_PENDING,
+            interrupt_main_turn=False,
+            keep_pending_question=False,
+            confidence=1.0,
+            reason_code=f"ui_action_{action}",
+            tier="tier0",
+        )
+    if action in {"stop_task", "stop_all"}:
+        targets = (
+            tuple(task.task_id for task in context.active_tasks)
+            if action == "stop_all"
+            else ((unit.target_id,) if unit.target_id else tuple(task.task_id for task in context.active_tasks))
+        )
+        return ArbitrationDecision(
+            decision=SteeringDecision.PREEMPT_STOP,
+            interrupt_main_turn=action == "stop_all",
+            target_task_ids=targets,
+            cancel_target_tasks=True,
+            keep_pending_question=False,
+            confidence=1.0,
+            brief_ack=localized("Stopped the selected task.", "已停止对应任务。"),
+            reason_code=f"ui_action_{action}",
+            tier="tier0",
+        )
+    return None
+
+
+def _classify_tier0_offline_rules(
+    unit: ArbitrationUnit,
+    context: ArbitrationContext,
+    normalized: str,
+    compact: str,
+) -> ArbitrationDecision | None:
+    """Rule-based Tier-0 classification used only when no Tier-1 semantic LLM is configured."""
+    if normalized in _BACKCHANNEL_PHRASES or compact in _BACKCHANNEL_PHRASES:
+        if _has_pending_permission(context):
+            return ArbitrationDecision(
+                decision=SteeringDecision.IGNORE,
+                interrupt_main_turn=False,
+                keep_pending_question=True,
+                confidence=1.0,
+                brief_ack=localized(
+                    "Permissions cannot be approved via short replies; please click the approval card.",
+                    "权限确认无法通过口头/简短回复自动放行，请点击审批卡片确认。",
+                ),
+                reason_code="implicit_permission_blocked",
+                tier="tier0",
+            )
+        return ArbitrationDecision(
+            decision=SteeringDecision.IGNORE,
+            interrupt_main_turn=False,
+            keep_pending_question=True,
+            confidence=0.99,
+            reason_code="backchannel",
+            tier="tier0",
+        )
+
+    if normalized in _HARD_STOP_PHRASES or compact in _HARD_STOP_PHRASES:
+        targets = tuple(task.task_id for task in context.active_tasks) if (
+            "全" in compact or "all" in normalized or len(context.active_tasks) == 1
+        ) else _match_target_tasks(unit.merged_text, context.active_tasks, context.active_context_id)
+        return ArbitrationDecision(
+            decision=SteeringDecision.PREEMPT_STOP,
+            interrupt_main_turn=True,
+            target_task_ids=targets,
+            cancel_target_tasks=bool(targets),
+            keep_pending_question=False,
+            confidence=0.98,
+            brief_ack=localized("Understood, stopping the current operation now.", "明白，立刻停止当前操作。"),
+            reason_code="explicit_hard_stop",
+            tier="tier0",
+        )
+
+    pivot_probe = _strip_chat_qualifiers(unit.merged_text.strip().lower())
+    if any(cue in pivot_probe for cue in _PIVOT_CUES):
+        targets = _match_target_tasks(unit.merged_text, context.active_tasks, context.active_context_id)
+        return ArbitrationDecision(
+            decision=SteeringDecision.PREEMPT_PIVOT,
+            interrupt_main_turn=context.session_status == "running",
+            target_task_ids=targets,
+            cancel_target_tasks=bool(targets),
+            keep_pending_question=False,
+            confidence=0.92,
+            brief_ack=localized("Understood, pivoting to your new instruction now.", "明白，马上按你的新要求改道。"),
+            reason_code="explicit_pivot",
+            tier="tier0",
+        )
+    if any(cue in pivot_probe for cue in _STOP_CUES):
+        targets = tuple(task.task_id for task in context.active_tasks) if (
+            "全" in compact or "all" in normalized or len(context.active_tasks) == 1
+        ) else _match_target_tasks(unit.merged_text, context.active_tasks, context.active_context_id)
+        return ArbitrationDecision(
+            decision=SteeringDecision.PREEMPT_STOP,
+            interrupt_main_turn=True,
+            target_task_ids=targets,
+            cancel_target_tasks=bool(targets),
+            keep_pending_question=False,
+            confidence=0.94,
+            brief_ack=localized("Understood, stopping the current operation now.", "明白，立刻停止当前操作。"),
+            reason_code="explicit_stop_cue",
+            tier="tier0",
+        )
+    return None
+
+
 class ParallelArbitrator:
     """Two-tier non-blocking arbitrator for optimistic pseudo-full-duplex steering."""
 
@@ -406,40 +521,20 @@ class ParallelArbitrator:
         self._tier1 = tier1_classifier
         self._tier1_timeout_s = max(0.05, float(tier1_timeout_s))
 
+    @property
+    def has_semantic_classifier(self) -> bool:
+        return self._tier1 is not None
+
     def classify_tier0(
         self,
         unit: ArbitrationUnit,
         context: ArbitrationContext,
+        *,
+        allow_offline_rules: bool | None = None,
     ) -> ArbitrationDecision | None:
-        """Deterministic <5ms fast path for UI actions, echo, backchannels, and explicit stops."""
+        """Deterministic <5ms fast path for UI actions, acoustic self-echo, and empty inputs."""
         if unit.modality == "ui_action":
-            action = str(unit.action or "").strip().lower()
-            if action in {"approve", "deny", "answer"}:
-                return ArbitrationDecision(
-                    decision=SteeringDecision.ANSWER_PENDING,
-                    interrupt_main_turn=False,
-                    keep_pending_question=False,
-                    confidence=1.0,
-                    reason_code=f"ui_action_{action}",
-                    tier="tier0",
-                )
-            if action in {"stop_task", "stop_all"}:
-                targets = (
-                    tuple(task.task_id for task in context.active_tasks)
-                    if action == "stop_all"
-                    else ((unit.target_id,) if unit.target_id else tuple(task.task_id for task in context.active_tasks))
-                )
-                return ArbitrationDecision(
-                    decision=SteeringDecision.PREEMPT_STOP,
-                    interrupt_main_turn=action == "stop_all",
-                    target_task_ids=targets,
-                    cancel_target_tasks=True,
-                    keep_pending_question=False,
-                    confidence=1.0,
-                    brief_ack=localized("Stopped the selected task.", "已停止对应任务。"),
-                    reason_code=f"ui_action_{action}",
-                    tier="tier0",
-                )
+            return _classify_tier0_ui_action(unit, context)
 
         if unit.modality == "voice_transcript" and context.active_utterance_spoken:
             if _is_voice_self_echo(unit.merged_text, context.active_utterance_spoken):
@@ -454,7 +549,6 @@ class ParallelArbitrator:
 
         normalized = _normalize(unit.merged_text)
         compact = normalized.replace(" ", "")
-
         if not compact and not unit.attachments:
             return ArbitrationDecision(
                 decision=SteeringDecision.IGNORE,
@@ -465,93 +559,13 @@ class ParallelArbitrator:
                 tier="tier0",
             )
 
-        # When a semantic Tier-1 LLM classifier is configured, delegate ALL natural-language
-        # intent classification to the LLM rather than matching hardcoded keyword lists.
-        if self._tier1 is not None:
+        # Whenever a semantic LLM is configured (Tier-1 or Unified Talk-Arbiter), delegate
+        # ALL natural-language intent classification to the LLM with zero keyword matching.
+        use_offline = (self._tier1 is None) if allow_offline_rules is None else bool(allow_offline_rules)
+        if not use_offline:
             return None
 
-        if normalized in _BACKCHANNEL_PHRASES or compact in _BACKCHANNEL_PHRASES:
-            if _has_pending_permission(context):
-                return ArbitrationDecision(
-                    decision=SteeringDecision.IGNORE,
-                    interrupt_main_turn=False,
-                    keep_pending_question=True,
-                    confidence=1.0,
-                    brief_ack=localized(
-                        "Permissions cannot be approved via short replies; please click the approval card.",
-                        "权限确认无法通过口头/简短回复自动放行，请点击审批卡片确认。",
-                    ),
-                    reason_code="implicit_permission_blocked",
-                    tier="tier0",
-                )
-            return ArbitrationDecision(
-                decision=SteeringDecision.IGNORE,
-                interrupt_main_turn=False,
-                keep_pending_question=True,
-                confidence=0.99,
-                reason_code="backchannel",
-                tier="tier0",
-            )
-
-        if normalized in _HARD_STOP_PHRASES or compact in _HARD_STOP_PHRASES:
-            targets = tuple(task.task_id for task in context.active_tasks) if (
-                "全" in compact or "all" in normalized or len(context.active_tasks) == 1
-            ) else _match_target_tasks(unit.merged_text, context.active_tasks, context.active_context_id)
-            return ArbitrationDecision(
-                decision=SteeringDecision.PREEMPT_STOP,
-                interrupt_main_turn=True,
-                target_task_ids=targets,
-                cancel_target_tasks=bool(targets),
-                keep_pending_question=False,
-                confidence=0.98,
-                brief_ack=localized(
-                    "Understood, stopping the current operation now.",
-                    "明白，立刻停止当前操作。",
-                ),
-                reason_code="explicit_hard_stop",
-                tier="tier0",
-            )
-
-        lowered_text = unit.merged_text.strip().lower()
-        pivot_probe = _strip_chat_qualifiers(lowered_text)
-        has_pivot = any(cue in pivot_probe for cue in _PIVOT_CUES)
-        has_stop = any(cue in pivot_probe for cue in _STOP_CUES)
-        if has_pivot:
-            targets = _match_target_tasks(unit.merged_text, context.active_tasks, context.active_context_id)
-            return ArbitrationDecision(
-                decision=SteeringDecision.PREEMPT_PIVOT,
-                interrupt_main_turn=context.session_status == "running",
-                target_task_ids=targets,
-                cancel_target_tasks=bool(targets),
-                keep_pending_question=False,
-                confidence=0.92,
-                brief_ack=localized(
-                    "Understood, pivoting to your new instruction now.",
-                    "明白，马上按你的新要求改道。",
-                ),
-                reason_code="explicit_pivot",
-                tier="tier0",
-            )
-        if has_stop:
-            targets = tuple(task.task_id for task in context.active_tasks) if (
-                "全" in compact or "all" in normalized or len(context.active_tasks) == 1
-            ) else _match_target_tasks(unit.merged_text, context.active_tasks, context.active_context_id)
-            return ArbitrationDecision(
-                decision=SteeringDecision.PREEMPT_STOP,
-                interrupt_main_turn=True,
-                target_task_ids=targets,
-                cancel_target_tasks=bool(targets),
-                keep_pending_question=False,
-                confidence=0.94,
-                brief_ack=localized(
-                    "Understood, stopping the current operation now.",
-                    "明白，立刻停止当前操作。",
-                ),
-                reason_code="explicit_stop_cue",
-                tier="tier0",
-            )
-
-        return None
+        return _classify_tier0_offline_rules(unit, context, normalized, compact)
 
     def classify_heuristic(
         self,

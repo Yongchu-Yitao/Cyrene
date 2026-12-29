@@ -66,5 +66,17 @@ class VoiceService:
     ) -> bytes:
         return engine.synthesize(text, num_steps=num_steps)
 
+    async def transcribe_api_async(self, payload: bytes, *, client: Any = None) -> dict[str, Any]:
+        return await engine.transcribe_api_async(payload, client=client)
+
+    def synthesize_api_stream_async(
+        self,
+        text: str,
+        *,
+        client: Any = None,
+        cancel_event: Any = None,
+    ):
+        return engine.synthesize_api_stream_async(text, client=client, cancel_event=cancel_event)
+
 
 __all__ = ["VoiceService"]

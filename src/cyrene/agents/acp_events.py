@@ -206,26 +206,14 @@ class AcpEventMapper:
         """Map the official ACP v1 ``session/update`` discriminated union."""
         update = params.get("update") if isinstance(params.get("update"), dict) else {}
         kind = _as_str(update.get("sessionUpdate"))
-        if kind == "agent_message_chunk":
+        if kind == "agent_message_chunk" or kind == "agent_thought_chunk":
             item = update.get("content")
-            text = (
-                item["text"]
-                if isinstance(item, dict)
-                and item.get("type") == "text"
-                and isinstance(item.get("text"), str)
-                else ""
-            )
-            return [self._envelope("message.delta", {"delta": text}, **ctx)] if text else []
-        if kind == "agent_thought_chunk":
-            item = update.get("content")
-            text = (
-                item["text"]
-                if isinstance(item, dict)
-                and item.get("type") == "text"
-                and isinstance(item.get("text"), str)
-                else ""
-            )
-            return [self._envelope("reasoning.delta", {"delta": text}, **ctx)] if text else []
+            text = item["text"] if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str) else ""
+            if not text:
+                return []
+            clean_text = _REDACTED_VALUE if _VALUE_SECRET_PATTERN.search(text) else text
+            event_type = "message.delta" if kind == "agent_message_chunk" else "reasoning.delta"
+            return [event_envelope(type=event_type, payload={"delta": clean_text}, extensions={"acp": {}}, already_sanitized=True, **ctx)]
         if kind in {"tool_call", "tool_call_update"}:
             return self._tool_update(update, **ctx)
         if kind in {"usage_update", "token_usage"}:

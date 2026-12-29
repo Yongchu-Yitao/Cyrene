@@ -14,6 +14,19 @@ from typing import Any
 
 _REAL_SQLITE_CONNECT = sqlite3.connect
 _MAX_POOLED_CONNECTIONS_PER_THREAD = 16
+_WRITE_LOCKS_GUARD = threading.Lock()
+_WRITE_LOCKS: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
+
+
+def sqlite_write_lock(db_path: str | Path) -> threading.RLock:
+    """Return one process-local RLock per SQLite database file without leaks or clears."""
+    key = str(Path(db_path).expanduser().resolve())
+    with _WRITE_LOCKS_GUARD:
+        lock = _WRITE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _WRITE_LOCKS[key] = lock
+        return lock
 
 
 class _PoolSlot:

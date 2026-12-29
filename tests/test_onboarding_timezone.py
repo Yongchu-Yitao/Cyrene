@@ -21,7 +21,7 @@ def test_ui_bootstrap_passes_saved_supported_timezone_to_backend():
         encoding="utf-8"
     )
 
-    assert 'let tz = "Asia/Shanghai"' in source
+    assert 'return "Asia/Shanghai"' in source
     assert 'localStorage.getItem("cyrene-timezone")' in source
-    assert "supportedTimezones.includes(storedTimezone)" in source
-    assert 'fetch("/api/ui-data?tz=" + encodeURIComponent(tz))' in source
+    assert "SUPPORTED_TIMEZONES.includes(stored)" in source
+    assert 'fetch("/api/ui-data?tz=" + encodeURIComponent(resolvedTz))' in source

@@ -750,3 +750,266 @@ def test_mute_speech_only_stops_tts_but_keeps_agent_working_and_tools_unblocked(
 
     asyncio.run(scenario())
 
+
+def test_minimax_sse_stream_async_chunks_cancel_and_dedupes_status2(monkeypatch) -> None:
+    import io
+    import json
+    import wave
+    import httpx
+    from cyrene.plugins.builtin.cyrene_voice import minimax
+
+    monkeypatch.setattr(
+        minimax,
+        "configured_connection",
+        lambda _model=None: {"id": "minimax", "api_key": "k_test", "base_url": "https://api.minimax.io/v1"},
+    )
+    chunk_a = _fake_pcm16(8000)  # 16,000 bytes (250ms @ 32kHz 16-bit mono)
+    chunk_b = _fake_pcm16(8000)
+    agg = chunk_a + chunk_b
+    sse_payload = (
+        f'data: {{"data":{{"audio":"{chunk_a.hex()}","status":1}},"base_resp":{{"status_code":0}}}}\n\n'
+        f'data: {{"data":{{"audio":"{chunk_b.hex()}","status":1}},"base_resp":{{"status_code":0}}}}\n\n'
+        f'data: {{"data":{{"audio":"{agg.hex()}","status":2}},"base_resp":{{"status_code":0}}}}\n\n'
+    ).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/v1/t2a_v2")
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["stream"] is True
+        assert body["audio_setting"]["format"] == "pcm"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_payload)
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            # 1. Full stream yields valid self-contained WAV chunks and suppresses status=2 aggregate.
+            chunks = [
+                c async for c in minimax.synthesize_stream_async(
+                    "测试流式语音",
+                    model=minimax.TURBO_MODEL_ID,
+                    client=client,
+                )
+            ]
+            assert len(chunks) == 2
+            for wav_bytes in chunks:
+                assert wav_bytes[:4] == b"RIFF" and wav_bytes[8:12] == b"WAVE"
+                with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+                    assert w.getframerate() == minimax.DEFAULT_SAMPLE_RATE
+                    assert w.getnchannels() == 1
+                    assert w.getsampwidth() == 2
+                    assert w.getnframes() == 8000
+
+            # 2. Setting cancel_event after chunk 1 halts stream immediately.
+            cancel_ev = asyncio.Event()
+            partial: list[bytes] = []
+            async for chunk in minimax.synthesize_stream_async(
+                "测试打断",
+                model=minimax.TURBO_MODEL_ID,
+                client=client,
+                cancel_event=cancel_ev,
+            ):
+                partial.append(chunk)
+                cancel_ev.set()
+            assert len(partial) == 1
+
+    asyncio.run(scenario())
+
+
+def test_side_reply_tts_is_not_preempted_by_deferred_work_and_timeouts_and_inspector(tmp_path: Path) -> None:
+    from cyrene.plugins.builtin.cyrene_duplex.arbitrator import ArbitrationContext, ParallelArbitrator
+    from cyrene.plugins.builtin.cyrene_duplex.models import ArbitrationUnit, DuplexInput
+    from cyrene.plugins.builtin.cyrene_duplex.runtime_state import TalkPrefixSnapshot
+    from cyrene.plugins.builtin.cyrene_duplex.talk_engine import CascadedStreamingTalkEngine
+    from cyrene.plugins.builtin.cyrene_duplex.workbench_host import inspect_assistant_task_read_only
+
+    clock = VirtualClock(1000)
+    store = DuplexStore(tmp_path / "duplex.sqlite3")
+    audit = SimAuditLog()
+    host = SimDuplexHostPort(clock, audit)
+    caps = ApiVoiceCapabilities(
+        voice_duplex=True, voice_policy="api_only", asr_ready=True, tts_ready=True,
+        asr_provider="deepseek", tts_provider="minimax",
+    )
+    emitted: list[dict] = []
+    side_started = asyncio.Event()
+    release_side = asyncio.Event()
+
+    async def slow_side(_msgs, *, on_delta=None, **_kw):
+        if callable(on_delta):
+            on_delta("侧聊正在回复你。")
+        side_started.set()
+        await release_side.wait()
+        return "侧聊正在回复你。"
+
+    coord = DuplexCoordinator(
+        store,
+        host,
+        side_responder=SideResponder(model_call=slow_side),
+        voice_egress=CyreneApiVoiceEgress(synthesize_fn=lambda _: _fake_wav(400), capabilities_fn=lambda: caps),
+        voice_capabilities_fn=lambda: caps,
+        now_ms_fn=lambda: clock.now_ms,
+        complete_window_ms=0,
+    )
+    host.bind(coord)
+    coord.add_trace_listener(emitted.append)
+
+    async def scenario() -> None:
+        # 1. Deferred work TTS emitted after side reply carries queue_mode='append' at same audio_epoch!
+        await coord.set_voice_mode(ASSISTANT_ID, enabled=True, wake_agent=False)
+        await coord.admit_input(DuplexInput("w1", ASSISTANT_ID, "整理资料", received_at_ms=1000))
+        coord.on_main_tool_started(ASSISTANT_ID, "WebSearch", run_id="run_w1")
+        side_task = asyncio.create_task(
+            coord.admit_input(DuplexInput("s1", ASSISTANT_ID, "先聊两句", modality="voice_transcript", received_at_ms=1100))
+        )
+        await asyncio.wait_for(side_started.wait(), timeout=2.0)
+        coord.on_main_stream_finished(ASSISTANT_ID, run_id="run_w1", final_text="主任务整理完了。", intermediate=False, run_terminal=True)
+        release_side.set()
+        await side_task
+        await asyncio.sleep(0.05)
+
+        metas = [f for f in emitted if f["type"] == "voice.audio.meta"]
+        side_meta = next(m for m in metas if "侧聊正在回复你" in m["spoken_text"])
+        work_meta = next(m for m in metas if "主任务整理完了" in m["spoken_text"])
+        assert side_meta["queue_mode"] == "preempt"
+        assert work_meta["queue_mode"] == "append"
+        assert work_meta["audio_epoch"] == side_meta["audio_epoch"]
+
+        # 2. Unified Talk-Arbiter allows slow body (> header_timeout_s) once Line-1 header settles quickly!
+        async def fast_header_slow_body(_msgs, *, on_delta=None, **_kw):
+            header = '{"decision":"SIDE_REPLY","interrupt_main_turn":false,"confidence":0.95,"reason_code":"ok"}\n'
+            if callable(on_delta):
+                maybe = on_delta(header)
+                if asyncio.iscoroutine(maybe):
+                    await maybe
+            await asyncio.sleep(0.18)
+            body = "长正文也能完整流完。"
+            if callable(on_delta):
+                maybe = on_delta(body)
+                if asyncio.iscoroutine(maybe):
+                    await maybe
+            return header + body
+
+        engine = CascadedStreamingTalkEngine(
+            ParallelArbitrator(),
+            unified_stream_call=fast_header_slow_body,
+            header_timeout_s=0.1,
+            unified_timeout_s=2.0,
+        )
+        settled = []
+        res = await engine.process_unit(
+            unit=ArbitrationUnit("u_t", ASSISTANT_ID, ("r_t",), "顺便聊一下"),
+            context=ArbitrationContext(session_status="running", main_doing_work=True),
+            context_snapshot={},
+            side_history=(),
+            ongoing_work={},
+            prefix_snapshot=TalkPrefixSnapshot(work_epoch=1, frozen_snapshot_json="{}", frozen_at_ms=0),
+            voice_mode=True,
+            on_decision_settled=lambda d: asyncio.sleep(0, result=settled.append(d)),
+        )
+        assert res.single_pass is True
+        assert res.side_reply_text == "长正文也能完整流完。"
+
+        # 3. inspect_assistant_task_read_only uses real sm.list(owner) API cleanly.
+        class FakeSM:
+            async def list(self, owner):
+                assert owner == ASSISTANT_ID
+                return {
+                    "sessions": [
+                        {"session_id": "task_a", "title": "周报整理", "status": "running", "presentation": {"summary": "50%"}},
+                    ]
+                }
+
+        inspected = await inspect_assistant_task_read_only(lambda: FakeSM(), ASSISTANT_ID, "周报")
+        assert inspected == {
+            "managed_tasks": [
+                {"task_id": "task_a", "title": "周报整理", "status": "running", "summary": "50%"},
+            ]
+        }
+
+        # 4. Cloud ASR transient error is caught cleanly without crashing WS or getting stuck!
+        coord.audio_floor.voice_ingress = CyreneApiVoiceIngress(
+            transcribe_fn=lambda _wav: (_ for _ in ()).throw(RuntimeError("DeepSeek asr connection failed")),
+            capabilities_fn=lambda: caps,
+        )
+        await coord.on_voice_audio_frame(ASSISTANT_ID, _fake_pcm16(1600), utterance_hash=99)
+        err_res = await coord.on_voice_utterance_end(ASSISTANT_ID, client_request_id="req_asr_err", utterance_hash=99)
+        assert err_res["ok"] is False
+        assert err_res["code"] == "asr_failed"
+        assert any(
+            f["type"] == "voice.transcript" and f.get("client_request_id") == "req_asr_err" and f.get("silence_only") is True
+            for f in emitted
+        )
+        await coord.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_deepseek_async_keepalive_asr_and_tts(monkeypatch) -> None:
+    import httpx
+    from cyrene.plugins.builtin.cyrene_voice import deepseek
+
+    monkeypatch.setattr(
+        deepseek,
+        "configured_connection",
+        lambda: {"id": "ds", "api_key": "ds_key", "base_url": "https://api.deepseek.com", "use_proxy": False},
+    )
+    monkeypatch.setattr(deepseek, "configured_proxy_url", lambda **_kw: None)
+    wav_sample = _fake_wav(400)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v1/tools/asr"):
+            return httpx.Response(200, json={"text": "你好世界", "duration_ms": 1200})
+        if request.url.path.endswith("/v1/tools/tts"):
+            return httpx.Response(200, content=wav_sample)
+        return httpx.Response(404)
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            asr = await deepseek.transcribe_async(wav_sample, client=client)
+            assert asr["text"] == "你好世界"
+            assert asr["duration_seconds"] == 1.2
+            tts = await deepseek.synthesize_async("你好世界", "stella", client=client)
+            assert tts == wav_sample
+
+    asyncio.run(scenario())
+
+
+def test_api_voice_egress_cancels_inflight_async_stream_immediately(monkeypatch) -> None:
+    from cyrene.plugins.builtin.cyrene_duplex import voice_adapters
+    from cyrene.plugins.builtin.cyrene_duplex.models import SpokenSegment
+
+    caps = ApiVoiceCapabilities(
+        voice_duplex=True,
+        voice_policy="api_only",
+        asr_ready=True,
+        tts_ready=True,
+        asr_provider="deepseek",
+        tts_provider="minimax",
+    )
+    stream_closed = False
+
+    class FakeAsyncVoiceService:
+        async def synthesize_api_stream_async(self, _text, *, client=None, cancel_event=None):
+            nonlocal stream_closed
+            try:
+                yield _fake_wav(200), 32000
+                await asyncio.sleep(5.0)
+                yield _fake_wav(200), 32000
+            finally:
+                stream_closed = True
+
+    monkeypatch.setattr(voice_adapters, "application_plugin_service", lambda name: FakeAsyncVoiceService() if name == "voice" else None)
+
+    async def scenario() -> None:
+        egress = CyreneApiVoiceEgress(capabilities_fn=lambda: caps)
+        cancel_ev = asyncio.Event()
+        seg = SpokenSegment(segment_id=0, spoken_text="流式中断测试", display_start=0, display_end=6)
+        emitted = []
+        async for chunk in egress.synthesize_stream(seg, generation=1, utterance_id="u1", cancel_event=cancel_ev):
+            emitted.append(chunk)
+            cancel_ev.set()
+        assert len(emitted) == 1
+        assert stream_closed is True
+        await egress.close()
+
+    asyncio.run(scenario())
+

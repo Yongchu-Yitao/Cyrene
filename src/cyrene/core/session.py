@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 from .transition_driver import TransitionCallbacks, TransitionDriver
+from .session_fastpath import (
+    apply_inline_model_start,
+    can_inline_model_start,
+    close_session_store,
+    fast_state,
+    permission_conversation_context,
+    record_distillation_outcome,
+    should_distill_compaction,
+)
 from .plugin.permission_grants import PermissionGrants, permission_question
 from .plugin.session_plugins import SessionPlugins
 from .context.mounts import stored_context_mounts, unique_context_mounts, contribution_mounts
@@ -46,8 +55,8 @@ from .context import (
 )
 from .context.compaction import (
     COMPACT_BLOCK_PREFIX,
-    COMPACT_TRIGGER_RATIO,
     compact_messages,
+    resolve_compaction_trigger_ratio,
     message_token_estimate,
     messages_token_estimate,
     replace_compacted_summary,
@@ -346,6 +355,7 @@ class AgentSession:
         permission_user_request: str | None = None,
         event_listener: AgentEventListener | None = None,
         resume_on_restore: bool = True,
+        store: ContextStoreRouter | None = None,
     ) -> None:
         self.data_directory = Path(data_directory).expanduser().resolve()
         self.plugin_directory = Path(plugin_directory).expanduser().resolve()
@@ -419,7 +429,9 @@ class AgentSession:
             is_closed=lambda: self._transitions.closed,
             worker_alive=lambda: self._transitions.thread.is_alive(),
         )
-        self.store = ContextStoreRouter(self.data_directory / "context")
+        self.store = store if store is not None else ContextStoreRouter(self.data_directory / "context")
+        if store is not None:
+            fast_state(self)["borrowed_store"] = True
         self._tree_id_hint = str(tree_id or "agent-session")
         self._state_lock = threading.RLock()
         self._context_event_deferral = threading.local()
@@ -502,7 +514,9 @@ class AgentSession:
         self.task_contexts = TaskContexts(self)
         self.task_contexts.initialize()
         self._plugin_service_values["task_contexts"] = self.task_contexts
-        self.hook_actions = HookActionStore(self.store.tree_database_path(self.tree.id))
+        self.hook_actions = HookActionStore(
+            self.store.tree_database_path(self.tree.id), router=self.store, tree_id=self.tree.id,
+        )
         self.hooks = self.store.hooks_for(self.tree.id)
         existing_hooks = {hook.id for hook in self.hooks.list()}
         for registration in (
@@ -1079,9 +1093,6 @@ class AgentSession:
         ).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
 
-
-
-
     def _plugin_data(self, *, run_id: str = "", **details: Any) -> dict[str, Any]:
         data = dict(self._plugin_context_data)
         raw_run_context = data.get("run_context")
@@ -1494,29 +1505,7 @@ class AgentSession:
 
     def _permission_conversation_context(self, event: HookEvent) -> list[dict[str, str]]:
         """Give the reviewer the proposal preceding the latest user reply on this branch."""
-        if not event.node_id:
-            return []
-        path = self.store.get_path(event.tree_id, event.node_id)
-        reply: dict[str, str] | None = None
-        for node in reversed(path):
-            value = node.value if isinstance(node.value, Mapping) else {}
-            role = value.get("role")
-            content = value.get("content")
-            if not isinstance(content, str) or not content.strip():
-                continue
-            if reply is None:
-                metadata = value.get("metadata")
-                metadata = metadata if isinstance(metadata, Mapping) else {}
-                if metadata.get("contains_agent_messages"):
-                    content = str(metadata.get("authorization_text") or "")
-                if role == "user" and not metadata.get("agent_originated"):
-                    if content.strip():
-                        reply = {"role": "user", "content": content}
-            elif role == "assistant":
-                return [{"role": "assistant", "content": content}, reply]
-            elif role == "user":
-                break
-        return [reply] if reply is not None else []
+        return permission_conversation_context(self.store, event.tree_id, event.node_id)
 
     def _permission_request_for_run(self, run_id: str) -> str:
         target_run_id = str(run_id or "")
@@ -3040,20 +3029,13 @@ class AgentSession:
         compact_input = messages
         if len(messages) == 1 and messages[0].get("role") == "user":
             compact_input = [*messages, {"role": "assistant", "content": ""}]
+        trigger_ratio = resolve_compaction_trigger_ratio(self._plugin_context_data)
         compacted = compact_messages(
-            compact_input,
-            context_limit=limit,
-            force=force,
-            reserved_tokens=reserved_tokens,
-            before_tokens=before if compact_input is messages else None,
+            compact_input, context_limit=limit, force=force, reserved_tokens=reserved_tokens,
+            before_tokens=before if compact_input is messages else None, trigger_ratio=trigger_ratio,
         )
         if not compacted.compacted:
-            base_result["reason"] = (
-                "below_trigger"
-                if not force
-                and before <= int(limit * COMPACT_TRIGGER_RATIO)
-                else "nothing_to_compact"
-            )
+            base_result["reason"] = "below_trigger" if not force and before <= int(limit * trigger_ratio) else "nothing_to_compact"
             # A fresh leaf has no compaction to replay. Hash the task document
             # only when a matching child could already exist.
             if not self.store.has_child(self.tree.id, trigger.id) or not any(
@@ -3099,24 +3081,21 @@ class AgentSession:
                      if message.get("role") != "assistant" or message.get("content") or message.get("tool_calls")]
         distilled = False
         distillation_error = ""
-        if compacted.needs_distillation:
-            projected, distilled, distillation_error = (
-                await self._distill_compacted_messages(
-                    projected,
-                    context_limit=limit,
-                    reserved_tokens=reserved_tokens,
-                    run_id=self._node_run_id(trigger),
-                    node_id=trigger.id,
-                )
+        active_ctx = self.task_contexts.field("active")
+        if should_distill_compaction(
+            self, needs_distillation=compacted.needs_distillation, active_id=active_ctx,
+            before=before, message_count=len(messages), limit=limit, force=force,
+        ):
+            projected, distilled, distillation_error = await self._distill_compacted_messages(
+                projected, context_limit=limit, reserved_tokens=reserved_tokens,
+                run_id=self._node_run_id(trigger), node_id=trigger.id,
             )
         after = messages_token_estimate(projected) + reserved_tokens
         if after >= before:
-            base_result.update(
-                after=after,
-                reason=distillation_error or "compaction_not_smaller",
-                distilled=distilled,
-            )
+            record_distillation_outcome(self, succeeded=False, active_id=active_ctx, before=before, message_count=len(messages), force=force)
+            base_result.update(after=after, reason=distillation_error or "compaction_not_smaller", distilled=distilled)
             return None, base_result
+        record_distillation_outcome(self, succeeded=True, active_id=active_ctx, before=before, message_count=len(messages), force=force)
         run_id = self._node_run_id(trigger)
         with self._linearized_context_commit():
             if self._transitions.closed or self._is_cancelled(run_id):
@@ -3136,7 +3115,7 @@ class AgentSession:
                     "resume_model": bool(resume_model),
                     "reason": reason,
                     "context_limit": limit,
-                    "trigger_tokens": int(limit * COMPACT_TRIGGER_RATIO),
+                    "trigger_tokens": int(limit * trigger_ratio),
                     "reserved_tokens": reserved_tokens,
                     "before_tokens": before,
                     "after_tokens": after,
@@ -3313,8 +3292,12 @@ class AgentSession:
         change = event.payload
         if getattr(change, "action", "") not in {"mount", "update"}:
             return
+        node_id = str(change.node_id)
+        if node_id in fast_state(self)["inline_model_starts"]:
+            fast_state(self)["inline_model_starts"].discard(node_id)
+            return
         try:
-            node = working_node(self.store, event.tree_id, str(change.node_id), readonly=True)
+            node = working_node(self.store, event.tree_id, node_id, readonly=True)
         except Exception:
             return
         value = node.value if isinstance(node.value, Mapping) else {}
@@ -3347,8 +3330,9 @@ class AgentSession:
             if not limit:
                 op.finish(compacted=False, reason="context_limit_unavailable", limit=0)
                 return trigger, prepared, run_id
+            trigger_ratio = resolve_compaction_trigger_ratio(self._plugin_context_data)
             if (
-                prepared.compaction_tokens + 16 <= int(limit * COMPACT_TRIGGER_RATIO)
+                prepared.compaction_tokens + 16 <= int(limit * trigger_ratio)
                 and not self.store.has_child(self.tree.id, trigger.id)
             ):
                 op.finish(compacted=False, reason="below_trigger", limit=limit)
@@ -3357,7 +3341,7 @@ class AgentSession:
                 trigger,
                 context_limit=limit,
                 force=False,
-                reason="automatic_60_percent",
+                reason=f"automatic_{int(round(trigger_ratio * 100))}_percent",
                 resume_model=True,
                 prepared=prepared,
             )
@@ -3586,11 +3570,14 @@ class AgentSession:
                 contributions, system_kind="model_system", ordinary_kind="model_context",
                 system_source="ModelStart", ordinary_source="ModelStart", lifecycle="model",
             )
-            if mounts:
-                self._mount_context_nodes(trigger, run_id, mounts)
-                return None
             # Plugins may replace the prepared snapshot after offloading task data.
             prepared = model_start_runtime["prepared_model_input"]
+            if mounts:
+                if can_inline_model_start(mounts):
+                    trigger, prepared = apply_inline_model_start(self, trigger, run_id, prepared, mounts)
+                else:
+                    self._mount_context_nodes(trigger, run_id, mounts)
+                    return None
             trigger_value = trigger.value if isinstance(trigger.value, Mapping) else {}
             if trigger_value.get("role") not in {
                 "context_compaction",
@@ -5539,7 +5526,7 @@ class AgentSession:
             self._plugins.driver.close()
         self._unsubscribe_context_events()
         self.hook_actions.close()
-        self.store.close()
+        close_session_store(self)
         if debug_enabled:
             log_operation(
                 logger,

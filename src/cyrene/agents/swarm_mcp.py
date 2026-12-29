@@ -22,6 +22,7 @@ import secrets
 import sys
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from cyrene.agents.executor_pool import list_executors
@@ -134,16 +135,28 @@ class SwarmMcpBridge:
     async def build_mcp_server_spec(self, scope: SwarmMcpScope) -> dict[str, Any]:
         """Return an official ACP ``McpServerStdio`` specification dict."""
         base_url = await self.ensure_started()
+        script = Path(__file__).with_name("swarm_mcp_stdio.py")
+        args = [str(script)] if script.is_file() else ["-m", "cyrene.agents.swarm_mcp_stdio"]
         return {
             "type": "stdio",
             "name": "cyrene-swarm",
             "command": sys.executable,
-            "args": ["-m", "cyrene.agents.swarm_mcp_stdio"],
+            "args": args,
             "env": [
                 {"name": "CYRENE_SWARM_BRIDGE_URL", "value": base_url},
                 {"name": "CYRENE_SWARM_TOKEN", "value": scope.token},
                 {"name": "CYRENE_SWARM_ROLE", "value": scope.role},
             ],
+        }
+
+    async def build_http_mcp_server_spec(self, scope: SwarmMcpScope) -> dict[str, Any]:
+        """Return an official ACP ``HttpMcpServer`` spec for HTTP-capable agents."""
+        base_url = await self.ensure_started()
+        return {
+            "type": "http",
+            "name": "cyrene-swarm",
+            "url": f"{base_url}/mcp",
+            "headers": [{"name": "Authorization", "value": f"Bearer {scope.token}"}],
         }
 
     async def call_tool(self, token: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -199,8 +212,58 @@ class SwarmMcpBridge:
         raise ValueError(f"Unknown tool: {tool_name}")
 
     # ------------------------------------------------------------------
-    # Minimal loopback HTTP/1.1 JSON handler (POST /call)
+    # Minimal loopback HTTP/1.1 JSON handler (POST /call and POST /mcp)
     # ------------------------------------------------------------------
+
+    async def _handle_mcp_rpc(self, token: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
+        scope = self._scopes.get(str(token or ""))
+        if scope is None:
+            return 403, {"jsonrpc": "2.0", "id": payload.get("id"), "error": {"code": -32001, "message": "Invalid or expired Cyrene Swarm token"}}
+        req_id = payload.get("id")
+        method = str(payload.get("method") or "")
+        if req_id is None:
+            return 202, None
+        params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+        if method == "initialize":
+            proto = str(params.get("protocolVersion") or "2024-11-05")
+            return 200, {
+                "jsonrpc": "2.0", "id": req_id,
+                "result": {"protocolVersion": proto, "capabilities": {"tools": {}}, "serverInfo": {"name": "cyrene-swarm", "version": "1.0.0"}},
+            }
+        if method == "ping":
+            return 200, {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        if method == "tools/list":
+            from cyrene.agents.swarm_mcp_stdio import tool_defs_for_role
+            return 200, {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tool_defs_for_role(scope.role)}}
+        if method == "tools/call":
+            tool_name = str(params.get("name") or "").strip()
+            arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            try:
+                result = await self.call_tool(token, tool_name, arguments)
+                return 200, {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(result or {}, ensure_ascii=False)}], "isError": False}}
+            except Exception as exc:
+                return 200, {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": str(exc)}], "isError": True}}
+        return 200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+    async def _dispatch_http(self, method: str, path: str, token: str, body_bytes: bytes) -> tuple[int, dict[str, Any] | None]:
+        if method != "POST":
+            return 404, {"ok": False, "error": "not_found"}
+        payload = json.loads(body_bytes.decode("utf-8"))
+        if path == "/mcp":
+            return await self._handle_mcp_rpc(token, payload if isinstance(payload, dict) else {})
+        if path != "/call":
+            return 404, {"ok": False, "error": "not_found"}
+        tool_name = str(payload.get("tool") or "").strip()
+        arguments = payload.get("arguments") if isinstance(payload.get("arguments"), dict) else {}
+        try:
+            return 200, {"ok": True, "result": await self.call_tool(token, tool_name, arguments)}
+        except PermissionError as exc:
+            return 403, {"ok": False, "error": str(exc)}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            logger.exception("Swarm MCP bridge tool call failed: %s", tool_name)
+            return 500, {"ok": False, "error": str(exc)}
 
     async def _handle_client(
         self,
@@ -208,42 +271,28 @@ class SwarmMcpBridge:
         writer: asyncio.StreamWriter,
     ) -> None:
         try:
-            raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=15.0)
-            header_lines = raw_head.decode("utf-8", errors="replace").split("\r\n")
-            request_line = header_lines[0].split(" ")
-            method = request_line[0] if request_line else ""
-            path = request_line[1] if len(request_line) > 1 else ""
-            headers: dict[str, str] = {}
-            for line in header_lines[1:]:
-                if ":" in line:
-                    k, v = line.split(":", 1)
-                    headers[k.strip().lower()] = v.strip()
-            content_len = min(int(headers.get("content-length") or 0), 4 * 1024 * 1024)
-            body_bytes = await asyncio.wait_for(reader.readexactly(content_len), timeout=15.0) if content_len > 0 else b"{}"
-
-            if method != "POST" or path != "/call":
-                await self._write_json(writer, 404, {"ok": False, "error": "not_found"})
-                return
-
-            auth = headers.get("authorization", "")
-            token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-            payload = json.loads(body_bytes.decode("utf-8"))
-            tool_name = str(payload.get("tool") or "").strip()
-            arguments = payload.get("arguments") if isinstance(payload.get("arguments"), dict) else {}
-
-            try:
-                result = await self.call_tool(token, tool_name, arguments)
-                await self._write_json(writer, 200, {"ok": True, "result": result})
-            except PermissionError as exc:
-                await self._write_json(writer, 403, {"ok": False, "error": str(exc)})
-            except ValueError as exc:
-                await self._write_json(writer, 400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                logger.exception("Swarm MCP bridge tool call failed: %s", tool_name)
-                await self._write_json(writer, 500, {"ok": False, "error": str(exc)})
+            while True:
+                try:
+                    raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=60.0)
+                except (asyncio.IncompleteReadError, asyncio.TimeoutError):
+                    break
+                header_lines = raw_head.decode("utf-8", errors="replace").split("\r\n")
+                request_line = header_lines[0].split(" ")
+                method = request_line[0] if request_line else ""
+                path = request_line[1] if len(request_line) > 1 else ""
+                headers = {k.strip().lower(): v.strip() for line in header_lines[1:] if ":" in line for k, v in (line.split(":", 1),)}
+                keep_alive = headers.get("connection", "").lower() != "close"
+                content_len = min(int(headers.get("content-length") or 0), 4 * 1024 * 1024)
+                body_bytes = await asyncio.wait_for(reader.readexactly(content_len), timeout=15.0) if content_len > 0 else b"{}"
+                auth = headers.get("authorization", "")
+                token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+                status, resp_data = await self._dispatch_http(method, path, token, body_bytes)
+                await self._write_json(writer, status, resp_data, keep_alive=keep_alive)
+                if not keep_alive:
+                    break
         except Exception:
             try:
-                await self._write_json(writer, 400, {"ok": False, "error": "invalid_request"})
+                await self._write_json(writer, 400, {"ok": False, "error": "invalid_request"}, keep_alive=False)
             except Exception:
                 pass
         finally:
@@ -254,14 +303,21 @@ class SwarmMcpBridge:
                 pass
 
     @staticmethod
-    async def _write_json(writer: asyncio.StreamWriter, status: int, data: dict[str, Any]) -> None:
-        reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error"}.get(status, "OK")
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    async def _write_json(
+        writer: asyncio.StreamWriter,
+        status: int,
+        data: dict[str, Any] | None,
+        *,
+        keep_alive: bool = False,
+    ) -> None:
+        reason = {200: "OK", 202: "Accepted", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error"}.get(status, "OK")
+        body = b"" if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8")
+        conn_hdr = "keep-alive" if keep_alive else "close"
         resp = (
             f"HTTP/1.1 {status} {reason}\r\n"
             "Content-Type: application/json; charset=utf-8\r\n"
             f"Content-Length: {len(body)}\r\n"
-            "Connection: close\r\n\r\n"
+            f"Connection: {conn_hdr}\r\n\r\n"
         ).encode("utf-8") + body
         writer.write(resp)
         await writer.drain()

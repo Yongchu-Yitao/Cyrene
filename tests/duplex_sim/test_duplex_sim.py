@@ -35,6 +35,10 @@ from .scenarios import (
     run_s08_awaiting_permission_blocks_implicit_text_and_allows_side_query,
     run_s09_multi_task_completion_coalesces_on_quiet_gap,
     run_s10_run_seal_race_promotion_and_restart_recovery,
+    run_s11_semantic_only_no_keyword_shortcut_and_ui_tier0,
+    run_s12_unified_single_pass_talk_arbiter_and_kv_prefix_stability,
+    run_s13_talk_recall_micro_tool_timeout_and_isolation,
+    run_s14_multi_turn_talk_work_audio_handoff_slo,
 )
 
 
@@ -51,6 +55,10 @@ from .scenarios import (
         run_s08_awaiting_permission_blocks_implicit_text_and_allows_side_query,
         run_s09_multi_task_completion_coalesces_on_quiet_gap,
         run_s10_run_seal_race_promotion_and_restart_recovery,
+        run_s11_semantic_only_no_keyword_shortcut_and_ui_tier0,
+        run_s12_unified_single_pass_talk_arbiter_and_kv_prefix_stability,
+        run_s13_talk_recall_micro_tool_timeout_and_isolation,
+        run_s14_multi_turn_talk_work_audio_handoff_slo,
     ],
 )
 def test_duplex_sim_scenario(tmp_path, scenario_fn) -> None:

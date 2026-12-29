@@ -310,6 +310,8 @@ def setup_learning_capture(context: PluginSetupContext) -> None:
     """Attach behavior capture only to the main Agent's conversation tree."""
     if str(context.agent_id or "main") != "main":
         return
+    if context.data.get("boost_group_id") or context.data.get("assistant_owner_session_id"):
+        return
     hooks = LearningCaptureHooks(context)
     on_turn_start = with_hook_prefilter(hooks.on_turn_start, lambda _event: background_learning_enabled())
     on_session_end = with_hook_prefilter(

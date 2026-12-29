@@ -115,7 +115,7 @@ function applyWorkbenchBackgrounds(lightBackground, darkBackground) {
 
 function WorkbenchRoot() {
   var dataStore = window.CyreneUI.require("data");
-  dataStore.useVersion();
+  dataStore.useVersion("shell");
   var [themeMode, setThemeMode] = useStateBootstrap(function () {
     return readWorkbenchTweak("theme", "system");
   });
@@ -335,7 +335,9 @@ function workbenchServicesReady(surface) {
     : surface === "detached-pane"
       ? ["api", "browser", "chat", "data", "events", "feedback", "i18n", "markdown", "readiness"]
     : WORKBENCH_REQUIRED_SERVICES;
-  return required.every(function (name) { return window.CyreneUI.has(name); });
+  if (!required.every(function (name) { return window.CyreneUI.has(name); })) return false;
+  var i18n = window.CyreneUI.require("i18n");
+  return typeof i18n.isCatalogReady !== "function" || i18n.isCatalogReady();
 }
 
 function WorkbenchBootstrap() {
@@ -374,11 +376,21 @@ if (window.CyrenePageLifecycle && window.CyrenePageLifecycle.isInvalidated()) {
 } else {
   var workbenchMountStartedAt = Date.now();
   var workbenchMountRetryKey = "cyrene-ui-service-load-retries";
+  function scheduleMainSurfacePrewarm() {
+    var schedule = typeof window.requestIdleCallback === "function"
+      ? function (fn) { window.requestIdleCallback(fn, { timeout: 4000 }); }
+      : function (fn) { window.setTimeout(fn, 1500); };
+    schedule(function () {
+      import("../workbench-memory.jsx").catch(function () {});
+      import("../workbench-schedule.jsx").catch(function () {});
+    });
+  }
   function mountWorkbenchPage() {
     var surface = readWorkbenchSurface();
     if (workbenchServicesReady(surface)) {
       try { sessionStorage.removeItem(workbenchMountRetryKey); } catch (error) {}
       workbenchReactRoot.render(<WorkbenchBootstrap />);
+      if (!surface) scheduleMainSurfacePrewarm();
       return;
     }
     if (Date.now() - workbenchMountStartedAt < 2500) {

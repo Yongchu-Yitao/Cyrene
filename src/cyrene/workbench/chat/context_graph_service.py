@@ -9,6 +9,7 @@ import hashlib
 import json
 import shutil
 import threading
+import weakref
 from collections import OrderedDict
 from uuid import uuid4
 from copy import deepcopy
@@ -21,6 +22,7 @@ from cyrene.core.context.projection import project_model_messages
 from cyrene.core.context.tasks import STATE_KEY, fork_task_state
 from cyrene.core.context.body import edit_body
 from cyrene.workbench.chat.context_read_cache import CONTEXT_READ_CACHE
+from cyrene.workbench.chat.conversation_context_service import lease_context_router
 from cyrene.workbench.chat.context_graph_store import ContextGraphStore, GraphConflict
 from cyrene.workbench.chat.context_graph_projection import (
     node_content, safe_boundary, append_task_nodes, project_node, append_lineage_edges,
@@ -47,6 +49,7 @@ class ContextGraphService:
         self.directory = context_directory
         self.store = ContextGraphStore(db_path)
         self._graph_lock = threading.RLock()
+        self._chat_locks: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
         self._graph_cache = OrderedDict()
         self._graph_cache_bytes = 0
         self.recover_incomplete_operations()
@@ -106,7 +109,7 @@ class ContextGraphService:
 
     def snapshot(self, chat_id, *, router=None):
         if router is None:
-            with ContextStoreRouter(self.directory) as opened:
+            with lease_context_router(self.directory) as opened:
                 return self.snapshot(chat_id, router=opened)
         self.chat(chat_id, metadata_only=True)
         nodes, committed_leaf = graph_snapshot(router, chat_id)
@@ -132,14 +135,23 @@ class ContextGraphService:
         # SQLite notifies the read cache of commits to each open database.
         return family_id, chats, links, metadata, view, versions, tuple(chats)
 
+    def _chat_graph_lock(self, chat_id: str) -> threading.RLock:
+        with self._graph_lock:
+            lock = self._chat_locks.get(chat_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._chat_locks[chat_id] = lock
+            return lock
+
     def graph_document(self, chat_id):
         """Return immutable JSON plus a representation revision for HTTP reads."""
-        with self._graph_lock, ContextStoreRouter(self.directory) as router:
+        with self._chat_graph_lock(chat_id), lease_context_router(self.directory) as router:
             inputs = self._graph_inputs(chat_id, router)
-            cached = self._graph_cache.get(chat_id)
-            if cached is not None and cached[0] == inputs:
-                self._graph_cache.move_to_end(chat_id)
-                return cached[1], cached[2]
+            with self._graph_lock:
+                cached = self._graph_cache.get(chat_id)
+                if cached is not None and cached[0] == inputs:
+                    self._graph_cache.move_to_end(chat_id)
+                    return cached[1], cached[2]
             graph = self._build_graph(chat_id, router, inputs)
             revision = uuid4().hex
             graph['graphRevision'] = revision
@@ -148,19 +160,18 @@ class ContextGraphService:
             # remained stable throughout the read; never label a mixed read as
             # a reusable snapshot. A changing graph is still served fresh.
             stable = inputs == self._graph_inputs(chat_id, router)
-            old = self._graph_cache.pop(chat_id, None)
-            if old is not None:
-                self._graph_cache_bytes -= len(old[1]) + old[3]
-            # Keys retain only metadata, but notes can be large too. Account
-            # for them as well as the immutable response (Unicode worst case).
             key_size = 4 * len(json.dumps(inputs, ensure_ascii=False))
             weight = len(encoded) + key_size
-            if stable and weight <= 8 * 1024 * 1024:
-                while self._graph_cache and (len(self._graph_cache) >= 4 or self._graph_cache_bytes + weight > 8 * 1024 * 1024):
-                    _, evicted = self._graph_cache.popitem(last=False)
-                    self._graph_cache_bytes -= len(evicted[1]) + evicted[3]
-                self._graph_cache[chat_id] = (inputs, encoded, revision, key_size)
-                self._graph_cache_bytes += weight
+            with self._graph_lock:
+                old = self._graph_cache.pop(chat_id, None)
+                if old is not None:
+                    self._graph_cache_bytes -= len(old[1]) + old[3]
+                if stable and weight <= 8 * 1024 * 1024:
+                    while self._graph_cache and (len(self._graph_cache) >= 16 or self._graph_cache_bytes + weight > 8 * 1024 * 1024):
+                        _, evicted = self._graph_cache.popitem(last=False)
+                        self._graph_cache_bytes -= len(evicted[1]) + evicted[3]
+                    self._graph_cache[chat_id] = (inputs, encoded, revision, key_size)
+                    self._graph_cache_bytes += weight
             return encoded, revision
 
     def graph(self, chat_id):

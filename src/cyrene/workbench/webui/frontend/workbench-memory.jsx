@@ -1600,7 +1600,12 @@ import { MemoryMetaSelects, MemoryModalHeader } from "./features/memory/memory-m
       }));
   }
 
-  window.CyreneUI.memory = window.CyreneUI.register("memory", {
-    Page: WorkbenchMemoryPage,
-  });
+  __exportedMemoryPage = WorkbenchMemoryPage;
+  if (!window.CyreneUI.has("memory")) {
+    window.CyreneUI.memory = window.CyreneUI.register("memory", {
+      Page: WorkbenchMemoryPage,
+    });
+  }
 })();
+var __exportedMemoryPage;
+export default __exportedMemoryPage;

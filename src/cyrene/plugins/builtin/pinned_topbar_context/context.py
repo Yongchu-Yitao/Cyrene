@@ -58,6 +58,11 @@ def _read_pinned_context(db_path: str, session_id: str) -> str:
 def setup_context(context: PluginSetupContext) -> None:
     """Bind a dynamic mount to this conversation's persistent ContextTree."""
 
+    # Mount pinned topbar context only for main conversations / Boost commanders,
+    # never for internal Boost worker sessions.
+    if context.data.get("boost_group_id") or context.data.get("assistant_owner_session_id"):
+        return
+
     db_path = _database_path(context.data)
     session_id = str(context.tree_id or "").strip()
     previous_context: str | None = None

@@ -123,6 +123,16 @@ class MemoryService:
         return self.agent_id == "main"
 
     @property
+    def memory_write_enabled(self) -> bool:
+        return _bool(self.data, self.run_data, "memory_write_enabled", self.is_main)
+
+    @property
+    def memory_archive_enabled(self) -> bool:
+        return self.is_main and _bool(
+            self.data, self.run_data, "memory_archive_enabled", True
+        )
+
+    @property
     def language(self) -> str:
         run_data = self.run_data
         return app_language(
@@ -402,7 +412,7 @@ class MemoryService:
         assistant_text: str,
         run_data: Mapping[str, Any],
     ) -> None:
-        if not _bool(self.data, run_data, "memory_archive_enabled", True) or not self.is_main or not self.session_id:
+        if not self.memory_archive_enabled or not self.session_id:
             return
         from .archive import archive_session_exchange
 
@@ -560,6 +570,13 @@ class MemoryService:
             logger.debug("Could not persist memory diagnostic state", exc_info=True)
 
     async def on_conversation_turn_committed(self, event: HookEvent) -> None:
+        details = event.payload if isinstance(event.payload, Mapping) else {}
+        metadata = details.get("metadata") if isinstance(details.get("metadata"), Mapping) else {}
+        if (
+            (not self.memory_write_enabled and not self.memory_archive_enabled)
+            or (metadata.get("agent_originated") is True and not self.memory_archive_enabled)
+        ):
+            return
         await asyncio.to_thread(
             self._record_diagnostic, "info", "memory_processing", "committed_turn"
         )
@@ -624,12 +641,7 @@ class MemoryService:
         structured_superseded, learning_superseded = await asyncio.to_thread(
             self._supersede_committed_learning, turn_id, run_id
         )
-        learning_enabled = _bool(
-            self.data,
-            run_data,
-            "memory_write_enabled",
-            self.is_main,
-        )
+        learning_enabled = self.memory_write_enabled
         command = str(
             metadata.get("command") or run_data.get("command") or ""
         ).strip()
@@ -907,10 +919,11 @@ def setup_memory(context: PluginSetupContext) -> None:
     on_session_end = with_hook_prefilter(service.on_session_end, lambda _event: False)
     on_context_used = with_hook_prefilter(
         service.on_context_used,
-        lambda event: float(getattr(event.payload, "usage_ratio", 0.0) or 0.0) > 0.0,
+        lambda event: service.memory_write_enabled and float(getattr(event.payload, "usage_ratio", 0.0) or 0.0) > 0.0,
     )
     _bind_hook(context, SESSION_START, "session_start", service.on_session_start, root_only=True, existing=existing)
-    _bind_hook(context, TURN_START, "turn_start", on_turn_start, root_only=True, existing=existing)
+    if "cyrene-memory-turn_start" in existing:
+        _bind_hook(context, TURN_START, "turn_start", on_turn_start, root_only=True, existing=existing)
     _bind_hook(
         context,
         CONTEXT_USED,
@@ -919,7 +932,8 @@ def setup_memory(context: PluginSetupContext) -> None:
         config={"include_node_tokens": False},
         existing=existing,
     )
-    _bind_hook(context, SESSION_END, "session_end", on_session_end, root_only=True, existing=existing)
+    if "cyrene-memory-session_end" in existing:
+        _bind_hook(context, SESSION_END, "session_end", on_session_end, root_only=True, existing=existing)
     _bind_hook(
         context,
         CONVERSATION_TURN_COMMITTED,

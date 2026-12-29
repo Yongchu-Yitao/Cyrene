@@ -67,7 +67,7 @@ const { createLocalPreview } = require('./browser/browser-local-preview');
 const { runTerminalLifecycleSoak } = require('./scripts/terminal-lifecycle-soak');
 const { BackendProcess } = require('./backend/backend-process');
 const { dispatchBrowserCommand } = require('./browser/browser-rpc');
-const { createSingleFlight, loadWindowUrl } = require('./desktop/main-window-lifecycle');
+const { createIdleWindowReclaimer, createSingleFlight, loadWindowUrl } = require('./desktop/main-window-lifecycle');
 const { mainWindowChromeOptions, installMainWindowControls, observeMainWindowControls } = require('./desktop/main-window-controls');
 const { RotatingFileLog } = require('./shared/rotating-log');
 const { migrateLegacyDevelopmentData } = require('./shared/development-data-migration');
@@ -2832,6 +2832,17 @@ class BrowserTabManager {
 
   hideChatOverlay() {
     if (!this.chatOverlayView) return;
+    if (!this.visible || this.sessionId !== browserSessions.activeBrowserSessionId) {
+      if (this.chatOverlayParent) {
+        try { this.chatOverlayParent.removeChildView(this.chatOverlayView); } catch (_) {}
+      }
+      if (!this.chatOverlayView.webContents.isDestroyed()) {
+        try { this.chatOverlayView.webContents.close(); } catch (_) {}
+      }
+      this.chatOverlayView = null;
+      this.chatOverlayParent = null;
+      return;
+    }
     try { this.chatOverlayView.setVisible(false); } catch (_) {}
   }
 
@@ -5482,7 +5493,23 @@ function unregisterQuickChatShortcut(...args) { return desktopSettings.unregiste
 function normalizeQuickChatShortcut(...args) { return desktopSettings.normalizeQuickChatShortcut(...args); }
 function registerQuickChatShortcut(...args) { return desktopSettings.registerQuickChatShortcut(...args); }
 
+const quickChatIdleReclaimer = createIdleWindowReclaimer({
+  idleMs: 10 * 60 * 1000,
+  canReclaim: async () => {
+    if (!quickChatWindow || quickChatWindow.isDestroyed() || quickChatWindow.isVisible()) return false;
+    if (pendingQuickChatScreenshot || quickChatOpenPromise) return false;
+    if (!quickChatWindow.webContents || quickChatWindow.webContents.isDestroyed()) return true;
+    const busy = await quickChatWindow.webContents.executeJavaScript(
+      `Boolean(document.querySelector('.wbc-composer textarea')?.value?.trim() || document.querySelector('.wbc-heartbeat, .wbc-msg-attachments'))`,
+      true,
+    ).catch(() => true);
+    return !busy;
+  },
+  reclaim: () => destroyQuickChatWindow(),
+});
+
 function destroyQuickChatWindow() {
+  quickChatIdleReclaimer.disarm();
   pendingQuickChatScreenshot = null;
   if (quickChatWindow && !quickChatWindow.isDestroyed()) {
     quickChatWindow.destroy();
@@ -5493,23 +5520,16 @@ function destroyQuickChatWindow() {
 
 function getPythonBinaryPath() {
   if (isDev) {
-    // A desktop app relaunched through systemd/LaunchServices does not
-    // necessarily inherit the shell that installed `uv`.  Once the checkout
-    // has been bootstrapped, its console script is the most reliable entry
-    // point and also avoids an unnecessary resolver process on every launch.
+    // Prefer the bootstrapped .venv console script so desktop launches survive missing shell PATH.
     const checkoutRoot = path.join(__dirname, '..');
     const checkoutCommand = isWindows
       ? path.join(checkoutRoot, '.venv', 'Scripts', 'cyrene.exe')
       : path.join(checkoutRoot, '.venv', 'bin', 'cyrene');
     try {
       if (fs.statSync(checkoutCommand).isFile()) return checkoutCommand;
-    } catch (_) {
-      // An unbootstrapped checkout still falls back to `uv run cyrene` and
-      // receives the normal actionable startup error when uv is unavailable.
-    }
+    } catch (_) {}
     return 'uv';
   }
-  // In a packaged Electron app, extraResources are in process.resourcesPath
   const base = process.resourcesPath;
   const name = isWindows ? 'Cyrene.exe' : 'Cyrene';
   return path.join(base, 'python-bundle', name);
@@ -5517,20 +5537,10 @@ function getPythonBinaryPath() {
 
 function getPythonArgs(binaryPath = getPythonBinaryPath()) {
   if (isDev) {
-    if (path.basename(binaryPath).toLowerCase().startsWith('cyrene')) {
-      return [
-        '--workbench',
-        '--electron-mode',
-      ];
-    }
-    return [
-      'run',
-      'cyrene',
-      '--workbench',
-      '--electron-mode',
-    ];
+    return path.basename(binaryPath).toLowerCase().startsWith('cyrene')
+      ? ['--workbench', '--electron-mode']
+      : ['run', 'cyrene', '--workbench', '--electron-mode'];
   }
-  // Frozen mode: trampoline with --launch-web + --electron
   return ['--launch-web', '--electron'];
 }
 
@@ -5934,11 +5944,7 @@ async function createQuickChatWindow() {
 
   quickChatWindow = new BrowserWindow({
     width: 680,
-    // Compact-but-roomy idle height: tall enough that the composer's upward
-    // permission / slash menus always fit above it. The renderer grows the
-    // window once on the first send (see 'quick-chat:resize') so the
-    // conversation has space, and the user can freely resize from there — the
-    // flex layout reflows the transcript to whatever height they pick.
+    // Tall enough for upward menus at idle; grows downward on first send.
     height: 460,
     minWidth: 560,
     minHeight: 400,
@@ -5969,8 +5975,10 @@ async function createQuickChatWindow() {
     event.preventDefault();
     quickChatWindow.hide();
     pendingQuickChatScreenshot = null;
+    quickChatIdleReclaimer.arm();
   });
   quickChatWindow.on('closed', () => {
+    quickChatIdleReclaimer.disarm();
     quickChatWindow = null;
     quickChatWindowReady = null;
   });
@@ -6004,6 +6012,7 @@ function updateDetachedPaneReturnDrag(...args) { return detachedPanes.updateDeta
 function finishDetachedPaneReturnDrag(...args) { return detachedPanes.finishDetachedPaneReturnDrag(...args); }
 
 async function openQuickChat() {
+  quickChatIdleReclaimer.disarm();
   if (quickChatOpenPromise) return quickChatOpenPromise;
   quickChatOpenPromise = (async () => {
     await getAppUseManager().captureQuickChatOrigin().catch(() => {});
@@ -6373,15 +6382,11 @@ async function createMainWindowOnce(isCurrent) {
 
   win.on('close', (event) => {
     if (!isQuitting && appStaysResident()) {
-      // Stay resident (hide) so the global quick-chat shortcut keeps working and
-      // the backend keeps running. Do NOT kill Python here — a lingering hidden
-      // quick-chat window would otherwise be left pointing at a dead backend.
+      // Hide instead of closing so Quick Chat and the Python backend stay resident.
       event.preventDefault();
       win.hide();
       return;
     }
-    // Nothing keeps us resident — let the window close; teardown happens in
-    // window-all-closed (non-mac quit) or before-quit (explicit quit).
   });
 
   win.on('closed', () => {
@@ -6389,10 +6394,8 @@ async function createMainWindowOnce(isCurrent) {
     if (mainWindow === win) mainWindow = null;
   });
 
-  // Navigate to the sole Workbench surface.
   const url = `http://127.0.0.1:${port}`;
-  // Preserve HTTP disk cache and V8 bytecode cache across launches; the server
-  // already uses content-hashed ?v= URLs and no-cache on unhashed HTML/JS.
+  // Preserve HTTP disk cache and V8 bytecode cache across launches.
   installLocalNavigationGuards(win, port, { allowLocalPopups: true });
   if (!isCurrent() || win.isDestroyed()) {
     if (!win.isDestroyed()) win.destroy();
@@ -6402,10 +6405,7 @@ async function createMainWindowOnce(isCurrent) {
   try {
     await loadWindowUrl(win, url, { timeoutMs: backendStartupTimeoutMs });
     if (!isCurrent() || win.isDestroyed()) return;
-    // `ready-to-show` is an optimization, not a reliable visibility boundary:
-    // some Linux compositor/GPU combinations finish navigation without ever
-    // emitting it.  A successful main-frame load is a second authoritative
-    // point at which an interactive launch must reveal the window.
+    // Ensure interactive launch reveals even on Linux compositors skipping ready-to-show.
     if (!launchHidden) {
       win.show();
       if (win.isMinimized()) win.restore();
@@ -6418,10 +6418,7 @@ async function createMainWindowOnce(isCurrent) {
     }
   } catch (err) {
     if (!isCurrent() || win.isDestroyed()) return;
-    // Some headless Linux desktop-portal combinations report ERR_FAILED after
-    // Chromium has already received and rendered the full local page. In smoke
-    // mode, trust the stronger DOM, screenshot, semantic-tree, and interaction
-    // checks before treating loadURL's transport status as a package failure.
+    // Headless Linux smoke mode validates DOM/screenshot directly if loadURL reports ERR_FAILED.
     if (isTerminalLifecycleSoakTest) {
       await startTerminalLifecycleSoakTest();
       return;
@@ -6701,13 +6698,13 @@ if (!gotSingleInstanceLock) {
     });
     ipcMain.handle('quick-chat:close', () => {
       pendingQuickChatScreenshot = null;
-      if (quickChatWindow && !quickChatWindow.isDestroyed()) quickChatWindow.hide();
+      if (quickChatWindow && !quickChatWindow.isDestroyed()) {
+        quickChatWindow.hide();
+        quickChatIdleReclaimer.arm();
+      }
       return { ok: true };
     });
-    // The quick-chat renderer grows the window once on the first send so the
-    // conversation has room (the user can resize freely afterwards). Anchored at
-    // the top: the y stays put and the window grows downward, clamped to the work
-    // area so it never spills past the bottom of the screen.
+    // Grow quick-chat downward from top anchor, clamped to display work area.
     ipcMain.handle('quick-chat:resize', (_event, info) => {
       if (!quickChatWindow || quickChatWindow.isDestroyed()) return { ok: false };
       const requested = Math.round(Number(info && info.height) || 0);

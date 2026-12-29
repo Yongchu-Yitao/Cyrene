@@ -26,7 +26,7 @@ from pathspec import GitIgnoreSpec
 from watchfiles import awatch
 
 from cyrene.platform.paths import CYRENE_DIR_NAME
-from cyrene.workbench.persistence.schema import connect as _pooled_connect
+from cyrene.workbench.persistence.schema import connect as _pooled_connect, sqlite_write_lock
 from cyrene.workbench.persistence.store import ensure_schema
 
 logger = logging.getLogger(__name__)
@@ -851,21 +851,22 @@ def _read_store(db_path: str) -> dict[str, Any]:
 
 def _write_store(db_path: str, payload: dict[str, Any]) -> None:
     _ensure_normalized_store(db_path)
-    conn = _changes_connect(db_path)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute("DELETE FROM workbench_chat_change_files")
-        conn.execute("DELETE FROM workbench_chat_change_sets")
-        for item in payload.get("changeSets") or []:
-            if isinstance(item, dict) and str(item.get("id") or "").strip():
-                _write_change_set_rows(conn, item)
-        _touch_normalized_store(conn)
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+    with sqlite_write_lock(db_path):
+        conn = _changes_connect(db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM workbench_chat_change_files")
+            conn.execute("DELETE FROM workbench_chat_change_sets")
+            for item in payload.get("changeSets") or []:
+                if isinstance(item, dict) and str(item.get("id") or "").strip():
+                    _write_change_set_rows(conn, item)
+            _touch_normalized_store(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
 
 def save_change_set(db_path: str, change_set: dict[str, Any]) -> dict[str, Any]:
@@ -887,64 +888,46 @@ def save_change_set(db_path: str, change_set: dict[str, Any]) -> dict[str, Any]:
     )
     if db_path:
         _ensure_normalized_store(db_path)
-        conn = _changes_connect(db_path)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            if not replacement["files"]:
-                conn.execute(
-                    "DELETE FROM workbench_chat_change_files WHERE change_set_id = ?",
-                    (change_id,),
-                )
-                removed = conn.execute(
-                    "DELETE FROM workbench_chat_change_sets WHERE change_set_id = ?",
-                    (change_id,),
-                ).rowcount
-                if removed:
-                    _touch_normalized_store(conn)
+        with sqlite_write_lock(db_path):
+            conn = _changes_connect(db_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                if not replacement["files"]:
+                    conn.execute("DELETE FROM workbench_chat_change_files WHERE change_set_id = ?", (change_id,))
+                    removed = conn.execute("DELETE FROM workbench_chat_change_sets WHERE change_set_id = ?", (change_id,)).rowcount
+                    if removed:
+                        _touch_normalized_store(conn)
+                    conn.commit()
+                    return replacement
+                _write_change_set_rows(conn, replacement)
+                rows = conn.execute(
+                    "SELECT change_set_id, chat_id, diff_chars FROM workbench_chat_change_sets ORDER BY completed_at DESC, rowid ASC"
+                ).fetchall()
+                per_chat: dict[str, int] = {}
+                kept_ids: list[str] = []
+                stored_diff_chars = 0
+                for stored_id, item_chat_id, item_diff_chars in rows:
+                    normalized_chat_id = str(item_chat_id or "")
+                    if per_chat.get(normalized_chat_id, 0) >= _MAX_CHANGE_SETS_PER_CHAT or len(kept_ids) >= _MAX_CHANGE_SETS_TOTAL:
+                        continue
+                    diff_chars = int(item_diff_chars or 0)
+                    if kept_ids and stored_diff_chars + diff_chars > _MAX_STORED_DIFF_CHARS:
+                        continue
+                    kept_ids.append(str(stored_id))
+                    stored_diff_chars += diff_chars
+                    per_chat[normalized_chat_id] = per_chat.get(normalized_chat_id, 0) + 1
+                dropped_ids = [str(row[0]) for row in rows if str(row[0]) not in kept_ids]
+                if dropped_ids:
+                    conn.executemany("DELETE FROM workbench_chat_change_files WHERE change_set_id = ?", [(item_id,) for item_id in dropped_ids])
+                    conn.executemany("DELETE FROM workbench_chat_change_sets WHERE change_set_id = ?", [(item_id,) for item_id in dropped_ids])
+                _touch_normalized_store(conn)
                 conn.commit()
                 return replacement
-
-            _write_change_set_rows(conn, replacement)
-            rows = conn.execute(
-                """
-                SELECT change_set_id, chat_id, diff_chars
-                FROM workbench_chat_change_sets
-                ORDER BY completed_at DESC, rowid ASC
-                """
-            ).fetchall()
-            per_chat: dict[str, int] = {}
-            kept_ids: list[str] = []
-            stored_diff_chars = 0
-            for stored_id, item_chat_id, item_diff_chars in rows:
-                normalized_chat_id = str(item_chat_id or "")
-                if per_chat.get(normalized_chat_id, 0) >= _MAX_CHANGE_SETS_PER_CHAT:
-                    continue
-                if len(kept_ids) >= _MAX_CHANGE_SETS_TOTAL:
-                    continue
-                diff_chars = int(item_diff_chars or 0)
-                if kept_ids and stored_diff_chars + diff_chars > _MAX_STORED_DIFF_CHARS:
-                    continue
-                kept_ids.append(str(stored_id))
-                stored_diff_chars += diff_chars
-                per_chat[normalized_chat_id] = per_chat.get(normalized_chat_id, 0) + 1
-            dropped_ids = [str(row[0]) for row in rows if str(row[0]) not in kept_ids]
-            if dropped_ids:
-                conn.executemany(
-                    "DELETE FROM workbench_chat_change_files WHERE change_set_id = ?",
-                    [(item_id,) for item_id in dropped_ids],
-                )
-                conn.executemany(
-                    "DELETE FROM workbench_chat_change_sets WHERE change_set_id = ?",
-                    [(item_id,) for item_id in dropped_ids],
-                )
-            _touch_normalized_store(conn)
-            conn.commit()
-            return replacement
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     payload = _read_store(db_path)
     items = payload.setdefault("changeSets", [])

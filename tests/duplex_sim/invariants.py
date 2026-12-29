@@ -114,3 +114,88 @@ def check_invariants(
         )
 
     return violations
+
+
+@dataclass(frozen=True, slots=True)
+class SimSloReport:
+    """Skydive-Arena style deterministic virtual-clock latency and efficiency SLO summary."""
+
+    tier0_stop_latencies_ms: tuple[int, ...] = ()
+    talk_first_token_latencies_ms: tuple[int, ...] = ()
+    talk_first_audio_latencies_ms: tuple[int, ...] = ()
+    false_interruption_count: int = 0
+    kv_prefix_hit_ratio: float = 1.0
+    total_arbitrations: int = 0
+
+    @property
+    def max_tier0_stop_ms(self) -> int:
+        return max(self.tier0_stop_latencies_ms) if self.tier0_stop_latencies_ms else 0
+
+    @property
+    def max_talk_first_token_ms(self) -> int:
+        return max(self.talk_first_token_latencies_ms) if self.talk_first_token_latencies_ms else 0
+
+    @property
+    def max_talk_first_audio_ms(self) -> int:
+        return max(self.talk_first_audio_latencies_ms) if self.talk_first_audio_latencies_ms else 0
+
+
+def compute_slo_metrics(
+    audit: SimAuditLog,
+    *,
+    kv_prefix_hits: int = 0,
+    kv_prefix_total: int = 0,
+    expected_cancels: int = 0,
+) -> SimSloReport:
+    """Compute virtual-clock latency SLOs from recorded simulation frame traces."""
+    admitted_ts: dict[str, int] = {}
+    side_to_req: dict[str, str] = {}
+    first_delta_seen: set[str] = set()
+    first_audio_seen: set[str] = set()
+    tier0_stops: list[int] = []
+    talk_ttft: list[int] = []
+    talk_ttfa: list[int] = []
+    total_arb = 0
+
+    for frame in audit.events:
+        ftype = frame.get("type")
+        ts = int(frame.get("ts_ms") or 0)
+        if ftype == "input.admitted":
+            req_id = str(frame.get("client_request_id") or "")
+            if req_id:
+                admitted_ts[req_id] = ts
+        elif ftype == "arbitration.decided":
+            total_arb += 1
+            req_id = str(frame.get("client_request_id") or "")
+            if frame.get("tier") == "tier0" and frame.get("decision") == "PREEMPT_STOP" and req_id in admitted_ts:
+                tier0_stops.append(max(0, ts - admitted_ts[req_id]))
+        elif ftype == "side.reply.start":
+            sid = str(frame.get("side_id") or "")
+            req_id = str(frame.get("in_reply_to") or "")
+            if sid and req_id:
+                side_to_req[sid] = req_id
+        elif ftype == "side.reply.delta":
+            sid = str(frame.get("side_id") or "")
+            if sid and sid not in first_delta_seen and sid in side_to_req:
+                req_id = side_to_req[sid]
+                if req_id in admitted_ts:
+                    first_delta_seen.add(sid)
+                    talk_ttft.append(max(0, ts - admitted_ts[req_id]))
+        elif ftype == "voice.audio.meta":
+            utt = str(frame.get("utterance_id") or "")
+            if utt and utt not in first_audio_seen and utt in side_to_req:
+                req_id = side_to_req[utt]
+                if req_id in admitted_ts:
+                    first_audio_seen.add(utt)
+                    talk_ttfa.append(max(0, ts - admitted_ts[req_id]))
+
+    ratio = (kv_prefix_hits / kv_prefix_total) if kv_prefix_total > 0 else 1.0
+    false_interrupts = max(0, audit.model_cancel_count - int(expected_cancels))
+    return SimSloReport(
+        tier0_stop_latencies_ms=tuple(tier0_stops),
+        talk_first_token_latencies_ms=tuple(talk_ttft),
+        talk_first_audio_latencies_ms=tuple(talk_ttfa),
+        false_interruption_count=false_interrupts,
+        kv_prefix_hit_ratio=ratio,
+        total_arbitrations=total_arb,
+    )

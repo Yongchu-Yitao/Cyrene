@@ -49,6 +49,12 @@ export function harness(file, extras = {}) {
     vm.runInNewContext(transformSync(source, {loader:"jsx", format:"cjs"}).code, historyContext);
     dependencies.useHistoryWindow = historyContext.module.exports.useHistoryWindow;
   }
+  if (file.endsWith("assistant-duplex-voice.jsx") && !dependencies.createAdaptiveSpeechDetector) {
+    const vadContext = {...context, module:{exports:{}}};
+    const vadSrc = readFileSync(new URL("./assistant-duplex-vad.mjs", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(vadSrc, {loader:"js", format:"cjs"}).code, vadContext);
+    Object.assign(dependencies, vadContext.module.exports);
+  }
   if (file.endsWith("assistant-chat.jsx") && !dependencies.useAssistantDuplex) {
     if (!dependencies.WbcVoice) dependencies.WbcVoice = { subscribe: () => () => {}, stop: () => {} };
     if (!dependencies.wbLiveStatus) dependencies.wbLiveStatus = { acquire: () => () => {} };
@@ -59,6 +65,10 @@ export function harness(file, extras = {}) {
     const stateSrc = readFileSync(new URL("./assistant-duplex-state.mjs", import.meta.url), "utf8");
     vm.runInNewContext(transformSync(stateSrc, {loader:"js", format:"cjs"}).code, stateContext);
     Object.assign(dependencies, stateContext.module.exports);
+    const vadContext = {...context, module:{exports:{}}};
+    const vadSrc = readFileSync(new URL("./assistant-duplex-vad.mjs", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(vadSrc, {loader:"js", format:"cjs"}).code, vadContext);
+    Object.assign(dependencies, vadContext.module.exports);
     const voiceContext = {...context, module:{exports:{}}};
     const voiceSrc = readFileSync(new URL("./assistant-duplex-voice.jsx", import.meta.url), "utf8");
     vm.runInNewContext(transformSync(voiceSrc, {loader:"jsx", format:"cjs"}).code, voiceContext);

@@ -473,7 +473,7 @@ def test_terminal_frontend_exposes_recovery_controls_and_input_cursor() -> None:
     assert 'className={"wbc-terminal-notice " + notice.kind}' not in source
     assert '.wbc-terminal-notice {' not in terminal_styles
     assert 'actionLabel = notice.reconnect' in source
-    assert 'function TerminalSessionPane({ terminalId, onState, active })' in source
+    assert 'function TerminalSessionPane({ terminalId, onState, active, xtermMod })' in source
     assert 'cachedTerminalIdsRef.current.concat(activeTerminalId)' in source
     assert 'active={id === activeTerminalId}' in source
     assert '.wbc-terminal-pane.is-cached-hidden {' in terminal_styles
