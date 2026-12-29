@@ -2,7 +2,7 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
-## [0.9.4.5] - 2026-12-29
+## [0.9.4.5] - 2026-12-30
 
 ### Features and interface updates
 
@@ -19,6 +19,10 @@
 - Improve dragging, previews and resource splits, including conflicts with native window drag regions. Refine attachment, file and image cards, with images retaining their content proportions.
 
 #### 3. Chat interface and execution history
+
+- Reorganize conversation overview, context and resource sections with clearer context usage, cache hit rate, token counts and category summaries. Link hover highlighting between context segments and their legends.
+- Copy session IDs directly. Use distinct file, location, route and terminal visuals, with a consolidated split-opening area for tasks, browsers and workspaces.
+- Complete opening and closing transitions for conversation panels, floating surfaces and accordion menus, disabling interaction during closing to reduce flashes and accidental clicks.
 
 - Coordinate pane cards, dividers and the docked conversation panel through continuous opening, closing and drill-down transitions, retaining visible content and scroll positions while reducing flashes, blur and overlapping text.
 

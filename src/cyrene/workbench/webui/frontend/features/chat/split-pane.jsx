@@ -21,6 +21,7 @@ import { ConversationPlanTimeline } from "../plan/conversation-plan-timeline.jsx
 import { WbcGoalTab } from "../goal/goal-ui.jsx"
 import { WbcSideChatsPanel } from "../side-chat/side-chat-panel.jsx"
 import { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserList, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcMapList, WbcMapPaneContent, WbcMapSplitHost, WbcResourceSplitHost, WbcViewerList, useWbcMapData, wbcArtifactFileKey, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcChatDeliveredArtifacts, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcViewerFileFromItems } from "./resource-splits.jsx"
+import { WBC_SIDE_TAB_TONES, WbcAnimatedPanelLayer, WbcSideSplitDock, useWbcAnimatedPresence, wbcAccordionSectionClasses, wbcGripMenuSurfaceProps, wbcSideFileVisual, wbcSideMetaSummary } from "./conversation-panel-ui.jsx"
 // Workbench chat feature module with explicit ESM dependencies.
 function wbcWithBoostOption(base, payload) {
   return payload && typeof payload.boost === "boolean" ? Object.assign(base, { boost: payload.boost }) : base;
@@ -424,8 +425,14 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
         menuDisabled={menuDisabled}
       />
       </div>
-      {splitPanelOpen && (
-        <div className="wbc-split-chat-panel" ref={splitPanelRef} role="dialog" aria-label={wbcT("workbenchChat.sidePanelTitle", "Conversation panel")}>
+      <WbcAnimatedPanelLayer
+        open={splitPanelOpen}
+        className="wbc-split-chat-panel"
+        panelRef={splitPanelRef}
+        role="dialog"
+        ariaLabel={wbcT("workbenchChat.sidePanelTitle", "Conversation panel")}
+      >
+        {splitPanelOpen ? (
           <WbcSide
             project={project}
             chat={displayChat}
@@ -466,8 +473,8 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
             floating={true}
             onCloseFloating={function () { setSplitPanelOpen(false); }}
           />
-        </div>
-      )}
+        ) : null}
+      </WbcAnimatedPanelLayer>
       <div className="wbc-thread-stage wbc-chat-split-stage">
         <div className={"wbc-thread" + (messages.length ? " wbc-thread-messages" : "")} data-cyrene-revision-volatile="true" ref={scrollRef} tabIndex={0}>
         {loading && !messages.length && (
@@ -987,21 +994,23 @@ function WbcSplitGripAccordionBody({ expanded, children }) {
   </div>;
 }
 
-function WbcPanelAccordionSection({ icon, label, meta, expanded, onClick, disabled, role, checked, selected, menuItem, menuBody, bodyFlush, bodyClass, children }) {
+function WbcPanelAccordionSection(props) {
+  var { icon, label, meta, expanded, onClick, disabled, checked, selected, menuBody, bodyFlush, bodyClass, children } = props;
   var expandable = children !== undefined && children !== null;
+  var ui = wbcAccordionSectionClasses(props);
   return <section className={"wbc-side-accordion-item" + (expanded ? " expanded" : "")} role="none">
     <button
       type="button"
       className={"wbc-side-accordion-trigger" + (selected ? " is-selected" : "")}
-      role={role || (menuItem ? "menuitem" : undefined)}
+      role={ui.role}
       aria-checked={checked}
       aria-expanded={expandable ? (expanded ? "true" : "false") : undefined}
       disabled={disabled === true}
       onClick={onClick}
     >
-      <span className="wbc-side-accordion-icon" aria-hidden="true">{icon}</span>
+      <span className={ui.iconClass} aria-hidden="true">{icon}</span>
       <span className="wbc-side-accordion-label">{label}</span>
-      {meta ? <span className="wbc-side-accordion-meta">{meta}</span> : null}
+      {meta ? <span className={ui.metaClass}>{meta}</span> : null}
       <span className="wbc-side-accordion-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
     </button>
     {expandable ? (menuBody
@@ -1231,11 +1240,14 @@ function WbcSplitGripBar({ logoOnlyDrag = false, dragSource, side, onToggleSide,
     setMenuOpen(false);
     if (onOpenConversationPanel) onOpenConversationPanel();
   }
+  var menuActive = Boolean(menuOpen && !menuDisabled);
+  var menuPresence = useWbcAnimatedPresence(menuActive, 160);
+  var menuSurface = wbcGripMenuSurfaceProps(menuOpen, menuDisabled, menuPresence.closing, menuContributions);
   // Keep the fixed popup outside the Workbench's four-column grid. A fixed
   // element portalled into that grid can still inherit its static grid area in
   // Electron and stretch to the full row when an accordion section opens.
   var menuPortalRoot = typeof document !== "undefined" ? document.body : null;
-  var canPortalMenu = menuOpen && !menuDisabled && menuPortalRoot && window.ReactDOM && typeof window.ReactDOM.createPortal === "function";
+  var canPortalMenu = menuPresence.mounted && menuPortalRoot && window.ReactDOM && typeof window.ReactDOM.createPortal === "function";
   return (
     <div className="wbc-split-grip-bar-host" ref={rootRef}>
       <div
@@ -1263,8 +1275,8 @@ function WbcSplitGripBar({ logoOnlyDrag = false, dragSource, side, onToggleSide,
       </div>
       {canPortalMenu ? window.ReactDOM.createPortal((
         <WbcPanelAccordionSurface
-          className={"wbc-side-split-grip-menu" + (Array.isArray(menuContributions) && menuContributions.length ? " has-contributions" : "")}
-          role="menu"
+          className={"wbc-side-split-grip-menu" + menuSurface.extraClass}
+          role={menuSurface.role}
           surfaceRef={menuRef}
           style={Object.assign({}, menuPosition.portalTheme, {
             "--wbc-split-grip-menu-top": menuPosition.top + "px",
@@ -1414,7 +1426,7 @@ function WbcSideAccordionBody({ expanded, flush, bodyClass, children }) {
       return undefined;
     }
     if (!mounted) return undefined;
-    var timer = window.setTimeout(function () { setMounted(false); }, 190);
+    var timer = window.setTimeout(function () { setMounted(false); }, 240);
     return function () { window.clearTimeout(timer); };
   }, [expanded, mounted]);
 
@@ -1446,6 +1458,7 @@ function WbcConversationTerminalList({ terminals, loading, onSelect }) {
             aria-label={title + " — " + statusLabel}
             onClick={function () { if (onSelect) onSelect(terminal.id); }}
             icon={WBC_ICONS.slash}
+            iconTone={running ? "green" : "slate"}
             iconAdornment={<i className={running ? "running" : "exited"} />}
             label={title}
             detail={running ? String(terminal.cwd || "") : statusLabel}
@@ -1574,29 +1587,44 @@ function WbcSide({
   }
   tabs = tabs.concat(wbcSideChatTabEntry(sideChatAvailable, sideChats));
   var activeTab = tabs.some(function (item) { return item.id === tab; }) ? tab : "";
-  useWbcLiveChatMetrics(chat, !!runtime);
+  var liveMetrics = useWbcLiveChatMetrics(chat, !!runtime);
   // Keep the Context tab's two async sources warm while the panel is visible
   // so expanding the tab renders the latest data with no loading flash.
   var contextBlocks = useWbcLiveContextBlocks(chat, !!runtime);
   var inboxView = useWbcLiveInbox(chat, !!runtime);
   var flush = false;
-  var sideTabMeta = {
-    goal: activeGoal && Number(activeGoal.attempt || 0) > 0
-      ? String(Number(activeGoal.attempt || 0))
-      : "",
-    plan: pendingPlan && Array.isArray(pendingPlan.steps) && pendingPlan.steps.length
-      ? pendingPlan.steps.filter(function (step) { return step.status === "completed"; }).length + "/" + pendingPlan.steps.length
-      : "",
-    subagents: subagentData && Array.isArray(subagentData.agents) && subagentData.agents.length
-      ? String(subagentData.agents.length)
-      : "",
-    files: hasFiles ? String(fileItems.length) : "",
-    artifacts: artifactItems.length ? String(artifactItems.length) : "",
-    viewer: viewerItems.length ? String(viewerItems.length) : "",
-    browser: browserPanelState && Array.isArray(browserPanelState.tabs) ? String(browserPanelState.tabs.length) : "",
-    terminal: conversationTerminals.length ? String(conversationTerminals.length) : "",
-    "side-chats": wbcSideChatMeta(sideChats),
-  };
+  var metaSummary = wbcSideMetaSummary({
+    runtime: runtime,
+    liveMetrics: liveMetrics,
+    conversationChanges: conversationChanges,
+    activeGoal: activeGoal,
+    pendingPlan: pendingPlan,
+    subagentData: subagentData,
+    fileItems: fileItems,
+    artifactItems: artifactItems,
+    viewerItems: viewerItems,
+    browserPanelState: browserPanelState,
+    conversationTerminals: conversationTerminals,
+    sideChats: sideChats,
+  });
+  var sideTabMeta = metaSummary.meta;
+  var sideTabMetaTone = metaSummary.tone;
+  function openSplitTab(item) {
+    onTabChange("");
+    if (item.id === "subagents" && onOpenSubagents) onOpenSubagents();
+    if (item.id === "workspace" && onOpenWorkspace) onOpenWorkspace();
+    if (item.id === "browser" && onSelectBrowser) {
+      var currentBrowserTab = browserPanelState && (browserPanelState.activeTabId || browserPanelState.activeTab && browserPanelState.activeTab.id);
+      onSelectBrowser(currentBrowserTab || "__active__");
+    }
+  }
+  var splitDockItems = [];
+  var accordionTabs = [];
+  tabs.forEach(function (item) {
+    var opensSplit = item.id === "subagents" || item.id === "browser" || item.id === "workspace";
+    if (opensSplit) splitDockItems.push({ id: item.id, label: item.label, meta: sideTabMeta[item.id] || "" });
+    else accordionTabs.push(item);
+  });
   var activeContent = (
     <>
       {activeTab === "overview" && <WbcOverviewTab chat={chat} loading={chatLoading} detailed={chatDetailed} runtime={runtime} onRename={onRename} onDelete={onDelete} onCompact={onCompact} compactBusy={compactBusy} />}
@@ -1655,33 +1683,22 @@ function WbcSide({
           </button>
         </div>
         <WbcPanelAccordionList className="wbc-side-accordion" dataTour="chat_sidebar">
-          {tabs.map(function (item) {
-            var opensSplit = item.id === "subagents" || item.id === "browser" || item.id === "workspace";
-            var expanded = !opensSplit && activeTab === item.id;
-            var meta = sideTabMeta[item.id] || "";
+          {accordionTabs.map(function (item) {
+            var expanded = activeTab === item.id;
             return <WbcPanelAccordionSection
               key={item.id}
               icon={WBC_SIDE_TAB_ICONS[item.id] || WBC_SIDE_TAB_ICONS.overview}
+              iconTone={WBC_SIDE_TAB_TONES[item.id] || "accent"}
               label={item.label}
-              meta={meta}
+              meta={sideTabMeta[item.id] || ""}
+              metaTone={sideTabMetaTone[item.id] || ""}
               expanded={expanded}
               bodyFlush={flush}
-              onClick={function () {
-                if (opensSplit) {
-                  onTabChange("");
-                  if (item.id === "subagents" && onOpenSubagents) onOpenSubagents();
-                  if (item.id === "workspace" && onOpenWorkspace) onOpenWorkspace();
-                  if (item.id === "browser" && onSelectBrowser) {
-                    var currentBrowserTab = browserPanelState && (browserPanelState.activeTabId || browserPanelState.activeTab && browserPanelState.activeTab.id);
-                    onSelectBrowser(currentBrowserTab || "__active__");
-                  }
-                  return;
-                }
-                onTabChange(expanded ? "" : item.id);
-              }}
+              onClick={function () { onTabChange(expanded ? "" : item.id); }}
             >{activeContent}</WbcPanelAccordionSection>;
           })}
         </WbcPanelAccordionList>
+        <WbcSideSplitDock items={splitDockItems} onOpen={openSplitTab} />
       </WbcPanelAccordionSurface>
     </aside>
   );
@@ -1766,7 +1783,7 @@ function WbcChangesTab({ chatId, projectId, changesState, onSelectChange }) {
                     if (onSelectChange) onSelectChange({ chatId: chatId, setId: selectedSet.id, path: item.path, file: item, files: files });
                   }}
                 >
-                  <span className="wbc-resource-list-icon" aria-hidden="true">{WBC_SIDE_TAB_ICONS.changes}</span>
+                  <span className={"wbc-resource-list-icon is-tone-" + wbcSideFileVisual({ name: item.path }).tone} aria-hidden="true">{wbcSideFileVisual({ name: item.path }).icon}</span>
                   <span className="wbc-resource-list-copy">
                     <b className="wbc-change-file-path" title={item.path}>{item.path}</b>
                     <small><span className="wbc-change-file-status">{wbcChangeTypeLabel(item.changeType)}</span><span className="wbc-change-file-lines"><i>+{item.additions || 0}</i><em>−{item.deletions || 0}</em></span></small>

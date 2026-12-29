@@ -41,3 +41,5 @@ Reviewed continuous utterance streaming, cancellation/fallback, playback schedul
 - `src/cyrene/plugins/builtin/cyrene_voice/deepseek.py::stream_tts_async`: decisions 20 → 27.
 - `src/cyrene/plugins/builtin/cyrene_voice/engine.py`: module_lines 1000 → 1046.
 - `src/cyrene/plugins/model_router.py`: module_lines 1165 → 1168.
+
+Reviewed conversation-panel metrics, hover linking, copyable IDs, resource visuals, split dock and animated presence. Existing panel ownership is retained with a focused UI helper module.

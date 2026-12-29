@@ -2390,8 +2390,8 @@ def test_workbench_chat_interrupt_waits_for_server_and_uses_live_status_everywhe
     assert 'fire("onInterrupted", chatId);' in runtime_interrupt
     assert 'fire("onInterrupted", chatId);' in source
     assert 'return !previous || previous.id !== chatId ? previous : { ...previous, status: "idle" };' in runtime_hooks
-    assert "runtime ?" in side_status
-    assert 'className={"wbc-overview-status" + (runtime ? " live" : "")}' in side_status
+    assert "useWbcLiveChatMetrics(chat, !!runtime)" in side_status
+    assert "wbc-overview-status" not in side_status
     assert 'chat.status === "running"' not in side_status
 
 

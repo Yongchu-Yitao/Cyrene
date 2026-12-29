@@ -17,6 +17,7 @@ import { wbcSaveDraftAgentBinding } from "./capabilities.jsx"
 import { PluginFrontendService, PluginView } from "../../platform/plugins.jsx"
 import { WbcVoice, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcPaneCardLocation, wbcChatCache, wbcChatSideDropZone, wbcChatSideZoneRect, wbcClampSideSplitWidth, wbcClampSideSplitWidthForPage, wbcDefaultPaneLayout, wbcErrorText, wbcFileViewKind, wbcHasChatDrag, wbcHasPluginViewDrag, wbcHasResourceDrag, wbcHasSplitDrag, wbcLastChatByProject, wbcLoadDraftAgentBinding, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcNotifyBrowserWindowInteraction, wbcOpenAgentDetail, wbcPreserveLiveTimelineAnchors, wbcReadChatDrag, wbcReadPluginViewDrag, wbcT } from "../../workbench-chat.jsx"
 import { WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, wbcArtifactFileKey, wbcChatArtifactFiles } from "./split-pane.jsx"
+import { WbcAnimatedPanelLayer } from "./conversation-panel-ui.jsx"
 import { useSideChatController } from "../side-chat/side-chat-controller.jsx"
 import { WbcSideChatPane } from "../side-chat/side-chat-pane.jsx"
 import { SIDE_CHAT_CLIENT_ACTION, removeSideChatCardFromLayouts, replaceSideChatCardInLayouts } from "../side-chat/side-chat-api.jsx"
@@ -2700,6 +2701,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     var paneFrameKey = card.kind === "terminal" && singlePane
       ? "terminal-workspace"
       : card.id;
+    var showFloatingPanel = Boolean(isActiveConversation && floatingConversationPanelOpen);
     return <WbcPaneCardFrame
       key={paneFrameKey}
       card={card}
@@ -2720,11 +2722,13 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       observationState={observationState}
     >
       {content}
-      {isActiveConversation && floatingConversationPanelOpen ? (
-        <div className="wbc-pane-floating-conversation-panel">
-          {renderConversationPanel(true)}
-        </div>
-      ) : null}
+      <WbcAnimatedPanelLayer
+        open={showFloatingPanel}
+        className="wbc-pane-floating-conversation-panel"
+        closeDuration={170}
+      >
+        {showFloatingPanel ? renderConversationPanel(true) : null}
+      </WbcAnimatedPanelLayer>
     </WbcPaneCardFrame>;
   }
 

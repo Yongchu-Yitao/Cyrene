@@ -2663,7 +2663,16 @@ body.wbc-resizing-pane-column .wbc-pane-layout {
   width: min(var(--wb-right-w, 350px), calc(100% - 32px));
   transform: translateX(-50%);
   pointer-events: none;
-  animation: wbc-floating-side-panel-in 360ms cubic-bezier(.22, 1.16, .36, 1) both;
+  animation: wbc-floating-side-panel-in 220ms cubic-bezier(.2, .9, .25, 1) both;
+}
+
+.wbc-pane-floating-conversation-panel.is-closing {
+  pointer-events: none;
+  animation: wbc-floating-side-panel-out 160ms cubic-bezier(.32, 0, .67, 0) forwards;
+}
+
+.wbc-pane-floating-conversation-panel.is-closing * {
+  pointer-events: none !important;
 }
 
 .wbc-pane-floating-conversation-panel > .wbc-side-floating {
@@ -2914,6 +2923,13 @@ body.wbc-resizing-side-agent .wbc-page.wbc-split-left .wbc-side-agent-split-moti
   pointer-events: none;
   animation: wbc-floating-side-panel-in 170ms cubic-bezier(.2, .8, .2, 1) both;
 }
+.wbc-split-chat-panel.is-closing {
+  pointer-events: none;
+  animation: wbc-floating-side-panel-out 160ms cubic-bezier(.32, 0, .67, 0) forwards;
+}
+.wbc-split-chat-panel.is-closing * {
+  pointer-events: none !important;
+}
 .wbc-split-chat-panel .wbc-side {
   padding: 0;
   box-sizing: border-box;
@@ -3009,6 +3025,10 @@ body.wbc-resizing-side-agent .wbc-page.wbc-split-left .wbc-side-agent-split-moti
   overflow: hidden;
   animation: wbc-floating-side-panel-in 170ms cubic-bezier(.2, .8, .2, 1) both;
 }
+.wbc-side-split-grip-menu.is-closing {
+  pointer-events: none;
+  animation: wbc-floating-side-panel-out 150ms cubic-bezier(.32, 0, .67, 0) forwards;
+}
 /* The shared accordion surface normally gets this fill from .wbc-page. This
    menu lives under body, so use the resolved surface copied from its owning
    conversation card instead of rebuilding a potentially cyclic token chain. */
@@ -3067,11 +3087,11 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
   min-width: 0;
   overflow: hidden;
   opacity: 0;
-  transform: translateY(-3px);
+  transform: translateY(-4px);
   pointer-events: none;
   transition:
     height 190ms cubic-bezier(.2, .8, .2, 1),
-    opacity 145ms ease,
+    opacity 150ms ease,
     transform 190ms cubic-bezier(.2, .8, .2, 1);
 }
 .wbc-side-split-grip-expanded-body.open {
@@ -3084,7 +3104,7 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
   .wbc-side-split-grip-expanded-body.open {
     height: 0;
     opacity: 0;
-    transform: translateY(-3px);
+    transform: translateY(-4px);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -3373,8 +3393,13 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
 }
 
 @keyframes wbc-floating-side-panel-in {
-  from { opacity: 0; transform: translateX(-50%) translateY(-5px) scale(.985); }
+  from { opacity: 0; transform: translateX(-50%) translateY(-6px) scale(.982); }
   to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+
+@keyframes wbc-floating-side-panel-out {
+  from { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+  to { opacity: 0; transform: translateX(-50%) translateY(-6px) scale(.982); }
 }
 
 /* ── Split panel native drag drop zones ─────────────────────────────────────

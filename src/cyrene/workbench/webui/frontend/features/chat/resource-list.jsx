@@ -10,6 +10,7 @@ function WbcResourceListRow({
   draggable,
   icon,
   iconAdornment,
+  iconTone,
   label,
   onClick,
   onContextMenu,
@@ -27,7 +28,7 @@ function WbcResourceListRow({
       onDragStart={onDragStart}
       title={buttonTitle}
     >
-      <span className={"wbc-artifact-list-icon" + (iconAdornment ? " wbc-resource-list-icon-adorned" : "")} aria-hidden="true">
+      <span className={"wbc-artifact-list-icon" + (iconTone ? " is-tone-" + iconTone : "") + (iconAdornment ? " wbc-resource-list-icon-adorned" : "")} aria-hidden="true">
         {icon}
         {iconAdornment}
       </span>

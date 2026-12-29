@@ -94,6 +94,18 @@ export function harness(file, extras = {}) {
     dependencies.WbcMessageActionsContext = actionsContext.module.exports.WbcMessageActionsContext;
     dependencies.useWbcMessageActionsController = actionsContext.module.exports.useWbcMessageActionsController;
   }
+  if ((file.endsWith("split-pane.jsx") || file.endsWith("context-panel.jsx") || file.endsWith("conversation-panel-ui.jsx")) && !dependencies.wbcContextRingColors) {
+    const indicatorContext = {...context, module:{exports:{}}};
+    const indicatorSrc = readFileSync(new URL("./context-indicator.mjs", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(indicatorSrc, {loader:"js", format:"cjs"}).code, indicatorContext);
+    Object.assign(dependencies, indicatorContext.module.exports);
+  }
+  if ((file.endsWith("split-pane.jsx") || file.endsWith("context-panel.jsx")) && !dependencies.useWbcAnimatedPresence) {
+    const panelUiContext = {...context, module:{exports:{}}};
+    const panelUiSrc = readFileSync(new URL("./conversation-panel-ui.jsx", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(panelUiSrc, {loader:"jsx", format:"cjs"}).code, panelUiContext);
+    Object.assign(dependencies, panelUiContext.module.exports);
+  }
   vm.runInNewContext(transformSync(readFileSync(new URL(file, import.meta.url),'utf8'),{loader:'jsx',format:'cjs'}).code,context);
   function flush() {
     for(let turn=0;turn<30;turn++) {

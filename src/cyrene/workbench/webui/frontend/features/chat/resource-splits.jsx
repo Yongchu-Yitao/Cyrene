@@ -3,6 +3,7 @@ import { createResizeCollapseGuard } from "../layout/resize-collapse.mjs"
 import { startPointerResize } from "../layout/pointer-resize.mjs"
 import { PluginFrontendService } from "../../platform/plugins.jsx"
 import { WBC_ICONS, WBC_SIDE_TAB_ICONS, WbcSplitPickerMenu, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcClampSideSplitWidthForPage, wbcErrorText, wbcFileViewKind, wbcNotifyBrowserLayoutChanged, wbcRenderMapMarkdown, wbcT } from "../../workbench-chat.jsx"
+import { WBC_MAP_ITEM_ICONS, wbcSideFileVisual } from "./conversation-panel-ui.jsx"
 import { wbcBrowserStateForChat } from "./composer.jsx"
 import { wbcProjectFileResource } from "./rail.jsx"
 import { wbcCanOpenExternally, wbcChatUsedMap, wbcDownloadLink, wbcStartFileDrag } from "./file-resources.jsx"
@@ -353,9 +354,10 @@ function WbcViewerList({ files, selectedFile, onSelect }) {
       {items.map(function (item, index) {
         var file = item && item.file;
         var active = wbcArtifactFileKey(file) === selectedKey;
+        var visual = wbcSideFileVisual(file);
         return (
           <button type="button" className={"wbc-resource-list-row" + (active ? " current" : "")} key={wbcArtifactFileKey(file) + ":" + index} draggable="true" onDragStart={function (event) { wbcStartFileDrag(event, file); }} {...fileSurfaceContextProps(file, { onPreview: onSelect ? function () { onSelect(file); } : null })} onClick={function () { if (onSelect) onSelect(file); }}>
-            <span className="wbc-resource-list-icon" aria-hidden="true">{WBC_SIDE_TAB_ICONS.viewer}</span>
+            <span className={"wbc-resource-list-icon is-tone-" + visual.tone} aria-hidden="true">{visual.icon}</span>
             <span className="wbc-resource-list-copy"><b>{file && file.name || "file"}</b><small>{wbcAttachmentTypeLabel(file)}</small></span>
             <span className="wbc-resource-list-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
           </button>
@@ -419,6 +421,18 @@ function wbcMapItems(data) {
     .concat((data.routes || []).map(function (item) { return Object.assign({ kind: "route" }, item); }));
 }
 
+function wbcMapRowPresentation(item) {
+  var isRoute = item.kind === "route";
+  var coords = [item.lat, item.lng].filter(function (value) { return value !== undefined; }).join(", ");
+  var detail = isRoute ? (item.transport || item.route_note || "") : (item.note || item.note_md || coords);
+  return {
+    icon: isRoute ? WBC_MAP_ITEM_ICONS.route : WBC_MAP_ITEM_ICONS.pin,
+    iconTone: isRoute ? "is-tone-amber" : "is-tone-cyan",
+    detailHtml: detail ? wbcRenderMapMarkdown(detail) : "",
+    fallbackLabel: isRoute ? wbcT("workbenchChat.mapRoute", "Route") : wbcT("workbenchChat.mapPin", "Location"),
+  };
+}
+
 function WbcMapList({ chatId, onSelect, available }) {
   var data = useWbcMapData(chatId, available);
   var items = wbcMapItems(data);
@@ -427,16 +441,15 @@ function WbcMapList({ chatId, onSelect, available }) {
   return (
     <div className="wbc-resource-list">
       {items.map(function (item, index) {
-        var detail = item.kind === "route" ? (item.transport || item.route_note || "") : (item.note || item.note_md || [item.lat, item.lng].filter(function (value) { return value !== undefined; }).join(", "));
-        var detailHtml = detail ? wbcRenderMapMarkdown(detail) : "";
+        var row = wbcMapRowPresentation(item);
         return (
           <button type="button" className="wbc-resource-list-row" key={wbcMapItemKey(item) + ":" + index} onClick={function () { if (onSelect) onSelect(item); }}>
-            <span className="wbc-resource-list-icon" aria-hidden="true">{WBC_SIDE_TAB_ICONS.map}</span>
+            <span className={"wbc-resource-list-icon " + row.iconTone} aria-hidden="true">{row.icon}</span>
             <span className="wbc-resource-list-copy">
               <b>{wbcMapItemLabel(item)}</b>
-              {detailHtml
-                ? <span className="wbc-resource-list-summary wbc-resource-list-markdown" dangerouslySetInnerHTML={{ __html: detailHtml }} />
-                : <small>{item.kind === "route" ? wbcT("workbenchChat.mapRoute", "Route") : wbcT("workbenchChat.mapPin", "Location")}</small>}
+              {row.detailHtml
+                ? <span className="wbc-resource-list-summary wbc-resource-list-markdown" dangerouslySetInnerHTML={{ __html: row.detailHtml }} />
+                : <small>{row.fallbackLabel}</small>}
             </span>
             <span className="wbc-resource-list-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
           </button>

@@ -9,6 +9,7 @@ import { WbcResourceListRow } from "./resource-list.jsx"
 import { contextBlockColorIndex } from "./behavior.mjs"
 import { WbcSurfaceHost } from "./dynamic-surfaces.jsx"
 import { wbcSurfaceResourceKey } from "./dynamic-surface-broker.mjs"
+import { WbcCopyableId, wbcCacheBarColor, wbcContextHoverProps, wbcContextSegProps, wbcContextUsageState, wbcOrderContextLayers, wbcSideFileVisual } from "./conversation-panel-ui.jsx"
 
 // Workbench chat feature module with explicit ESM dependencies.
 function WbcUsageRing({ usage }) {
@@ -261,15 +262,15 @@ function WbcContextUsage({ data, compact }) {
 
   if (!data) return null;
 
-  var segments = Array.isArray(data.segments) ? data.segments : [];
-  var segTotal = segments.reduce(function (sum, seg) { return sum + Number(seg.tokens || 0); }, 0);
-  var used = Number(data.ctxUsed || 0);
-  var limit = Number(data.ctxLimit || 0);
-  var ratio = (typeof data.ratio === "number") ? data.ratio : (limit > 0 ? used / limit : 0);
-  var triggerRatio = Number(data.compactTriggerRatio) || 0.6;
-  var triggerPct = Math.round(triggerRatio * 100);
-  var fillLevel = ratio >= triggerRatio ? "high" : (ratio >= triggerRatio * 0.66 ? "mid" : "low");
-  var compaction = data.compaction || {};
+  var state = wbcContextUsageState(data);
+  var segments = state.segments;
+  var segTotal = state.segTotal;
+  var used = state.used;
+  var limit = state.limit;
+  var ratio = state.ratio;
+  var triggerPct = state.triggerPct;
+  var fillLevel = state.fillLevel;
+  var compaction = state.compaction;
 
   // A newly created conversation can have zero tokens while already having a
   // model-specific context window. Keep the 0% gauge visible so switching the
@@ -294,13 +295,16 @@ function WbcContextUsage({ data, compact }) {
     <section className={"workbench-side-section" + (compact ? " wbc-context-usage-compact" : "")}>
       <div className="wbc-ctx-gauge">
         <div className="wbc-ctx-gauge-head">
-          <b>{limit > 0 ? wbcCtxPct(ratio) : wbcCompactNumber(used)}</b>
+          <div className="wbc-ctx-gauge-lead">
+            <b>{limit > 0 ? wbcCtxPct(ratio) : wbcCompactNumber(used)}</b>
+            {compact && <small className="wbc-ctx-gauge-title">{wbcT("workbenchChat.ctx.title", "Context window")}</small>}
+          </div>
           <span>{limit > 0
             ? (wbcCompactNumber(used) + " / " + wbcCompactNumber(limit))
             : wbcT("workbenchChat.ctx.unknownLimit", "Window size unknown")}</span>
         </div>
         <div className={"wbc-ctx-bar level-" + fillLevel}>
-          <span className="wbc-ctx-bar-fill" style={{ width: Math.max(1.5, Math.min(100, ratio * 100)) + "%" }} />
+          <span className="wbc-ctx-bar-fill" style={{ width: Math.max(1.5, Math.min(100, ratio * 100)) + "%", background: state.barColor }} />
           {limit > 0 && (
             <span className="wbc-ctx-bar-tick" style={{ left: triggerPct + "%" }}
               title={wbcT("workbenchChat.ctx.compactAt", "Compaction triggers at {pct}%", { pct: triggerPct })} />
@@ -355,6 +359,7 @@ function WbcOverviewUsage({ usage, latestUsage }) {
   var latestCacheTotal = latestHit + latestMiss;
   var cacheRate = latestCacheTotal > 0 ? latestHit / latestCacheTotal * 100 : 0;
   var cacheRateLabel = wbcCacheRateLabel(latestHit, latestMiss);
+  var cacheColor = wbcCacheBarColor(latestHit, latestMiss);
   return (
     <section className="workbench-side-section wbc-overview-usage" aria-label={wbcT("chat.runSummary", "Run summary")}>
       {latestCacheTotal > 0 && (
@@ -364,14 +369,14 @@ function WbcOverviewUsage({ usage, latestUsage }) {
           <div className="wbc-overview-cache-track" role="progressbar"
             aria-label={wbcT("workbenchChat.cacheHitRate", "Cache hit rate")}
             aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(cacheRate * 10) / 10}>
-            <i style={{ width: cacheRate + "%" }} />
+            <i style={{ width: cacheRate + "%", background: cacheColor }} />
           </div>
         </div>
       )}
       <div className="wbc-overview-token-grid">
-        <div><span>{wbcT("workbenchChat.tokenInput", "Input")}</span><b>{prompt ? wbcCompactNumber(prompt) : "—"}</b></div>
-        <div><span>{wbcT("workbenchChat.tokenOutput", "Output")}</span><b>{completion ? wbcCompactNumber(completion) : "—"}</b></div>
-        <div><span>{wbcT("workbenchChat.tokenTotal", "Total")}</span><b>{total ? wbcCompactNumber(total) : "—"}</b></div>
+        <div><b>{prompt ? wbcCompactNumber(prompt) : "—"}</b><span>{wbcT("workbenchChat.tokenInput", "Input")}</span></div>
+        <div><b>{completion ? wbcCompactNumber(completion) : "—"}</b><span>{wbcT("workbenchChat.tokenOutput", "Output")}</span></div>
+        <div><b>{total ? wbcCompactNumber(total) : "—"}</b><span>{wbcT("workbenchChat.tokenTotal", "Total")}</span></div>
       </div>
     </section>
   );
@@ -634,12 +639,6 @@ function WbcOverviewTab({ chat, loading, detailed, runtime }) {
         {wbcT("workbenchChat.loadingConversation", "Loading conversation…")}
       </p>}
       <section className="workbench-side-section wbc-overview-session">
-        <div className="wbc-overview-state-row">
-          <span>{wbcT("workbenchChat.statusLabel", "Status")}</span>
-          <b className={"wbc-overview-status" + (runtime ? " live" : "")}>
-            {runtime ? wbcT("workbenchChat.status.replying", "Replying") : wbcT("workbenchChat.status.idle", "Idle")}
-          </b>
-        </div>
         {overviewExternal && (
           <div className="wbc-overview-agent-block">
             <div className="wbc-overview-agent-row">
@@ -660,33 +659,25 @@ function WbcOverviewTab({ chat, loading, detailed, runtime }) {
             <div><span>{wbcT("workbenchChat.modelSource", "Model source")}</span><b>{overviewModelSource || "—"}</b></div>
             <div><span>{wbcT("workbenchChat.model", "Model")}</span><b className="wbc-kv-mono" title={overviewModelDisplay || ""}>{overviewModelDisplay || "—"}</b></div>
             {chat.agentMode != null ? <div><span>{wbcT("workbenchChat.agentMode", "Agent mode")}</span><b>{wbcStructuredEventSummary(chat.agentMode) || "—"}</b></div> : null}
-            <div><span>{wbcT("workbenchChat.externalSessionId", "Agent session ID")}</span><b className="wbc-kv-mono" title={overviewExternalSessionId}>{overviewExternalSessionId || "—"}</b></div>
-            <div><span>{wbcT("workbenchChat.cyreneChatId", "Cyrene chat ID")}</span><b className="wbc-kv-mono" title={chat.id}>{chat.id}</b></div>
+            <div><span>{wbcT("workbenchChat.externalSessionId", "Agent session ID")}</span><WbcCopyableId value={overviewExternalSessionId} /></div>
+            <div><span>{wbcT("workbenchChat.cyreneChatId", "Cyrene chat ID")}</span><WbcCopyableId value={chat.id} /></div>
           </div>
         )}
-        <div className="wbc-overview-details">
-          {overviewHasAgent && overviewIsBuiltin && (
-            <div>
-              <span>{wbcT("workbenchChat.agent", "Agent")}</span>
-              <b>{overviewAgentName}</b>
-            </div>
-          )}
-          {!overviewExternal && <div><span>{wbcT("workbenchChat.model", "Model")}</span><b className="wbc-kv-mono" title={currentModel || ""}>{currentModel || "—"}</b></div>}
-          {!overviewExternal && <div><span>{wbcT("chat.runId", "Session ID")}</span><b className="wbc-kv-mono" title={chat.id}>{chat.id}</b></div>}
-        </div>
-        <div className="wbc-overview-facts">
-          <div>
-            <span>{wbcT("workbenchChat.messageCount", "Messages")}</span>
-            <b>{liveData && liveData.messageCount != null ? liveData.messageCount : 0}</b>
+        {!overviewExternal && (
+          <div className="wbc-overview-details">
+            {overviewHasAgent && overviewIsBuiltin && (
+              <div>
+                <span>{wbcT("workbenchChat.agent", "Agent")}</span>
+                <b>{overviewAgentName}</b>
+              </div>
+            )}
+            <div><span>{wbcT("workbenchChat.model", "Model")}</span><b className="wbc-kv-mono" title={currentModel || ""}>{currentModel || "—"}</b></div>
+            <div><span>{wbcT("chat.runId", "Session ID")}</span><WbcCopyableId value={chat.id} /></div>
           </div>
-          <div>
-            <span>{wbcT("workbenchChat.createdAt", "Created")}</span>
-            <b>{wbcFormatTime(chat.createdAt) || "—"}</b>
-          </div>
-        </div>
+        )}
       </section>
-      {overviewShowUsage ? <WbcOverviewUsage usage={usage} latestUsage={chat.latestUsage} /> : null}
       {detailed && liveData && <WbcContextUsage data={liveData} compact={true} />}
+      {overviewShowUsage ? <WbcOverviewUsage usage={usage} latestUsage={chat.latestUsage} /> : null}
     </div>
   );
 }
@@ -709,18 +700,18 @@ function wbcBlockLabel(block) {
 
 // Data is supplied by the panel-level useWbcLiveContextBlocks preload; this
 // stays a pure renderer so expanding the Context tab never waits on a fetch.
-function WbcContextLayerDisclosure({ layerId, label, tokens, items }) {
+function WbcContextLayerDisclosure({ layerId, label, tokens, items, hoverTarget, onHover }) {
   var [open, setOpen] = useWbcState(true);
   return React.createElement("div", {
       className: "wbc-ctx-layer-detail" + (open ? " is-open" : " is-collapsed"),
     },
-    React.createElement("button", {
+    React.createElement("button", Object.assign({
         type: "button",
         className: "wbc-ctx-legend-layer-head",
         "aria-expanded": open ? "true" : "false",
         "aria-controls": "wbc-context-layer-" + layerId,
         onClick: function () { setOpen(function (current) { return !current; }); },
-      },
+      }, wbcContextHoverProps("layer", layerId, layerId, hoverTarget, onHover)),
       React.createElement("i", { className: "wbc-ctx-dot seg-" + layerId, "aria-hidden": "true" }),
       React.createElement("span", null, label),
       React.createElement("em", null, wbcCompactNumber(tokens)),
@@ -734,7 +725,11 @@ function WbcContextLayerDisclosure({ layerId, label, tokens, items }) {
       React.createElement("div", { className: "wbc-ctx-layer-collapse-inner" },
         React.createElement("div", { className: "wbc-ctx-legend-layer-body" },
           items.map(function (item) {
-            return React.createElement("div", { key: item.key, className: "wbc-ctx-legend-item" },
+            var segId = layerId + "-" + item.key;
+            return React.createElement("div", Object.assign(
+                { key: item.key, className: "wbc-ctx-legend-item" },
+                wbcContextHoverProps("seg", segId, layerId, hoverTarget, onHover)
+              ),
               React.createElement("i", { className: "wbc-ctx-dot " + item.dotClass }),
               React.createElement("span", null, item.label),
               React.createElement("em", null, wbcCompactNumber(item.tokens))
@@ -747,6 +742,7 @@ function WbcContextLayerDisclosure({ layerId, label, tokens, items }) {
 }
 
 function WbcContextBlockList({ data, compact }) {
+  var [hoverTarget, setHoverTarget] = useWbcState(null);
   if (!data || !Array.isArray(data.layers) || data.layers.length === 0) {
     return React.createElement("p", { className: "workbench-muted" },
       wbcT("workbenchChat.ctxBlocks.empty", "Send a message and the context composition will appear here."));
@@ -769,12 +765,7 @@ function WbcContextBlockList({ data, compact }) {
     return "sub sys-sub sys-sub-" + shade;
   }
   // Enforce consistent order: system_prefix → ephemeral → messages
-  var LAYER_ORDER = ["system_prefix", "ephemeral", "messages"];
-  var orderedLayers = LAYER_ORDER.map(function (id) {
-    return layers.find(function (l) { return l.id === id; });
-  }).filter(Boolean);
-  // Append any unknown layers at the end
-  layers.forEach(function (l) { if (LAYER_ORDER.indexOf(l.id) === -1) orderedLayers.push(l); });
+  var orderedLayers = wbcOrderContextLayers(layers);
 
   if (compact) {
     var compactLayers = orderedLayers.map(function (layer) {
@@ -840,12 +831,12 @@ function WbcContextBlockList({ data, compact }) {
         var seg = _ctxSegFromBlock(b, isMsg);
         if (!seg) return;
         var pct = barTotal > 0 ? (seg.tokens / barTotal) * 100 : 0;
-        segItems.push({ id: layer.id + "-" + seg.key, tokens: seg.tokens, label: seg.label, pct: pct, dotClass: seg.dotClass });
+        segItems.push({ id: layer.id + "-" + seg.key, layerId: layer.id, tokens: seg.tokens, label: seg.label, pct: pct, dotClass: seg.dotClass });
       });
     } else {
       var label = wbcT("workbenchChat.ctxBlocks.layer." + layer.id, layer.label);
       var pct = barTotal > 0 ? (tokens / barTotal) * 100 : 0;
-      segItems.push({ id: layer.id, tokens: tokens, label: label, pct: pct, dotClass: "seg-" + layer.id });
+      segItems.push({ id: layer.id, layerId: layer.id, tokens: tokens, label: label, pct: pct, dotClass: "seg-" + layer.id });
     }
   });
 
@@ -860,15 +851,14 @@ function WbcContextBlockList({ data, compact }) {
         : wbcT("workbenchChat.ctxBlocks.totalTokens", "tokens"))
     ),
     // Split bar
-    segItems.length > 0 && React.createElement("div", { className: "wbc-ctx-split" },
-      React.createElement("div", { className: "wbc-ctx-splitbar" },
+    segItems.length > 0 && React.createElement("div", {
+        className: "wbc-ctx-split",
+        onMouseLeave: function () { setHoverTarget(null); },
+      },
+      React.createElement("div", { className: "wbc-ctx-splitbar" + (hoverTarget ? " has-hover" : "") },
         segItems.map(function (item) {
-          return React.createElement("span", {
-            key: item.id,
-            className: "wbc-ctx-seg " + (item.dotClass || ""),
-            style: { width: Math.max(1.5, item.pct) + "%" },
-            title: item.label + " · " + wbcCompactNumber(item.tokens),
-          });
+          var segTitle = item.label + " · " + wbcCompactNumber(item.tokens);
+          return React.createElement("span", wbcContextSegProps(item, segTitle, hoverTarget, setHoverTarget));
         })
       ),
       // Grouped legend: layer headers with sub-item color→name→tokens
@@ -881,7 +871,10 @@ function WbcContextBlockList({ data, compact }) {
           var isSys = layer.id === "system_prefix";
           var layerLabel = wbcT("workbenchChat.ctxBlocks.layer." + layer.id, layer.label);
           if (!(isMsg || isSys) || blocks.length === 0) {
-            return React.createElement("div", { key: layer.id, className: "wbc-ctx-layer-row" },
+            return React.createElement("div", Object.assign(
+                { key: layer.id, className: "wbc-ctx-layer-row" },
+                wbcContextHoverProps("row", layer.id, layer.id, hoverTarget, setHoverTarget)
+              ),
               React.createElement("i", { className: "wbc-ctx-dot seg-" + layer.id, "aria-hidden": "true" }),
               React.createElement("span", null, layerLabel),
               React.createElement("em", null, wbcCompactNumber(tokens))
@@ -896,6 +889,8 @@ function WbcContextBlockList({ data, compact }) {
             label: layerLabel,
             tokens: tokens,
             items: items,
+            hoverTarget: hoverTarget,
+            onHover: setHoverTarget,
           });
         })
       )
@@ -1237,6 +1232,7 @@ function WbcArtifactsTab({ chat, files: providedFiles, emptyKey, emptyFallback, 
         {files.length === 0 && <p className="workbench-muted">{wbcT(emptyKey || "workbenchChat.noFiles", emptyFallback || "This chat has not produced files yet. Uploads and agent-generated files will appear here.")}</p>}
         {files.map(function (item, i) {
           var file = item.file;
+          var visual = wbcSideFileVisual(file);
           return (
             <WbcResourceListRow
               key={(file.id || file.url || i) + "_" + i}
@@ -1252,7 +1248,8 @@ function WbcArtifactsTab({ chat, files: providedFiles, emptyKey, emptyFallback, 
                 });
               }}
               buttonTitle={wbcT("workbenchChat.openFilePreview", "Open file preview")}
-              icon={WBC_ICONS.file}
+              icon={visual.icon}
+              iconTone={visual.tone}
               label={file.name || "file"}
               detail={file.path || (item.role === "user" ? wbcT("workbenchChat.userUpload", "User upload") : wbcT("workbenchChat.agentGenerated", "Agent generated"))}
               detailTitle={file.path || ""}
