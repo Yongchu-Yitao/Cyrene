@@ -158,8 +158,8 @@ test("plugin slots registry loads ESM register(sdk), freezes SDK, disposes on re
     workbenchUiSlots: [{ id: "p/s1", pack_id: "p", entry: "ui/slots.mjs", slots: ["topbar.left"], trusted: true, order: 1 }],
   }
   const sdkMod = loadModule("platform/plugin-sdk.jsx", {
-    "../shared/overlay/anchored-popover.jsx": { AnchoredPopoverPortal: () => null, useAnchoredPopover: () => ({}) },
-    "../shared/icons/icon-registry.jsx": { WorkbenchIcon: () => null },
+    "../shared/overlay/anchored-popover.jsx": { AnchoredPopoverPortal: () => null, useAnchoredPopover: () => ({}), useBrowserOverlayGuard: () => {} },
+    "../shared/icons/icon-registry.jsx": { WorkbenchIcon: () => null, resolvePackAssetUrl: (p, a) => `/api/plugins/packs/${p}/assets/${a}` },
     "../shared/iframe/sandbox-bridge.jsx": { isAllowedPluginEventTopic: () => true },
     "../shared/runtime/services.jsx": {
       workbenchServices: {
@@ -172,6 +172,12 @@ test("plugin slots registry loads ESM register(sdk), freezes SDK, disposes on re
       },
     },
     "./plugins.jsx": { PluginFrontendService: { call: () => Promise.resolve({}) }, PluginView: () => null },
+  }, {
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
   })
   const slotsMod = loadModule("platform/plugin-slots.jsx", {
     "../shared/runtime/services.jsx": { workbenchServices: {} },
@@ -197,6 +203,13 @@ test("plugin slots registry loads ESM register(sdk), freezes SDK, disposes on re
   assert.equal(loaded.status, "ready")
   assert.equal(receivedSdk.sdkVersion, 1)
   assert.equal(Object.isFrozen(receivedSdk), true)
+  assert.equal(receivedSdk.assets.url("assets/fish.png"), "/api/plugins/packs/p/assets/assets/fish.png")
+  assert.equal(typeof receivedSdk.ui.useBrowserOverlayGuard, "function")
+  receivedSdk.storage.set("pos", { right: 24, bottom: 32 })
+  assert.deepEqual(plain(receivedSdk.storage.get("pos", null)), { right: 24, bottom: 32 })
+  assert.equal(store.has("cyrene-plugin:p:pos"), true)
+  receivedSdk.storage.remove("pos")
+  assert.equal(receivedSdk.storage.get("pos", "missing"), "missing")
 
   // Reconciling after untrust/disable triggers dispose()
   reg.reconcileWithRegistry({ workbenchUiSlots: [] })
@@ -303,4 +316,213 @@ test("expanded tool traces render available plugin views and retain native failu
   const badge = (position) => renderToStaticMarkup(React.createElement(extensions.WbcPluginMessageDecorators, { msg: { role: "user" }, position }))
   assert.match(badge("header"), /Verified/)
   assert.equal(badge("footer"), "")
+})
+
+test("AudioService plays cues, pack assets, TTS, enforces mute/throttle, and integrates with SDK, bridge, and notifications", async () => {
+  const store = new Map()
+  const oscillators = []
+  const playedMedia = []
+  const revokedUrls = []
+
+  class FakeAudioContext {
+    constructor() { this.state = "running"; this.currentTime = 1; this.destination = {} }
+    createOscillator() {
+      const o = { type: "", frequency: { setValueAtTime() {} }, connect() {}, start() { o.started = true }, stop() { o.stopped = true } }
+      oscillators.push(o)
+      return o
+    }
+    createGain() {
+      return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }
+    }
+  }
+  class FakeAudio {
+    constructor(src) { this.src = src; this.volume = 1; this.paused = false; playedMedia.push(this) }
+    play() { return Promise.resolve() }
+    pause() { this.paused = true }
+  }
+
+  const audioMod = loadModule("platform/audio.jsx", {
+    "../shared/icons/icon-registry.jsx": {
+      resolvePackAssetUrl: (p, rel) => rel.includes("..") ? "" : `/api/plugins/packs/${p}/assets/${rel}`,
+    },
+  }, {
+    window: { CyreneUI: { register: (_n, s) => s }, AudioContext: FakeAudioContext },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    Audio: FakeAudio,
+    URL: {
+      createObjectURL: () => "blob:tts-1",
+      revokeObjectURL: (u) => revokedUrls.push(u),
+    },
+    fetch: async (url, init) => {
+      assert.equal(url, "/api/voice/tts")
+      assert.equal(JSON.parse(init.body).text, "Hello Cyrene")
+      return { ok: true, status: 200, blob: async () => ({ size: 128 }) }
+    },
+  })
+
+  const svc = audioMod.AudioService
+  assert.ok(svc.listCues().includes("chime"))
+  assert.ok(svc.listCues().includes("warning"))
+
+  // Play cue + per-pack throttle
+  const cueRes = await svc.playCue("default", { packId: "p1", volume: 0.5 })
+  assert.equal(cueRes.ok, true)
+  assert.equal(cueRes.preset, "chime")
+  assert.ok(oscillators.length >= 2)
+  const throttled = await svc.playCue("bell", { packId: "p1" })
+  assert.equal(throttled.skipped, "throttled")
+
+  // Invalid cue rejected
+  const badCue = await svc.playCue("nonexistent", { packId: "p2" })
+  assert.equal(badCue.ok, false)
+
+  // Play pack asset & block non-audio / traversal
+  const assetRes = await svc.playAsset("p_asset", "assets/ding.wav", { volume: 0.6 })
+  assert.equal(assetRes.ok, true)
+  assert.equal(assetRes.url, "/api/plugins/packs/p_asset/assets/assets/ding.wav")
+  assert.equal((await svc.playAsset("p_asset2", "assets/evil.py")).ok, false)
+  assert.equal((await svc.playAsset("p_asset2", "../secret.wav")).ok, false)
+
+  // TTS speak + stop revokes blob URL
+  const ttsRes = await svc.speak("Hello Cyrene", { packId: "p_tts", volume: 0.8 })
+  assert.equal(ttsRes.ok, true)
+  assert.equal(playedMedia[playedMedia.length - 1].src, "blob:tts-1")
+  svc.stop("p_tts")
+  assert.deepEqual(revokedUrls, ["blob:tts-1"])
+
+  // Mute skips playback
+  svc.setMuted(true)
+  assert.equal(svc.isMuted(), true)
+  assert.equal((await svc.playCue("success", { packId: "p_muted" })).skipped, "muted")
+  svc.setMuted(false)
+
+  // Sandbox bridge gates audio.* behind "audio" capability
+  const bridgeCalls = []
+  const bridgeMod = loadModule("shared/iframe/sandbox-bridge.jsx", {
+    "../runtime/services.jsx": {
+      workbenchServices: {
+        audio: () => ({
+          playCue: (p, o) => { bridgeCalls.push(["cue", p, o]); return Promise.resolve({ ok: true }) },
+          playAsset: (id, rel, o) => { bridgeCalls.push(["asset", id, rel, o]); return Promise.resolve({ ok: true }) },
+          speak: (t, o) => { bridgeCalls.push(["speak", t, o]); return Promise.resolve({ ok: true }) },
+          stop: (id) => { bridgeCalls.push(["stop", id]); return true },
+          listCues: () => ["chime"],
+        }),
+      },
+    },
+    "../overlay/anchored-popover.jsx": { useBrowserOverlayGuard: () => {} },
+  })
+  assert.throws(() => bridgeMod.dispatchPluginHostCall("audio.playCue", { preset: "chime" }, { packId: "p1", hostCapabilities: [] }), /denied: audio/)
+  await bridgeMod.dispatchPluginHostCall("audio.playCue", { preset: "warning", volume: 0.4 }, { packId: "p1", hostCapabilities: ["audio"] })
+  await bridgeMod.dispatchPluginHostCall("audio.playAsset", { path: "sounds/pop.mp3" }, { packId: "p1", hostCapabilities: ["audio"] })
+  await bridgeMod.dispatchPluginHostCall("audio.speak", { text: "Done" }, { packId: "p1", hostCapabilities: ["audio"] })
+  await bridgeMod.dispatchPluginHostCall("audio.stop", {}, { packId: "p1", hostCapabilities: ["audio"] })
+  assert.deepEqual(bridgeCalls.map((c) => c[0]), ["cue", "asset", "speak", "stop"])
+
+  // CyrenePluginSDK v1 exposes frozen sdk.audio and stops pack audio on dispose
+  const sdkStops = []
+  const sdkMod = loadModule("platform/plugin-sdk.jsx", {
+    "../shared/overlay/anchored-popover.jsx": { AnchoredPopoverPortal: () => null, useAnchoredPopover: () => ({}), useBrowserOverlayGuard: () => {} },
+    "../shared/icons/icon-registry.jsx": { WorkbenchIcon: () => null, resolvePackAssetUrl: (p, a) => `/api/plugins/packs/${p}/assets/${a}` },
+    "../shared/iframe/sandbox-bridge.jsx": { isAllowedPluginEventTopic: () => true },
+    "./plugins.jsx": { PluginFrontendService: { call: async () => ({}) }, PluginView: () => null },
+    "../shared/runtime/services.jsx": {
+      workbenchServices: {
+        audio: () => ({
+          playCue: async (preset, opts) => ({ ok: true, preset, packId: opts.packId }),
+          playAsset: async (pid, rel) => ({ ok: true, pid, rel }),
+          speak: async (text, opts) => ({ ok: true, text, packId: opts.packId }),
+          stop: (pid) => { sdkStops.push(pid); return true },
+          listCues: () => ["chime"],
+        }),
+      },
+    },
+  })
+  const handle = sdkMod.createPluginSdk("fish_pet")
+  assert.equal((await handle.sdk.audio.playCue("pop")).packId, "fish_pet")
+  assert.equal((await handle.sdk.audio.playAsset("assets/blub.wav")).pid, "fish_pet")
+  handle.dispose()
+  assert.deepEqual(sdkStops, ["fish_pet"])
+
+  // Notification bridge triggers sound ONLY when sound is specified (built-in stays silent)
+  const notifSounds = []
+  let eventListener = null
+  const notifMod = loadModule("platform/notifications.jsx", {
+    "./plugins.jsx": { pluginLocalizedField: () => "" },
+    "../shared/runtime/services.jsx": {
+      workbenchServices: {
+        events: () => ({ subscribe: (fn) => { eventListener = fn; return () => {} } }),
+        feedback: () => ({ showToast: () => {} }),
+        audio: () => ({ playNotificationSound: (sound, packId) => notifSounds.push([sound, packId]) }),
+      },
+    },
+  })
+  notifMod.NotificationService.startBridge()
+  eventListener({ type: "notification_toast", notification: { id: "n1", title: "Built-in", delivery: { sound: "" } } })
+  assert.equal(notifSounds.length, 0)
+  eventListener({ type: "notification_toast", notification: { id: "n2", title: "Plugin", packId: "fish_pet", delivery: { sound: "chime" } } })
+  assert.deepEqual(notifSounds, [["chime", "fish_pet"]])
+})
+
+test("pending speech cannot resume after stop, SDK disposal, mute or replacement", async () => {
+  const requests = []
+  const played = []
+  let now = 1000
+  const audio = loadModule("platform/audio.jsx", {}, {
+    AbortController,
+    Date: { now: () => now },
+    // Deliberately resolve even after abort to cover already-queued callbacks.
+    fetch: (_url, { signal }) => new Promise(resolve => requests.push({ signal, resolve })),
+    URL: { createObjectURL: blob => blob.url },
+    Audio: class {
+      constructor(url) { this.url = url }
+      play() { played.push(this.url); return Promise.resolve() }
+      pause() {}
+    },
+  }).AudioService
+  const { createPluginSdk } = loadModule("platform/plugin-sdk.jsx", {
+    "../shared/runtime/services.jsx": { workbenchServices: { audio: () => audio } },
+  })
+  const handle = createPluginSdk("pet")
+  const first = handle.sdk.audio.speak("first")
+  const other = audio.speak("unrelated", { packId: "other" })
+  handle.dispose()
+  assert.equal(requests[0].signal.aborted, true)
+  assert.equal(requests[1].signal.aborted, false)
+  const response = url => ({ ok: true, blob: async () => ({ size: 1, url }) })
+  requests[0].resolve(response("disposed"))
+  requests[1].resolve(response("other"))
+  assert.equal((await first).skipped, "cancelled")
+  await other
+
+  const decoding = audio.speak("decoding", { packId: "decode" })
+  let finishBlob
+  await new Promise(started => {
+    requests[2].resolve({ ok: true, blob: () => new Promise(resolve => {
+      finishBlob = resolve
+      started()
+    }) })
+  })
+  audio.stop("decode")
+  finishBlob({ size: 1, url: "stopped" })
+  assert.equal((await decoding).skipped, "cancelled")
+
+  const muted = audio.speak("mute", { packId: "mute" })
+  audio.setMuted(true)
+  audio.setMuted(false)
+  requests[3].resolve(response("muted"))
+  assert.equal((await muted).skipped, "cancelled")
+
+  const older = audio.speak("older", { packId: "replace" })
+  now += 500
+  const newer = audio.speak("newer", { packId: "replace" })
+  requests[4].resolve(response("older"))
+  assert.equal((await older).skipped, "cancelled")
+  requests[5].resolve(response("newer"))
+  await newer
+  assert.deepEqual(played, ["other", "newer"])
 })

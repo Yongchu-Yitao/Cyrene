@@ -21,7 +21,7 @@ import { WbcArtifactsTab, WbcContextTab, WbcOverviewTab, useWbcLiveChatMetrics, 
 import { ConversationPlanTimeline } from "../plan/conversation-plan-timeline.jsx"
 import { WbcGoalTab } from "../goal/goal-ui.jsx"
 import { WbcSideChatsPanel } from "../side-chat/side-chat-panel.jsx"
-import { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserList, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcMapList, WbcMapPaneContent, WbcMapSplitHost, WbcResourceSplitHost, WbcViewerList, useWbcMapData, wbcArtifactFileKey, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcChatDeliveredArtifacts, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcViewerFileFromItems } from "./resource-splits.jsx"
+import { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserList, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcMapList, WbcMapPaneContent, WbcMapSplitHost, WbcResourceSplitHost, WbcViewerList, useWbcMapData, wbcArtifactFileKey, wbcArtifactPickerItems, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcChatDeliveredArtifacts, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcViewerFileFromItems } from "./resource-splits.jsx"
 import { WBC_SIDE_TAB_TONES, WbcAnimatedPanelLayer, WbcSideSplitDock, useWbcAnimatedPresence, wbcAccordionSectionClasses, wbcGripMenuSurfaceProps, wbcSideFileVisual, wbcSideMetaSummary } from "./conversation-panel-ui.jsx"
 // Workbench chat feature module with explicit ESM dependencies.
 function wbcWithBoostOption(base, payload) {
@@ -250,6 +250,7 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
     var split = splitRef.current;
     var composer = split && split.querySelector(":scope > .wbc-composer");
     if (!split || !composer) return undefined;
+    var card = split.closest ? split.closest(".wbc-pane-card") : null;
     var resizeRaf = 0;
     var lastHeight = 0;
     function commitComposerReserveHeight() {
@@ -257,7 +258,9 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
       var height = Math.ceil(composer.getBoundingClientRect().height);
       if (height <= 0 || height === lastHeight) return;
       lastHeight = height;
-      split.style.setProperty("--wbc-composer-reserve-height", height + "px");
+      var value = height + "px";
+      split.style.setProperty("--wbc-composer-reserve-height", value);
+      if (card) card.style.setProperty("--wbc-composer-reserve-height", value);
       if (scrollRef.current && sticking.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
     function scheduleComposerReserveHeight() {
@@ -275,6 +278,7 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
       window.removeEventListener("resize", scheduleComposerReserveHeight);
       if (resizeRaf) cancelAnimationFrame(resizeRaf);
       split.style.removeProperty("--wbc-composer-reserve-height");
+      if (card) card.style.removeProperty("--wbc-composer-reserve-height");
     };
   }, [chatId]);
 
@@ -626,6 +630,42 @@ function WbcPaneFiveWayDropSurface({ card, dropKey, replaceConversation, dropTar
         </div>
       ) : null}
     </React.Fragment>
+  );
+}
+
+function WbcPaneAxisDropLayer({ anchorCardId, interactive, dropTarget, onDropOver, onDrop, onDropLeave }) {
+  var activeEdge = dropTarget && (dropTarget.edge === "left" || dropTarget.edge === "right")
+    ? dropTarget.edge
+    : "";
+  return (
+    <div
+      className="wbc-pane-axis-drop-layer"
+      role="presentation"
+      onDragLeave={interactive ? onDropLeave : undefined}
+    >
+      {interactive && anchorCardId ? (
+        <React.Fragment>
+          <div
+            className="wbc-pane-axis-drop-sensor left"
+            onDragEnter={function (event) { onDropOver(event, anchorCardId, "left", "axis:left"); }}
+            onDragOver={function (event) { onDropOver(event, anchorCardId, "left", "axis:left"); }}
+            onDrop={function (event) { onDrop(event, anchorCardId, "left"); }}
+          />
+          <div
+            className="wbc-pane-axis-drop-sensor right"
+            onDragEnter={function (event) { onDropOver(event, anchorCardId, "right", "axis:right"); }}
+            onDragOver={function (event) { onDropOver(event, anchorCardId, "right", "axis:right"); }}
+            onDrop={function (event) { onDrop(event, anchorCardId, "right"); }}
+          />
+        </React.Fragment>
+      ) : null}
+      <div className={"wbc-pane-card-drop-zone left" + (activeEdge === "left" ? " active" : "")}>
+        <span>{wbcT("workbenchChat.dropPaneLeft", "Release to open on the left")}</span>
+      </div>
+      <div className={"wbc-pane-card-drop-zone right" + (activeEdge === "right" ? " active" : "")}>
+        <span>{wbcT("workbenchChat.dropPaneRight", "Release to open on the right")}</span>
+      </div>
+    </div>
   );
 }
 
@@ -2147,4 +2187,4 @@ function wbcZoomAnchorRestorer(container, oldScale, clientX, clientY) {
 
 // ---- PDF.js viewer (replaces <embed> for PDF files) -------------------------
 
-export { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, useWbcMapData, wbcArtifactFileKey, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcZoomAnchorRestorer }
+export { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneAxisDropLayer, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, useWbcMapData, wbcArtifactFileKey, wbcArtifactPickerItems, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcZoomAnchorRestorer }

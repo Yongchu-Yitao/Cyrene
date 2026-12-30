@@ -296,18 +296,35 @@ await context.notifications.send(
 
 `metadata["frontend_views"]` 每项支持：
 - `network_origins`：显式 `https://` 或本机回环 origin 白名单，用于生成动态 CSP `connect-src`。
-- `host_capabilities`：按需声明 8 项宿主桥接能力（`clipboard_text`、`theme_tokens`、`ui_feedback`、`notifications`、`navigation`、`context_read`、`composer_draft`、`events_subscribe`）。
-- 引入 `<script src="/static/app/plugin-bridge.js"></script>` 后，通过 `window.CyrenePluginBridge.connect()` 自动同步深浅色主题 token、上报自适应高度 `resize`，并调用 `bridge.call(...)`、`bridge.hostCall(...)`、`bridge.notify(...)`。
+- `host_capabilities`：按需声明 9 项宿主桥接能力（`clipboard_text`、`theme_tokens`、`ui_feedback`、`notifications`、`navigation`、`context_read`、`composer_draft`、`events_subscribe`、`audio`）。
+- 引入 `<script src="/static/app/plugin-bridge.js"></script>` 后，通过 `window.CyrenePluginBridge.connect()` 自动同步深浅色主题 token、上报自适应高度 `resize`，并调用 `bridge.call(...)`、`bridge.hostCall(...)`、`bridge.notify(...)` 及 `bridge.audio.{playCue, playAsset, speak, stop, listCues}`。
 
-### 高级权限与运行时 ESM `<PluginSlot>`
+### 高级权限与运行时 ESM `<PluginSlot>`（含全局悬浮挂件 `shell.overlay`）
 
 声明 `ui_slots`、`theme_stylesheet` 或 `notification_interceptor` 的第三方插件包默认**未授权**，需用户在“设置 → 插件”中手动开启对应高权限开关（`PUT /api/plugins/packs/{pack_id}/trust`）。
 
-ESM 槽位模块（例如 `ui/slots.mjs`）导出 `register(sdk)`，接收冻结的 `CyrenePluginSDK v1` 并返回 `{ slots, dispose }`。每个槽位由独立 `ErrorBoundary` 隔离，禁用或撤回信任时自动执行 `dispose()`，打开 `?safe_mode=1` 可一键暂停全部高级 UI 槽位。
+ESM 槽位模块（例如 `ui/slots.mjs`）导出 `register(sdk)`，接收冻结的 `CyrenePluginSDK v1`（包含 `sdk.React`、`sdk.ui.{Icon, PluginView, AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard}`、`sdk.assets.url(relPath)`、`sdk.audio.{playCue, playAsset, speak, stop, listCues}`、`sdk.storage.{get, set, remove}`、`sdk.rpc.call`、`sdk.notifications`、`sdk.feedback`、`sdk.nav.open`、`sdk.events.subscribe`、`sdk.theme`、`sdk.i18n`、`sdk.getContext`）并返回 `{ slots, dispose }`。
+
+- **界面内透明悬浮挂件 / 桌宠**：注册 `slots=("shell.overlay",)`（可用 `PluginScaffold(plugin_type="overlay_widget")` 一键生成），外层使用 `position: fixed; inset: 0; pointer-events: none; z-index: 880`，仅宠物/气泡本身 `pointer-events: auto`，配合 `sdk.assets.url(...)` 加载透明素材、`sdk.storage` 持久化拖拽位置，即可在 Cyrene 主界面上自由悬浮与拖拽。每个槽位由独立 `ErrorBoundary` 隔离，禁用或撤回信任时自动执行 `dispose()`，打开 `?safe_mode=1` 可一键暂停全部高级 UI 槽位。
+
+### 只读运行态观察与实时推送（`context.runtime`）
+
+`PluginApplicationContext` 自动提供 `context.runtime`（`PluginRuntimeObserver`），无需逆向宿主内部模块或直连 SQLite：
+
+- `context.runtime.get_active_snapshot(limit=10)` 返回脱敏会话列表（`phase`、`turn`、`step`、`current_tool`、`plan`、`goal`、`subagents`、`pending_question`）及对应的 `approvals`。`limit` 限制返回的会话条数，`counts` 统计所有符合筛选条件的会话。同时处于运行和待审批状态的会话在 `live` 中只计一次。
+- `context.runtime.list_sessions(...)`、`get_session(chat_id)`、`list_projects()`、`get_workbench_summary()`；
+- `context.runtime.subscribe_events(cb, event_types=...)`（停用/热重载自动清理）与 `context.runtime.publish_plugin_event(topic, payload)`（直接通过 SSE 推送 `plugin.<pack_id>.<topic>` 到前端视图与 `<PluginSlot>`）。
+
+### 音频、音效与语音能力（`sdk.audio` / `audio` 能力）
+
+- **通知音效**：调用 `context.notifications.send(...)` 或 `sdk.notifications.send(...)` 时可传 `sound="chime"|"bell"|"success"|"warning"|"error"|"urgent"|"pop"` 或包内音频路径（如 `"assets/ding.wav"`），亦可写入 `delivery={"sound": ...}`；未指定时默认静音。
+- **包内音频资源**：插件包 `assets/`、`sounds/`、`audio/`、`ui/` 目录下 ≤ 10 MB 的 `.mp3`/`.wav`/`.ogg`/`.m4a`/`.webm` 文件自动通过 `/api/plugins/packs/<pack_id>/assets/<path>` 暴露。
+- **前端播放与 TTS**：`<PluginSlot>` 使用 `sdk.audio.{playCue, playAsset, speak, stop, listCues}`，沙箱 `PluginView v2` 声明 `"host_capabilities": ("audio",)` 后使用 `bridge.audio.*`；统一由宿主 `AudioService` 负责按包频控、静音开关（`localStorage["cyrene-plugin-audio-muted"] === "1"`）与卸载停播。
+- **后端语音服务**：启用内置 `cyrene_voice` 后，Python 侧可直接调用 `context.services.get("voice")` 进行 TTS 合成与 STT 识别。
 
 ## 创建流程
 
-Agent 使用 `PluginAuthoringGuide → PluginScaffold → Read/Write → PluginValidate → PluginInstall → toolbox 实际调用` 创建并验收工具插件。工作区草稿使用 Read/Write；PluginSourceManager 只编辑已安装源码。静态验证或 FakeContext 测试不等于宿主调用成功；加载失败和需要重启必须如实报告。`PluginScaffold.plugin_type` 支持：
+Agent 使用 `PluginAuthoringGuide(topic=...) → PluginScaffold → Read/Write → PluginValidate → PluginInstall → PluginManager(action="inspect"|"call_rpc") / toolbox 实际调用` 创建并验收插件。工作区草稿使用 Read/Write；PluginSourceManager 只编辑已安装源码。静态验证或 FakeContext 测试不等于宿主调用成功；加载失败和需要重启必须如实报告。`PluginScaffold.plugin_type` 支持：
 
 - `standalone_tool`：直接注册的独立工具文件；
 - `tool_pack`：包含一个或多个普通工具的工具包；
@@ -315,6 +332,9 @@ Agent 使用 `PluginAuthoringGuide → PluginScaffold → Read/Write → PluginV
 - `context_plugin`：通过 Hook 构建上下文；
 - `application_plugin`：应用路由、服务和生命周期；
 - `ui_plugin`：带后端 RPC 的 Workbench 分屏界面；
+- `overlay_widget`：基于 `WORKBENCH_UI_SLOT`（`shell.overlay`）+ `context.runtime` 的可拖拽悬浮挂件/桌宠模板；
+- `theme_pack`：声明式深浅色 `WORKBENCH_THEME` 主题包；
+- `workbench_page`：一级全屏 `WORKBENCH_PAGE` + 专属设置页 `WORKBENCH_SETTINGS_PAGE` + `PluginView v2`；
 - `full_pack`：组合以上能力的完整插件包。
 
 生成结果均带英文、中文元数据。`PluginReload` 重新扫描唯一的插件目录。新增或修改 `application_setup` 需要重启应用；纯前端资源由宿主直接读取。

@@ -477,6 +477,15 @@ function wbcContextRoleLabel(role) {
 function wbcContextKindLabel(kind) {
   var normalized = String(kind || "").trim();
   if (!normalized) return "";
+  if (normalized.indexOf("task_capacity.") === 0) {
+    return wbcT("workbenchChat.contextKind.task_capacity", "Context capacity notice");
+  }
+  if (normalized.indexOf("task_catalog_capacity.") === 0) {
+    return wbcT("workbenchChat.contextKind.task_catalog_capacity", "Context catalog notice");
+  }
+  if (normalized.indexOf("plugin_session") === 0) {
+    return wbcT("workbenchChat.contextKind.plugin_session", "Plugin session context");
+  }
   return wbcT("workbenchChat.contextKind." + normalized, normalized);
 }
 
@@ -605,9 +614,12 @@ function WbcContextInspectorDialog({ chat, summary, metrics, details, onClose, t
 
 
   useWbcEffect(function () {
+    var overlays = typeof window !== "undefined" && window.CyreneUI && window.CyreneUI.browserOverlays;
+    if (overlays && typeof overlays.adjust === "function") overlays.adjust(1);
     var previous = document.activeElement;
     requestAnimationFrame(function () { if (closeRef.current) closeRef.current.focus(); });
     return function () {
+      if (overlays && typeof overlays.adjust === "function") overlays.adjust(-1);
       var target = triggerRef && triggerRef.current ? triggerRef.current : previous;
       if (target && typeof target.focus === "function") target.focus();
     };

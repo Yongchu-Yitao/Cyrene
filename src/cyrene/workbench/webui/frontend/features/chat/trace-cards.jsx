@@ -76,9 +76,14 @@ function WbcTraceSummaryButton({ summary, hasDetails, expanded, summaryRunning, 
 function WbcTraceImageLightbox({ image, onClose }) {
   useWbcEffect(function () {
     if (!image) return undefined;
+    var overlays = typeof window !== "undefined" && window.CyreneUI && window.CyreneUI.browserOverlays;
+    if (overlays && typeof overlays.adjust === "function") overlays.adjust(1);
     function onKey(event) { if (event.key === "Escape") onClose(); }
     window.addEventListener("keydown", onKey);
-    return function () { window.removeEventListener("keydown", onKey); };
+    return function () {
+      window.removeEventListener("keydown", onKey);
+      if (overlays && typeof overlays.adjust === "function") overlays.adjust(-1);
+    };
   }, [image, onClose]);
   if (!image) return null;
   var meta = imageSubLabel(image, true);

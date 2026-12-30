@@ -13,6 +13,93 @@ function wbcCommittedPaneDropEdge(context, targetCardId, eventEdge) {
     ? eventEdge : "bottom";
 }
 
+function wbcIsNewConversationDrop(context, targetCardId) {
+  return !context.activeChatIdRef.current && String(targetCardId || "") === "new-conversation";
+}
+
+function wbcResolvePaneDropTarget(layout, targetCardId) {
+  var target = wbcPaneCardLocation(layout, targetCardId);
+  if (target) return { target: target, isEmptyWorkspace: false };
+  var empty = !layout.left.length && !layout.right.length
+    && String(targetCardId || "") === "new-conversation";
+  if (!empty) return null;
+  return {
+    target: { side: "left", index: 0, card: { id: "new-conversation", kind: "chat", payload: "", ownerChatId: "" } },
+    isEmptyWorkspace: true,
+  };
+}
+
+function wbcEffectivePaneDropEdge(layout, target, committedEdge, isEmptyWorkspace) {
+  if (isEmptyWorkspace) return "replace";
+  if (committedEdge === "left" || committedEdge === "right") return committedEdge;
+  return (layout[target.side] || []).length >= 2 ? "replace" : committedEdge;
+}
+
+function wbcClearPaneDropState(context) {
+  context.setPaneCardDragId("");
+  context.setResourceDragSession(false);
+  context.setChatDragKind("");
+  context.setPaneDropTarget(null);
+}
+
+function wbcDroppedConversationResourceCard(context, layout, targetCardId, resource) {
+  var resourceChatId = String(resource.conversationId || resource.ownerSessionId || "");
+  if (!resourceChatId) return { card: null, sourceCardId: "", droppedChatSelection: "" };
+  var droppedChatSelection = wbcIsNewConversationDrop(context, targetCardId) ? resourceChatId : "";
+  var resourceChatCardId = "chat:" + resourceChatId;
+  var existing = wbcPaneCardLocation(layout, resourceChatCardId);
+  var card = existing ? wbcPaneCard("chat", resourceChatId, {
+    ownerChatId: resourceChatId,
+    freshInstance: true,
+  }) : wbcPaneCard("chat", resourceChatId, {
+    id: resourceChatCardId,
+    ownerChatId: resourceChatId,
+  });
+  return { card: card, sourceCardId: "", droppedChatSelection: droppedChatSelection };
+}
+
+function wbcDroppedBrowserResourceCard(context, layout, resource) {
+  if (!resource.tabId || !resource.ownerSessionId) {
+    return { card: null, sourceCardId: "", droppedChatSelection: "" };
+  }
+  // Browser tabs belong to their source session even when dropped next to
+  // another task or the main assistant. Never retarget to the active chat.
+  var existing = (layout.left || []).concat(layout.right || []).find(function (candidate) {
+    return candidate.kind === "browser" && String(candidate.payload) === String(resource.tabId)
+      && candidate.ownerChatId === resource.ownerSessionId;
+  });
+  var card = existing || context.paneContentCard(
+    "browser", String(resource.tabId), String(resource.ownerSessionId)
+  );
+  return { card: card, sourceCardId: existing ? existing.id : "", droppedChatSelection: "" };
+}
+
+function wbcDroppedResourcePaneCard(context, layout, targetCardId, resource) {
+  if (!resource) return { card: null, sourceCardId: "", droppedChatSelection: "" };
+  if (resource.kind === "conversation") {
+    return wbcDroppedConversationResourceCard(context, layout, targetCardId, resource);
+  }
+  if (resource.kind === "file") {
+    var file = resource.file && Object.keys(resource.file).length ? resource.file : resource;
+    return {
+      card: context.paneContentCard("file", file, context.activeChatIdRef.current),
+      sourceCardId: "",
+      droppedChatSelection: "",
+    };
+  }
+  if (resource.kind === "browser") return wbcDroppedBrowserResourceCard(context, layout, resource);
+  if (resource.kind === "terminal" && resource.terminalId) {
+    context.setActiveTerminalId(String(resource.terminalId));
+    context.terminalClient.activate(context.projectId, String(resource.terminalId)).catch(function () {});
+    return {
+      card: context.paneContentCard("terminal", String(resource.terminalId), context.activeChatIdRef.current),
+      sourceCardId: "",
+      droppedChatSelection: "",
+    };
+  }
+  return { card: null, sourceCardId: "", droppedChatSelection: "" };
+}
+
 function wbcDroppedPaneCard(context, event, layout, target, targetCardId, effectiveEdge) {
   var sourceCardId = "";
   var card = null;
@@ -26,9 +113,10 @@ function wbcDroppedPaneCard(context, event, layout, target, targetCardId, effect
     var chatPayload = wbcReadChatDrag(event);
     if (chatPayload && chatPayload.id) {
       var chatId = String(chatPayload.id);
-      if (wbcChatDropReplacesActiveConversation(
-        target, effectiveEdge, chatId, context.activeChatIdRef.current
-      )) droppedChatSelection = chatId;
+      if (wbcIsNewConversationDrop(context, targetCardId)
+        || wbcChatDropReplacesActiveConversation(
+          target, effectiveEdge, chatId, context.activeChatIdRef.current
+        )) droppedChatSelection = chatId;
       var chatCardId = "chat:" + chatId;
       var existingChat = wbcPaneCardLocation(layout, chatCardId);
       var replacingChat = existingChat
@@ -65,37 +153,7 @@ function wbcDroppedPaneCard(context, event, layout, target, targetCardId, effect
         : pluginCard);
     }
   } else if (wbcHasResourceDrag(event)) {
-    var resource = wbcReadResourceDrag(event);
-    if (resource && resource.kind === "conversation") {
-      var resourceChatId = String(resource.conversationId || resource.ownerSessionId || "");
-      if (resourceChatId) {
-        var resourceChatCardId = "chat:" + resourceChatId;
-        var existingResourceChat = wbcPaneCardLocation(layout, resourceChatCardId);
-        card = existingResourceChat ? wbcPaneCard("chat", resourceChatId, {
-          ownerChatId: resourceChatId,
-          freshInstance: true,
-        }) : wbcPaneCard("chat", resourceChatId, {
-          id: resourceChatCardId,
-          ownerChatId: resourceChatId,
-        });
-      }
-    } else if (resource && resource.kind === "file") {
-      var file = resource.file && Object.keys(resource.file).length ? resource.file : resource;
-      card = context.paneContentCard("file", file, context.activeChatIdRef.current);
-    } else if (resource && resource.kind === "browser" && resource.tabId && resource.ownerSessionId) {
-      // Browser tabs belong to their source session even when dropped next to
-      // another task or the main assistant. Never retarget to the active chat.
-      var existingBrowser = (layout.left || []).concat(layout.right || []).find(function (candidate) {
-        return candidate.kind === "browser" && String(candidate.payload) === String(resource.tabId)
-          && candidate.ownerChatId === resource.ownerSessionId;
-      });
-      sourceCardId = existingBrowser ? existingBrowser.id : "";
-      card = existingBrowser || context.paneContentCard("browser", String(resource.tabId), String(resource.ownerSessionId));
-    } else if (resource && resource.kind === "terminal" && resource.terminalId) {
-      context.setActiveTerminalId(String(resource.terminalId));
-      context.terminalClient.activate(context.projectId, String(resource.terminalId)).catch(function () {});
-      card = context.paneContentCard("terminal", String(resource.terminalId), context.activeChatIdRef.current);
-    }
+    return wbcDroppedResourcePaneCard(context, layout, targetCardId, wbcReadResourceDrag(event));
   }
   return { card: card, sourceCardId: sourceCardId, droppedChatSelection: droppedChatSelection };
 }
@@ -107,38 +165,36 @@ function wbcHandlePaneDrop(context, event, targetCardId, edge) {
   event.preventDefault();
   event.stopPropagation();
   var layout = context.paneLayoutFor();
-  var target = wbcPaneCardLocation(layout, targetCardId);
-  if (!target) return;
+  var resolved = wbcResolvePaneDropTarget(layout, targetCardId);
+  if (!resolved) return;
+  var target = resolved.target;
+  var isEmptyWorkspace = resolved.isEmptyWorkspace;
   // Commit the drop target that was actually presented to the user. Overlapping
   // native drag sensors can report a different final `drop` element from the
   // last rendered preview, so the visible replace/split action owns the result.
   var committedEdge = wbcCommittedPaneDropEdge(context, targetCardId, edge);
-  var effectiveEdge = (layout[target.side] || []).length >= 2 ? "replace" : committedEdge;
+  var effectiveEdge = wbcEffectivePaneDropEdge(layout, target, committedEdge, isEmptyWorkspace);
   var pluginPayload = wbcHasPluginViewDrag(event) ? wbcReadPluginViewDrag(event) : null;
   var projectOwnedPlugin = String(pluginPayload && pluginPayload.paneOwnerScope || "chat") === "project";
-  var destinationOwnerId = projectOwnedPlugin ? context.projectPaneOwnerKey() : "";
+  var projectScoped = isEmptyWorkspace || projectOwnedPlugin;
+  var destinationOwnerId = projectScoped && context.projectPaneOwnerKey
+    ? context.projectPaneOwnerKey() : "";
   var dropped = wbcDroppedPaneCard(context, event, layout, target, targetCardId, effectiveEdge);
   if (!dropped.card) return;
   if (context.paneCardDragImageCleanupRef.current) context.paneCardDragImageCleanupRef.current();
   if (dropped.droppedChatSelection) {
-    context.setPaneCardDragId("");
-    context.setResourceDragSession(false);
-    context.setChatDragKind("");
-    context.setPaneDropTarget(null);
+    wbcClearPaneDropState(context);
     context.selectChat(dropped.droppedChatSelection);
     return;
   }
   context.updatePaneLayout(function (current) {
-    var placementLayout = projectOwnedPlugin ? layout : current;
+    var placementLayout = projectScoped ? layout : current;
     return wbcPlacePaneCard(
       placementLayout, dropped.card, target.side, effectiveEdge, dropped.sourceCardId, targetCardId
     );
   }, destinationOwnerId || undefined);
-  if (projectOwnedPlugin) context.activateProjectPaneWorkspace();
-  context.setPaneCardDragId("");
-  context.setResourceDragSession(false);
-  context.setChatDragKind("");
-  context.setPaneDropTarget(null);
+  if (projectScoped && context.activateProjectPaneWorkspace) context.activateProjectPaneWorkspace();
+  wbcClearPaneDropState(context);
 }
 
 function wbcPlaceExistingPaneCard(context, sourceCardId, targetCardId, edge) {

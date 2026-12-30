@@ -143,6 +143,10 @@ function useWbcFloatingBrowserTabs({ browserBridge, browserSessionId, effectiveM
   };
 }
 
+function wbcShouldRenderMaximizedBrowserMenu(effectiveMode, hasNativeTabPicker, open, tabs) {
+  return Boolean(effectiveMode === "maximized" && !hasNativeTabPicker && open && Array.isArray(tabs) && tabs.length > 0);
+}
+
 function wbcMeasureBrowserSurfaceForMode(shellRef, targetMode) {
   var shell = shellRef.current;
   var host = targetMode === "pip" ? document.querySelector(".wbc-browser-movement-region") : shell && shell.parentElement;
@@ -1050,7 +1054,7 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
             )}
           </div>
         </div>
-        {effectiveMode === "maximized" && !hasNativeTabPicker && maximizedPickerOpen && (
+        {wbcShouldRenderMaximizedBrowserMenu(effectiveMode, hasNativeTabPicker, maximizedPickerOpen, displayBrowserTabs) && (
           <div className="wbc-side-agent-split-menu wbc-resource-picker-menu wbc-browser-picker-menu wbc-browser-maximized-menu open" role="listbox">
             {displayBrowserTabs.map(function (tab) {
               var selected = String(tab.id || "") === String(displayActiveBrowserTab.id || displayBrowserState.activeTabId || "");

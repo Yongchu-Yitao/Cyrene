@@ -9,7 +9,7 @@ import { WbcResourceListRow } from "./resource-list.jsx"
 import { contextBlockColorIndex } from "./behavior.mjs"
 import { WbcSurfaceHost } from "./dynamic-surfaces.jsx"
 import { wbcSurfaceResourceKey } from "./dynamic-surface-broker.mjs"
-import { WbcCopyableId, useWbcContextHoverSync, wbcBuildContextLayerEntries, wbcCacheBarColor, wbcContextGroupProps, wbcContextHoverProps, wbcContextLayerSectionHoverProps, wbcContextSegProps, wbcContextUsageState, wbcOrderContextLayers, wbcSideFileVisual } from "./conversation-panel-ui.jsx"
+import { WbcCopyableId, WbcDynamicContextSection, useWbcContextHoverSync, wbcBuildContextLayerEntries, wbcCacheBarColor, wbcContextGroupProps, wbcContextHoverProps, wbcContextLayerSectionHoverProps, wbcContextSegProps, wbcContextUsageNote, wbcContextUsageState, wbcOrderContextLayers, wbcSideFileVisual } from "./conversation-panel-ui.jsx"
 
 // Workbench chat feature module with explicit ESM dependencies.
 function WbcUsageRing({ usage }) {
@@ -270,7 +270,7 @@ function WbcContextUsage({ data, compact }) {
   var ratio = state.ratio;
   var triggerPct = state.triggerPct;
   var fillLevel = state.fillLevel;
-  var compaction = state.compaction;
+  var usageNote = wbcContextUsageNote(state);
 
   // A newly created conversation can have zero tokens while already having a
   // model-specific context window. Keep the 0% gauge visible so switching the
@@ -310,9 +310,9 @@ function WbcContextUsage({ data, compact }) {
               title={wbcT("workbenchChat.ctx.compactAt", "Compaction triggers at {pct}%", { pct: triggerPct })} />
           )}
         </div>
-        {(compaction.active
-          ? <p className="wbc-ctx-note hot">{wbcT("workbenchChat.ctx.compacted", "Compacted {n} times", { n: Number(compaction.count || 0) })}</p>
-          : (limit > 0 ? <p className="wbc-ctx-note">{wbcT("workbenchChat.ctx.compactAt", "Compaction triggers at {pct}%", { pct: triggerPct })}</p> : null))}
+        {usageNote.text
+          ? <p className={"wbc-ctx-note" + (usageNote.hot ? " hot" : "")}>{usageNote.text}</p>
+          : null}
       </div>
       {legend.length > 0 && !compact && (
         <div className="wbc-ctx-split">
@@ -691,6 +691,8 @@ function wbcBlockLabel(block) {
   // that value as user-facing copy.
   if (label && label !== key) return label;
   if (id.startsWith("context.plugin_session")) return wbcT("workbenchChat.ctxBlock.context.plugin_session", "Plugin session context");
+  if (id.startsWith("context.task_capacity.")) return wbcT("workbenchChat.ctxBlock.context.task_capacity", "Context capacity notice");
+  if (id.startsWith("context.task_catalog_capacity.")) return wbcT("workbenchChat.ctxBlock.context.task_catalog_capacity", "Context catalog notice");
   if (id.startsWith("context.turn_context")) return wbcT("workbenchChat.ctxBlock.context", "Turn context");
   // Context kinds may be supplied by user plugins, so unknown kinds use one
   // stable label instead of leaking a generated identifier.
@@ -1166,7 +1168,7 @@ function WbcContextTab({ chat, contextBlocks, inboxView }) {
       <section className="workbench-side-section" aria-label={conversationTitle}>
         <WbcContextBlockList data={contextBlocks} compact={false} />
       </section>
-      {!externalAgent && <WbcInboxCard liveView={inboxView} hideTitle={true} />}
+      {!externalAgent && <WbcDynamicContextSection data={contextBlocks} formatTokens={wbcCompactNumber} />}
       {!externalAgent && <section className="workbench-side-section" aria-label={wbcT("workbenchChat.usedPluginPacks", "Used plugins")}>
         <div className="wbc-context-empty-head wbc-plugin-pack-head">
           <span className="wbc-context-empty-label">{wbcT("workbenchChat.usedPluginPacks", "Used plugins")}</span>

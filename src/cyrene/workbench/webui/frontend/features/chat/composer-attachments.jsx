@@ -17,7 +17,7 @@ function wbcComposerAtFileDrop(event) {
   var target = event.target
   if (!target || !target.closest) return null
   var box = target.closest(".wbc-composer-box")
-  if (box || !target.closest(".wbc-pane-card-drop-layer")) return box
+  if (box || !target.closest(".wbc-pane-card-drop-layer, .wbc-pane-axis-drop-layer")) return box
   // Split sensors sit on top of the conversation during a resource drag.
   // Give the input beneath those sensors first refusal on files.
   for (var node of document.elementsFromPoint(event.clientX, event.clientY)) {

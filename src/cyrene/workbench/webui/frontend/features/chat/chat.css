@@ -200,19 +200,6 @@ body.wb-col-resizing .wbc-page {
   --wbc-reclaimed-side-width: calc(var(--wb-right-w, 350px) - var(--wbc-collapsed-lane-growth));
   --wbc-conversation-shift: calc(var(--wbc-reclaimed-side-width) / 2);
 }
-/* Hovering a rail conversation over the hidden panel's right-side target is
-   a live layout preview: reserve the exact future split width now so the main
-   conversation and its composer contract continuously into the final state. */
-.wbc-page.wbc-side-hidden.wbc-chat-side-drop-active {
-  --wbc-side-track-width: var(--wbc-chat-side-preview-width);
-  --wbc-reclaimed-side-width: 0px;
-  --wbc-conversation-shift: 0px;
-  grid-template-columns:
-    var(--wbc-rail-width)
-    0px
-    minmax(var(--wbc-main-min-width), 1fr)
-    var(--wbc-chat-side-preview-width);
-}
 /* ---- conversation rail ---- */
 
 .wbc-rail {
@@ -2458,8 +2445,11 @@ html[data-theme="dark"] .wbc-rail-show-all:hover {
   padding-top: 0;
 }
 
+/* Split conversations let the transcript scroll behind the floating grip
+   just like the single-pane conversation; top clearance lives inside the
+   thread scroller instead of an outer 34px band. */
 .wbc-pane-card > .wbc-side-agent-split.wbc-conversation-split {
-  padding-top: 34px;
+  padding-top: 0;
 }
 
 .wbc-pane-card .wbc-thread-stage {
@@ -2491,7 +2481,8 @@ html[data-theme="dark"] .wbc-rail-show-all:hover {
 
 .wbc-pane-card .wbc-split-chat-panel {
   top: 38px;
-  max-height: calc(100% - 50px);
+  bottom: calc(var(--wbc-composer-reserve-height) - 10px + var(--wb-rail-content-padding, 10px));
+  max-height: none;
 }
 
 .wbc-pane-card .wbc-side-split-grip-bar-visual {
@@ -2729,6 +2720,20 @@ html[data-theme="dark"] .wbc-rail-show-all:hover {
   pointer-events: none;
 }
 
+.wbc-pane-axis-drop-sensor {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  width: 24%;
+  min-width: 96px;
+  max-width: 220px;
+  pointer-events: auto;
+}
+
+.wbc-pane-axis-drop-sensor.left { left: 0; }
+.wbc-pane-axis-drop-sensor.right { right: 0; }
+
 .wbc-pane-row-resizer,
 .wbc-pane-column-resizer {
   position: absolute;
@@ -2812,12 +2817,15 @@ body.wbc-resizing-pane-column .wbc-pane-layout {
   position: absolute;
   z-index: 3200;
   top: 38px;
+  bottom: calc(var(--wbc-composer-reserve-height) - 10px + var(--wb-rail-content-padding, 10px));
   left: 50%;
   width: min(var(--wb-right-w, 350px), calc(100% - 32px));
-  max-height: calc(100% - 50px);
+  max-height: none;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   transform: translateX(-50%);
+  transform-origin: top center;
   pointer-events: none;
   animation: wbc-floating-side-panel-in 220ms cubic-bezier(.2, .9, .25, 1) both;
 }
@@ -2833,6 +2841,7 @@ body.wbc-resizing-pane-column .wbc-pane-layout {
 
 .wbc-pane-floating-conversation-panel > .wbc-side-floating {
   position: relative;
+  flex: 0 1 auto;
   width: 100%;
   min-height: 0;
   max-height: 100%;
@@ -2846,7 +2855,10 @@ body.wbc-resizing-pane-column .wbc-pane-layout {
 }
 
 .wbc-pane-floating-conversation-panel .wbc-side-card {
+  flex: 0 1 auto;
+  min-height: 0;
   max-height: 100%;
+  overflow: hidden;
 }
 
 /* A conversation opened from the split panel changes React ownership while it
@@ -2971,6 +2983,19 @@ html.wbc-split-view-transition-closing::view-transition-new(wbc-displaced-conver
   contain: layout style paint;
 }
 
+.wbc-pane-card[data-pane-swap-moving] {
+  z-index: 1;
+}
+
+.wbc-pane-card[data-pane-swap-lead] {
+  z-index: 2;
+}
+
+.wbc-pane-layout[data-pane-swapping] > .wbc-pane-column-resizer,
+.wbc-pane-layout[data-pane-swapping] .wbc-pane-row-resizer {
+  z-index: 0;
+}
+
 .wbc-pane-swap-ghost {
   position: absolute !important;
   z-index: 3;
@@ -3092,7 +3117,9 @@ body.wbc-resizing-side-agent .wbc-page.wbc-split-left .wbc-side-agent-split-moti
   left: 50%;
   width: min(var(--wb-right-w, 350px), calc(100% - 24px));
   transform: translateX(-50%);
+  transform-origin: top center;
   max-height: calc(100% - 100px);
+  min-height: 0;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -3108,15 +3135,20 @@ body.wbc-resizing-side-agent .wbc-page.wbc-split-left .wbc-side-agent-split-moti
   pointer-events: none !important;
 }
 .wbc-split-chat-panel .wbc-side {
+  flex: 0 1 auto;
   min-height: 0;
   max-height: 100%;
+  height: auto;
   display: flex;
   flex-direction: column;
   padding: 0;
   box-sizing: border-box;
 }
 .wbc-split-chat-panel .wbc-side-card {
+  flex: 0 1 auto;
+  min-height: 0;
   max-height: 100%;
+  overflow: hidden;
   background: var(--wb-card-bg);
 }
 
@@ -3168,7 +3200,6 @@ body.wbc-resizing-side-agent .wbc-page.wbc-split-left .wbc-side-agent-split-moti
   cursor: grabbing;
 }
 .wbc-split-main-grip:hover .wbc-side-split-grip-bar,
-.wbc-split-panel-grip:hover .wbc-side-split-grip-bar,
 .wbc-side-split-grip-bar:focus-visible {
   background: color-mix(in srgb, var(--wb-control-hover-bg) 26%, transparent);
 }
@@ -3557,7 +3588,7 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
   animation: wbc-floating-side-panel-in 170ms cubic-bezier(.2, .8, .2, 1) both;
 }
 
-.wbc-side-floating > [class~="wbc-side-card"] {
+.wbc-split-main-grip > .wbc-side-floating > [class~="wbc-side-card"] {
   max-height: calc(100vh - 104px);
 }
 /* The floating conversation panel floats over live conversation content, so
@@ -3637,51 +3668,6 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
 }
 .wbc-split-drop-zones[data-conversation-side="left"] .wbc-split-drop-rail {
   left: var(--wbc-rail-width);
-}
-
-/* Project files use the same shared viewer as message attachments. During a
-   drag, preview the two possible viewer anchors without intercepting native
-   hit testing (the page handles the actual drop). */
-.wbc-resource-file-drop-zones {
-  position: absolute;
-  z-index: 60;
-  top: 58px;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  pointer-events: none;
-}
-
-.wbc-resource-file-drop-zone {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  box-sizing: border-box;
-  border: 2px solid transparent;
-  background: transparent;
-  transition: border-color 120ms ease;
-}
-
-.wbc-resource-file-drop-zone.active {
-  border-color: color-mix(in srgb, var(--wb-accent) 72%, transparent);
-  background: transparent;
-}
-
-.wbc-resource-file-drop-zone .wbc-chat-side-drop-hint {
-  opacity: 0;
-  visibility: hidden;
-  transform: translate(-50%, -50%) scale(.96);
-  transition:
-    opacity 120ms ease,
-    transform 360ms cubic-bezier(.22, 1.16, .36, 1),
-    visibility 0s linear 120ms;
-}
-
-.wbc-resource-file-drop-zone.active .wbc-chat-side-drop-hint {
-  opacity: 1;
-  visibility: visible;
-  transform: translate(-50%, -50%) scale(1);
-  transition-delay: 0s;
 }
 
 /* ── Split panel drag ghost ─────────────────────────────────────────────────
@@ -3877,24 +3863,6 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
   font-size: calc(12.5px * var(--wb-ui-font-scale, 1));
 }
 
-/* Rail chat held over the right-side split zone: a dedicated drop layer
-   covers the zone (right panel track on wide windows, right-edge band when
-   the panel is hidden on narrow windows) only while a chat drag is in
-   progress, so the rest of the main area keeps its original behaviour. */
-.wbc-chat-side-drop-layer {
-  position: absolute;
-  z-index: 60;
-  top: 58px;
-  bottom: 0;
-  box-sizing: border-box;
-  border: 2px solid transparent;
-  background: transparent;
-  transition: border-color 120ms ease;
-}
-.wbc-chat-side-drop-layer.active {
-  border-color: color-mix(in srgb, var(--wb-accent) 72%, transparent);
-  background: transparent;
-}
 .wbc-chat-side-drop-hint {
   position: absolute;
   z-index: 70;
@@ -3915,21 +3883,6 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
   text-align: center;
   pointer-events: none;
   backdrop-filter: blur(18px);
-}
-.wbc-chat-side-drop-layer .wbc-chat-side-drop-hint {
-  opacity: 0;
-  visibility: hidden;
-  transform: translate(-50%, -50%) scale(.96);
-  transition:
-    opacity 120ms ease,
-    transform 120ms ease,
-    visibility 0s linear 120ms;
-}
-.wbc-chat-side-drop-layer.active .wbc-chat-side-drop-hint {
-  opacity: 1;
-  visibility: visible;
-  transform: translate(-50%, -50%) scale(1);
-  transition-delay: 0s;
 }
 
 .wbc-side-agent-split-head {
@@ -3985,6 +3938,18 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
 
 .wbc-side-agent-split-picker:hover {
   background: color-mix(in srgb, var(--wb-control-hover-bg) 10%, transparent);
+}
+
+.wbc-side-agent-split-picker.is-static {
+  cursor: default;
+}
+
+.wbc-side-agent-split-picker.is-static:hover {
+  background: transparent;
+}
+
+.wbc-side-agent-split-picker.is-static .wbc-side-agent-split-picker-chevron {
+  display: none;
 }
 
 .wbc-side-agent-split-picker[aria-expanded="true"] {
@@ -4146,6 +4111,10 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
   will-change: opacity, transform;
 }
 
+.wbc-side-agent-split-menu:empty {
+  display: none;
+}
+
 .wbc-side-agent-split-menu.open {
   animation: wbc-split-menu-in 340ms cubic-bezier(.22, 1, .36, 1) both;
 }
@@ -4201,7 +4170,7 @@ html[data-theme="dark"] .wbc-panel-accordion-surface.wbc-side-split-grip-menu {
   gap: 9px;
   padding: 7px 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: max(8px, calc(var(--wb-flyout-radius, 14px) - 6px));
   background: transparent;
   color: var(--wb-muted);
   font: inherit;

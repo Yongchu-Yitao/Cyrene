@@ -31,6 +31,7 @@ _PLUGIN_HOST_CAPABILITIES = frozenset({
     "context_read",
     "composer_draft",
     "events_subscribe",
+    "audio",
 })
 _CLIENT_ACTION_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 _EXTENSION_DEPENDENCY = re.compile(

@@ -2,6 +2,7 @@
 import hashlib
 import json
 from cyrene.core.context.body import body_text
+from cyrene.localization import localized
 
 
 def node_content(value):
@@ -72,5 +73,12 @@ def append_lineage_edges(graph_nodes, edges, chats, links, origins):
             if source not in {n['id'] for n in graph_nodes}:
                 source = 'missing:' + str(parent)
                 if source not in {n['id'] for n in graph_nodes}:
-                    graph_nodes.append({'id': source, 'role': 'origin', 'preview': '来源已删除或不可用', 'chatId': '', 'nodeId': '', 'canEdit': False})
+                    graph_nodes.append({
+                        'id': source,
+                        'role': 'origin',
+                        'preview': localized('Source deleted or unavailable', '来源已删除或不可用'),
+                        'chatId': '',
+                        'nodeId': '',
+                        'canEdit': False,
+                    })
             edges.append({'id': 'fork:' + cid, 'source': source, 'target': roots[0]['id'], 'kind': 'fork'})

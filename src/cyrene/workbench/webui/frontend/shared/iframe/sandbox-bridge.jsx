@@ -103,6 +103,17 @@ function runComposerCall(method, args, packId) {
   return Promise.resolve(true);
 }
 
+function runAudioCall(method, args, packId) {
+  var audio = workbenchServices.audio();
+  var a = args && typeof args === "object" ? args : {};
+  if (method === "audio.playCue") return audio.playCue(a.preset || a.cue || "chime", { volume: a.volume, packId: packId });
+  if (method === "audio.playAsset") return audio.playAsset(packId, a.path || a.asset || "", { volume: a.volume });
+  if (method === "audio.speak") return audio.speak(a.text || "", { volume: a.volume, packId: packId });
+  if (method === "audio.stop") return Promise.resolve(audio.stop(packId));
+  if (method === "audio.listCues") return Promise.resolve(audio.listCues());
+  throw new Error("Unsupported audio method: " + method);
+}
+
 function readWorkbenchContextState(projectId) {
   var lang = String(document.documentElement.lang || "en");
   var theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
@@ -144,6 +155,10 @@ function dispatchPluginHostCall(method, args, ctx) {
   if (method === "events.subscribe" || method === "events.unsubscribe") {
     requireCapability(caps, "events_subscribe");
     return Promise.resolve(ctx.onEventSubscription ? ctx.onEventSubscription(method, args) : false);
+  }
+  if (method.indexOf("audio.") === 0) {
+    requireCapability(caps, "audio");
+    return runAudioCall(method, args, ctx.packId);
   }
   throw new Error("Plugin host method is not supported: " + method);
 }

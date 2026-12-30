@@ -107,9 +107,13 @@ def _application_setup(context: Any) -> None:
     def toggle_mode(args: Any, _meta: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "state": args}
 
+    def runtime_summary(_args: Any, _meta: dict[str, Any]) -> dict[str, Any]:
+        return context.runtime.get_workbench_summary()
+
     context.provide_frontend_method("send_demo_notification", send_demo_notification)
     context.provide_frontend_method("acknowledge_alert", acknowledge_alert)
     context.provide_frontend_method("toggle_mode", toggle_mode)
+    context.provide_frontend_method("runtime_summary", runtime_summary)
 
 
 plugin_pack = PluginPack(
@@ -308,7 +312,7 @@ plugin_pack = PluginPack(
             WorkbenchUiSlotContribution(
                 id="aurora-slots",
                 entry="ui/slots.mjs",
-                slots=("notification.panel.header", "sidebar.rail.bottom"),
+                slots=("shell.overlay", "notification.panel.header", "sidebar.rail.bottom"),
                 order=50,
                 title="Aurora Native Slots",
                 i18n={"zh": {"title": "极光原生插槽"}},

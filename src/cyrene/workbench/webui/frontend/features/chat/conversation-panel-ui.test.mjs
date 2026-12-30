@@ -297,9 +297,12 @@ test('WbcCopyableId uses Electron desktop clipboard bridge and falls back cleanl
 test('context bar keeps every multi-item layer unified at rest and explodes only the hovered layer with localized tool labels', () => {
   const dict = {
     'workbenchChat.ctxBlocks.layer.tools': '工具调用',
+    'workbenchChat.ctxBlocks.layer.turn_context': '每轮上下文',
+    'workbenchChat.ctxTools.definitions': '工具定义',
     'workbenchChat.ctxTools.other': '其他工具 ({count})',
     'workbenchChat.ctxTools.summary': '{label} · {calls} 次调用 · 参数 {args} / 结果 {results}',
     'workbenchChat.ctxTools.summarySingle': '{label} · 1 次调用 · 参数 {args} / 结果 {results}',
+    'workbenchChat.ctx.seg.tool': '工具',
     'toolName.Read': '读取文件',
     'toolName.browser_snapshot': '检查页面',
   };
@@ -324,6 +327,7 @@ test('context bar keeps every multi-item layer unified at rest and explodes only
       label: '工具调用',
       totalTokens: 77960,
       blocks: [
+        { id: 'tool.definitions', type: 'tool_schema', toolName: 'definitions', tokens_est: 14000, callCount: 0, argTokens: 0, resultTokens: 0 },
         { id: 'tool.Read', type: 'tool', toolName: 'Read', tokens_est: 62400, callCount: 11, argTokens: 900, resultTokens: 61500 },
         { id: 'tool.browser_snapshot', type: 'tool', toolName: 'browser_snapshot', tokens_est: 14800, callCount: 1, argTokens: 300, resultTokens: 14500 },
         { id: 'tool.other', type: 'tool_other', toolName: 'other', tokens_est: 760, callCount: 3, otherToolCount: 2, argTokens: 200, resultTokens: 560 },
@@ -356,11 +360,16 @@ test('context bar keeps every multi-item layer unified at rest and explodes only
   // Order must be system_prefix -> messages -> tools -> turn_context.
   assert.deepEqual(Array.from(entries, (e) => e.id), ['system_prefix', 'messages', 'tools', 'turn_context']);
   assert.equal(entries[2].label, '工具调用');
-  assert.deepEqual(Array.from(entries[2].items, (i) => i.label), ['读取文件', '检查页面', '其他工具 (2)']);
-  assert.equal(entries[2].items[0].title, '读取文件 · 11 次调用 · 参数 900 / 结果 61500');
-  assert.equal(entries[2].items[1].title, '检查页面 · 1 次调用 · 参数 300 / 结果 14500');
+  assert.equal(entries[3].label, '每轮上下文');
+  assert.deepEqual(Array.from(entries[2].items, (i) => i.label), ['工具定义', '读取文件', '检查页面', '其他工具 (2)']);
+  assert.equal(entries[2].items[0].title, '工具定义 · 14000');
+  assert.equal(entries[2].items[0].count, 0);
+  assert.equal(entries[2].items[1].title, '读取文件 · 11 次调用 · 参数 900 / 结果 61500');
+  assert.equal(entries[2].items[2].title, '检查页面 · 1 次调用 · 参数 300 / 结果 14500');
   assert.equal(entries[2].items[0].dotClass, 'sub tool-sub-0');
-  assert.equal(entries[2].items[2].dotClass, 'sub tool-sub-other');
+  assert.equal(entries[2].items[1].dotClass, 'sub tool-sub-1');
+  assert.equal(entries[2].items[3].dotClass, 'sub tool-sub-other');
+  assert.equal(mod.wbcContextToolBlockLabel({ id: 'tool.tool', type: 'tool', toolName: 'tool' }), '工具');
 
   // At rest (no hoverTarget), no layer is exploded.
   assert.equal(mod.wbcContextGroupProps(entries[0], null, null).className.includes('is-exploded'), false);
@@ -380,8 +389,8 @@ test('context bar keeps every multi-item layer unified at rest and explodes only
   const toolsGroupItem = mod.wbcContextGroupProps(entries[2], readHover, null);
   assert.match(toolsGroupItem.className, /is-exploded/);
   assert.equal(toolsGroupItem.className.includes('is-layer-lit'), false);
-  assert.match(mod.wbcContextSegProps(entries[2].items[0], '', readHover, null).className, /is-highlighted/);
-  assert.equal(mod.wbcContextSegProps(entries[2].items[1], '', readHover, null).className.includes('is-highlighted'), false);
+  assert.match(mod.wbcContextSegProps(entries[2].items[1], '', readHover, null).className, /is-highlighted/);
+  assert.equal(mod.wbcContextSegProps(entries[2].items[2], '', readHover, null).className.includes('is-highlighted'), false);
 
   // Moving hover to messages explodes messages and collapses tools back.
   const msgHover = { type: 'seg', id: 'messages-user', layerId: 'messages' };
@@ -440,5 +449,126 @@ test('useWbcContextHoverSync updates hovered context target in real time during 
   hitElement = outsideNode;
   windowListeners.get('scroll')({ target: scroller });
   assert.equal(hover, null);
+  h.unmount();
+});
+
+test('wbcContextUsageNote appends total contexts used and WbcDynamicContextSection renders current, switched, and archived metrics', () => {
+  const dict = {
+    'workbenchChat.ctx.compactAt': '压缩触发于 {pct}%',
+    'workbenchChat.ctx.compacted': '已压缩 {n} 次',
+    'workbenchChat.ctx.contextsUsedSuffix': ' · 共使用 {count} 份上下文',
+    'workbenchChat.ctx.contextsUsedSuffixSingle': ' · 共使用 1 份上下文',
+    'workbenchChat.dynamicContext.title': '动态上下文',
+    'workbenchChat.dynamicContext.totalCount': '共 {count} 份',
+    'workbenchChat.dynamicContext.current': '当前上下文',
+    'workbenchChat.dynamicContext.defaultName': '默认上下文',
+    'workbenchChat.dynamicContext.untitled': '无标题',
+    'workbenchChat.dynamicContext.switched': '已切换',
+    'workbenchChat.dynamicContext.archived': '已归档',
+    'workbenchChat.dynamicContext.countTag': '{count} 份',
+  };
+  const h = harness('./conversation-panel-ui.jsx', {
+    React,
+    WBC_ICONS: { chevronDown: 'v' },
+    wbcT: (key, fallback, params) => {
+      let text = dict[key] || fallback || key;
+      if (params) {
+        Object.keys(params).forEach((name) => {
+          text = text.split('{' + name + '}').join(String(params[name]));
+        });
+      }
+      return text;
+    },
+  });
+  const mod = h.run((m) => m);
+
+  const noteTrigger = mod.wbcContextUsageNote({
+    limit: 1000000,
+    triggerPct: 60,
+    compaction: { active: false, count: 0 },
+    dynamicContexts: { totalCount: 3 },
+  });
+  assert.equal(noteTrigger.text, '压缩触发于 60% · 共使用 3 份上下文');
+  assert.equal(noteTrigger.hot, false);
+
+  const noteCompacted = mod.wbcContextUsageNote({
+    limit: 1000000,
+    triggerPct: 60,
+    compaction: { active: true, count: 2 },
+    dynamicContexts: { totalCount: 4 },
+  });
+  assert.equal(noteCompacted.text, '已压缩 2 次 · 共使用 4 份上下文');
+  assert.equal(noteCompacted.hot, true);
+
+  // Reflection-only active flag with count === 0 falls back cleanly to trigger threshold.
+  const noteReflect = mod.wbcContextUsageNote({
+    limit: 1000000,
+    triggerPct: 60,
+    compaction: { active: true, count: 0 },
+    dynamicContexts: { totalCount: 1 },
+  });
+  assert.equal(noteReflect.text, '压缩触发于 60% · 共使用 1 份上下文');
+
+  const section = mod.WbcDynamicContextSection({
+    formatTokens: (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n)),
+    data: {
+      dynamicContexts: {
+        totalCount: 4,
+        current: { id: 'ctx_1', title: '重构对话面板', isDefault: false, tokens: 252000, ratio: 0.252 },
+        switchedCount: 2,
+        switchedTokens: 86500,
+        switchedRatio: 0.0865,
+        switched: [
+          { id: 'ctx_2', title: '调研端口隔离', tokens: 48200, ratio: 0.0482 },
+          { id: 'ctx_3', title: '性能分析', tokens: 38300, ratio: 0.0383 },
+        ],
+        archivedCount: 1,
+        archivedTokens: 12600,
+        archivedRatio: 0.0126,
+        archived: [
+          { id: 'ctx_4', title: '修复测试', tokens: 12600, ratio: 0.0126 },
+        ],
+      },
+    },
+  });
+  const text = textOf(section);
+  assert.match(text, /动态上下文/);
+  assert.match(text, /共 4 份/);
+  assert.match(text, /当前上下文/);
+  assert.match(text, /重构对话面板/);
+  assert.match(text, /252\.0k · 25%/);
+
+  const untitledSection = mod.WbcDynamicContextSection({
+    formatTokens: (n) => String(n),
+    data: {
+      dynamicContexts: {
+        totalCount: 3,
+        current: { id: 'ctx_9999', title: '', isDefault: false, tokens: 50, ratio: 0.0005 },
+        switchedCount: 2,
+        switchedTokens: 300,
+        switchedRatio: 0.003,
+        switched: [
+          { id: 'ctx_8a5c2d27ae95fa5d', title: '', isDefault: true, tokens: 200, ratio: 0.002 },
+          { id: 'ctx_abcdef1234567890', title: 'ctx_abcdef1234567890', isDefault: false, tokens: 100, ratio: 0.001 },
+        ],
+        archivedCount: 0,
+        archivedTokens: 0,
+        archivedRatio: 0,
+        archived: [],
+      },
+    },
+  });
+  const untitledText = textOf(untitledSection);
+  assert.match(untitledText, /无标题/);
+  assert.doesNotMatch(untitledText, /ctx_9999/);
+
+  const switchedEl = find(untitledSection, (n) => n && typeof n.type === 'function' && n.props && n.props.tone === 'switched');
+  assert.ok(switchedEl);
+  const switchedRow = h.run(() => switchedEl.type(switchedEl.props));
+  const switchedText = textOf(switchedRow);
+  assert.match(switchedText, /默认上下文/);
+  assert.match(switchedText, /无标题/);
+  assert.doesNotMatch(switchedText, /ctx_8a5c2d27ae95fa5d/);
+  assert.doesNotMatch(switchedText, /ctx_abcdef1234567890/);
   h.unmount();
 });

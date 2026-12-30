@@ -7,6 +7,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from .token_meter import (
+    estimate_message_tokens as message_token_estimate,
+    estimate_messages_tokens as messages_token_estimate,
+)
+
 COMPACT_TRIGGER_RATIO = 0.6
 DUPLEX_COMPACT_TRIGGER_RATIO = 0.82
 COMPACT_RECENT_RATIO = 0.3
@@ -43,32 +48,6 @@ def _build_compacted_block(prefix: list[dict[str, Any]]) -> dict[str, Any]:
         "compacted_block": True,
         "compacted_message_count": len(prefix),
     }
-_TOKEN_JSON_ENCODE = json.JSONEncoder(
-    ensure_ascii=False,
-    separators=(",", ":"),
-    default=str,
-).encode
-
-
-def message_token_estimate(message: dict[str, Any]) -> int:
-    from .token_estimate import approx_token_count
-
-    visual_tokens = 0
-    content = message.get("content")
-    if isinstance(content, list):
-        from .image_tokens import estimate_image_tokens
-
-        images = [block for block in content if isinstance(block, dict)
-                  and block.get("type") in {"cyrene_local_image", "image_url", "input_image"}]
-        if images:
-            visual_tokens = sum(estimate_image_tokens(block) for block in images)
-            message = {**message, "content": [block for block in content if block not in images]}
-    encoded = _TOKEN_JSON_ENCODE(message)
-    return visual_tokens + max(1, approx_token_count(encoded))
-
-
-def messages_token_estimate(messages: list[dict[str, Any]]) -> int:
-    return sum(message_token_estimate(message) for message in messages)
 
 
 def _compacted_text(message: dict[str, Any]) -> str:
@@ -194,6 +173,7 @@ def compact_messages(
     force: bool = False,
     reserved_tokens: int = 0,
     before_tokens: int | None = None,
+    trigger_tokens: int | None = None,
     trigger_ratio: float | None = None,
 ) -> ContextCompaction:
     """Keep the exact recent 30% and fold the older prefix at the configured trigger ratio."""
@@ -207,7 +187,10 @@ def compact_messages(
         if before_tokens is not None
         else messages_token_estimate(original) + reserved
     )
-    if not original or (not force and (not limit or before <= int(limit * ratio))):
+    # Provider usage determines when to compact. Compare the original and
+    # rewritten messages on the same local scale to detect actual savings.
+    occupancy = before if trigger_tokens is None else max(0, int(trigger_tokens))
+    if not original or (not force and (not limit or occupancy <= int(limit * ratio))):
         return ContextCompaction(tuple(original), before, before, limit, False, False)
 
     from .images import image_references

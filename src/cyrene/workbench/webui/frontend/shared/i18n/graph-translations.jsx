@@ -11,6 +11,9 @@ export const WORKBENCH_GRAPH_EN = {
     "workbenchChat.graph.workspace": "Workspace",
     "workbenchChat.graph.workspaceRules": "Workspace rules",
     "workbenchChat.graph.taskDocument": "Task document",
+    "workbenchChat.graph.sharedTaskDocument": "Default context",
+    "workbenchChat.graph.message": "Message",
+    "workbenchChat.graph.originUnavailable": "Source deleted or unavailable",
 
     "workbenchChat.graph.more": "More options",
     "workbenchChat.graph.overview": "Full overview",
@@ -141,6 +144,9 @@ export const WORKBENCH_GRAPH_ZH = {
     "workbenchChat.graph.workspace": "工作区",
     "workbenchChat.graph.workspaceRules": "工作区规则",
     "workbenchChat.graph.taskDocument": "任务文档",
+    "workbenchChat.graph.sharedTaskDocument": "默认上下文",
+    "workbenchChat.graph.message": "消息",
+    "workbenchChat.graph.originUnavailable": "来源已删除或不可用",
 
     "workbenchChat.graph.more": "更多选项",
     "workbenchChat.graph.overview": "全图概览",

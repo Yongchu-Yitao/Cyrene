@@ -103,7 +103,17 @@ plugin_pack = PluginPack(
         _plugin(
             "PluginAuthoringGuide",
             "Load the unified Cyrene PluginPack authoring, chat inline view, Workbench pane, and RPC contract.",
-            {"type": "object", "properties": {}, "additionalProperties": False},
+            {
+                "type": "object",
+                "properties": {
+                    "topic": {
+                        "type": "string",
+                        "enum": list(tools.GUIDE_TOPICS),
+                        "description": "Optional focused topic for copy-pasteable templates (defaults to overview).",
+                    },
+                },
+                "additionalProperties": False,
+            },
             tools.authoring_guide,
             read_only=True,
         ),
@@ -166,9 +176,12 @@ plugin_pack = PluginPack(
             {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "enable", "disable", "delete"]},
+                    "action": {"type": "string", "enum": ["list", "inspect", "call_rpc", "enable", "disable", "delete"]},
                     "kind": {"type": "string", "enum": ["pack", "plugin", "source"]},
                     "id": {"type": "string", "description": "PluginPack id, Plugin canonical name, or failed_sources id for deleting a failed source. kind=source only supports delete."},
+                    "method": {"type": "string", "description": "Frontend RPC method name for action=call_rpc."},
+                    "args": {"type": "object", "description": "JSON arguments passed to the frontend RPC method for action=call_rpc."},
+                    "project_id": {"type": "string", "description": "Optional project_id context for action=call_rpc."},
                 },
                 "required": ["action"],
                 "additionalProperties": False,

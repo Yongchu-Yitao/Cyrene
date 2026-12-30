@@ -1,6 +1,6 @@
 import { workbenchServices } from "../runtime/services.jsx"
 import { BrowserTabUrlMenuItems } from "../file-context-menu/surface-helpers.jsx"
-import { hasLiveBrowserReplacement, shouldHideBrowserSurface, subscribeBrowserContainerMotion } from "./surface-geometry.mjs"
+import { hasLiveBrowserReplacement, isLaunchScreenActive, shouldHideBrowserSurface, subscribeBrowserContainerMotion } from "./surface-geometry.mjs"
 
 // Cyrene UI — live browser viewport (M2 screencast + S3 user control)
 // Renders the agent's browser screencast (via the /ws/browser WebSocket) plus a
@@ -232,47 +232,43 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
   function restoreNativeAfterPreview() {
     const node = surfaceRef.current;
     if (!bridge || typeof bridge.setBounds !== "function" || !node) return Promise.resolve(false);
+    const token = overlayPreviewTokenRef.current;
+    const current = () => token === overlayPreviewTokenRef.current && surfaceRef.current === node;
     const rect = node.getBoundingClientRect();
+    if (shouldHideBrowserSurface(true, overlayObscuredRef.current, windowInteractionRef.current, node, rect, window)) {
+      return sendBounds(false).then(() => false);
+    }
     const browserWindow = node.closest(".wbc-browser-window");
     const pageCornerRadius = browserWindow && browserWindow.classList.contains("pip")
       ? 8
       : (browserWindow && browserWindow.classList.contains("maximized") ? 12 : 0);
     const payload = {
-      sessionId: electronSessionId,
-      visible: true,
-      x: rect.left,
-      y: rect.top,
-      width: Math.max(0, rect.width),
-      height: Math.max(0, rect.height),
-      borderRadius: 0,
-      pageCornerRadius: pageCornerRadius,
-      zoomEnabled: zoomEnabled !== false,
-      resizeEdgeHintEnabled: resizeEdgeHintEnabled === true,
-      resizeEdgeHintActive: resizeEdgeHintActiveRef.current,
+      sessionId: electronSessionId, visible: true, x: rect.left, y: rect.top,
+      width: Math.max(0, rect.width), height: Math.max(0, rect.height), borderRadius: 0,
+      pageCornerRadius, zoomEnabled: zoomEnabled !== false,
+      resizeEdgeHintEnabled: resizeEdgeHintEnabled === true, resizeEdgeHintActive: resizeEdgeHintActiveRef.current,
     };
     lastBoundsRef.current = "";
     // Warm the compositor at the target size while the renderer snapshot is
     // still visible. Commit resolves only after Electron has observed a live
     // frame, so removing the snapshot cannot expose a transient white surface.
-    return bridge.setBounds({ ...payload, transition: "prepare" }).then(function (prepared) {
-      if (prepared && prepared.transitionPrepared) {
-        return bridge.setBounds({ ...payload, transition: "commit" });
-      }
-      return bridge.setBounds({ ...payload, forceVisible: true });
-    }).then(function () {
+    function restoreCurrentBounds() {
+      if (!current()) return false;
       lastBoundsRef.current = "";
-      return true;
-    }).catch(function () {
-      return bridge.setBounds({ ...payload, forceVisible: true }).then(function () {
-        lastBoundsRef.current = "";
-        return true;
-      }).catch(function () { return false; });
-    });
+      return sendBounds(true);
+    }
+    return bridge.setBounds({ ...payload, transition: "prepare" }).then(function (prepared) {
+      if (!current() || prepared?.superseded) return false;
+      if (prepared && prepared.transitionPrepared) {
+        return bridge.setBounds({ ...payload, transition: "commit", transitionToken: prepared.transitionToken });
+      }
+      return restoreCurrentBounds();
+    }).catch(restoreCurrentBounds);
   }
 
   function finishWindowInteraction(token) {
     const node = surfaceRef.current;
-    if (!bridge || typeof bridge.setBounds !== "function" || !node) {
+    if (!bridge || typeof bridge.setBounds !== "function" || !node || overlayObscuredRef.current || isLaunchScreenActive(document)) {
       windowInteractionRef.current = false;
       interactionPreviewMountedRef.current = false;
       setInteractionPreview(null);
@@ -328,7 +324,7 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
 
   function commitPreparedModeTransition(token) {
     const target = modeTargetBoundsRef.current;
-    if (!bridge || typeof bridge.setBounds !== "function" || !target) {
+    if (!bridge || typeof bridge.setBounds !== "function" || !target || overlayObscuredRef.current || isLaunchScreenActive(document)) {
       modePreparedRef.current = false;
       finishWindowInteraction(token);
       return;
@@ -338,6 +334,7 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
       sessionId: electronSessionId,
       visible: true,
       transition: "commit",
+      transitionToken: modeTargetPreviewRef.current?.transitionToken,
       zoomEnabled: zoomEnabled !== false,
       resizeEdgeHintEnabled: resizeEdgeHintEnabled === true,
     }).then(function () {
@@ -410,6 +407,7 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
         // inside one ReactDOM.flushSync transaction.
         modeTargetPreviewRef.current = {
           token: previewToken,
+          transitionToken: result.transitionToken,
           phase: "target",
           kind: "mode",
           src: targetSrc,
@@ -613,12 +611,20 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
   }, [electronSessionId]);
 
   React.useEffect(function () {
+    let pendingReady = null;
+    function finishPreview(token) {
+      if (token !== overlayPreviewTokenRef.current || !pendingReady) return;
+      const ready = pendingReady;
+      pendingReady = null;
+      ready();
+    }
     function onBrowserObscured(event) {
       const detail = event && event.detail || {};
       const targetSessionId = String(detail.sessionId || "");
       if (targetSessionId && targetSessionId !== electronSessionId) return;
       const obscured = !!detail.obscured;
       const previewRequested = obscured && detail.preview === true;
+      pendingReady = typeof detail.onReady === "function" ? detail.onReady : null;
       const token = overlayPreviewTokenRef.current + 1;
       overlayPreviewTokenRef.current = token;
       if (obscured) {
@@ -628,9 +634,7 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
         }
         if (!previewRequested || !bridge || typeof bridge.screenshot !== "function") {
           overlayObscuredRef.current = true;
-          sendBounds(false).finally(function () {
-            if (typeof detail.onReady === "function") detail.onReady();
-          });
+          sendBounds(false).finally(() => finishPreview(token));
           return;
         }
         if (typeof detail.onCaptureStarted === "function") detail.onCaptureStarted();
@@ -668,18 +672,14 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
               requestAnimationFrame(function () {
                 if (overlayPreviewTokenRef.current !== token) return;
                 overlayObscuredRef.current = true;
-                sendBounds(false).finally(function () {
-                  if (overlayPreviewTokenRef.current === token && typeof detail.onReady === "function") detail.onReady();
-                });
+                sendBounds(false).finally(() => finishPreview(token));
               });
             });
           });
         }).catch(function () {
           if (overlayPreviewTokenRef.current !== token) return;
           overlayObscuredRef.current = true;
-          sendBounds(false).finally(function () {
-            if (overlayPreviewTokenRef.current === token && typeof detail.onReady === "function") detail.onReady();
-          });
+          sendBounds(false).finally(() => finishPreview(token));
         });
         return;
       }
@@ -697,7 +697,11 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
     }
     window.addEventListener("workbench:browser-obscured", onBrowserObscured);
     return function () {
+      overlayPreviewTokenRef.current += 1;
       window.removeEventListener("workbench:browser-obscured", onBrowserObscured);
+      // If the accepting viewport unmounted during capture the window still
+      // needs its native guard, even though it has no frame left to paint.
+      if (pendingReady) pendingReady();
     };
   }, [electronSessionId]);
 
@@ -731,17 +735,14 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
   // publishes an explicit layout event while a window is dragged or resized.
   React.useEffect(function () {
     function onBrowserLayout(event) { if (event && event.detail && event.detail.force) lastBoundsRef.current = ""; scheduleBounds(); }
-    function onSplitResizeEnd() {
-      // Re-send the final rectangle even when it rounds to the last live
-      // sample, so Chromium gets a deterministic post-drag settle pass.
-      lastBoundsRef.current = "";
-      scheduleBounds();
-    }
+    function onSplitResizeEnd() { lastBoundsRef.current = ""; scheduleBounds(); }
     window.addEventListener("workbench:browser-layout", onBrowserLayout);
     window.addEventListener("workbench:split-resize-end", onSplitResizeEnd);
+    window.addEventListener("cyrene:launch-screen-hidden", onSplitResizeEnd);
     return function () {
       window.removeEventListener("workbench:browser-layout", onBrowserLayout);
       window.removeEventListener("workbench:split-resize-end", onSplitResizeEnd);
+      window.removeEventListener("cyrene:launch-screen-hidden", onSplitResizeEnd);
     };
   }, [electronSessionId]);
 

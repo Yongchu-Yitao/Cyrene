@@ -286,11 +286,21 @@ function DetachedPaneRoot() {
       readWorkbenchTweak("backgroundDark", null),
     );
     delete document.documentElement.dataset.booting;
+    function onBeforeUnload() {
+      var bridge = window.cyrene && window.cyrene.browser;
+      if (bridge && typeof bridge.setObscured === "function") {
+        bridge.setObscured(true).catch(function () {});
+      }
+    }
+    window.addEventListener("beforeunload", onBeforeUnload);
     Promise.resolve(window.CyreneUI.require("data").ready).catch(function () {}).then(function () {
       var readiness = window.CyreneUI.has("readiness") ? window.CyreneUI.require("readiness") : null;
       if (readiness && typeof readiness.markReady === "function") readiness.markReady();
     });
-    return function () { document.body.classList.remove("wbc-detached-pane-surface"); };
+    return function () {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      document.body.classList.remove("wbc-detached-pane-surface");
+    };
   }, []);
   var DetachedPaneApp = window.CyreneUI.require("chat").DetachedPaneApp;
   return typeof DetachedPaneApp === "function"

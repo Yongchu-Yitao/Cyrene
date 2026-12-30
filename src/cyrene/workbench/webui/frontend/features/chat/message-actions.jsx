@@ -311,6 +311,12 @@ function WbcMessageContextMenuPortal({ x, y, onClose, children }) {
     setPos(clampMenuPosition(x, y, node ? node.offsetWidth : 212, node ? node.offsetHeight : 220, vw, vh));
   }, [x, y]);
   useContextMenuDismiss(onClose);
+  useWbcEffect(function () {
+    var overlays = typeof window !== "undefined" && window.CyreneUI && window.CyreneUI.browserOverlays;
+    if (!overlays || typeof overlays.adjust !== "function") return undefined;
+    overlays.adjust(1);
+    return function () { overlays.adjust(-1); };
+  }, []);
   var portalTheme = useWbcMemo(readMsgPortalTheme, []);
   var layer = (
     <div className="wbc-msg-context-layer" style={portalTheme} data-cyrene-context-menu="true">
@@ -601,6 +607,12 @@ function deleteModalCopy(pending) {
 }
 
 function WbcMessageDeleteModal({ pending, onCancel, onConfirm }) {
+  useWbcEffect(function () {
+    var overlays = typeof window !== "undefined" && window.CyreneUI && window.CyreneUI.browserOverlays;
+    if (!overlays || typeof overlays.adjust !== "function") return undefined;
+    overlays.adjust(1);
+    return function () { overlays.adjust(-1); };
+  }, []);
   var copy = deleteModalCopy(pending);
   return (
     <div className="wbc-delete-modal-scrim" role="dialog" aria-modal="true" aria-label={copy.title} onClick={onCancel}>

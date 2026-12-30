@@ -284,6 +284,372 @@ def test_update_keeps_id_and_expiration(isolated_env, dedupe_key):
     asyncio.run(scenario())
 
 
+def test_runtime_observer_snapshots_and_plugin_events(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace
+    from cyrene.observability import debug as cy_debug
+    from cyrene.plugins import PluginRuntimeObserver
+
+    done_ev = asyncio.Event()
+    live_run = SimpleNamespace(
+        created_at="2026-12-30T17:00:00+00:00",
+        done=done_ev,
+        latest_plan={"title": "Ship Widget", "steps": [{"content": "Build", "status": "completed"}, {"content": "Test", "status": "in_progress"}]},
+        events=[
+            {"type": "reasoning_start"},
+            {"type": "tool.started", "toolName": "Bash", "arguments": {"command": "pytest"}},
+            {"type": "subagent_update", "subagentId": "sub1", "role": "Reviewer", "status": "running", "task": "Check CSS"},
+        ],
+    )
+    fake_repo = SimpleNamespace(
+        read_summaries=lambda: {
+            "chats": [
+                {
+                    "id": "wbchat_live",
+                    "projectId": "proj_1",
+                    "title": "Build Fat Fish",
+                    "kind": "chat",
+                    "status": "running",
+                    "completedTurnCount": 2,
+                    "activeGoal": {"objective": "Port widget", "status": "active", "phase": "execute", "attempt": 1},
+                    "pendingQuestion": {"id": "q1", "kind": "permission", "toolName": "Bash", "reason": "Need review"},
+                    "updatedAt": "2026-12-30T17:01:00+00:00",
+                },
+                {
+                    "id": "wbchat_idle",
+                    "projectId": "proj_1",
+                    "title": "Idle Chat",
+                    "kind": "chat",
+                    "status": "idle",
+                    "completedTurnCount": 1,
+                    "updatedAt": "2026-12-30T16:00:00+00:00",
+                },
+            ]
+        }
+    )
+    fake_port = SimpleNamespace(
+        service=SimpleNamespace(repository=fake_repo),
+        run_manager=SimpleNamespace(runs={"wbchat_live": live_run}),
+    )
+    fake_host = SimpleNamespace(
+        db_path="",
+        service={"workbench_chat": fake_port}.get,
+    )
+
+    observer = PluginRuntimeObserver("demo_pet", fake_host)
+    snap = observer.get_active_snapshot(limit=10)
+    assert snap["ok"] is True
+    assert snap["counts"]["live"] == 1
+    assert snap["counts"]["running"] == 1
+    assert snap["counts"]["awaiting_user"] == 1
+    assert len(snap["approvals"]) == 1
+    assert snap["approvals"][0]["tool_name"] == "Bash"
+
+    live = observer.get_session("wbchat_live")
+    assert live is not None
+    assert live["phase"] == "awaiting_user"
+    assert live["turn"] == 3
+    assert live["tool_count"] == 1
+    assert live["current_tool"]["name"] == "Bash"
+    assert live["plan"]["done"] == 1 and live["plan"]["total"] == 2
+    assert live["goal"]["objective"] == "Port widget"
+    assert live["subagents"][0]["role"] == "Reviewer"
+
+    active_only = observer.list_sessions(active_only=True)
+    assert [s["id"] for s in active_only] == ["wbchat_live"]
+
+    published = []
+    monkeypatch.setattr(cy_debug, "publish_event_sync", lambda ev: published.append(ev) or True)
+    assert observer.publish_plugin_event("state", {"mood": "happy"}) is True
+    assert published[0]["type"] == "plugin.demo_pet.state"
+    assert published[0]["payload"] == {"mood": "happy"}
+    with pytest.raises(ValueError):
+        observer.publish_plugin_event("bad topic!", {})
+
+
+def test_runtime_observer_reads_workbench_events_and_unpaged_totals(isolated_env: Path):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from cyrene.core.session import AgentSessionEvent
+    from cyrene.plugins import PluginRuntimeObserver
+    from cyrene.workbench.chat.chat_repository import ChatRepository
+    from cyrene.workbench.chat.chat_runs import ChatRun
+    from cyrene.workbench.control.control_ports import WorkbenchProjectApplicationPort
+    from cyrene.workbench.core_adapter.bridge import workbench_events
+    from cyrene.workbench.persistence.schema import ensure_schema
+    from cyrene.workbench.persistence.store import read_document_readonly, write_document
+
+    db = str(isolated_env / "observer.db")
+    ensure_schema(db)
+    project = {"id": "p", "name": "Project", "workspacePath": "/private"}
+    write_document(db, "projects", {"projects": [project]}, dict)
+    repo = ChatRepository(db)
+    chats = [
+        {"id": f"c{i}", "projectId": "p", "updatedAt": str(1000 + i), "messages": []}
+        for i in range(101)
+    ]
+    chats[0]["activeGoal"] = {"objective": "Ship", "attempt": 2, "constraints": ["private"]}
+    chats[1]["pendingQuestion"] = {"id": "q", "title": "Confirm"}
+    repo.write({"chats": chats})
+    run = ChatRun("c100", {"type": "ack", "chatId": "c100"})
+    services = {
+        "workbench_chat": SimpleNamespace(
+            service=SimpleNamespace(repository=repo),
+            run_manager=SimpleNamespace(runs={"c100": run}),
+        ),
+    }
+    observer = PluginRuntimeObserver("observer", SimpleNamespace(db_path=db, service=services.get))
+    projects = observer.list_projects()
+    assert [item["id"] for item in projects] == ["p"]
+    assert "workspacePath" not in projects[0]
+    project_repo = SimpleNamespace(read_store_lightweight=lambda: read_document_readonly(db, "projects", dict))
+    services["workbench_projects"] = WorkbenchProjectApplicationPort(SimpleNamespace(repository=project_repo))
+    assert observer.list_projects() == projects
+    assert len(observer.list_sessions(limit=200)) == 100
+    assert observer.get_session("missing") is None
+    goal = observer.get_session("c0")["goal"]
+    assert goal["objective"] == "Ship" and goal["round"] == 2
+    assert "constraints" not in goal
+    summary = observer.get_workbench_summary()
+    assert summary["total_sessions"] == 101 and summary["project_count"] == 1
+    assert summary["running_sessions"] == 1 and summary["awaiting_approvals"] == 1
+    snap = observer.get_active_snapshot(limit=1)
+    assert len(snap["sessions"]) == 1
+    assert snap["counts"] == {"total_sessions": 101, "live": 2, "running": 1, "awaiting_user": 1}
+    assert observer.get_active_snapshot(include_idle=False)["counts"]["total_sessions"] == 2
+    assert observer.get_active_snapshot(project_id="other")["counts"]["total_sessions"] == 0
+
+    async def publish(sequence, kind, data):
+        event = AgentSessionEvent(sequence, kind, "tree", "run", datetime.now(timezone.utc), data=data)
+        for projected in workbench_events(event):
+            await run.publish(projected)
+
+    async def scenario():
+        await run.publish({"type": "plan", "payload": {"plan": {"steps": [{"content": "Check"}]}}})
+        await publish(1, "assistant.tool_calls", {
+            "tool_calls": [{"id": "t", "name": "Bash", "arguments": {"command": "pwd"}}],
+        })
+        live = observer.get_session("c100")
+        assert live["current_tool"] == {"name": "Bash", "target": "pwd"}
+        assert live["plan"]["total"] == 1
+        await publish(2, "tool.completed", {"name": "Bash", "call_id": "t", "success": False, "error": "failed"})
+        live = observer.get_session("c100")
+        assert live["current_tool"] is None and live["error_count"] == 1
+
+    asyncio.run(scenario())
+
+
+def test_runtime_subscription_cancelled_on_startup_rollback(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):
+    from cyrene.observability import debug as cy_debug
+
+    subscribed = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def subscribe():
+        try:
+            subscribed.set()
+            await asyncio.Event().wait()
+            yield {"type": "plan"}
+        finally:
+            closed.set()
+
+    def setup(context):
+        async def startup():
+            context.runtime.subscribe_events(lambda event: None)
+            await asyncio.wait_for(subscribed.wait(), 1)
+            raise RuntimeError("startup failed")
+
+        context.on_startup(startup)
+
+    monkeypatch.setattr(cy_debug, "subscribe", subscribe)
+    registry = PluginRegistry(include_core=False)
+    registry.register_pack(
+        PluginPack(id="rollback_observer", description="test", plugins=(), application_setup=setup),
+        source="test",
+    )
+    host = PluginApplicationHost(
+        app=FastAPI(), registry=registry, bot=None, db_path=str(isolated_env / "wb.sqlite3"),
+        data_directory=isolated_env, plugin_directory=isolated_env,
+    )
+    host.attach(APIRouter())
+
+    async def scenario():
+        await host.startup()
+        try:
+            assert host.startup_failures == {"rollback_observer": "startup failed"}
+            # Check while the loop is still running, before shutdown cancels remaining tasks.
+            await asyncio.wait_for(closed.wait(), 1)
+        finally:
+            await host.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_hot_reload_marshals_startup_and_rpc_onto_host_loop(isolated_env: Path):
+    import threading
+
+    plugins_root = isolated_env / "plugins"
+    plugins_root.mkdir(parents=True, exist_ok=True)
+    pack_dir = plugins_root / "loop_check_pack"
+    pack_dir.mkdir()
+    (pack_dir / "__init__.py").write_text(
+        '''import asyncio
+from cyrene.core.plugin import PluginPack
+
+def setup_application(context):
+    state = {"lock": None, "startup_loop_id": 0}
+
+    async def startup():
+        state["startup_loop_id"] = id(asyncio.get_running_loop())
+        state["lock"] = asyncio.Lock()
+        async with state["lock"]:
+            pass
+
+    async def ping(_args, _meta):
+        async with state["lock"]:
+            return {
+                "same_loop": id(asyncio.get_running_loop()) == state["startup_loop_id"],
+                "has_runtime": context.runtime is not None,
+            }
+
+    context.on_startup(startup)
+    context.provide_frontend_method("ping", ping)
+
+plugin_pack = PluginPack(
+    id="loop_check_pack",
+    description="Verify host event loop consistency",
+    plugins=(),
+    application_setup=setup_application,
+    metadata={"i18n": {"en": {"name": "Loop Check"}, "zh": {"name": "循环检查"}}},
+)
+''',
+        encoding="utf-8",
+    )
+
+    app = FastAPI()
+    router = APIRouter()
+    registry = PluginRegistry()
+    host = PluginApplicationHost(
+        app=app, registry=registry, bot=None,
+        db_path=str(isolated_env / "wb.sqlite3"),
+        data_directory=isolated_env, plugin_directory=plugins_root,
+    )
+    host.attach(router)
+
+    # Run the host event loop on a dedicated thread (like uvicorn)
+    host_loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def _run_host():
+        asyncio.set_event_loop(host_loop)
+        host_loop.call_soon(ready.set)
+        host_loop.run_forever()
+
+    thread = threading.Thread(target=_run_host, daemon=True)
+    thread.start()
+    ready.wait(timeout=5)
+    try:
+        asyncio.run_coroutine_threadsafe(host.startup(), host_loop).result(timeout=5)
+
+        # Now invoke reload_user_plugins() + call_frontend_method() from a DIFFERENT loop
+        # (simulating Agent tool execution on a worker thread!)
+        async def agent_worker_flow():
+            await host.reload_user_plugins(seed=False)
+            return await host.call_frontend_method("loop_check_pack", "ping", {})
+
+        res = asyncio.run(agent_worker_flow())
+        assert res == {"same_loop": True, "has_runtime": True}
+    finally:
+        asyncio.run_coroutine_threadsafe(host.shutdown(), host_loop).result(timeout=5)
+        host_loop.call_soon_threadsafe(host_loop.stop)
+        thread.join(timeout=5)
+        host_loop.close()
+
+
+def test_plugin_manager_inspect_call_rpc_new_scaffolds_and_ast_constants(isolated_env: Path):
+    import json
+    from cyrene.core.plugin import PluginContext
+    from cyrene.plugins.builtin.cyrene_plugin_development import tools as dev_tools
+
+    ws = isolated_env / "ws"
+    ws.mkdir()
+    ctx = PluginContext(workspace=ws, data={"language": "zh"})
+
+    # Topic guides work and never break default guide
+    overlay_guide = json.loads(asyncio.run(dev_tools.authoring_guide({"topic": "overlay_widget"}, ctx)))
+    assert overlay_guide["ok"] is True
+    assert "shell.overlay" in overlay_guide["guide"]
+    rt_guide = json.loads(asyncio.run(dev_tools.authoring_guide({"topic": "runtime_observer"}, ctx)))
+    assert rt_guide["ok"] is True
+    assert "get_active_snapshot" in rt_guide["guide"]
+
+    # New scaffold types generate valid packs cleanly
+    for ptype in ("overlay_widget", "theme_pack", "workbench_page"):
+        res = json.loads(asyncio.run(dev_tools.scaffold(
+            {"path": f"demo_{ptype}", "plugin_type": ptype, "pack_id": f"demo_{ptype}", "name": f"Demo {ptype}"},
+            ctx,
+        )))
+        assert res["ok"] is True, res
+        assert res["validation"]["ok"] is True
+
+    # AST module-level constant resolution in validate_pack_directory (no false dynamic metadata warning)
+    const_pack = ws / "const_pack"
+    (const_pack / "ui").mkdir(parents=True)
+    (const_pack / "ui" / "index.html").write_text("<html></html>", encoding="utf-8")
+    (const_pack / "__init__.py").write_text(
+        '''from cyrene.core.plugin import PluginPack
+PACK_ID = "const_pack"
+_VIEWS = ({"id": "main", "entry": "ui/index.html", "title": "Main", "i18n": {}},)
+plugin_pack = PluginPack(
+    id=PACK_ID,
+    description="Constant metadata pack",
+    plugins=(),
+    metadata={"frontend_views": _VIEWS, "i18n": {"en": {"name": "Const"}, "zh": {"name": "常量"}}},
+)
+''',
+        encoding="utf-8",
+    )
+    val = validate_pack_directory(const_pack)
+    assert val["ok"] is True, val
+    assert val["frontend_view_count"] == 1
+    assert not any("dynamic" in w for w in val["warnings"])
+
+    # PluginManager inspect + call_rpc on a live installed pack
+    plugins_root = isolated_env / "plugins_mgr"
+    plugins_root.mkdir()
+    import shutil
+    shutil.copytree(ws / "demo_overlay_widget", plugins_root / "demo_overlay_widget")
+    app = FastAPI()
+    router = APIRouter()
+    registry = PluginRegistry()
+    registry.load_directory(plugins_root)
+    host = PluginApplicationHost(
+        app=app, registry=registry, bot=None,
+        db_path=str(isolated_env / "wb.sqlite3"),
+        data_directory=isolated_env, plugin_directory=plugins_root,
+    )
+    host.attach(router)
+    set_application_plugin_scope(host)
+    asyncio.run(host.startup())
+    try:
+        inspected = json.loads(asyncio.run(dev_tools.manage_plugins(
+            {"action": "inspect", "id": "demo_overlay_widget"}, ctx,
+        )))
+        assert inspected["ok"] is True
+        assert "get_snapshot" in inspected["frontend_methods"]
+        assert "ui_slots" in inspected["elevated_capabilities"]
+        assert inspected["workbench_ui_slots"][0]["slots"] == ["shell.overlay"]
+
+        rpc_res = json.loads(asyncio.run(dev_tools.manage_plugins(
+            {"action": "call_rpc", "id": "demo_overlay_widget", "method": "get_snapshot", "args": {}}, ctx,
+        )))
+        assert rpc_res["ok"] is True
+        assert rpc_res["result"]["ok"] is True
+    finally:
+        asyncio.run(host.shutdown())
+
+
+
 def test_deferred_notifications_deliver_once_without_reinterception(isolated_env, monkeypatch):
     import time
 
@@ -309,3 +675,127 @@ def test_deferred_notifications_deliver_once_without_reinterception(isolated_env
         assert not hub._deferred
 
     asyncio.run(scenario())
+
+
+def test_plugin_audio_assets_capability_notification_sound_and_guide(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):
+    from cyrene.observability import debug as cy_debug
+    from cyrene.plugins.builtin.cyrene_plugin_development import tools as dev_tools
+    from cyrene.plugins.contributions import frontend_views
+    from cyrene.plugins.validation import validate_pack_directory
+
+    pack_dir = isolated_env / "audio_demo"
+    (pack_dir / "ui").mkdir(parents=True)
+    (pack_dir / "assets").mkdir(parents=True)
+    (pack_dir / "sounds").mkdir(parents=True)
+    (pack_dir / "secret").mkdir(parents=True)
+    (pack_dir / "ui" / "index.html").write_text("<html><body>audio</body></html>", encoding="utf-8")
+    wav_header = b"RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88X\x01\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
+    (pack_dir / "assets" / "ding.wav").write_bytes(wav_header)
+    with (pack_dir / "ui" / "limit.wav").open("wb") as audio:
+        audio.truncate(10 * 1024 * 1024)
+    for directory in ("assets", "ui"):
+        with (pack_dir / directory / "large.wav").open("wb") as audio:
+            audio.truncate(10 * 1024 * 1024 + 1)
+    (pack_dir / "sounds" / "pop.mp3").write_bytes(b"ID3test")
+    (pack_dir / "assets" / ".hidden.wav").write_bytes(wav_header)
+    (pack_dir / "secret" / "nope.wav").write_bytes(wav_header)
+    (pack_dir / "__init__.py").write_text(
+        '''from cyrene.core.plugin import PluginPack
+
+plugin_pack = PluginPack(
+    id="audio_demo",
+    description="Audio demo pack",
+    plugins=(),
+    metadata={
+        "i18n": {"en": {"name": "Audio Demo"}, "zh": {"name": "音频示例"}},
+        "frontend_views": (
+            {
+                "id": "main",
+                "entry": "ui/index.html",
+                "title": "Audio View",
+                "host_capabilities": ("audio", "notifications"),
+                "i18n": {},
+            },
+        ),
+    },
+)
+''',
+        encoding="utf-8",
+    )
+
+    val = validate_pack_directory(pack_dir)
+    assert val["ok"] is True, val
+
+    app = FastAPI()
+    router = APIRouter()
+    registry = PluginRegistry()
+    registry.load_directory(isolated_env)
+    pack = next(p for p in registry.list_packs() if p.id == "audio_demo")
+    assert "audio" in frontend_views(pack)[0]["host_capabilities"]
+
+    host = PluginApplicationHost(
+        app=app, registry=registry, bot=None,
+        db_path=str(isolated_env / "wb.sqlite3"),
+        data_directory=isolated_env, plugin_directory=isolated_env,
+    )
+    host.attach(router)
+    register_plugin_routes(router, host=host)
+    app.include_router(router)
+    set_application_plugin_scope(host)
+    asyncio.run(host.startup())
+
+    try:
+        assert host.frontend_asset_path("audio_demo", "assets/ding.wav").name == "ding.wav"
+        assert host.frontend_asset_path("audio_demo", "sounds/pop.mp3").name == "pop.mp3"
+        with pytest.raises(Exception):
+            host.frontend_asset_path("audio_demo", "assets/.hidden.wav")
+        with pytest.raises(Exception):
+            host.frontend_asset_path("audio_demo", "secret/nope.wav")
+        with pytest.raises(Exception):
+            host.frontend_asset_path("audio_demo", "../audio_demo/assets/ding.wav")
+
+        # HTTP serving + notification sound propagation
+        client = TestClient(app)
+        assert host.frontend_asset_path("audio_demo", "ui/limit.wav").name == "limit.wav"
+        for directory in ("assets", "ui"):
+            assert client.get(f"/api/plugins/packs/audio_demo/assets/{directory}/large.wav").status_code == 404
+        resp = client.get("/api/plugins/packs/audio_demo/assets/assets/ding.wav")
+        assert resp.status_code == 200
+        assert resp.content == wav_header
+
+        emitted: list[dict] = []
+        monkeypatch.setattr(cy_debug, "publish_event_sync", lambda ev: emitted.append(dict(ev)))
+        notify_resp = client.post(
+            "/api/plugins/packs/audio_demo/notify",
+            json={"title": "Ping", "body": "Ready", "sound": "assets/ding.wav", "delivery": {"toast": True}},
+        )
+        assert notify_resp.status_code == 200, notify_resp.text
+        notif = notify_resp.json()["notification"]
+        assert notif["delivery"]["sound"] == "assets/ding.wav"
+        toast_events = [e for e in emitted if e.get("type") == "notification_toast"]
+        assert toast_events and toast_events[-1]["sound"] == "assets/ding.wav"
+
+        # Silent by default when sound is omitted
+        emitted.clear()
+        silent_resp = client.post(
+            "/api/plugins/packs/audio_demo/notify",
+            json={"title": "Quiet", "delivery": {"toast": True}},
+        )
+        assert silent_resp.status_code == 200
+        assert silent_resp.json()["notification"]["delivery"]["sound"] == ""
+        toast_events = [e for e in emitted if e.get("type") == "notification_toast"]
+        assert toast_events and toast_events[-1]["sound"] == ""
+    finally:
+        asyncio.run(host.shutdown())
+
+    # Topic guide for audio (EN & ZH)
+    import json
+    from cyrene.core.plugin import PluginContext
+    guide_en = json.loads(asyncio.run(dev_tools.authoring_guide(
+        {"topic": "audio"}, PluginContext(workspace=isolated_env, data={"language": "en"}),
+    )))
+    guide_zh = json.loads(asyncio.run(dev_tools.authoring_guide(
+        {"topic": "audio"}, PluginContext(workspace=isolated_env, data={"language": "zh"}),
+    )))
+    assert guide_en["ok"] is True and "sdk.audio.playCue" in guide_en["guide"]
+    assert guide_zh["ok"] is True and "sdk.audio.playCue" in guide_zh["guide"]

@@ -11,6 +11,7 @@ function resolveWorkbenchService(name) {
 
 var workbenchServices = Object.freeze({
   api: function () { return resolveWorkbenchService("api"); },
+  audio: function () { return resolveWorkbenchService("audio"); },
   browser: function () { return resolveWorkbenchService("browser"); },
   browserOverlays: function () { return resolveWorkbenchService("browser-overlays"); },
   codeHighlight: function () { return resolveWorkbenchService("codeHighlight"); },

@@ -108,11 +108,13 @@ def apply_inline_model_start(
             msg = {"role": "user", "content": content}
             new_messages.append(msg)
             added_tokens += message_token_estimate(msg)
+    base_surface = prepared.surface_tokens or (prepared.message_tokens + prepared.tool_tokens)
     return mounted_leaf, replace(
         prepared,
         trigger_id=mounted_leaf.id,
         messages=new_messages,
         message_tokens=prepared.message_tokens + added_tokens,
+        surface_tokens=base_surface + added_tokens,
         compaction_tokens=prepared.compaction_tokens + added_tokens,
         routing_tokens=prepared.routing_tokens + added_tokens,
     )

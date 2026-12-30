@@ -79,6 +79,13 @@
       call: function (method, args, timeoutMs) { return sendRequest("call", method, args, timeoutMs ? { timeoutMs: timeoutMs } : null); },
       hostCall: function (method, args) { return sendRequest("host-call", method, args); },
       notify: function (payload) { return sendRequest("host-call", "notifications.send", payload); },
+      audio: {
+        playCue: function (preset, opts) { return sendRequest("host-call", "audio.playCue", Object.assign({ preset: preset || "chime" }, opts || {})); },
+        playAsset: function (path, opts) { return sendRequest("host-call", "audio.playAsset", Object.assign({ path: path || "" }, opts || {})); },
+        speak: function (text, opts) { return sendRequest("host-call", "audio.speak", Object.assign({ text: text || "" }, opts || {})); },
+        stop: function () { return sendRequest("host-call", "audio.stop", {}); },
+        listCues: function () { return sendRequest("host-call", "audio.listCues", {}); },
+      },
       setState: function (patch) { post({ type: "state", state: patch || {} }); },
       resize: reportResize,
       onInit: function (fn) { initListeners.push(fn); if (lastInit) fn(lastInit); },

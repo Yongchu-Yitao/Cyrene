@@ -184,7 +184,205 @@ function wbcContextUsageState(data) {
     fillLevel: fillLevel,
     barColor: colors.context,
     compaction: data.compaction || {},
+    dynamicContexts: data.dynamicContexts || null,
   };
+}
+
+function wbcContextUsageBase(state, compacted, count) {
+  if (compacted) return wbcT("workbenchChat.ctx.compacted", "Compacted {n} times", { n: count });
+  if (state && state.limit > 0) {
+    return wbcT("workbenchChat.ctx.compactAt", "Compaction triggers at {pct}%", { pct: state.triggerPct });
+  }
+  return "";
+}
+
+function wbcContextUsageSuffix(dc) {
+  var ctxCount = dc ? Number(dc.totalCount || 0) : 0;
+  if (ctxCount === 1) return wbcT("workbenchChat.ctx.contextsUsedSuffixSingle", " · 1 context used");
+  if (ctxCount > 1) return wbcT("workbenchChat.ctx.contextsUsedSuffix", " · {count} contexts used", { count: ctxCount });
+  return "";
+}
+
+function wbcContextUsageNote(state) {
+  var compaction = (state && state.compaction) || {};
+  var count = Number(compaction.count || 0);
+  var compacted = Boolean(compaction.active) && count > 0;
+  var base = wbcContextUsageBase(state, compacted, count);
+  var suffix = wbcContextUsageSuffix(state && state.dynamicContexts);
+  var text = base ? (base + suffix) : suffix.replace(/^\s*·\s*/, "");
+  return { text: text, hot: compacted };
+}
+
+function wbcFormatContextShare(tokens, ratio, formatTokens) {
+  var num = Number(tokens || 0);
+  var hasRatio = typeof ratio === "number" && Number.isFinite(ratio);
+  if (num <= 0 && (!hasRatio || ratio <= 0)) return "—";
+  var tokText = formatTokens(num);
+  if (!hasRatio) return tokText;
+  var pctVal = ratio * 100;
+  var pctText = pctVal > 0 && pctVal < 1 ? "<1%" : (Math.round(pctVal) + "%");
+  return tokText + " · " + pctText;
+}
+
+function wbcResolveDynamicContexts(data) {
+  if (data && data.dynamicContexts && typeof data.dynamicContexts === "object") {
+    return data.dynamicContexts;
+  }
+  var used = Number(data && data.contextUsed || 0);
+  var limit = Number(data && data.contextLimit || 0);
+  if (used <= 0) {
+    return { totalCount: 0, current: null, switchedCount: 0, switchedTokens: 0, switchedRatio: null, archivedCount: 0, archivedTokens: 0, archivedRatio: null, switched: [], archived: [] };
+  }
+  return {
+    totalCount: 1,
+    current: { id: "shared", title: "", isDefault: true, status: "active", tokens: used, ratio: limit > 0 ? used / limit : null },
+    switchedCount: 0,
+    switchedTokens: 0,
+    switchedRatio: limit > 0 ? 0 : null,
+    archivedCount: 0,
+    archivedTokens: 0,
+    archivedRatio: limit > 0 ? 0 : null,
+    switched: [],
+    archived: [],
+  };
+}
+
+function wbcDynamicContextLabel(item) {
+  var defaultLabel = wbcT("workbenchChat.dynamicContext.defaultName", "Default context");
+  if (!item) return defaultLabel;
+  var title = String(item.title || "").trim();
+  var id = String(item.id || "").trim();
+  var isRawId = !!(title && id && title === id && /^ctx_[0-9a-f]+$/i.test(id));
+  if (item.isDefault && (!title || isRawId)) return defaultLabel;
+  if (title && !isRawId) return title;
+  return wbcT("workbenchChat.dynamicContext.untitled", "Untitled");
+}
+
+function WbcDynamicContextGroupRow({ tone, label, count, tokens, ratio, items, formatTokens }) {
+  var [open, setOpen] = useWbcState(false);
+  var list = Array.isArray(items) ? items : [];
+  var countTag = wbcT("workbenchChat.dynamicContext.countTag", "{count}", { count: count });
+  var metric = count > 0 ? wbcFormatContextShare(tokens, ratio, formatTokens) : "—";
+
+  if (!list.length) {
+    return (
+      <div className="wbc-dynctx-group">
+        <div className="wbc-dynctx-row">
+          <i className={"wbc-dynctx-dot is-" + tone} aria-hidden="true" />
+          <span className="wbc-dynctx-label">
+            <span>{label}</span>
+            <small>{countTag}</small>
+          </span>
+          <em className="wbc-dynctx-metric">{metric}</em>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={"wbc-dynctx-group" + (open ? " is-open" : " is-collapsed")}>
+      <button
+        type="button"
+        className="wbc-dynctx-row is-toggle"
+        aria-expanded={open ? "true" : "false"}
+        onClick={function () { setOpen(function (v) { return !v; }); }}
+      >
+        <i className={"wbc-dynctx-dot is-" + tone} aria-hidden="true" />
+        <span className="wbc-dynctx-label">
+          <span>{label}</span>
+          <small>{countTag}</small>
+        </span>
+        <em className="wbc-dynctx-metric">{metric}</em>
+        <span className="wbc-dynctx-chevron" aria-hidden="true">{WBC_ICONS.chevronDown}</span>
+      </button>
+      <div className="wbc-dynctx-collapse" aria-hidden={open ? "false" : "true"}>
+        <div className="wbc-dynctx-collapse-inner">
+          <div className="wbc-dynctx-sublist">
+            {list.map(function (item) {
+              var subMetric = wbcFormatContextShare(item.tokens, item.ratio, formatTokens);
+              var itemName = wbcDynamicContextLabel(item);
+              return (
+                <div key={item.id} className="wbc-dynctx-subrow" title={item.summary || itemName}>
+                  <span className="wbc-dynctx-subname">{itemName}</span>
+                  <em className="wbc-dynctx-metric">{subMetric}</em>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function wbcDynamicContextCurrentView(current, fmt) {
+  var name = wbcDynamicContextLabel(current);
+  if (!current) return { name: name, title: name, metric: "—" };
+  return {
+    name: name,
+    title: current.summary || name,
+    metric: wbcFormatContextShare(current.tokens, current.ratio, fmt),
+  };
+}
+
+function WbcDynamicContextSection({ data, formatTokens }) {
+  var fmt = typeof formatTokens === "function" ? formatTokens : String;
+  var dc = wbcResolveDynamicContexts(data);
+  var totalCount = Number(dc.totalCount || 0);
+  var currentView = wbcDynamicContextCurrentView(dc.current, fmt);
+  var title = wbcT("workbenchChat.dynamicContext.title", "Dynamic context");
+  var totalBadge = totalCount > 0
+    ? wbcT("workbenchChat.dynamicContext.totalCount", "{count} total", { count: totalCount })
+    : "—";
+
+  return (
+    <section className="workbench-side-section wbc-dynamic-context" aria-label={title}>
+      <div className="wbc-context-empty-head wbc-dynctx-head">
+        <span className="wbc-context-empty-label">{title}</span>
+        <b>{totalBadge}</b>
+      </div>
+      {totalCount === 0 ? (
+        <div className="wbc-context-empty-module">
+          <div className="wbc-side-empty">
+            <p>{wbcT("workbenchChat.dynamicContext.empty", "No dynamic context data yet.")}</p>
+          </div>
+        </div>
+      ) : (
+        <div className="wbc-dynctx-list">
+          <div className="wbc-dynctx-group is-current">
+            <div className="wbc-dynctx-row">
+              <i className="wbc-dynctx-dot is-active" aria-hidden="true" />
+              <span className="wbc-dynctx-label">
+                <span>{wbcT("workbenchChat.dynamicContext.current", "Current context")}</span>
+              </span>
+              <em className="wbc-dynctx-metric">{currentView.metric}</em>
+            </div>
+            <div className="wbc-dynctx-current-title" title={currentView.title}>
+              {currentView.name}
+            </div>
+          </div>
+          <WbcDynamicContextGroupRow
+            tone="switched"
+            label={wbcT("workbenchChat.dynamicContext.switched", "Switched")}
+            count={Number(dc.switchedCount || 0)}
+            tokens={Number(dc.switchedTokens || 0)}
+            ratio={dc.switchedRatio}
+            items={dc.switched}
+            formatTokens={fmt}
+          />
+          <WbcDynamicContextGroupRow
+            tone="archived"
+            label={wbcT("workbenchChat.dynamicContext.archived", "Archived")}
+            count={Number(dc.archivedCount || 0)}
+            tokens={Number(dc.archivedTokens || 0)}
+            ratio={dc.archivedRatio}
+            items={dc.archived}
+            formatTokens={fmt}
+          />
+        </div>
+      )}
+    </section>
+  );
 }
 
 function wbcCacheBarColor(hit, miss) {
@@ -315,12 +513,15 @@ function wbcOrderContextLayers(layers) {
 }
 
 function wbcContextToolBlockLabel(block) {
+  if (block && (block.type === "tool_schema" || block.id === "tool.definitions")) {
+    return wbcT("workbenchChat.ctxTools.definitions", "Tool definitions");
+  }
   if (block && block.type === "tool_other") {
     var count = Number(block.otherToolCount || 0);
     return wbcT("workbenchChat.ctxTools.other", "Other tools ({count})", { count: count });
   }
   var raw = String((block && (block.toolName || block.reason)) || "").trim();
-  if (!raw) return wbcT("workbenchChat.ctx.seg.tool", "Tools");
+  if (!raw || raw === "tool") return wbcT("workbenchChat.ctx.seg.tool", "Tools");
   return wbcT("toolName." + raw, raw);
 }
 
@@ -634,6 +835,7 @@ export {
   WBC_SIDE_TAB_TONES,
   WbcAnimatedPanelLayer,
   WbcCopyableId,
+  WbcDynamicContextSection,
   WbcSideSplitDock,
   useWbcAnimatedPresence,
   useWbcContextHoverSync,
@@ -651,10 +853,13 @@ export {
   wbcContextToolBlockLabel,
   wbcContextToolBlockTitle,
   wbcContextToolDotClass,
+  wbcContextUsageNote,
   wbcContextUsageState,
+  wbcFormatContextShare,
   wbcGripMenuSurfaceProps,
   wbcOrderContextLayers,
   wbcResolveContextHoverFromElement,
+  wbcResolveDynamicContexts,
   wbcSameContextHover,
   wbcSideChangesMeta,
   wbcSideContextMeta,

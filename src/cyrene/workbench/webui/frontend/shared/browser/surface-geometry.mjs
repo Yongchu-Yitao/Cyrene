@@ -2,6 +2,14 @@
 // Keeps Electron from receiving offscreen or mid-swap coordinates that can
 // strand both the page view and an anchored tab picker outside the viewport.
 
+export function isLaunchScreenActive(doc) {
+  if (!doc) return false;
+  const root = doc.documentElement;
+  if (root && root.dataset && root.dataset.launchScreen === "active") return true;
+  if (typeof doc.getElementById === "function" && doc.getElementById("cyrene-launch-screen")) return true;
+  return false;
+}
+
 export function isBrowserSurfaceMoving(node) {
   return Boolean(node && node.closest && node.closest("[data-pane-swap-moving]"));
 }
@@ -17,6 +25,8 @@ export function isBrowserSurfaceOffscreen(rect, viewportWidth, viewportHeight) {
 
 export function shouldHideBrowserSurface(visible, obscured, interacting, node, rect, win) {
   if (!visible || obscured || interacting || !node) return true;
+  const doc = (node && node.ownerDocument) || (win && win.document) || null;
+  if (isLaunchScreenActive(doc)) return true;
   if (isBrowserSurfaceMoving(node)) return true;
   const vw = win ? Number(win.innerWidth) || 0 : 0;
   const vh = win ? Number(win.innerHeight) || 0 : 0;

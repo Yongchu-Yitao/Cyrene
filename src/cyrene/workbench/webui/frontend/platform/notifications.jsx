@@ -141,10 +141,20 @@ function buildNotificationToastActions(item) {
   });
 }
 
+function triggerNotificationSound(item, event) {
+  var delivery = item && item.delivery && typeof item.delivery === "object" ? item.delivery : {};
+  var sound = String(delivery.sound || (item && item.sound) || (event && event.sound) || "").trim();
+  if (!sound) return;
+  try {
+    workbenchServices.audio().playNotificationSound(sound, String((item && item.packId) || ""));
+  } catch (error) {}
+}
+
 function handleToastEvent(event) {
   var item = event && typeof event.notification === "object" && event.notification ? event.notification : event;
   if (!item || !item.title) return;
   showDesktopNotificationIfHidden(item);
+  triggerNotificationSound(item, event);
   var feedback;
   try { feedback = workbenchServices.feedback(); } catch (error) { return; }
   if (!feedback || typeof feedback.showToast !== "function") return;

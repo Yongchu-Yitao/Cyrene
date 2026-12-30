@@ -53,17 +53,19 @@ function wbcClampSideSplitWidthForPage(value, page) {
 }
 
 function WbcSplitPickerMenu({ open, className, children, ...props }) {
-  var [mounted, setMounted] = useWbcState(Boolean(open));
+  var hasChildren = React.Children.count(children) > 0;
+  var isOpen = Boolean(open && hasChildren);
+  var [mounted, setMounted] = useWbcState(isOpen);
   useWbcEffect(function () {
-    if (open) {
+    if (isOpen) {
       setMounted(true);
       return undefined;
     }
     var timer = setTimeout(function () { setMounted(false); }, 260);
     return function () { clearTimeout(timer); };
-  }, [open]);
-  if (!mounted) return null;
-  return <div {...props} className={(className || "wbc-side-agent-split-menu") + (open ? " open" : " closing")}>{children}</div>;
+  }, [isOpen]);
+  if (!mounted || !hasChildren) return null;
+  return <div {...props} className={(className || "wbc-side-agent-split-menu") + (isOpen ? " open" : " closing")}>{children}</div>;
 }
 
 function wbcFormatTime(value) {

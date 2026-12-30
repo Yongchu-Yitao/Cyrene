@@ -498,6 +498,31 @@ function wbcPaneCardLocation(layout, cardId) {
   return null;
 }
 
+function wbcPlaceExternalAxisCard(next, card, edge, targetCardId) {
+  var axisTarget = wbcPaneCardLocation(next, targetCardId);
+  if (!axisTarget) return null;
+  var totalCards = next.left.length + next.right.length;
+  if (totalCards === 1) {
+    next.left = edge === "left" ? [card] : [axisTarget.card];
+    next.right = edge === "right" ? [card] : [axisTarget.card];
+    return next;
+  }
+  var targetStack = next[axisTarget.side] || [];
+  var emptyOpposite = axisTarget.side === "left" ? "right" : "left";
+  if (targetStack.length !== 2 || (next[emptyOpposite] || []).length) return null;
+  var stackRatio = axisTarget.side === "right" ? next.rightRatio : next.leftRatio;
+  if (edge === "left") {
+    next.left = [card];
+    next.right = targetStack;
+    next.rightRatio = stackRatio;
+  } else {
+    next.left = targetStack;
+    next.right = [card];
+    next.leftRatio = stackRatio;
+  }
+  return next;
+}
+
 function wbcPlacePaneCard(layout, card, side, edge, sourceCardId, targetCardId) {
   var next = wbcNormalizePaneLayout(layout, "");
   next = {
@@ -522,13 +547,8 @@ function wbcPlacePaneCard(layout, card, side, edge, sourceCardId, targetCardId) 
     }
   }
   if ((edge === "left" || edge === "right") && !source) {
-    var axisTarget = wbcPaneCardLocation(next, targetCardId);
-    var totalCards = next.left.length + next.right.length;
-    if (axisTarget && totalCards === 1) {
-      next.left = edge === "left" ? [card] : [axisTarget.card];
-      next.right = edge === "right" ? [card] : [axisTarget.card];
-      return next;
-    }
+    var axisPlaced = wbcPlaceExternalAxisCard(next, card, edge, targetCardId);
+    if (axisPlaced) return axisPlaced;
   }
   if (edge === "replace" && source && String(sourceCardId) === String(targetCardId || "")) return next;
   if (edge === "replace" && source && source.side !== targetSide) {

@@ -123,7 +123,16 @@ function WbcGoalConfirmationDialog({ chat, onGoalChanged }) {
     setError("");
   }, [key]);
 
-  if (!shouldOpen || dismissedKey === key) return null;
+  var modalOpen = Boolean(shouldOpen && dismissedKey !== key);
+  useWbcEffect(function () {
+    if (!modalOpen) return undefined;
+    var overlays = typeof window !== "undefined" && window.CyreneUI && window.CyreneUI.browserOverlays;
+    if (!overlays || typeof overlays.adjust !== "function") return undefined;
+    overlays.adjust(1);
+    return function () { overlays.adjust(-1); };
+  }, [modalOpen]);
+
+  if (!modalOpen) return null;
   var payload = goalPayload(draft);
   var valid = payload.objective.length >= 3 && payload.acceptanceCriteria.length > 0 && !saving;
 

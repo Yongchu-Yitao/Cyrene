@@ -6,8 +6,8 @@ import { mountPluginMarkdownBlock } from "./plugin-renderers.jsx"
 // Inject floating hover actions, inline editing, and auto-hide scrollbars into
 // Workbench Markdown code blocks. Uses MutationObserver for dynamic messages.
 
-var _selectors = [".wbc-thread", ".wbc-side-body"];
-var _watched = {};
+var _containerSelector = ".wbc-thread, .wbc-side-body";
+var _watched = typeof Map === "function" ? new Map() : null;
 var _rootObserver = null;
 var _scanRaf = 0;
 var _disposed = false;
@@ -128,12 +128,8 @@ function scanMessages(root) {
   if (root.tagName === "PRE") addActions(root);
 }
 
-function watchContainer(selector, container) {
-  var prev = _watched[selector];
-  if (prev) {
-    if (prev.node === container) return;
-    prev.observer.disconnect();
-  }
+function watchContainer(container) {
+  if (!_watched || _watched.has(container)) return;
   scanMessages(container);
   var observer = new MutationObserver(function (mutations) {
     for (var i = 0; i < mutations.length; i++) {
@@ -144,20 +140,25 @@ function watchContainer(selector, container) {
     }
   });
   observer.observe(container, { childList: true, subtree: true });
-  _watched[selector] = { node: container, observer: observer };
+  _watched.set(container, observer);
+}
+
+function pruneDisconnectedContainers() {
+  if (!_watched) return;
+  _watched.forEach(function (observer, container) {
+    if (!container || !container.isConnected) {
+      observer.disconnect();
+      _watched.delete(container);
+    }
+  });
 }
 
 function start() {
-  if (_disposed) return;
-  for (var i = 0; i < _selectors.length; i++) {
-    var selector = _selectors[i];
-    var container = document.querySelector(selector);
-    if (container) {
-      watchContainer(selector, container);
-    } else if (_watched[selector]) {
-      _watched[selector].observer.disconnect();
-      delete _watched[selector];
-    }
+  if (_disposed || !_watched) return;
+  pruneDisconnectedContainers();
+  var containers = document.querySelectorAll(_containerSelector);
+  for (var i = 0; i < containers.length; i++) {
+    watchContainer(containers[i]);
   }
 }
 
@@ -169,18 +170,37 @@ function scheduleStart() {
   });
 }
 
+function mutationHasContainer(mutations) {
+  for (var i = 0; i < mutations.length; i++) {
+    var added = mutations[i].addedNodes;
+    for (var j = 0; j < added.length; j++) {
+      var node = added[j];
+      if (node.nodeType !== 1) continue;
+      if ((node.matches && node.matches(_containerSelector)) || (node.querySelector && node.querySelector(_containerSelector))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasDisconnectedWatched() {
+  if (!_watched) return false;
+  var detached = false;
+  _watched.forEach(function (_observer, container) {
+    if (!container || !container.isConnected) detached = true;
+  });
+  return detached;
+}
+
 function init() {
   if (_disposed || _rootObserver) return;
   start();
   var target = document.getElementById("root") || document.body;
   if (target && typeof MutationObserver === "function") {
-    _rootObserver = new MutationObserver(function () {
-      for (var i = 0; i < _selectors.length; i++) {
-        var watched = _watched[_selectors[i]];
-        if (!watched || !watched.node || !watched.node.isConnected) {
-          scheduleStart();
-          return;
-        }
+    _rootObserver = new MutationObserver(function (mutations) {
+      if (mutationHasContainer(mutations) || hasDisconnectedWatched()) {
+        scheduleStart();
       }
     });
     _rootObserver.observe(target, { childList: true, subtree: true });
@@ -202,10 +222,10 @@ function dispose() {
     _scrollbars.dispose();
     _scrollbars = null;
   }
-  Object.keys(_watched).forEach(function (selector) {
-    _watched[selector].observer.disconnect();
-    delete _watched[selector];
-  });
+  if (_watched) {
+    _watched.forEach(function (observer) { observer.disconnect(); });
+    _watched.clear();
+  }
   window.removeEventListener("cyrene:page-invalidated", dispose);
   window.removeEventListener("cyrene:i18n-changed", localizeActions);
 }

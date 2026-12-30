@@ -1,5 +1,5 @@
 import { WBC_ICONS, useWbcEffect, useWbcRef, useWbcState, wbcT } from "../../workbench-chat.jsx"
-import { readPortalTheme } from "../../shared/overlay/anchored-popover.jsx"
+import { readPortalTheme, useBrowserOverlayGuard } from "../../shared/overlay/anchored-popover.jsx"
 import { WbcPluginMenuItems } from "../chat/plugin-chat-extensions.jsx"
 
 var SELECTION_MENU_ESTIMATED_HEIGHT = 48;
@@ -167,6 +167,7 @@ function useSideChatSelection({ enabled, threadRef, chatId, onAskSelection }) {
 }
 
 function WbcSideChatSelectionMenu({ menu, menuRef, onAsk, onClose }) {
+  useBrowserOverlayGuard(Boolean(menu));
   if (!menu || typeof ReactDOM === "undefined" || !document.body) return null;
   var portalTheme = menu.portalTheme || readPortalTheme();
   return ReactDOM.createPortal((

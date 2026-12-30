@@ -21,9 +21,14 @@ export function AssistantTaskGroup({ task, chat, menuActions, query, matches, ha
   }
   React.useEffect(function () {
     if (!menu) return;
+    var overlays = typeof window !== "undefined" && window.CyreneUI && window.CyreneUI.browserOverlays;
+    if (overlays && typeof overlays.adjust === "function") overlays.adjust(1);
     function escape(event) { if (event.key === "Escape") closeMenu(); }
     window.addEventListener("keydown", escape);
-    return function () { window.removeEventListener("keydown", escape); };
+    return function () {
+      window.removeEventListener("keydown", escape);
+      if (overlays && typeof overlays.adjust === "function") overlays.adjust(-1);
+    };
   }, [menu]);
   var key = "cyrene.assistant.task-group." + task.session_id;
   var [collapsed, setCollapsed] = React.useState(function () {

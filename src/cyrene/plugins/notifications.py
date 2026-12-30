@@ -152,7 +152,7 @@ def _sanitize_delivery(raw: Any, *, severity: str) -> dict[str, Any]:
         "droplet_pulse": body.get("droplet_pulse", persist) is not False,
         "desktop": bool(desktop),
         "channels": channels,
-        "sound": _clamp(body.get("sound"), 32) if body.get("sound") else "",
+        "sound": _clamp(body.get("sound"), 96) if body.get("sound") else "",
         "silent_update": bool(body.get("silent_update", False)),
     }
 
@@ -164,6 +164,34 @@ def _scope_dedupe_key(pack_id: str, dedupe_key: str) -> str:
     if pack_id and not key.startswith(f"{pack_id}:"):
         return f"{pack_id}:{key}"[:128]
     return key
+
+
+def _apply_interceptor_patch(current: dict[str, Any], patch: Mapping[str, Any]) -> None:
+    for key in ("title", "body", "severity", "category", "tab", "sound"):
+        if key in patch and patch[key] is not None:
+            current[key] = str(patch[key])
+    if isinstance(patch.get("delivery"), Mapping):
+        current["delivery"] = {**dict(current.get("delivery") or {}), **dict(patch["delivery"])}
+    if "sound" in patch and patch["sound"] is not None:
+        current["delivery"] = {**dict(current.get("delivery") or {}), "sound": _clamp(patch["sound"], 96)}
+    if isinstance(patch.get("actions"), Sequence):
+        current["actions"] = _sanitize_actions(patch["actions"], str(current.get("packId") or ""))
+    if isinstance(patch.get("target"), Mapping):
+        t = _sanitize_target(patch["target"], str(current.get("packId") or ""))
+        if t is not None:
+            current["target"] = t
+
+
+def _merge_update_delivery(existing: Mapping[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
+    merged = {
+        **dict(existing.get("delivery") or {}),
+        **(dict(patch["delivery"]) if isinstance(patch.get("delivery"), Mapping) else {}),
+    }
+    if "silent_update" in patch:
+        merged["silent_update"] = bool(patch["silent_update"])
+    if "sound" in patch:
+        merged["sound"] = _clamp(patch["sound"], 96) if patch["sound"] else ""
+    return merged
 
 
 class NotificationHub:
@@ -284,18 +312,7 @@ class NotificationHub:
                 self._defer(current, deliver_at, notification_id)
                 return "defer", current
             if decision == "modify" and isinstance(raw.get("patch"), Mapping):
-                patch = raw["patch"]
-                for key in ("title", "body", "severity", "category", "tab", "sound"):
-                    if key in patch and patch[key] is not None:
-                        current[key] = str(patch[key])
-                if isinstance(patch.get("delivery"), Mapping):
-                    current["delivery"] = {**dict(current.get("delivery") or {}), **dict(patch["delivery"])}
-                if isinstance(patch.get("actions"), Sequence):
-                    current["actions"] = _sanitize_actions(patch["actions"], str(current.get("packId") or ""))
-                if isinstance(patch.get("target"), Mapping):
-                    t = _sanitize_target(patch["target"], str(current.get("packId") or ""))
-                    if t is not None:
-                        current["target"] = t
+                _apply_interceptor_patch(current, raw["patch"])
         return "pass", current
 
     @staticmethod
@@ -303,6 +320,8 @@ class NotificationHub:
         try:
             from cyrene.observability.debug import publish_event_sync
 
+            delivery = item.get("delivery") if isinstance(item.get("delivery"), Mapping) else {}
+            sound = str(item.get("sound") or delivery.get("sound") or "")
             publish_event_sync({
                 "type": "notification_toast",
                 "notification": dict(item),
@@ -311,6 +330,7 @@ class NotificationHub:
                 "severity": str(item.get("severity") or "info"),
                 "pack_id": str(item.get("packId") or ""),
                 "dedupe_key": str(item.get("dedupeKey") or ""),
+                "sound": sound,
                 "ts": datetime.now(timezone.utc).isoformat(),
             })
         except Exception:
@@ -375,6 +395,7 @@ class NotificationHub:
         target: Mapping[str, Any] | None = None,
         actions: Sequence[Mapping[str, Any]] = (),
         delivery: Mapping[str, Any] | None = None,
+        sound: str = "",
         ttl_seconds: int | None = None,
         project_ref: str | None = None,
         source: str = "",
@@ -394,6 +415,8 @@ class NotificationHub:
         if sev not in _SEVERITIES:
             sev = "info"
         norm_delivery = _sanitize_delivery(delivery, severity=sev)
+        if sound and not norm_delivery.get("sound"):
+            norm_delivery["sound"] = _clamp(sound, 96)
         scoped_dedupe = _scope_dedupe_key(pid, dedupe_key)
         clean_category = _clamp(category or tab or "system", 128)
         prog: float | None = None
@@ -508,12 +531,7 @@ class NotificationHub:
         if existing is None:
             raise LookupError(f"Notification not found: {key}")
 
-        merged_delivery = {
-            **dict(existing.get("delivery") or {}),
-            **(dict(patch.get("delivery")) if isinstance(patch.get("delivery"), Mapping) else {}),
-        }
-        if "silent_update" in patch:
-            merged_delivery["silent_update"] = bool(patch["silent_update"])
+        merged_delivery = _merge_update_delivery(existing, patch)
 
         return await self.send(
             title=str(patch.get("title") if patch.get("title") is not None else existing.get("title") or ""),

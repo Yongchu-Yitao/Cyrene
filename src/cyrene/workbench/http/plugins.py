@@ -849,7 +849,7 @@ def register_plugin_routes(
                     for k in (
                         "title", "body", "category", "tab", "severity",
                         "group_key", "icon", "progress", "target", "actions",
-                        "delivery", "ttl_seconds", "project_ref", "source_label",
+                        "delivery", "sound", "ttl_seconds", "project_ref", "source_label",
                         "link_label", "meta", "silent_update",
                     )
                     if k in body
@@ -860,7 +860,7 @@ def register_plugin_routes(
                     k: body[k]
                     for k in (
                         "category", "tab", "severity", "dedupe_key", "group_key",
-                        "icon", "progress", "target", "actions", "delivery",
+                        "icon", "progress", "target", "actions", "delivery", "sound",
                         "ttl_seconds", "project_ref", "source_label",
                         "link_label", "meta",
                     )

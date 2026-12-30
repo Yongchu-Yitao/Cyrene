@@ -77,6 +77,10 @@
   padding: 4px 18px var(--wbc-thread-inset-bottom);
 }
 
+.wbc-pane-card > .wbc-conversation-split > .wbc-chat-split-stage .wbc-thread {
+  padding-top: var(--wbc-thread-inset-top, 36px);
+}
+
 /* Apply the compact, even transcript inset after both main and split thread
    defaults so the lifted preview keeps readable space around its content. */
 .wbc-split-drag-ghost .wbc-thread {

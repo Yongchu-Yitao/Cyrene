@@ -15,8 +15,8 @@ import { wbcWorkspaceSurfaceDescriptor, useWbcWorkspaceSurfaceState, useWbcSurfa
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { wbcSaveDraftAgentBinding } from "./capabilities.jsx"
 import { PluginFrontendService, PluginView } from "../../platform/plugins.jsx"
-import { WbcVoice, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcPaneCardLocation, wbcChatCache, wbcChatSideDropZone, wbcChatSideZoneRect, wbcClampSideSplitWidth, wbcClampSideSplitWidthForPage, wbcDefaultPaneLayout, wbcErrorText, wbcFileViewKind, wbcHasChatDrag, wbcHasPluginViewDrag, wbcHasResourceDrag, wbcHasSplitDrag, wbcLastChatByProject, wbcLoadDraftAgentBinding, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcNotifyBrowserWindowInteraction, wbcOpenAgentDetail, wbcPreserveLiveTimelineAnchors, wbcReadChatDrag, wbcReadPluginViewDrag, wbcT } from "../../workbench-chat.jsx"
-import { WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, wbcArtifactFileKey, wbcChatArtifactFiles } from "./split-pane.jsx"
+import { WbcVoice, WorkbenchChatModel, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcPaneCardLocation, wbcChatCache, wbcClampSideSplitWidth, wbcClampSideSplitWidthForPage, wbcDefaultPaneLayout, wbcErrorText, wbcFileViewKind, wbcHasChatDrag, wbcHasPluginViewDrag, wbcHasResourceDrag, wbcHasSplitDrag, wbcLastChatByProject, wbcLoadDraftAgentBinding, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcNotifyBrowserWindowInteraction, wbcOpenAgentDetail, wbcPreserveLiveTimelineAnchors, wbcT } from "../../workbench-chat.jsx"
+import { WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcChatSplit, WbcChatSplitHost, WbcMapPaneContent, WbcMapSplitHost, WbcPaneAxisDropLayer, WbcPaneCardFrame, WbcPaneColumnResizer, WbcPaneContextTrackDropSurface, WbcPaneRowResizer, WbcSide, WbcSplitGripBar, WbcSubagentsSplitHost, WbcSubagentsTab, wbcArtifactFileKey, wbcArtifactPickerItems, wbcChatArtifactFiles } from "./split-pane.jsx"
 import { WbcAnimatedPanelLayer } from "./conversation-panel-ui.jsx"
 import { useSideChatController } from "../side-chat/side-chat-controller.jsx"
 import { WbcSideChatPane } from "../side-chat/side-chat-pane.jsx"
@@ -35,7 +35,6 @@ import { wbcPaneWorkspacePresentation } from "./pane-workspace.jsx"
 import { wbcCancelPaneCardDetachment, wbcClearPaneCardDetachSubscription, wbcCompletePaneCardDetachment, wbcPaneCardDetachIpcPayload, wbcRestoreReturnedDetachedPane } from "./pane-detachment.jsx"
 import { wbcStartSplitDrag } from "./split-drag-controller.jsx"
 import { wbcFinishPaneCardDrag, wbcStartPaneCardDrag } from "./pane-card-drag-controller.jsx"
-import { wbcHandleResourceSplitDragOver, wbcHandleResourceSplitDrop, wbcResourceSplitDropGeometry, wbcResourceSplitSideAt } from "./page-drop-controller.jsx"
 import { wbcHandlePaneDrop, wbcPlaceExistingPaneCard } from "./pane-drop-controller.jsx"
 import { WbcPaneSemanticController, wbcPaneSemanticNodeId } from "./pane-semantic-controller.jsx"
 import { WbcViewerPageBridge } from "./viewer-page-bridge.jsx"
@@ -53,6 +52,17 @@ import { wbWorkspaceTabsFromPaneLayouts } from "./workspace-tabs.jsx"
 import { wbcClearPaneWorkspace, wbcReadPaneWorkspace, wbcValidatePaneWorkspace, wbcWritePaneWorkspace } from "./pane-workspace-persistence.mjs"
 
 // Workbench chat feature module with explicit ESM dependencies.
+function wbcPaneArtifactItems(ownerChatId, activeChatId, chatCache, fallbackItems) {
+  var id = String(ownerChatId || "");
+  var cached = id && chatCache && chatCache.details ? chatCache.details[id] : null;
+  if (!cached) return fallbackItems;
+  if (id === String(activeChatId || "") && Array.isArray(fallbackItems) && fallbackItems.length) {
+    return fallbackItems;
+  }
+  var items = wbcChatArtifactFiles(cached);
+  return items.length ? items : fallbackItems;
+}
+
 function wbcCompleteBrowserTakeover(activeChat, payload, handleAnswer) {
   var pending = activeChat && activeChat.pendingQuestion;
   if (!pending || !pending.id) {
@@ -141,6 +151,10 @@ function buildRightColumnCloseAction(side, owner, pinnedCards, pinnedPlacement, 
     if (closeCompanion) closeCompanion();
     if (unpin) await unpin();
   };
+}
+
+function wbcFloatingBrowserVisible(isActive, hasActiveBrowser, browserTabOpen, paneCardCount) {
+  return Boolean(isActive && hasActiveBrowser && !browserTabOpen && paneCardCount === 1);
 }
 
 function WorkbenchChatPage({ active, project, modelOverride, railOverride, isolated, assistantBrowserRequest, onAssistantBrowserOpened, requestedChatId, requestedChatRevision, protectedChatId, renderConversation, companionRightPane, hideConversationPanel, workspaceContent, onActivateWorkspace, newChatRequestId, pinnedSessions, onActiveChatChange, onActiveChatIdChange, onChatsChange, onWorkspaceTabsChange, workspaceTabRequest, onWorkspaceTabRequestHandled, navCollapsed, onToggleNavCollapsed, collapseControl, moduleDock }) {
@@ -546,11 +560,24 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     };
   }, [projectId]);
 
-  function movePaneCardOtherSide(cardId) { return wbcMovePaneCardOtherSide(paneLayoutContext(), cardId); }
+  function runPaneReorderTransition(commit, leadCardId) {
+    return runPaneSwapTransition(pageRef.current, commit, {
+      cloneOnlyIds: [],
+      allowSingleColumn: true,
+      leadCardId: leadCardId,
+    });
+  }
+  function movePaneCardOtherSide(cardId) {
+    return runPaneReorderTransition(function () { return wbcMovePaneCardOtherSide(paneLayoutContext(), cardId); }, cardId);
+  }
   function createPaneConversation(cardId) { return wbcCreatePaneConversation(paneLayoutContext(), cardId); }
   function resizePaneRow(side, ratio) { return wbcResizePaneRow(paneLayoutContext(), side, ratio); }
-  function movePaneCard(cardId, options) { return wbcMovePaneCard(paneLayoutContext(), cardId, options); }
-  function swapPaneCards(firstCardId, secondCardId) { return wbcSwapPaneCards(paneLayoutContext(), firstCardId, secondCardId); }
+  function movePaneCard(cardId, options) {
+    return runPaneReorderTransition(function () { return wbcMovePaneCard(paneLayoutContext(), cardId, options); }, cardId);
+  }
+  function swapPaneCards(firstCardId, secondCardId) {
+    return runPaneReorderTransition(function () { return wbcSwapPaneCards(paneLayoutContext(), firstCardId, secondCardId); }, firstCardId);
+  }
   // The split panel is lifted with a native drag, same as images/documents:
   // the panel stays in place, a drag ghost follows the pointer (shrinking to
   // a chat card over the rail), and the drop zones (rail = close, main
@@ -775,7 +802,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   // A topbar context-menu action can navigate to another conversation and
   // reveal one of its resources in the same operation.
   var pendingTopbarResourceRef = useWbcRef(null);
-  var [resourceSplitDropSide, setResourceSplitDropSide] = useWbcState("");
   var chatFileDropActive = useWorkbenchFileDrop(function (files) {
     try {
       window.dispatchEvent(new CustomEvent("cyrene:add-chat-attachments", { detail: { files: files } }));
@@ -810,17 +836,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     if (onActivateWorkspace) onActivateWorkspace();
   }
 
-  function resourceDropContext() {
-    return {
-      pageRef: pageRef, resourceSplitDropSide: resourceSplitDropSide,
-      setResourceSplitDropSide: setResourceSplitDropSide, openTerminal: openTerminal,
-      setSplitSideDirect: setSplitSideDirect, openViewer: openViewer,
-    };
-  }
-  function resourceSplitDropGeometry() { return wbcResourceSplitDropGeometry(pageRef); }
-  function resourceSplitSideAt(event) { return wbcResourceSplitSideAt(resourceDropContext(), event); }
-  function handleResourceSplitDragOver(event) { return wbcHandleResourceSplitDragOver(resourceDropContext(), event); }
-  function handleResourceSplitDrop(event) { return wbcHandleResourceSplitDrop(resourceDropContext(), event); }
   function revealTopbarResource(chatId, resource) {
     return wbcRevealTopbarResource(pageResourceContext(), chatId, resource);
   }
@@ -1516,14 +1531,11 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   function closeResourceSplit() { return wbcCloseResourceSplit(splitSelectionContext()); }
   function closeMainConversationSplit() { return wbcCloseMainConversationSplit(splitSelectionContext()); }
   function closeActiveSplit() { return wbcCloseActiveSplit(splitSelectionContext()); }
-  // A rail chat dragged onto the right side (or the open split) is opened
-  // beside the main conversation instead of replacing it. A dedicated drop
-  // layer covers the right zone while a chat drag is in progress; the main
-  // conversation column keeps its original drop-to-open behaviour untouched.
+  // Track active chat/plugin/resource drag sessions so unified pane drop
+  // targets activate across cards and single-column axis edges.
   var pageRef = useWbcRef(null);
   var [chatDragKind, setChatDragKind] = useWbcState("");
   var chatDragSession = !!chatDragKind;
-  var [chatSideDropActive, setChatSideDropActive] = useWbcState(false);
 
   useWbcEffect(function () {
     function onDocumentDragStart(event) {
@@ -1533,31 +1545,17 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       else if (wbcHasPluginViewDrag(event)) setChatDragKind("plugin-view");
       if (wbcHasResourceDrag(event)) setResourceDragSession(true);
     }
-    // Derive the preview from the pointer's page-level position. The right
-    // target and main grid both move when the preview reserves its split
-    // track; relying on the target element's dragleave would interpret that
-    // layout motion as the pointer leaving and expand the composer again.
-    function onDocumentChatDragOver(event) {
-      if (!wbcHasChatDrag(event) && !wbcHasPluginViewDrag(event)) return;
-      var inside = wbcChatSideDropZone(event);
-      setChatSideDropActive(function (current) {
-        return current === inside ? current : inside;
-      });
-    }
     function onDocumentDragEnd() {
       setChatDragKind("");
       setResourceDragSession(false);
       setPaneCardDragId("");
       setPaneDropTarget(null);
-      setChatSideDropActive(false);
     }
     document.addEventListener("dragstart", onDocumentDragStart);
-    document.addEventListener("dragover", onDocumentChatDragOver, true);
     document.addEventListener("dragend", onDocumentDragEnd);
     document.addEventListener("drop", onDocumentDragEnd);
     return function () {
       document.removeEventListener("dragstart", onDocumentDragStart);
-      document.removeEventListener("dragover", onDocumentChatDragOver, true);
       document.removeEventListener("dragend", onDocumentDragEnd);
       document.removeEventListener("drop", onDocumentDragEnd);
     };
@@ -1615,11 +1613,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       && !wbcHasPluginViewDrag(event) && !wbcHasResourceDrag(event)) return;
     event.preventDefault();
     event.stopPropagation();
-    // The card-local five-way target supersedes the legacy page-level side
-    // preview. Clear that preview as soon as the pointer enters a pane card so
-    // only one geometry and one visual language can be shown at a time.
-    if (chatSideDropActive) setChatSideDropActive(false);
-    if (resourceSplitDropSide) setResourceSplitDropSide("");
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = wbcHasSplitDrag(event) ? "move" : "copy";
     }
@@ -1647,47 +1640,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   }
   function handlePaneDrop(event, targetCardId, edge) {
     return wbcHandlePaneDrop(paneDropContext(), event, targetCardId, edge);
-  }
-  function handleSideLayerDragOver(event) {
-    if (!wbcHasChatDrag(event) && !wbcHasPluginViewDrag(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-    setChatSideDropActive(true);
-  }
-
-  function handleSideLayerDrop(event) {
-    if (!wbcHasChatDrag(event) && !wbcHasPluginViewDrag(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    setChatSideDropActive(false);
-    setChatDragKind("");
-    if (wbcHasPluginViewDrag(event)) {
-      var pluginPayload = wbcReadPluginViewDrag(event);
-      if (pluginPayload) {
-        var projectOwned = String(pluginPayload.paneOwnerScope || "chat") === "project";
-        var projectOwnerId = projectOwned ? projectPaneOwnerKey() : "";
-        if (projectOwned && activeChatIdRef.current) {
-          updatePaneLayout(paneLayoutFor(activeChatIdRef.current), projectOwnerId);
-        }
-        if (projectOwned) activateProjectPaneWorkspace();
-        var openedCard = openPaneContent(
-          "plugin-view",
-          Object.assign({ projectId: projectId }, pluginPayload),
-          { side: "right", ownerChatId: projectOwnerId || undefined }
-        );
-        if (projectOwned && openedCard) {
-          setSelectedWorkspaceTabKey("plugin-view:" + String(openedCard.id || ""));
-        }
-      }
-      return;
-    }
-    var payload = wbcReadChatDrag(event);
-    if (payload && payload.id) {
-      var droppedChatId = String(payload.id);
-      if (activeChatIdRef.current) openChatSplit(droppedChatId);
-      else openPaneContent("chat", droppedChatId, { side: "right" });
-    }
   }
   useWbcEffect(function subscribeToAssistantActivity() {
     if (!protectedChatId) return;
@@ -2034,11 +1986,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   }) || null;
   var splitArtifact = splitArtifactItem && splitArtifactItem.file;
   var splitChange = changeSplitByChat[activeChatId] || null;
-  var viewerItems = viewerFile && viewerFile.source === "project"
-    ? [{ file: viewerFile, role: "project" }].concat(artifactItems.filter(function (item) {
-      return wbcArtifactFileKey(item && item.file) !== wbcArtifactFileKey(viewerFile);
-    }))
-    : artifactItems;
+  var viewerItems = wbcArtifactPickerItems(viewerFile, artifactItems);
   var splitViewer = splitResource && splitResource.type === "viewer"
     ? (
       viewerFile && wbcArtifactFileKey(viewerFile) === String(splitResource.payload || "")
@@ -2140,6 +2088,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   var hasCompanionRightPane = hasRightCompanion(companionRightPane);
   var paneHasTwoColumns = hasTwoPaneColumns(panePresentation, pinnedCards, hasCompanionRightPane);
   var paneAxisDropAvailable = panePresentation.paneAxisDropAvailable;
+  var singleColumnExternalAxisDrop = panePresentation.singleColumnExternalAxisDrop && !paneHasTwoColumns;
   var paneOnlyCard = panePresentation.paneOnlyCard;
   var singlePaneDropUsesContextTracks = panePresentation.singlePaneDropUsesContextTracks;
   var paneDropSessionActive = panePresentation.paneDropSessionActive;
@@ -2365,7 +2314,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         splitOpen={paneCardCount > 1}
         browserState={activeBrowserState}
         browserSessionId={activeChatId || ""}
-        browserVisible={hasActiveBrowser && !browserTabOpen && paneCardCount === 1}
+        browserVisible={wbcFloatingBrowserVisible(isActive, hasActiveBrowser, browserTabOpen, paneCardCount)}
         browserWindowMode={browserWindowMode}
         onBrowserMaximize={function () { setActiveBrowserWindowMode("maximized"); }}
         onBrowserRestore={function () { setActiveBrowserWindowMode("pip"); }}
@@ -2673,11 +2622,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       if (content) {
       } else if (card.kind === "file" || card.kind === "viewer") {
         var file = card.payload;
-        var fileItems = file && file.source === "project"
-          ? [{ file: file, role: "project" }].concat(artifactItems.filter(function (item) {
-              return wbcArtifactFileKey(item && item.file) !== wbcArtifactFileKey(file);
-            }))
-          : artifactItems;
+        var fileItems = wbcArtifactPickerItems(file, wbcPaneArtifactItems(paneOwnerChatId, activeChatId, chatCache, artifactItems));
         content = <WbcArtifactSplit
           file={file}
           items={fileItems}
@@ -2735,11 +2680,11 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       card={card}
       semanticNodeId={wbcPaneSemanticNodeId(card.id)}
       dropKey={dropKey || card.id}
-      replaceConversation={paneCardCount === 1 && card.kind === "chat"}
+      replaceConversation={(isNewConversation || paneCardCount === 1) && card.kind === "chat"}
       grip={grip}
       dropEnabled={!singlePaneDropUsesContextTracks && paneDropSessionActive
         && String(paneCardDragId || "") !== String(card.id || "")}
-      replaceOnly={columnLength === 2}
+      replaceOnly={columnLength === 2 || isNewConversation}
       axisEnabled={paneCardCount === 1}
       dropTarget={paneDropTarget}
       onDropOver={handlePaneDropOver}
@@ -2815,8 +2760,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         + (projectPaneOnly ? " wbc-project-pane-only" : "")
         + (splitDetailOpen && !projectPaneOnly ? " side-agent-split-open" : "")
         + (singleColumnWorkspaceOpen ? " wbc-pane-single-column-open" : "")
-        + (splitDetailOpen && !projectPaneOnly && splitSide === "left" ? " wbc-split-left" : "")
-        + (chatSideDropActive && paneCardCount !== 1 ? " wbc-chat-side-drop-active" : "")}
+        + (splitDetailOpen && !projectPaneOnly && splitSide === "left" ? " wbc-split-left" : "")}
       style={{
         "--wbc-chat-side-preview-width": sideAgentSplitWidth + "px",
         ...(splitDetailOpen && !projectPaneOnly && !singleColumnWorkspaceOpen
@@ -2825,16 +2769,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       }}
       data-active-chat-id={activeChatId || ""}
       data-project-id={projectId || ""}
-      onDragOver={handleResourceSplitDragOver}
-      onDragLeave={function (event) {
-        var rect = event.currentTarget.getBoundingClientRect();
-        if (
-          event.clientX <= rect.left || event.clientX >= rect.right
-          || event.clientY <= rect.top || event.clientY >= rect.bottom
-        ) setResourceSplitDropSide("");
-      }}
-      onDragEnd={function () { setResourceSplitDropSide(""); }}
-      onDrop={handleResourceSplitDrop}
     >
       {detachedPaneReturnHover ? (
         <div className="wbc-detached-pane-return-layer" role="status">
@@ -2842,54 +2776,6 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         </div>
       ) : null}
       {chatFileDropActive && <WorkbenchFileDropOverlay key="file-drop-overlay" label={wbcT("workbenchChat.dropToAttach", "Release to add files to the message input")} />}
-      {resourceSplitDropSide && paneCardCount !== 1 && (function () {
-        var geometry = resourceSplitDropGeometry();
-        if (!geometry) return null;
-        var pageLeft = geometry.pageRect.left;
-        return (
-          <div className="wbc-resource-file-drop-zones">
-            <div
-              className={"wbc-resource-file-drop-zone left" + (resourceSplitDropSide === "left" ? " active" : "")}
-              style={{
-                left: (geometry.contentLeft - pageLeft) + "px",
-                width: Math.max(0, geometry.rightLeft - geometry.contentLeft) + "px",
-              }}
-            >
-              <span className="wbc-chat-side-drop-hint" role="status">{wbcT("workbenchChat.dropFileSplitLeft", "Release to open the file on the left")}</span>
-            </div>
-            <div
-              className={"wbc-resource-file-drop-zone right" + (resourceSplitDropSide === "right" ? " active" : "")}
-              style={{
-                left: (geometry.rightLeft - pageLeft) + "px",
-                width: Math.max(0, geometry.rightRight - geometry.rightLeft) + "px",
-              }}
-            >
-              <span className="wbc-chat-side-drop-hint" role="status">{wbcT("workbenchChat.dropFileSplitRight", "Release to open the file on the right")}</span>
-            </div>
-          </div>
-        );
-      })()}
-      {chatDragSession && paneCardCount !== 1 && !paneHasTwoColumns && (function () {
-        var zone = wbcChatSideZoneRect();
-        if (!zone) return null;
-        var pageRect = pageRef.current ? pageRef.current.getBoundingClientRect() : null;
-        var left = pageRect ? zone.left - pageRect.left : 0;
-        return (
-          <div
-            key="chat-side-drop-layer"
-            className={"wbc-chat-side-drop-layer" + (chatSideDropActive ? " active" : "")}
-            style={{ left: left + "px", width: (zone.right - zone.left) + "px" }}
-            onDragOver={handleSideLayerDragOver}
-            onDrop={handleSideLayerDrop}
-          >
-            <span className="wbc-chat-side-drop-hint" role="status">
-              {chatDragKind === "plugin-view"
-                  ? wbcT("workbenchChat.dropPluginViewToOpenSide", "Release to open this plugin in the side panel")
-                : wbcT("workbenchChat.dropToOpenSide", "Release to open this conversation in the side panel")}
-            </span>
-          </div>
-        );
-      })()}
       {singlePaneContextDropActive ? (
         <div className="wbc-pane-context-drop-host" role="presentation">
           <div
@@ -2974,15 +2860,17 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
           onSwapPanes={swapPaneCards}
           onClosePane={closePaneCardWithConfirmation}
         />
-        {paneAxisDropAvailable ? (
-          <div className="wbc-pane-axis-drop-layer" role="presentation">
-            <div className={"wbc-pane-card-drop-zone left" + (paneDropTarget && paneDropTarget.edge === "left" ? " active" : "")}>
-              <span>{wbcT("workbenchChat.dropPaneLeft", "Release to open on the left")}</span>
-            </div>
-            <div className={"wbc-pane-card-drop-zone right" + (paneDropTarget && paneDropTarget.edge === "right" ? " active" : "")}>
-              <span>{wbcT("workbenchChat.dropPaneRight", "Release to open on the right")}</span>
-            </div>
-          </div>
+        {paneAxisDropAvailable || singleColumnExternalAxisDrop ? (
+          <WbcPaneAxisDropLayer
+            anchorCardId={paneOnlyCard && paneOnlyCard.id || ""}
+            interactive={singleColumnExternalAxisDrop}
+            dropTarget={paneDropTarget}
+            onDropOver={handlePaneDropOver}
+            onDrop={handlePaneDrop}
+            onDropLeave={function (event) {
+              if (!event.currentTarget.contains(event.relatedTarget)) setPaneDropTarget(null);
+            }}
+          />
         ) : null}
         {showNewConversationWorkspace
           ? <section className="wbc-pane-column left wbc-new-conversation-column">
@@ -3082,6 +2970,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onSplitDragEnd={handleSplitDragEnd}
       /> : null}
       {browserAvailable ? <WbcBrowserSplitHost
+        active={isActive}
         tabId={splitBrowserTabId}
         browserState={activeBrowserState}
         browserSessionId={activeChatId || ""}

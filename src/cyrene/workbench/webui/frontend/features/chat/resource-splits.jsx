@@ -1,4 +1,5 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { canShowInlineBrowserPicker, ensurePickerItems, splitPickerButtonProps } from "./split-picker-helpers.mjs"
 import { createResizeCollapseGuard } from "../layout/resize-collapse.mjs"
 import { startPointerResize } from "../layout/pointer-resize.mjs"
 import { PluginFrontendService } from "../../platform/plugins.jsx"
@@ -97,6 +98,36 @@ function wbcArtifactFileKey(file) {
   return String(file.id || file.url || file.path || file.name || "");
 }
 
+function wbcArtifactPickerItems(file, items) {
+  var current = file ? { file: file, role: file.source === "project" ? "project" : "assistant" } : null;
+  return ensurePickerItems(items, current, function (item) {
+    return wbcArtifactFileKey(item && item.file);
+  });
+}
+
+function wbcChangePickerFiles(change) {
+  var currentPath = String(change && change.path || "").trim();
+  var current = currentPath ? (change.file && change.file.path ? change.file : { path: currentPath }) : null;
+  return ensurePickerItems(change && change.files, current, function (item) {
+    return String(item && item.path || "").trim();
+  });
+}
+
+function wbcMapPickerItems(item, items) {
+  return ensurePickerItems(items, item, wbcMapItemKey);
+}
+
+function useWbcDismissPicker(open, containerRef, setOpen) {
+  useWbcEffect(function () {
+    if (!open) return undefined;
+    function close(event) {
+      if (containerRef.current && !containerRef.current.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", close);
+    return function () { document.removeEventListener("pointerdown", close); };
+  }, [open, containerRef, setOpen]);
+}
+
 var WBC_PROJECT_FILE_DRAFTS = Object.create(null);
 
 function wbcProjectFileDraftKey(file) {
@@ -151,7 +182,7 @@ function WbcArtifactSplit({ file, items, label, ownerChatId, onSelect, onClose, 
   var [markdownMode, setMarkdownMode] = useWbcState("rendered");
   var [editorDirty, setEditorDirty] = useWbcState(false);
   var headerRef = useWbcRef(null);
-  var files = Array.isArray(items) ? items : [];
+  var files = wbcArtifactPickerItems(file, items);
   var currentKey = wbcArtifactFileKey(file);
   var kind = wbcFileViewKind(file);
   var splitLabel = label || wbcT("workbenchChat.files", "Files");
@@ -182,19 +213,12 @@ function WbcArtifactSplit({ file, items, label, ownerChatId, onSelect, onClose, 
     });
   }
 
-  useWbcEffect(function () {
-    if (!pickerOpen) return undefined;
-    function closePicker(event) {
-      if (headerRef.current && !headerRef.current.contains(event.target)) setPickerOpen(false);
-    }
-    document.addEventListener("pointerdown", closePicker);
-    return function () { document.removeEventListener("pointerdown", closePicker); };
-  }, [pickerOpen]);
+  useWbcDismissPicker(pickerOpen, headerRef, setPickerOpen);
 
   return (
     <aside className="wbc-side-agent-split wbc-artifact-split" aria-label={splitLabel}>
       <header className="wbc-side-agent-split-head" ref={headerRef}>
-        <button type="button" className="wbc-side-agent-split-picker" {...fileSurfaceContextProps(file)} onClick={function () { setPickerOpen(function (open) { return !open; }); }} aria-expanded={pickerOpen} aria-haspopup="listbox">
+        <button type="button" {...fileSurfaceContextProps(file)} {...splitPickerButtonProps(files.length > 0, pickerOpen, setPickerOpen)}>
           <span className="wbc-side-agent-split-title">
             <span>{splitLabel}</span>
             <b title={file && file.name}>{file && file.name || "file"}</b>
@@ -279,16 +303,9 @@ function WbcChangeSplit({ change, onSelect, onClose }) {
   var [pickerOpen, setPickerOpen] = useWbcState(false);
   var [diffState, setDiffState] = useWbcState({ loading: true, diff: "", error: "", change: null });
   var headerRef = useWbcRef(null);
-  var files = Array.isArray(change && change.files) ? change.files : [];
+  var files = wbcChangePickerFiles(change);
 
-  useWbcEffect(function () {
-    if (!pickerOpen) return undefined;
-    function closePicker(event) {
-      if (headerRef.current && !headerRef.current.contains(event.target)) setPickerOpen(false);
-    }
-    document.addEventListener("pointerdown", closePicker);
-    return function () { document.removeEventListener("pointerdown", closePicker); };
-  }, [pickerOpen]);
+  useWbcDismissPicker(pickerOpen, headerRef, setPickerOpen);
 
   useWbcEffect(function () {
     if (!change || !change.chatId || !change.setId || !change.path) return undefined;
@@ -307,7 +324,7 @@ function WbcChangeSplit({ change, onSelect, onClose }) {
   return (
     <aside className="wbc-side-agent-split wbc-change-split" aria-label={wbcT("workbenchChat.changePreview", "Change preview")}>
       <header className="wbc-side-agent-split-head" ref={headerRef}>
-        <button type="button" className="wbc-side-agent-split-picker" {...changeSplitPickerProps(change)} onClick={function () { setPickerOpen(function (open) { return !open; }); }} aria-expanded={pickerOpen} aria-haspopup="listbox">
+        <button type="button" {...changeSplitPickerProps(change)} {...splitPickerButtonProps(files.length > 0, pickerOpen, setPickerOpen)}>
           <span className="wbc-side-agent-split-title">
             <span>{wbcT("workbenchChat.changes", "Changes")}</span>
             <b title={change && change.path}>{change && change.path || "file"}</b>
@@ -578,16 +595,19 @@ function WbcMapSplitHost({ chatId, item, width, onSelect, onResize, onClose, spl
 
 function WbcMapSplit({ chatId, item, items, onSelect, onClose }) {
   var [pickerOpen, setPickerOpen] = useWbcState(false);
+  var pickerWrapRef = useWbcRef(null);
+  var pickerItems = wbcMapPickerItems(item, items);
+  useWbcDismissPicker(pickerOpen, pickerWrapRef, setPickerOpen);
   return (
     <aside className="wbc-side-agent-split wbc-map-split" aria-label={wbcT("chat.side.map", "Map")}>
-      <div className="wbc-resource-split-picker-wrap">
+      <div className="wbc-resource-split-picker-wrap" ref={pickerWrapRef}>
         <header className="wbc-side-agent-split-head">
-          <button type="button" className="wbc-side-agent-split-picker" onClick={function () { setPickerOpen(function (open) { return !open; }); }} aria-expanded={pickerOpen}>
+          <button type="button" {...splitPickerButtonProps(pickerItems.length > 0, pickerOpen, setPickerOpen)}>
             <span className="wbc-side-agent-split-title"><span>{wbcT("chat.side.map", "Map")}</span><b>{wbcMapItemLabel(item)}</b></span><span className="wbc-side-agent-split-picker-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
           </button>
           <button type="button" className="wbc-side-agent-split-close" onClick={onClose} aria-label={wbcT("workbenchChat.closeMap", "Close map")}>{WBC_ICONS.x}</button>
         </header>
-        <WbcSplitPickerMenu open={pickerOpen} className="wbc-side-agent-split-menu wbc-resource-picker-menu" role="listbox">{items.map(function (next) { var selected = wbcMapItemKey(next) === wbcMapItemKey(item); return <button type="button" key={wbcMapItemKey(next)} className={selected ? "active" : ""} role="option" aria-selected={selected} onClick={function () { setPickerOpen(false); if (onSelect) onSelect(next); }}><span aria-hidden="true">{WBC_SIDE_TAB_ICONS.map}</span><b>{wbcMapItemLabel(next)}</b></button>; })}</WbcSplitPickerMenu>
+        <WbcSplitPickerMenu open={pickerOpen} className="wbc-side-agent-split-menu wbc-resource-picker-menu" role="listbox" aria-label={wbcT("chat.side.map", "Map")}>{pickerItems.map(function (next) { var selected = wbcMapItemKey(next) === wbcMapItemKey(item); return <button type="button" key={wbcMapItemKey(next)} className={selected ? "active" : ""} role="option" aria-selected={selected} onClick={function () { setPickerOpen(false); if (onSelect) onSelect(next); }}><span aria-hidden="true">{WBC_SIDE_TAB_ICONS.map}</span><b>{wbcMapItemLabel(next)}</b></button>; })}</WbcSplitPickerMenu>
       </div>
       <div className="wbc-resource-split-body"><WbcMapTab chatId={chatId} focusItem={item} /></div>
     </aside>
@@ -599,13 +619,13 @@ function WbcMapPaneContent({ chatId, item, onSelect, onClose, available }) {
   return <WbcMapSplit chatId={chatId} item={item} items={wbcMapItems(data)} onSelect={onSelect} onClose={onClose} />;
 }
 
-function WbcBrowserSplitHost({ tabId, browserState, browserSessionId, width, onSelect, onResize, onClose, onTakeoverComplete, splitSide, onToggleSide, onSplitDragStart, onSplitDragEnd }) {
+function WbcBrowserSplitHost({ active = true, tabId, browserState, browserSessionId, width, onSelect, onResize, onClose, onTakeoverComplete, splitSide, onToggleSide, onSplitDragStart, onSplitDragEnd }) {
   var tabs = browserState && Array.isArray(browserState.tabs) ? browserState.tabs : [];
   var activeStateTab = browserState && browserState.activeTab || {};
   var resolvedTabId = tabId === "__active__"
     ? String(browserState && browserState.activeTabId || activeStateTab.id || "")
     : String(tabId || "");
-  var browserSplit = <WbcBrowserSplit active={!!tabId} tabId={resolvedTabId} tabs={tabs} browserState={browserState} browserSessionId={browserSessionId} onSelect={onSelect} onClose={onClose} onTakeoverComplete={onTakeoverComplete} />;
+  var browserSplit = <WbcBrowserSplit active={Boolean(active && tabId)} tabId={resolvedTabId} tabs={tabs} browserState={browserState} browserSessionId={browserSessionId} onSelect={onSelect} onClose={onClose} onTakeoverComplete={onTakeoverComplete} />;
   return (
        <WbcResourceSplitHost openKey={tabId} closingChildren={!tabId ? browserSplit : null} width={width} onResize={onResize} splitSide={splitSide} onToggleSide={onToggleSide} onClose={onClose} onSplitDragStart={onSplitDragStart} onSplitDragEnd={onSplitDragEnd}>
       {tabId ? browserSplit : null}
@@ -718,6 +738,7 @@ function wbcResolveBrowserSplitTabs(liveState, tabs, browserState, tabId) {
     || (browserState && browserState.activeTab)
     || liveTabs[0]
     || {};
+  if (!liveTabs.length && active && active.id) liveTabs = [active];
   return { liveTabs: liveTabs, active: active };
 }
 
@@ -800,7 +821,7 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
   }
 
   function setBrowserPickerOpen(open) {
-    var visible = open === true;
+    var visible = open === true && (hasNativeTabPicker || liveTabs.length > 0);
     setPickerOpen(visible);
     if (!hasNativeTabPicker) return;
     var anchorEl = browserPickerRef.current ? browserPickerRef.current.querySelector(".wbc-side-agent-split-picker") : null;
@@ -918,13 +939,14 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
             <button type="button" className={"wbc-browser-split-action" + (active.muted ? " active" : "")} onClick={function (event) { toggleMute(active, event); }} aria-label={labels.muteLabel} title={labels.muteLabel}>{BrowserIcon ? <BrowserIcon name={active.muted ? "muted" : "volume"} size={15} /> : null}</button>
           </span>{maximized ? closeButton : sizeButton}{maximized ? sizeButton : closeButton}</div>
         </header>
-        {!hasNativeTabPicker && pickerOpen && <div className="wbc-side-agent-split-menu wbc-resource-picker-menu wbc-browser-picker-menu open" role="listbox">{liveTabs.map(function (tab) { return <WbcBrowserPickerRow key={tab.id} tab={tab} selected={String(tab.id || "") === String(active.id || tabId || "")} BrowserIcon={BrowserIcon} onSelectTab={selectTab} onRefreshTab={refreshTab} onToggleMute={toggleMute} onCloseTab={closeTab} />; })}</div>}
+        {canShowInlineBrowserPicker(hasNativeTabPicker, pickerOpen, liveTabs) && <div className="wbc-side-agent-split-menu wbc-resource-picker-menu wbc-browser-picker-menu open" role="listbox">{liveTabs.map(function (tab) { return <WbcBrowserPickerRow key={tab.id} tab={tab} selected={String(tab.id || "") === String(active.id || tabId || "")} BrowserIcon={BrowserIcon} onSelectTab={selectTab} onRefreshTab={refreshTab} onToggleMute={toggleMute} onCloseTab={closeTab} />; })}</div>}
       </div>
       <div className="wbc-resource-split-body wbc-browser-split-body">
         {splitActive && workbenchServices.browser().ViewportPanel ? React.createElement(workbenchServices.browser().ViewportPanel, { browserState: liveState, browserSessionId: browserSessionId, desiredTabId: tabId, roundId: liveState && liveState.roundId || browserState && browserState.roundId || "", onClose: onClose, onTakeoverComplete: onTakeoverComplete, zoomEnabled: true, resizeEdgeHintEnabled: true, hideTabStrip: true, hideReload: true, hideMute: true, splitChrome: true }) : null}
       </div>
     </aside>
   );
+  if (maximized && !splitActive) return null;
   if (maximized && window.ReactDOM && typeof window.ReactDOM.createPortal === "function") {
     var workbenchPortalRoot = document.querySelector(".workbench-shell") || document.body;
     return window.ReactDOM.createPortal(browserSplit, workbenchPortalRoot);
@@ -933,4 +955,4 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
 }
 
 
-export { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserList, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcMapList, WbcMapPaneContent, WbcMapSplitHost, WbcResourceSplitHost, WbcViewerList, useWbcMapData, wbcArtifactFileKey, wbcCanEditProjectTextFile, wbcChatArtifactFiles, wbcChatDeliveredArtifacts, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcViewerFileFromItems }
+export { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcArtifactSplitHost, WbcBrowserList, WbcBrowserSplit, WbcBrowserSplitHost, WbcChangeSplit, WbcChangeSplitHost, WbcMapList, WbcMapPaneContent, WbcMapSplit, WbcMapSplitHost, WbcResourceSplitHost, WbcViewerList, useWbcMapData, wbcArtifactFileKey, wbcArtifactPickerItems, wbcCanEditProjectTextFile, wbcChangePickerFiles, wbcChatArtifactFiles, wbcChatDeliveredArtifacts, wbcDiscardProjectFileDraft, wbcEditableChatFileResource, wbcMapItemKey, wbcMapItemLabel, wbcMapPickerItems, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcResolveBrowserSplitTabs, wbcViewerFileFromItems }

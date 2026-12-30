@@ -1,5 +1,5 @@
 import { WBC_ICONS, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcT } from "../../workbench-chat.jsx"
-import { readPortalTheme } from "../../shared/overlay/anchored-popover.jsx"
+import { readPortalTheme, useBrowserOverlayGuard } from "../../shared/overlay/anchored-popover.jsx"
 import { useWbcAnimatedPresence } from "./conversation-panel-ui.jsx"
 import { WbcFileVisual } from "./file-resources.jsx"
 import { wbcClampPopoverPosition, wbcFormatViewerLocator, wbcViewerSelectionSummaryText } from "./viewer-selection-model.mjs"
@@ -32,6 +32,7 @@ function WbcViewerSelectionMenu({ selection, anchorRect, stageRef, onRequestEdit
   var presence = useWbcAnimatedPresence(open, 140);
   var snapRef = useWbcRef({ selection: selection, anchorRect: anchorRect });
   if (open) snapRef.current = { selection: selection, anchorRect: anchorRect };
+  useBrowserOverlayGuard(Boolean(presence.mounted && snapRef.current.selection));
   var [pos, setPos] = useWbcState(function () {
     return anchorRect
       ? wbcClampPopoverPosition(anchorRect, viewportBounds(stageRef), 176, 132, 8)
@@ -189,6 +190,7 @@ function WbcViewerInlineEditPopover({ selection, anchorRect, stageRef, isRunning
 
   useInlineEditFocus(selection, inputRef, setNote);
   var activeSel = open ? selection : snapRef.current.selection;
+  useBrowserOverlayGuard(Boolean(presence.mounted && activeSel));
   if (!presence.mounted || !activeSel || typeof ReactDOM === "undefined" || !document.body) return null;
 
   var portalTheme = readPortalTheme();

@@ -2,6 +2,40 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.5.1] - 2026-12-31
+
+### Features and interface updates
+
+#### 1. Context usage and compaction
+
+- Aligned usage accounting across messages, tool definitions, tool calls and per-turn injected content, improving consistency between the context panel, capacity notices and automatic compaction.
+- Fixed stale measurements after clearing tool lists or switching models, and duplicate counting of the default context, reducing inflated or outdated usage figures.
+- Added a dynamic-context section showing the current context, switched or archived contexts and the cumulative count. Refined grouping, proportions, descriptions and empty states for long-running work.
+- Tool definitions and tool-call usage are presented separately. Added clearer localized context types, sources and capacity labels, with refined panel and detail layouts that expose fewer internal identifiers.
+- Context graphs show clearer tool previews, default-context and message descriptions, and an explicit unavailable-source message when original content is deleted or missing.
+
+#### 2. Split-pane dragging and resource selection
+
+- Improved dropping conversations, browsers and files into empty workspaces or new-conversation areas, opening the intended content more reliably.
+- Refined side-by-side, stacked and replacement drop targets while retaining existing panels and divider proportions, with clearer highlights and more reliable drag-state cleanup.
+- Browser tabs retain ownership of their source conversation when dragged across tasks. Existing resources reuse the appropriate panel when reopened.
+- File, change-preview, map and conversation pickers retain their current item even before the full list is available. Unified clickable states, dismissal and empty-list feedback.
+- Improved scroll-position and animation continuity during pane swaps, with layout refinements to resource panels and drag regions that reduce jumps and leftover transition states.
+
+#### 3. Browser and desktop windows
+
+- Fixed asynchronous races during browser screenshots, size transitions and window switches so older requests cannot overwrite newer bounds or visibility.
+- Browser occlusion is scoped to the owning window, improving main-window and detached-panel handoffs without one window's dialogs obscuring another window's webpage.
+- Browser surfaces yield correctly to message menus, deletion confirmations, rename dialogs, context details, goal panels and selection popovers. Closing dialogs, invalidating pages or cancelling stale requests no longer incorrectly restores hidden pages.
+- Coordinated browser visibility with startup and page reloads, and synchronized native window backgrounds with the theme to reduce webpage overlap on the launch screen and background flashes.
+
+#### 4. Plugin widgets, runtime status and audio
+
+- Plugins can add transparent floating widgets or desktop pets inside the workbench, with dragging, saved positions, bubbles and focused interaction areas. New scaffolds and examples simplify lightweight status widgets.
+- Plugins can inspect session and project summaries, current steps, tools, plans, goals, subagents and pending approvals, and subscribe to live changes. Running and approval counts avoid double-counting the same session.
+- Plugin notifications support optional cues, packaged audio and speech, with stop, mute and rate controls. Notifications remain silent when no sound is specified, and disabling a plugin cleans up playback and subscriptions.
+- Extended plugin interfaces can use host icons, popovers, themes, assets and local storage. Updated guides, scaffolds and validation feedback reduce reliance on internal host modules.
+
 ## [0.9.5.0] - 2026-12-30
 
 ### Features and interface updates

@@ -1,3 +1,5 @@
+import { isLaunchScreenActive } from "./surface-geometry.mjs"
+
 // Native WebContentsView instances live above the renderer's CSS stacking
 // context. Keep a shared count of renderer overlays that must cover it, so a
 // popover can safely overlap another modal without restoring the native view
@@ -7,9 +9,11 @@ var wbBrowserOverlayObscured = false;
 var wbBrowserOverlayTransition = 0;
 function wbSetBrowserOverlayObscured(delta) {
   wbBrowserOverlayCount = Math.max(0, wbBrowserOverlayCount + delta);
-  var obscured = wbBrowserOverlayCount > 0;
-  var forceRestore = delta === 0 && wbBrowserOverlayCount === 0;
-  if (!forceRestore && obscured === wbBrowserOverlayObscured) return;
+  var launchBlocking = (typeof document !== "undefined" && isLaunchScreenActive(document))
+    || Boolean(window.CyrenePageLifecycle && window.CyrenePageLifecycle.isInvalidated());
+  var obscured = launchBlocking || wbBrowserOverlayCount > 0;
+  var forceSync = delta === 0 && wbBrowserOverlayCount === 0;
+  if (!forceSync && obscured === wbBrowserOverlayObscured) return;
   wbBrowserOverlayObscured = obscured;
   var transition = wbBrowserOverlayTransition + 1;
   wbBrowserOverlayTransition = transition;
@@ -25,6 +29,13 @@ function wbSetBrowserOverlayObscured(delta) {
   }
 
   if (obscured) {
+    if (launchBlocking && wbBrowserOverlayCount === 0) {
+      setNativeObscured(true);
+      window.dispatchEvent(new CustomEvent("workbench:browser-obscured", {
+        detail: { obscured: true, preview: false },
+      }));
+      return;
+    }
     var captureStarted = false;
     var nativeHidden = false;
     function hideNativeAfterPreview() {
@@ -64,6 +75,11 @@ function wbSetBrowserOverlayObscured(delta) {
 function wbResetBrowserOverlayObscured() {
   wbBrowserOverlayCount = 0;
   wbSetBrowserOverlayObscured(0);
+}
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("cyrene:launch-screen-hidden", function () {
+    wbSetBrowserOverlayObscured(0);
+  });
 }
 // Other classic-script bundles (chat composer and shared feedback host) render
 // overlays too. Register the reference-counted coordinator instead of creating

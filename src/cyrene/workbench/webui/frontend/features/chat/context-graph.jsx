@@ -51,12 +51,30 @@ function useGraphThemeMode() {
 }
 function graphToolPhase(data) { return data.toolPhase || (data.toolGroup ? data.role === 'tool_results' ? 'result' : 'call' : ''); }
 function graphNodeClass(data) { return 'wbc-graph-node is-tone-' + graphNodeTone(data) + (data.active ? ' is-active' : '') + (data.match ? ' is-match' : '') + (data.historical ? ' is-history' : '') + (data.groupItems ? ' is-context-group' : '') + (graphToolPhase(data) ? ' is-tool-' + graphToolPhase(data) : ''); }
+function graphToolNamesPreview(names) {
+  const unique = [...new Set((names || []).map(name => String(name || '').trim()).filter(Boolean))];
+  if (!unique.length) return '';
+  const localized = unique.slice(0, 3).map(name => wbcT('toolName.' + name, name));
+  return localized.join(' · ') + (unique.length > 3 ? ' · +' + (unique.length - 3) : '');
+}
 function graphNodePreview(data) {
+  if (data && data.role === 'origin') return graphText('originUnavailable');
   const phase = graphToolPhase(data);
   if (!phase) return data.preview || graphText('start');
-  if (data.toolNames?.length) return data.preview;
+  if (data.toolNames?.length) return graphToolNamesPreview(data.toolNames) || data.preview;
   const names = [...String(data.preview || '').matchAll(/"name"\s*:\s*"([^"]+)"/g)].map(match => match[1]);
-  return [...new Set(names)].slice(0, 3).join(' · ') || graphText(phase === 'call' ? 'toolCall' : 'toolResult');
+  return graphToolNamesPreview(names) || graphText(phase === 'call' ? 'toolCall' : 'toolResult');
+}
+function graphNodeSubtitle(data) {
+  if (!data) return '';
+  if (data.groupItems) return graphText('inspectGroup');
+  if (data.pending) return graphText('pending');
+  if (data.role === 'task') {
+    if (data.kind === 'shared') return graphText('sharedTaskDocument');
+    return /^ctx_[0-9a-f]+$/i.test(String(data.kind || '')) ? '' : (data.kind || '');
+  }
+  if (data.role === 'context') return '';
+  return data.kind ? wbcT('workbenchChat.contextKind.' + data.kind, graphContextLabel(data.kind)) : '';
 }
 function graphNodeBadge(data) { if (data.draft) return graphText('draft'); if (data.retry) return '↻'; if (data.manual) return graphText('manual'); return data.tip ? '●' : ''; }
 function graphNodeTitle(data) {
@@ -71,7 +89,7 @@ function ContextNode({ data }) {
   return <div className={graphNodeClass(data)}>
     <Handle type="target" position={Position.Left} isConnectable={false} />
     <div className="wbc-graph-node-head"><span className="wbc-graph-node-kind"><i className="wbc-graph-node-dot" aria-hidden="true" /><b>{graphNodeTitle(data)}</b></span><span>{graphNodeBadge(data)}</span></div>
-    <p>{data.groupItems ? data.groupItems.map(graphNodeTitle).join(' · ') : graphNodePreview(data)}</p><small>{data.groupItems ? graphText('inspectGroup') : data.pending ? graphText('pending') : data.kind || ''}</small>
+    <p>{data.groupItems ? data.groupItems.map(graphNodeTitle).join(' · ') : graphNodePreview(data)}</p><small>{graphNodeSubtitle(data)}</small>
     {data.canCollapse && <button type="button" className="nodrag" aria-label={graphText('collapse')} onClick={e => { e.stopPropagation(); data.toggle(data.id, !!data.groupItems); }}>{data.collapsed ? '+' : '−'}</button>}
     <Handle type="source" position={Position.Right} isConnectable={false} />
   </div>;
@@ -218,7 +236,7 @@ function useGraphLayout(state) {
       setNodes(visible.nodes.map(n => {
         const result = toolResultBySource.get(n.id);
         const display = n.toolGroup && n.role === 'assistant' && !n.preview && result
-          ? { ...n, preview: graphNodePreview(result), toolNames: [graphNodePreview(result)] } : n;
+          ? { ...n, preview: graphNodePreview(result), toolNames: result.toolNames?.length ? result.toolNames : [graphNodePreview(result)] } : n;
         return { id: n.id, type: 'context', position: positions[n.id], selected: n.id === selected || groupContains(n, selected),
           data: { ...display, toggle, canCollapse: !!n.groupItems || n.collapsed || parents.has(n.id) }, ariaLabel: `${graphNodeTitle(display)}: ${graphNodePreview(display)}`, style: { '--branch-color': graph.branches.find(b => b.chatId === n.chatId)?.value?.color || 'var(--wb-accent)' } };
       }));
@@ -430,7 +448,7 @@ function GraphOptions({ state }) {
       <label><input type="checkbox" checked={!!view.showArchived} onChange={e => changeView({ ...view, showArchived: e.target.checked })} />{graphText('archived')}</label>
       {!!view.hidden?.length && <button onClick={() => changeView({ ...view, hidden: [] })}><GraphActionLabel action="showHidden" /></button>}
     </div></div>
-    <div className="wbc-graph-options-footer"><select aria-label={graphText('navigate')} value="" onChange={e => { changeView({ ...view, collapsed: [], hidden: [], showTools: true, showContexts: true }); choose(e.target.value); }}><option value="">{graphText('navigate')}</option>{graph?.nodes.filter(n => !n.internalCheckpoint).map(n => <option key={n.id} value={n.id}>{graphNodeTitle(n)} · {n.preview?.slice(0, 40)}</option>)}</select>
+    <div className="wbc-graph-options-footer"><select aria-label={graphText('navigate')} value="" onChange={e => { changeView({ ...view, collapsed: [], hidden: [], showTools: true, showContexts: true }); choose(e.target.value); }}><option value="">{graphText('navigate')}</option>{graph?.nodes.filter(n => !n.internalCheckpoint).map(n => <option key={n.id} value={n.id}>{graphNodeTitle(n)} · {graphNodePreview(n).slice(0, 40)}</option>)}</select>
     <div className="wbc-graph-export"><select aria-label={graphText('export')} value={exportType} onChange={e => setExportType(e.target.value)}>{['json', 'markdown', 'svg', 'png'].map(k => <option key={k} value={k}>{graphText(k)}</option>)}</select><button onClick={exportGraph} disabled={busy || !graph}>{graphText('export')}</button></div></div>
   </div></details>;
 }
@@ -633,7 +651,14 @@ function inspectGroupedItem(state, item) {
 }
 function graphInspectorPlaceholder(state) { return state.node?.groupItems ? <GraphGroupInspector state={state} /> : null; }
 
-function graphContextLabel(kind) { const aliases = { soul: 'personality', user_language: 'language', workspace_context: 'workspace', workspace_policy: 'workspaceRules' }; return aliases[kind] ? graphText(aliases[kind]) : kind; }
+function graphContextLabel(kind) {
+  const normalized = String(kind || '').trim();
+  if (normalized.indexOf('task_capacity.') === 0) return wbcT('workbenchChat.contextKind.task_capacity', 'Context capacity notice');
+  if (normalized.indexOf('task_catalog_capacity.') === 0) return wbcT('workbenchChat.contextKind.task_catalog_capacity', 'Context catalog notice');
+  if (normalized.indexOf('plugin_session') === 0) return wbcT('workbenchChat.contextKind.plugin_session', 'Plugin session context');
+  const aliases = { soul: 'personality', user_language: 'language', workspace_context: 'workspace', workspace_policy: 'workspaceRules' };
+  return aliases[normalized] ? graphText(aliases[normalized]) : normalized;
+}
 
 function GraphInspectorHeading({ node }) { return <><h3>{graphNodeTitle(node)}</h3><small>{graphText(node.active ? 'current' : 'historical')}</small></>; }
 

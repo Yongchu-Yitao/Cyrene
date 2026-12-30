@@ -1,5 +1,21 @@
 import { wbcPaneCardLocation } from "../../workbench-chat.jsx"
 
+function wbcSingleColumnExternalAxisDrop(
+  paneCardDragId,
+  paneDropSessionActive,
+  paneCardCount,
+  paneHasTwoColumns,
+  paneOnlyCard
+) {
+  return !!(
+    !paneCardDragId
+    && paneDropSessionActive
+    && paneCardCount === 2
+    && !paneHasTwoColumns
+    && paneOnlyCard
+  );
+}
+
 function wbcPaneWorkspacePresentation(
   paneLayout,
   paneCardDragId,
@@ -24,6 +40,9 @@ function wbcPaneWorkspacePresentation(
     && paneOnlyCard.kind === "chat"
   );
   var paneDropSessionActive = !!(paneCardDragId || chatDragSession || resourceDragSession);
+  var singleColumnExternalAxisDrop = wbcSingleColumnExternalAxisDrop(
+    paneCardDragId, paneDropSessionActive, paneCardCount, paneHasTwoColumns, paneOnlyCard
+  );
   var singlePaneContextDropActive = !!(
     singlePaneDropUsesContextTracks
     && paneDropSessionActive
@@ -41,6 +60,7 @@ function wbcPaneWorkspacePresentation(
     paneCardCount: paneCardCount,
     paneHasTwoColumns: paneHasTwoColumns,
     paneAxisDropAvailable: paneAxisDropAvailable,
+    singleColumnExternalAxisDrop: singleColumnExternalAxisDrop,
     paneOnlyCard: paneOnlyCard,
     singlePaneDropUsesContextTracks: singlePaneDropUsesContextTracks,
     paneDropSessionActive: paneDropSessionActive,

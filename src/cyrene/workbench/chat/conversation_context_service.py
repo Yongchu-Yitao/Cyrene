@@ -21,6 +21,17 @@ from cyrene.core.plugin import plugin_public_session_snapshot
 from cyrene.core.context.projection import (
     context_is_turn,
 )
+from cyrene.core.context.token_meter import (
+    ContextTokenMeasurement,
+    UsageAnchor,
+    allocate_tool_call_tokens,
+    estimate_context_segments,
+    estimate_message_tokens,
+    estimate_messages_tokens,
+    extract_latest_tool_tokens,
+    find_anchor_candidate,
+    project_anchored_tokens,
+)
 from cyrene.localization import localized
 
 logger = logging.getLogger(__name__)
@@ -303,53 +314,64 @@ def _agent_path_usage(nodes: list[Any]) -> dict[str, int]:
     return totals
 
 
+def _agent_path_task_contexts(path: list[Any]) -> list[dict[str, Any]]:
+    """Extract durable dynamic task contexts and their projected messages."""
+
+    if not path:
+        return []
+    try:
+        from cyrene.core.context.tasks import state_from, task_messages
+    except Exception:
+        return []
+    task_state = state_from(path)
+    if not isinstance(task_state, Mapping):
+        return []
+    docs = task_state.get("documents")
+    if not isinstance(docs, Mapping) or not docs:
+        return []
+    active_id = str(task_state.get("active") or "").strip() or None
+    entries: list[dict[str, Any]] = []
+    for index, (raw_id, doc) in enumerate(docs.items()):
+        if not isinstance(doc, Mapping):
+            continue
+        ctx_id = str(raw_id or "").strip()
+        if not ctx_id:
+            continue
+        try:
+            projected = list(task_messages(path, task_state, ctx_id))
+        except Exception:
+            projected = []
+        status = (
+            "active"
+            if ctx_id == active_id
+            else ("archived" if doc.get("archived") else "switched")
+        )
+        title = str(doc.get("title") or "").strip()
+        entries.append({
+            "id": ctx_id,
+            "title": title,
+            "summary": str(doc.get("summary") or "").strip(),
+            "isDefault": index == 0 and not title,
+            "status": status,
+            "lastActiveAt": str(doc.get("last_active_at") or ""),
+            "messages": projected,
+        })
+    return entries
+
+
 def _agent_context_segments(
     messages: list[dict[str, Any]],
     approx_token_count: Callable[[str], int],
+    *,
+    tool_tokens: int = 0,
 ) -> dict[str, int]:
     """Estimate the next model input directly from the Agent message path."""
 
-    segments = {key: 0 for key in _AGENT_CONTEXT_SEGMENT_KEYS}
-
-    def tokens(value: Any) -> int:
-        return max(0, int(approx_token_count(str(value or "")) or 0))
-
-    for message in messages:
-        role = str(message.get("role") or "")
-        base = 4 + tokens(role)
-        content = message.get("content")
-        if isinstance(content, list):
-            content_tokens = sum(
-                tokens(block.get("text"))
-                for block in content
-                if isinstance(block, Mapping) and block.get("type") == "text"
-            )
-        else:
-            content_tokens = tokens(content)
-
-        if message.get("compacted_block"):
-            segments["compacted"] += base + content_tokens
-            continue
-        if role == "user":
-            segments["user"] += base + content_tokens
-            continue
-        if role == "assistant":
-            segments["assistant"] += (
-                base + content_tokens + tokens(message.get("reasoning_content"))
-            )
-            for call in message.get("tool_calls") or ():
-                function = call.get("function") if isinstance(call, Mapping) else {}
-                function = function if isinstance(function, Mapping) else {}
-                segments["tool"] += tokens(function.get("name"))
-                segments["tool"] += tokens(function.get("arguments"))
-            continue
-        if role == "tool":
-            segments["tool"] += (
-                base + content_tokens + tokens(message.get("tool_call_id"))
-            )
-            continue
-        segments["system"] += base + content_tokens
-    return segments
+    return estimate_context_segments(
+        messages,
+        tool_tokens=tool_tokens,
+        token_counter=approx_token_count,
+    )
 
 
 def _agent_ephemeral_tokens(
@@ -1221,11 +1243,33 @@ class AgentContextRepository:
             else {}
         )
         projected_messages = _agent_path_messages(path)
+        raw_task_state = root_value.get("_task_contexts")
+        active_task_context_id = (
+            str(raw_task_state.get("active") or "").strip()
+            if isinstance(raw_task_state, Mapping)
+            else ""
+        )
+        tool_definitions_tokens = extract_latest_tool_tokens(path)
+        anchor_found = find_anchor_candidate(
+            path,
+            active_task_context_id=active_task_context_id,
+        )
+        token_meter_anchor: dict[str, Any] | None = None
+        if anchor_found is not None:
+            anchor_index, anchor_info = anchor_found
+            token_meter_anchor = dict(anchor_info)
+            if anchor_info.get("kind") == "legacy":
+                token_meter_anchor["pre_anchor_messages"] = _agent_path_messages(
+                    path[:anchor_index]
+                )
         state = {
             "treeId": tree.id,
             "rootId": tree.root_id,
             "leafId": leaf.id,
             "messages": projected_messages,
+            "activeTaskContextId": active_task_context_id,
+            "toolDefinitionsTokens": tool_definitions_tokens,
+            "tokenMeterAnchor": token_meter_anchor,
             "systemPrompt": (
                 mounted_system_prompt
                 or str(root_value.get("content") or "")
@@ -1287,6 +1331,7 @@ class AgentContextRepository:
                 (node.updated_at for node in nodes),
                 default=leaf.updated_at,
             ).isoformat(),
+            "taskContexts": _agent_path_task_contexts(path),
         }
         from cyrene.workbench.core_adapter.conversation_runtime import context_checkpoint_from_nodes
 
@@ -1346,10 +1391,9 @@ def _resolve_tool_call_name(name: Any, arguments: Any) -> str:
 def _tool_calls_layer(
     messages: list[dict[str, Any]],
     approx_token_count: Callable[[str], int],
+    *,
+    tool_definitions_tokens: int = 0,
 ) -> dict[str, Any] | None:
-    def tokens(value: Any) -> int:
-        return max(0, int(approx_token_count(str(value or "")) or 0))
-
     call_id_to_tool: dict[str, str] = {}
     stats: dict[str, dict[str, int]] = {}
 
@@ -1364,7 +1408,12 @@ def _tool_calls_layer(
             continue
         role = str(message.get("role") or "")
         if role == "assistant":
-            for call in message.get("tool_calls") or ():
+            raw_calls = message.get("tool_calls") or ()
+            allocated = allocate_tool_call_tokens(
+                message,
+                token_counter=approx_token_count,
+            )
+            for call, call_tokens in zip(raw_calls, allocated):
                 if not isinstance(call, Mapping):
                     continue
                 function = call.get("function")
@@ -1372,7 +1421,6 @@ def _tool_calls_layer(
                 raw_name = function.get("name")
                 raw_args = function.get("arguments")
                 tool_name = _resolve_tool_call_name(raw_name, raw_args)
-                call_tokens = tokens(raw_name) + tokens(raw_args)
                 call_id = str(call.get("id") or "").strip()
                 if call_id:
                     call_id_to_tool[call_id] = tool_name
@@ -1381,13 +1429,9 @@ def _tool_calls_layer(
                 entry["arg_tokens"] += call_tokens
                 entry["calls"] += 1
         elif role == "tool":
-            base = 4 + tokens(role)
-            content_tokens = _message_content_tokens(
-                message.get("content"),
-                approx_token_count,
-            )
-            result_tokens = (
-                base + content_tokens + tokens(message.get("tool_call_id"))
+            result_tokens = estimate_message_tokens(
+                message,
+                token_counter=approx_token_count,
             )
             call_id = str(message.get("tool_call_id") or "").strip()
             mapped = call_id_to_tool.get(call_id) if call_id else None
@@ -1402,7 +1446,8 @@ def _tool_calls_layer(
         ((name, entry) for name, entry in stats.items() if entry["tokens"] > 0),
         key=lambda item: (-item[1]["tokens"], -item[1]["calls"], item[0].lower()),
     )
-    if not ordered:
+    defs_tokens = max(0, int(tool_definitions_tokens or 0))
+    if not ordered and defs_tokens <= 0:
         return None
 
     if len(ordered) > _TOOL_LAYER_TOP_LIMIT + 1:
@@ -1412,7 +1457,20 @@ def _tool_calls_layer(
         visible = ordered
         overflow = []
 
-    blocks: list[dict[str, Any]] = [
+    blocks: list[dict[str, Any]] = []
+    if defs_tokens > 0:
+        blocks.append({
+            "id": "tool.definitions",
+            "type": "tool_schema",
+            "toolName": "definitions",
+            "tokens_est": defs_tokens,
+            "callCount": 0,
+            "argTokens": 0,
+            "resultTokens": 0,
+            "source": "tool_definitions",
+            "reason": "tool_definitions",
+        })
+    blocks.extend(
         {
             "id": f"tool.{name}",
             "type": "tool",
@@ -1425,7 +1483,7 @@ def _tool_calls_layer(
             "reason": name,
         }
         for name, entry in visible
-    ]
+    )
     if overflow:
         blocks.append({
             "id": "tool.other",
@@ -1440,7 +1498,7 @@ def _tool_calls_layer(
             "reason": "other",
         })
 
-    total_tokens = sum(entry["tokens"] for _, entry in ordered)
+    total_tokens = defs_tokens + sum(entry["tokens"] for _, entry in ordered)
     return {
         "id": "tools",
         "label": localized("Tool Calls", "工具调用"),
@@ -1684,7 +1742,10 @@ def _agent_system_prefix_layer(
     if system_content == task_context_prompt or system_content.endswith(
         "\n\n" + task_context_prompt
     ):
-        framing_tokens = 4 + max(0, int(approx_token_count("system") or 0))
+        framing_tokens = estimate_message_tokens(
+            {"role": "system", "content": ""},
+            token_counter=approx_token_count,
+        )
         task_tokens = min(
             max(0, overhead_tokens - framing_tokens),
             max(0, int(approx_token_count(task_context_prompt) or 0)),
@@ -1854,12 +1915,14 @@ class ConversationContextQueryService:
         configured = str(chat.get("model") or self.default_model() or "")
         model_name = str(chat.get("lastModel") or configured)
         selection = str(chat.get("modelSelectionId") or configured).strip()
+        expected_candidate_id = str(chat.get("modelSelectionId") or "").strip()
         agent_state = await self._agent_state(chat_id)
         return await asyncio.to_thread(
             self._agent_summary,
             agent_state,
             model_name=model_name,
             ctx_limit=self.context_limit(_agent_context_limit_key(agent_state, selection)),
+            expected_candidate_id=expected_candidate_id,
         )
 
     async def compact(self, chat_id: str) -> dict[str, Any]:
@@ -1867,10 +1930,15 @@ class ConversationContextQueryService:
         configured = str(chat.get("model") or self.default_model() or "")
         model_name = str(chat.get("lastModel") or configured)
         selection = str(chat.get("modelSelectionId") or configured).strip()
+        expected_candidate_id = str(chat.get("modelSelectionId") or "").strip()
         state = await self._agent_state(chat_id)
         ctx_limit = self.context_limit(_agent_context_limit_key(state, selection))
         before_tokens = (await asyncio.to_thread(
-            self._agent_summary, state, model_name=model_name, ctx_limit=ctx_limit,
+            self._agent_summary,
+            state,
+            model_name=model_name,
+            ctx_limit=ctx_limit,
+            expected_candidate_id=expected_candidate_id,
         ))["ctxUsed"]
         if self.compact_agent is None:
             return {
@@ -1885,7 +1953,11 @@ class ConversationContextQueryService:
         result = dict(await self.compact_agent(str(chat_id), int(ctx_limit)))
         after_state = await self._agent_state(chat_id)
         after_tokens = (await asyncio.to_thread(
-            self._agent_summary, after_state, model_name=model_name, ctx_limit=ctx_limit,
+            self._agent_summary,
+            after_state,
+            model_name=model_name,
+            ctx_limit=ctx_limit,
+            expected_candidate_id=expected_candidate_id,
         ))["ctxUsed"]
         return {
             "ok": bool(result.get("ok", True)),
@@ -1955,13 +2027,13 @@ class ConversationContextQueryService:
     async def _agent_state(self, chat_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.agent_states.read, chat_id)
 
-    def _projected_agent_messages(
+    def _project_tool_messages(
         self,
-        state: Mapping[str, Any],
+        raw_messages: Any,
         *,
+        session_id: str,
         ctx_limit: int = 0,
     ) -> list[dict[str, Any]]:
-        raw_messages = state.get("messages")
         messages = [
             dict(message)
             for message in raw_messages if isinstance(message, Mapping)
@@ -1977,20 +2049,85 @@ class ConversationContextQueryService:
             return project_tool_messages(
                 messages,
                 service=get_tool_result_store(),
-                session_id=str(state.get("treeId") or "context-preview"),
+                session_id=session_id,
                 context_limit_tokens=max(0, int(ctx_limit or 0)) or None,
             )
         except Exception:
             return messages
+
+    def _projected_agent_messages(
+        self,
+        state: Mapping[str, Any],
+        *,
+        ctx_limit: int = 0,
+    ) -> list[dict[str, Any]]:
+        return self._project_tool_messages(
+            state.get("messages"),
+            session_id=str(state.get("treeId") or "context-preview"),
+            ctx_limit=ctx_limit,
+        )
+
+    def _resolve_usage_anchor(
+        self,
+        state: Mapping[str, Any],
+        *,
+        ctx_limit: int = 0,
+    ) -> UsageAnchor | None:
+        raw = state.get("tokenMeterAnchor")
+        if not isinstance(raw, Mapping):
+            return None
+        prompt_tokens = max(0, int(raw.get("prompt_tokens") or 0))
+        if prompt_tokens <= 0:
+            return None
+        kind = str(raw.get("kind") or "")
+        if kind == "sample":
+            return UsageAnchor(
+                prompt_tokens=prompt_tokens,
+                surface_tokens=max(0, int(raw.get("surface_tokens") or 0)),
+                message_tokens=max(0, int(raw.get("message_tokens") or 0)),
+                tool_tokens=max(0, int(raw.get("tool_tokens") or 0)),
+                model=str(raw.get("model") or "").strip(),
+                candidate_id=str(raw.get("candidate_id") or "").strip(),
+                task_context_id=str(raw.get("task_context_id") or "").strip(),
+                node_id=str(raw.get("node_id") or "").strip(),
+                legacy=False,
+            )
+        if kind == "legacy":
+            pre_messages = self._project_tool_messages(
+                raw.get("pre_anchor_messages"),
+                session_id=str(state.get("treeId") or "context-preview"),
+                ctx_limit=ctx_limit,
+            )
+            pre_tokens = estimate_messages_tokens(
+                pre_messages,
+                token_counter=self.approx_token_count,
+            )
+            return UsageAnchor(
+                prompt_tokens=prompt_tokens,
+                surface_tokens=pre_tokens,
+                message_tokens=pre_tokens,
+                tool_tokens=0,
+                model=str(raw.get("model") or "").strip(),
+                candidate_id=str(raw.get("candidate_id") or "").strip(),
+                task_context_id=str(raw.get("task_context_id") or "").strip(),
+                node_id=str(raw.get("node_id") or "").strip(),
+                legacy=True,
+            )
+        return None
 
     def _agent_segments(
         self,
         state: Mapping[str, Any],
         *,
         ctx_limit: int = 0,
+        tool_tokens: int = 0,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         messages = self._projected_agent_messages(state, ctx_limit=ctx_limit)
-        segments = _agent_context_segments(messages, self.approx_token_count)
+        segments = _agent_context_segments(
+            messages,
+            self.approx_token_count,
+            tool_tokens=tool_tokens,
+        )
         ephemeral = str(state.get("ephemeralContext") or "").strip()
         if ephemeral and not _agent_ephemeral_is_mounted(state, ephemeral):
             segments["user"] = int(segments.get("user") or 0) + (
@@ -2002,16 +2139,147 @@ class ConversationContextQueryService:
             )
         return messages, segments
 
+    def _measure_agent_context(
+        self,
+        state: Mapping[str, Any],
+        *,
+        ctx_limit: int = 0,
+        expected_candidate_id: str = "",
+    ) -> tuple[list[dict[str, Any]], dict[str, int], ContextTokenMeasurement]:
+        anchor = self._resolve_usage_anchor(state, ctx_limit=ctx_limit)
+        # The latest turn can change the catalog without reporting provider usage.
+        fallback_tokens = anchor.tool_tokens if anchor is not None else 0
+        tool_tokens = max(0, int(state.get("toolDefinitionsTokens", fallback_tokens) or 0))
+        messages, segments = self._agent_segments(
+            state,
+            ctx_limit=ctx_limit,
+            tool_tokens=tool_tokens,
+        )
+        surface_total = sum(max(0, int(value or 0)) for value in segments.values())
+        message_tokens = max(0, surface_total - tool_tokens)
+        measurement = project_anchored_tokens(
+            message_tokens=message_tokens,
+            tool_tokens=tool_tokens,
+            anchor=anchor,
+            expected_model=str(state.get("model") or "").strip(),
+            expected_candidate_id=expected_candidate_id,
+            active_task_context_id=str(state.get("activeTaskContextId") or "").strip(),
+        )
+        return messages, segments, measurement
+
+    def _dynamic_contexts_payload(
+        self,
+        state: Mapping[str, Any],
+        *,
+        ctx_used: int,
+        ctx_limit: int,
+    ) -> dict[str, Any]:
+        limit = max(0, int(ctx_limit or 0))
+        used = max(0, int(ctx_used or 0))
+        raw_contexts = state.get("taskContexts")
+        entries = (
+            [entry for entry in raw_contexts if isinstance(entry, Mapping)]
+            if isinstance(raw_contexts, list)
+            else []
+        )
+
+        def ratio_of(token_count: int) -> float | None:
+            return (token_count / limit) if limit > 0 else None
+
+        def estimate_entry_tokens(entry: Mapping[str, Any]) -> int:
+            if entry.get("tokens") is not None and not isinstance(entry.get("messages"), list):
+                return max(0, int(entry.get("tokens") or 0))
+            raw_msgs = entry.get("messages")
+            msgs = [
+                dict(msg) for msg in raw_msgs if isinstance(msg, Mapping)
+            ] if isinstance(raw_msgs, list) else []
+            if not msgs:
+                return 0
+            projected = self._projected_agent_messages(
+                {"treeId": state.get("treeId"), "messages": msgs},
+                ctx_limit=limit,
+            )
+            return sum(
+                max(0, int(val or 0))
+                for val in _agent_context_segments(
+                    projected,
+                    self.approx_token_count,
+                ).values()
+            )
+
+        active_item: dict[str, Any] | None = None
+        switched_items: list[dict[str, Any]] = []
+        archived_items: list[dict[str, Any]] = []
+        for entry in entries:
+            status = str(entry.get("status") or "switched")
+            tokens = estimate_entry_tokens(entry)
+            title = str(entry.get("title") or "").strip()
+            record = {
+                "id": str(entry.get("id") or ""),
+                "title": title,
+                "summary": str(entry.get("summary") or "").strip(),
+                "isDefault": bool(entry.get("isDefault")) and not title,
+                "status": status,
+                "tokens": tokens,
+                "ratio": ratio_of(tokens),
+                "lastActiveAt": str(entry.get("lastActiveAt") or ""),
+            }
+            if status == "active" and active_item is None:
+                active_item = record
+            elif status == "archived":
+                archived_items.append(record)
+            else:
+                record["status"] = "switched"
+                switched_items.append(record)
+
+        switched_items.sort(key=lambda item: (item["lastActiveAt"], item["tokens"]), reverse=True)
+        archived_items.sort(key=lambda item: (item["lastActiveAt"], item["tokens"]), reverse=True)
+
+        if active_item is None and (used > 0 or bool(entries)):
+            active_item = {
+                "id": "shared",
+                "title": "",
+                "summary": "",
+                "isDefault": True,
+                "status": "active",
+                "tokens": used,
+                "ratio": ratio_of(used),
+                "lastActiveAt": str(state.get("updatedAt") or ""),
+            }
+
+        switched_tokens = sum(item["tokens"] for item in switched_items)
+        archived_tokens = sum(item["tokens"] for item in archived_items)
+        current_tokens = active_item["tokens"] if active_item is not None else 0
+        total_count = len(switched_items) + len(archived_items) + int(active_item is not None)
+        return {
+            "totalCount": total_count,
+            "current": active_item,
+            "switchedCount": len(switched_items),
+            "switchedTokens": switched_tokens,
+            "switchedRatio": ratio_of(switched_tokens),
+            "archivedCount": len(archived_items),
+            "archivedTokens": archived_tokens,
+            "archivedRatio": ratio_of(archived_tokens),
+            "switched": switched_items,
+            "archived": archived_items,
+            "totalTokens": current_tokens + switched_tokens + archived_tokens,
+        }
+
     def _agent_summary(
         self,
         state: Mapping[str, Any],
         *,
         model_name: str,
         ctx_limit: int,
+        expected_candidate_id: str = "",
     ) -> dict[str, Any]:
         limit = max(0, int(ctx_limit or 0))
-        messages, segments = self._agent_segments(state, ctx_limit=limit)
-        used = sum(max(0, int(value or 0)) for value in segments.values())
+        messages, segments, measurement = self._measure_agent_context(
+            state,
+            ctx_limit=limit,
+            expected_candidate_id=expected_candidate_id,
+        )
+        used = measurement.tokens
         actual_model = str(state.get("model") or "").strip()
         selected_model = str(model_name or "").strip()
         raw_identity = state.get("modelIdentity")
@@ -2032,6 +2300,10 @@ class ConversationContextQueryService:
             "usage": dict(state.get("usage") or {}),
             "ctxLimit": limit,
             "ctxUsed": used,
+            "surfaceTokens": measurement.surface_tokens,
+            "toolDefinitionsTokens": measurement.tool_tokens,
+            "tokenBaseline": measurement.baseline,
+            "providerPromptTokens": measurement.anchor_prompt_tokens,
             "ratio": (used / limit) if limit > 0 else None,
             "compactTriggerRatio": 0.6,
             "messageCount": len(messages),
@@ -2046,6 +2318,11 @@ class ConversationContextQueryService:
                 "tokens": int(segments.get("compacted") or 0),
                 "distilled": bool(compaction.get("distilled")),
             },
+            "dynamicContexts": self._dynamic_contexts_payload(
+                state,
+                ctx_used=used,
+                ctx_limit=limit,
+            ),
             "usedPluginPacks": list(state.get("usedPluginPacks") or []),
             "usedStandalonePlugins": list(state.get("usedStandalonePlugins") or []),
             "compositionSource": "agent_tree",
@@ -2058,10 +2335,15 @@ class ConversationContextQueryService:
     ) -> dict[str, Any]:
         configured = str(chat.get("model") or self.default_model() or "")
         selection = str(chat.get("modelSelectionId") or configured).strip()
+        expected_candidate_id = str(chat.get("modelSelectionId") or "").strip()
         ctx_limit = self.context_limit(
             _agent_context_limit_key(state, selection)
         )
-        messages = self._projected_agent_messages(state, ctx_limit=ctx_limit)
+        messages, _segments, measurement = self._measure_agent_context(
+            state,
+            ctx_limit=ctx_limit,
+            expected_candidate_id=expected_candidate_id,
+        )
         system_layer, conversation_messages = _agent_system_prefix_layer(
             state,
             messages,
@@ -2115,14 +2397,14 @@ class ConversationContextQueryService:
         tools_layer = _tool_calls_layer(
             conversation_messages,
             self.approx_token_count,
+            tool_definitions_tokens=measurement.tool_tokens,
         )
         if tools_layer is not None:
             layers.append(tools_layer)
-        total = sum(int(layer.get("totalTokens") or 0) for layer in layers)
         payload = self._blocks_payload(
             layers,
             message_total,
-            context_used=total,
+            context_used=measurement.tokens,
             context_limit=ctx_limit,
             used_plugin_packs=list(state.get("usedPluginPacks") or []),
             used_standalone_plugins=list(state.get("usedStandalonePlugins") or []),
@@ -2143,6 +2425,14 @@ class ConversationContextQueryService:
             ),
             "compaction": (
                 dict(raw_compaction) if isinstance(raw_compaction, Mapping) else {}
+            ),
+            "tokenBaseline": measurement.baseline,
+            "toolDefinitionsTokens": measurement.tool_tokens,
+            "providerPromptTokens": measurement.anchor_prompt_tokens,
+            "dynamicContexts": self._dynamic_contexts_payload(
+                state,
+                ctx_used=measurement.tokens,
+                ctx_limit=ctx_limit,
             ),
             "contextMounts": self._context_mounts_payload(state),
             "timeline": self._timeline_payload(state),

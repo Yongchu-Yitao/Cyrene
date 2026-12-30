@@ -35,6 +35,11 @@ from .notifications import (
     PluginNotificationHandle,
     get_notification_hub,
 )
+from .runtime_observer import (
+    PluginRuntimeObserver,
+    RuntimeEventRegistry,
+    get_runtime_event_registry,
+)
 from .topbar_islands import (
     PluginTopbarIslandHandle,
     TopbarIslandRegistry,
@@ -99,8 +104,10 @@ __all__ = [
     "PluginLifecycleHandler",
     "PluginModelGateway",
     "PluginNotificationHandle",
+    "PluginRuntimeObserver",
     "PluginSearchHandler",
     "PluginTopbarIslandHandle",
+    "RuntimeEventRegistry",
     "TOOL_RESULT_RENDERER",
     "TopbarIslandRegistry",
     "WORKBENCH_COMPOSER_ITEM",
@@ -139,6 +146,7 @@ __all__ = [
     "ensure_model_router",
     "frontend_views",
     "get_notification_hub",
+    "get_runtime_event_registry",
     "get_topbar_island_registry",
     "is_pack_capability_trusted",
     "pack_declared_elevated_capabilities",

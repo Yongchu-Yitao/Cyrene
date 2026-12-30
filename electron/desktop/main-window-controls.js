@@ -12,14 +12,35 @@ function mainWindowChromeOptions(platform) {
   return {};
 }
 
+function isHexColor(value) {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+}
+
+function applyMainWindowBackground(win, color) {
+  if (!isHexColor(color)) return false;
+  if (typeof win.setBackgroundColor === 'function') win.setBackgroundColor(color);
+  return true;
+}
+
+function applyMainWindowOverlay(win, platform, info) {
+  if (platform !== 'win32' || !isHexColor(info.color) || !isHexColor(info.symbolColor)
+      || !Number.isInteger(info.height) || info.height < 28 || info.height > 120) {
+    return false;
+  }
+  win.setTitleBarOverlay({ color: info.color, symbolColor: info.symbolColor, height: info.height });
+  return true;
+}
+
 function installMainWindowControls({ ipcMain, getMainWindow, platform }) {
   ipcMain.handle('main-window:controls', (event, info = {}) => {
     if (!info || typeof info !== 'object') return { ok: false };
     const win = getMainWindow();
-    if (!['win32', 'linux'].includes(platform) || !win || win.isDestroyed()
+    if (!win || win.isDestroyed()
         || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
       return { ok: false };
     }
+    if (info.action === 'background') return { ok: applyMainWindowBackground(win, info.color) };
+    if (!['win32', 'linux'].includes(platform)) return { ok: false };
     switch (info.action) {
       case 'state': break;
       case 'minimize': win.minimize(); break;
@@ -31,13 +52,7 @@ function installMainWindowControls({ ipcMain, getMainWindow, platform }) {
       // Respect main.js's close-to-background handler.
       case 'close': win.close(); return { ok: true };
       case 'overlay':
-        if (platform !== 'win32') return { ok: false };
-        if (!/^#[0-9a-f]{6}$/i.test(info.color)
-            || !/^#[0-9a-f]{6}$/i.test(info.symbolColor)
-            || !Number.isInteger(info.height) || info.height < 28 || info.height > 120) {
-          return { ok: false };
-        }
-        win.setTitleBarOverlay({ color: info.color, symbolColor: info.symbolColor, height: info.height });
+        if (!applyMainWindowOverlay(win, platform, info)) return { ok: false };
         break;
       default: return { ok: false };
     }

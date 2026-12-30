@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <base href="/static/app/" />
 <title>Cyrene</title>
-<link rel="preload" href="assets/fonts/manrope-variable.woff2?v=0.9.5.0-8e75528597" as="font" type="font/woff2" crossorigin />
-<link rel="stylesheet" href="fonts.css?v=0.9.5.0-8e75528597" />
+<link rel="preload" href="assets/fonts/manrope-variable.woff2?v=0.9.5.1-1b402f2192" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="fonts.css?v=0.9.5.1-1b402f2192" />
 	<style>body { font-family: "Manrope", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif; }</style>
 <style>
   #cyrene-launch-screen {
@@ -50,7 +50,7 @@
     #cyrene-launch-screen { transition: none; }
   }
 </style>
-<link rel="icon" type="image/png" href="logo-mark.png?v=0.9.5.0-8e75528597" />
+<link rel="icon" type="image/png" href="logo-mark.png?v=0.9.5.1-1b402f2192" />
 <!-- Build replaces this marker with local SVG markup before any UI script
      runs. Settings and provider icons render in the scrolling content layer
      instead of a delayed CSS-mask or image layer. -->
@@ -82,7 +82,17 @@
     if (/^#[0-9a-f]{6}$/i.test(darkBackground || "")) {
       document.documentElement.style.setProperty("--wb-user-bg-dark", darkBackground);
     }
+    const bootBg = theme === "dark"
+      ? (/^#[0-9a-f]{6}$/i.test(darkBackground || "") ? darkBackground : "#101114")
+      : (/^#[0-9a-f]{6}$/i.test(lightBackground || "") ? lightBackground : "#f5f6f8");
+    if (window.cyrene && window.cyrene.windowControls && typeof window.cyrene.windowControls.invoke === "function") {
+      window.cyrene.windowControls.invoke({ action: "background", color: bootBg }).catch(() => {});
+    }
     document.documentElement.dataset.booting = "1";
+    document.documentElement.dataset.launchScreen = "active";
+    if (window.cyrene && window.cyrene.browser && typeof window.cyrene.browser.setObscured === "function") {
+      window.cyrene.browser.setObscured(true).catch(() => {});
+    }
   } catch (e) {}
 
   let launchReadyRequested = false;
@@ -108,6 +118,9 @@
     if (pageInvalidated) return;
     pageInvalidated = true;
     try {
+      if (window.cyrene && window.cyrene.browser && typeof window.cyrene.browser.setObscured === "function") {
+        window.cyrene.browser.setObscured(true).catch(() => {});
+      }
       if (window.CyreneUI && window.CyreneUI.has("data")) {
         window.CyreneUI.require("data").dispose();
       }
@@ -135,6 +148,12 @@
     invalidate: invalidatePage,
   });
 
+  function completeLaunchScreen(launchScreen) {
+    if (launchScreen && launchScreen.parentNode) launchScreen.remove();
+    delete document.documentElement.dataset.launchScreen;
+    window.dispatchEvent(new CustomEvent("cyrene:launch-screen-hidden"));
+  }
+
   function finishLaunch(force = false) {
     if (launchFinished) return;
     if (launchFontsPending && !force) return;
@@ -145,9 +164,17 @@
     requestAnimationFrame(() => requestAnimationFrame(() => {
       delete document.documentElement.dataset.booting;
       const launchScreen = document.getElementById("cyrene-launch-screen");
-      if (!launchScreen) return;
+      if (!launchScreen) {
+        completeLaunchScreen(null);
+        return;
+      }
       launchScreen.dataset.ready = "1";
-      window.setTimeout(() => launchScreen.remove(), 180);
+      const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (reducedMotion) {
+        completeLaunchScreen(launchScreen);
+        return;
+      }
+      window.setTimeout(() => completeLaunchScreen(launchScreen), 180);
     }));
   }
 
@@ -188,59 +215,59 @@
   window.addEventListener("cyrene:ready", requestLaunchReady, { once: true });
 })();
 </script>
-<link rel="stylesheet" href="highlight.min.css?v=0.9.5.0-8e75528597" />
+<link rel="stylesheet" href="highlight.min.css?v=0.9.5.1-1b402f2192" />
 <link rel="stylesheet" href="katex/katex.min.css" />
-<link rel="stylesheet" href="shared/theme/base.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="shared/search/overlay.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="shared/tour/tour.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="workbench.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/plan/plan-timeline.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/settings/settings.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/settings/extensions.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/settings/controls.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/settings/integrations.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/schedule/schedule.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/memory/memory.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="shared/file-context-menu/file-context-menu.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/create/create.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/chat.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/conversation.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/context.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/assistant-cards.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/boost/boost.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/side-chat/side-chat.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/viewer.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/onboarding.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/quick-chat.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/settings-surfaces.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/shell.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/workspace.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/chat/assistant-duplex.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="workbench-library.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="settings-model-configuration.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/settings/layout.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="shared/markdown/highlight.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/layout/mobile-drawers.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/shell/window-controls.css?v=0.9.5.0-8e75528597" />
-<link rel="stylesheet" href="features/shell/cyrene-icon.css?v=0.9.5.0-8e75528597" />
+<link rel="stylesheet" href="shared/theme/base.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="shared/search/overlay.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="shared/tour/tour.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="workbench.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/plan/plan-timeline.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/settings/settings.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/settings/extensions.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/settings/controls.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/settings/integrations.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/schedule/schedule.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/memory/memory.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="shared/file-context-menu/file-context-menu.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/create/create.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/chat.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/conversation.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/context.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/assistant-cards.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/boost/boost.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/side-chat/side-chat.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/viewer.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/onboarding.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/quick-chat.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/settings-surfaces.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/shell.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/workspace.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/chat/assistant-duplex.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="workbench-library.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="settings-model-configuration.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/settings/layout.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="shared/markdown/highlight.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/layout/mobile-drawers.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/shell/window-controls.css?v=0.9.5.1-1b402f2192" />
+<link rel="stylesheet" href="features/shell/cyrene-icon.css?v=0.9.5.1-1b402f2192" />
 </head>
 <body>
 <div id="cyrene-launch-screen" role="status" aria-label="Cyrene">
   <div class="cyrene-launch-brand">
-    <img src="logo-mark.png?v=0.9.5.0-8e75528597" alt="" draggable="false" />
+    <img src="logo-mark.png?v=0.9.5.1-1b402f2192" alt="" draggable="false" />
     <strong>Cyrene</strong>
   </div>
 </div>
 <div id="root"></div>
 
-<script src="react.production.min.js?v=0.9.5.0-8e75528597"></script>
-<script src="react-dom.production.min.js?v=0.9.5.0-8e75528597"></script>
+<script src="react.production.min.js?v=0.9.5.1-1b402f2192"></script>
+<script src="react-dom.production.min.js?v=0.9.5.1-1b402f2192"></script>
 <script src="marked.min.js"></script>
 <script src="katex/katex.min.js"></script>
-<script src="purify.min.js?v=0.9.5.0-8e75528597"></script>
-<script src="highlight.min.js?v=0.9.5.0-8e75528597"></script>
-<link rel="stylesheet" href="terminal/terminal.css?v=0.9.5.0-8e75528597">
-<link rel="stylesheet" href="compiled/app.css?v=0.9.5.0-8e75528597">
-<script type="module" src="compiled/app.js?v=0.9.5.0-8e75528597"></script>
+<script src="purify.min.js?v=0.9.5.1-1b402f2192"></script>
+<script src="highlight.min.js?v=0.9.5.1-1b402f2192"></script>
+<link rel="stylesheet" href="terminal/terminal.css?v=0.9.5.1-1b402f2192">
+<link rel="stylesheet" href="compiled/app.css?v=0.9.5.1-1b402f2192">
+<script type="module" src="compiled/app.js?v=0.9.5.1-1b402f2192"></script>
 </body>
 </html>

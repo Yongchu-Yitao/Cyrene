@@ -158,7 +158,7 @@
     "decisions": 41
   },
   "electron/main.js::BrowserTabManager.setBounds": {
-    "decisions": 25
+    "decisions": 27
   },
   "electron/main.js::BrowserTabManager.setInputFiles": {
     "decisions": 48
@@ -1519,10 +1519,10 @@
     "decisions": 33
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/catalog-en.jsx": {
-    "module_lines": 4467
+    "module_lines": 4521
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/catalog-zh.jsx": {
-    "module_lines": 4467
+    "module_lines": 4521
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/extension-translations.jsx": {
     "module_lines": 1363
@@ -1973,5 +1973,18 @@
   },
   "src/cyrene/workbench/webui/frontend/shared/pdf/bridge.jsx::<anonymous>.pdfjsInstallSelectionSanitizer": {
     "lines": 129
+  },
+  "electron/main.js::BrowserTabManager.settlePageViewport": {
+    "decisions": 21
+  },
+  "electron/main.js::BrowserTabManager._prepareBoundsFrame": {
+    "lines": 105,
+    "decisions": 39
+  },
+  "src/cyrene/workbench/webui/frontend/platform/audio.jsx::speak": {
+    "decisions": 34
+  },
+  "src/cyrene/workbench/webui/frontend/shared/browser/viewport.jsx::ElectronBrowserViewportPanel.<anonymous>.onBrowserObscured": {
+    "decisions": 22
   }
 }

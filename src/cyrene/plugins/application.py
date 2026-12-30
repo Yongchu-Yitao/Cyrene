@@ -11,6 +11,7 @@ import inspect
 import logging
 import threading
 import time
+import weakref
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -81,7 +82,9 @@ from .ui_contributions import (
     serialize_workbench_theme,
     serialize_workbench_ui_slot,
 )
+from .asset_paths import resolve_frontend_asset_path, resolve_frontend_esm_path
 from .notifications import PluginNotificationHandle, get_notification_hub
+from .runtime_observer import PluginRuntimeObserver, get_runtime_event_registry
 from .trust import is_pack_capability_trusted
 from .update import prepare_plugin_updates, verify_restarted_updates
 from .context import (
@@ -114,13 +117,36 @@ _ROUTER_SUPPORTS_STRICT_CONTENT_TYPE = (
 _DEFAULT_ROUTER_LIFESPAN_TYPE = type(APIRouter().lifespan_context)
 
 
-_ICON_ASSET_EXTENSIONS = frozenset({
-    ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico",
-})
-_FONT_ASSET_EXTENSIONS = frozenset({
-    ".woff2", ".woff", ".ttf", ".otf",
-})
-_ESM_ASSET_EXTENSIONS = frozenset({".mjs", ".js"})
+_HOST_LOOPS: weakref.WeakKeyDictionary[Any, asyncio.AbstractEventLoop] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _foreign_host_loop(host: Any) -> asyncio.AbstractEventLoop | None:
+    target = _HOST_LOOPS.get(host)
+    if target is None or target.is_closed() or not target.is_running():
+        return None
+    try:
+        current = asyncio.get_running_loop()
+    except RuntimeError:
+        current = None
+    return None if current is target else target
+
+
+def _hot_attach_pending_packs(host: Any) -> bool:
+    hot_attached = False
+    for pack in host.registry.list_packs():
+        if (
+            pack.has_application_contributions
+            and pack.id not in host._attached_packs
+            and host._pack_enabled(pack.id)
+        ):
+            if host._can_hot_reload_pack(pack.id, pack):
+                if host._attach_single_pack(pack, live=True):
+                    hot_attached = True
+            else:
+                host._restart_required_packs.add(pack.id)
+    return hot_attached
 
 
 def _publish_plugin_registry_changed(revision: int) -> None:
@@ -310,6 +336,7 @@ class PluginApplicationHost:
                 "plugin_seed": seed_builtin_plugin_directory,
                 "plugin_application_extensions": self.application_extensions,
                 "notifications": get_notification_hub(),
+                "runtime_observer": PluginRuntimeObserver("", self),
             },
         )
         self._service_owners: dict[str, str] = {}
@@ -531,10 +558,17 @@ class PluginApplicationHost:
         self._startup_failures.pop(pack_id, None)
         self._restart_required_packs.discard(pack_id)
         get_topbar_island_registry().clear_pack(pack_id)
+        get_runtime_event_registry().clear_pack(pack_id)
 
     async def _reconcile_hot_reloads(self) -> None:
         """Hot-detach changed/removed reloadable packs; quarantine non-reloadable ones."""
 
+        target_loop = _foreign_host_loop(self)
+        if target_loop is not None:
+            await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(self._reconcile_hot_reloads(), target_loop)
+            )
+            return
         packs = {pack.id: pack for pack in self.registry.list_packs()}
         for pack_id, (_, attached_source, generation) in list(self._attached_packs.items()):
             pack = packs.get(pack_id)
@@ -804,148 +838,15 @@ class PluginApplicationHost:
 
         return self.workbench_contributions()
 
-    @staticmethod
-    def _is_elevated_asset_blocked(pack: Any, pack_id: str, rel_norm: str) -> bool:
-        declared_slots = {
-            str(slot.entry).replace("\\", "/")
-            for slot in pack.extensions.values(WORKBENCH_UI_SLOT)
-            if slot.entry
-        }
-        if rel_norm in declared_slots:
-            return True
-        declared_css = {
-            str(theme.stylesheet).replace("\\", "/")
-            for theme in pack.extensions.values(WORKBENCH_THEME)
-            if theme.stylesheet
-        }
-        if rel_norm in declared_css and not is_pack_capability_trusted(
-            pack_id, "theme_stylesheet"
-        ):
-            return True
-        return False
-
     def frontend_asset_path(self, pack_id: str, asset_path: str) -> Path:
-        """Resolve one enabled view asset without exposing the pack's Python source."""
+        """Resolve one enabled view/icon/audio/theme asset without exposing Python source."""
 
-        normalized_pack = str(pack_id or "").strip()
-        if not self.pack_operational(normalized_pack):
-            raise PluginRegistryError(
-                f"Plugin pack is unavailable: {normalized_pack}"
-            )
-        pack = next(
-            (item for item in self.registry.list_packs() if item.id == normalized_pack),
-            None,
-        )
-        if pack is None:
-            raise PluginRegistryError(f"Plugin pack is not registered: {normalized_pack}")
-        source = Path(self.registry.pack_source(normalized_pack)).resolve()
-        if not source.is_dir():
-            raise PluginRegistryError("Plugin frontend views require a pack directory")
-        relative = Path(str(asset_path or "").replace("\\", "/"))
-        if relative.is_absolute() or ".." in relative.parts:
-            raise PluginRegistryError("Plugin frontend asset path is invalid")
-        target = (source / relative).resolve()
-        if target != source and source not in target.parents:
-            raise PluginRegistryError("Plugin frontend asset path is invalid")
-        rel_norm = str(relative).replace("\\", "/")
-        if self._is_elevated_asset_blocked(pack, normalized_pack, rel_norm):
-            raise PluginRegistryError("Plugin frontend asset was not found")
-        allowed = False
-        for view in frontend_views(pack):
-            view_root = (source / Path(str(view.get("entry") or "")).parent).resolve()
-            if target == view_root or view_root in target.parents:
-                allowed = True
-                break
-        if not allowed and target.suffix.lower() in _ICON_ASSET_EXTENSIONS and not any(
-            part.startswith(".") for part in relative.parts
-        ):
-            declared_icons = {
-                str(item.get("icon_asset") or "").strip().replace("\\", "/")
-                for item in (*_plugin_topbar_islands(pack), *_plugin_project_tools(pack))
-                if item.get("icon_asset")
-            }
-            for point in (
-                NOTIFICATION_CATEGORY,
-                WORKBENCH_SETTINGS_PAGE,
-                WORKBENCH_PAGE,
-                WORKBENCH_MENU_ITEM,
-                WORKBENCH_COMPOSER_ITEM,
-                WORKBENCH_SEARCH_PRESENTER,
-            ):
-                for contrib in pack.extensions.values(point):
-                    if getattr(contrib, "icon_asset", ""):
-                        declared_icons.add(str(contrib.icon_asset).replace("\\", "/"))
-            for theme in pack.extensions.values(WORKBENCH_THEME):
-                for mode_cfg in theme.background.values():
-                    if isinstance(mode_cfg, Mapping) and mode_cfg.get("asset"):
-                        declared_icons.add(str(mode_cfg["asset"]).replace("\\", "/"))
-            if rel_norm in declared_icons:
-                allowed = True
-            elif relative.parts and relative.parts[0] in {"assets", "icons", "ui"}:
-                allowed = True
-        if not allowed and target.suffix.lower() in _FONT_ASSET_EXTENSIONS and not any(
-            part.startswith(".") for part in relative.parts
-        ):
-            declared_fonts = {
-                str(font.get("asset") or "").replace("\\", "/")
-                for theme in pack.extensions.values(WORKBENCH_THEME)
-                for font in theme.fonts
-                if font.get("asset")
-            }
-            if rel_norm in declared_fonts:
-                allowed = True
-        if not allowed and target.suffix.lower() == ".css" and not any(
-            part.startswith(".") for part in relative.parts
-        ):
-            if is_pack_capability_trusted(normalized_pack, "theme_stylesheet"):
-                declared_css = {
-                    str(theme.stylesheet).replace("\\", "/")
-                    for theme in pack.extensions.values(WORKBENCH_THEME)
-                    if theme.stylesheet
-                }
-                if rel_norm in declared_css:
-                    allowed = True
-        if not allowed or not target.is_file():
-            raise PluginRegistryError("Plugin frontend asset was not found")
-        return target
+        return resolve_frontend_asset_path(self, pack_id, asset_path)
 
     def frontend_esm_path(self, pack_id: str, asset_path: str) -> Path:
         """Resolve one trusted ESM UI slot asset inside an operational pack."""
 
-        normalized_pack = str(pack_id or "").strip()
-        if not self.pack_operational(normalized_pack):
-            raise PluginRegistryError(f"Plugin pack is unavailable: {normalized_pack}")
-        if not is_pack_capability_trusted(normalized_pack, "ui_slots"):
-            raise PermissionError(f"Plugin pack is not trusted for ui_slots: {normalized_pack}")
-        pack = next(
-            (item for item in self.registry.list_packs() if item.id == normalized_pack),
-            None,
-        )
-        if pack is None:
-            raise PluginRegistryError(f"Plugin pack is not registered: {normalized_pack}")
-        source = Path(self.registry.pack_source(normalized_pack)).resolve()
-        if not source.is_dir():
-            raise PluginRegistryError("Plugin ESM slots require a pack directory")
-        relative = Path(str(asset_path or "").replace("\\", "/"))
-        if (
-            relative.is_absolute()
-            or ".." in relative.parts
-            or any(part.startswith(".") for part in relative.parts)
-            or relative.suffix.lower() not in _ESM_ASSET_EXTENSIONS
-        ):
-            raise PluginRegistryError("Plugin ESM asset path is invalid")
-        target = (source / relative).resolve()
-        if target != source and source not in target.parents:
-            raise PluginRegistryError("Plugin ESM asset path is invalid")
-        allowed = False
-        for slot in pack.extensions.values(WORKBENCH_UI_SLOT):
-            slot_root = (source / Path(slot.entry).parent).resolve()
-            if target == slot_root or slot_root in target.parents:
-                allowed = True
-                break
-        if not allowed or not target.is_file():
-            raise PluginRegistryError("Plugin ESM asset was not found")
-        return target
+        return resolve_frontend_esm_path(self, pack_id, asset_path)
 
     def frontend_view_network_origins(self, pack_id: str) -> tuple[str, ...]:
         """Return deduplicated validated network origins declared on a pack's frontend views."""
@@ -989,6 +890,12 @@ class PluginApplicationHost:
             return is_pack_capability_trusted(normalized_pack, "ui_slots")
         return False
 
+    def list_frontend_methods(self, pack_id: str) -> tuple[str, ...]:
+        """Return sorted frontend RPC method names registered by *pack_id*."""
+
+        normalized_pack = str(pack_id or "").strip()
+        return tuple(sorted(self._frontend_methods.get(normalized_pack, ())))
+
     async def call_frontend_method(
         self,
         pack_id: str,
@@ -999,6 +906,14 @@ class PluginApplicationHost:
     ) -> Any:
         """Invoke a JSON RPC method registered by one operational Plugin pack."""
 
+        target_loop = _foreign_host_loop(self)
+        if target_loop is not None:
+            return await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(
+                    self.call_frontend_method(pack_id, method, arguments, project_id=project_id),
+                    target_loop,
+                )
+            )
         normalized_pack = str(pack_id or "").strip()
         normalized_method = str(method or "").strip()
         if not self.pack_operational(normalized_pack):
@@ -1172,6 +1087,7 @@ class PluginApplicationHost:
                 registry=self.registry,
                 topbar_island=PluginTopbarIslandHandle(pack.id),
                 notifications=PluginNotificationHandle(pack.id),
+                runtime=PluginRuntimeObserver(pack.id, self),
             )
             app_before = self._app_mutation_snapshot()
             for setup in pack.application_setups:
@@ -1280,7 +1196,13 @@ class PluginApplicationHost:
                     len(handlers),
                     (time.perf_counter() - stage_started) * 1000,
                 )
+        except asyncio.CancelledError:
+            get_runtime_event_registry().clear_pack(pack_id)
+            raise
         except PLUGIN_BOUNDARY_ERRORS as exc:
+            # A partially started pack never enters _running_packs, so its
+            # subscriptions won't be reached by the normal _stop_pack path.
+            get_runtime_event_registry().clear_pack(pack_id)
             self._startup_failures[pack_id] = str(exc)
             self._bump_state_revision()
             logger.exception(
@@ -1318,6 +1240,7 @@ class PluginApplicationHost:
         # cannot start or continue work while shutdown handlers are running.
         self._running_packs.discard(pack_id)
         get_topbar_island_registry().clear_pack(pack_id)
+        get_runtime_event_registry().clear_pack(pack_id)
         self._bump_state_revision()
         from cyrene.plugins.background import reconcile_background_plugin_hosts
 
@@ -1359,20 +1282,15 @@ class PluginApplicationHost:
     async def reconcile_activation(self) -> None:
         """Apply pack switches to process lifecycle contributions immediately."""
 
+        target_loop = _foreign_host_loop(self)
+        if target_loop is not None:
+            await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(self.reconcile_activation(), target_loop)
+            )
+            return
         before_revision = self._state_revision
         before_restart = len(self._restart_required_packs)
-        hot_attached = False
-        for pack in self.registry.list_packs():
-            if (
-                pack.has_application_contributions
-                and pack.id not in self._attached_packs
-                and self._pack_enabled(pack.id)
-            ):
-                if self._can_hot_reload_pack(pack.id, pack):
-                    if self._attach_single_pack(pack, live=True):
-                        hot_attached = True
-                else:
-                    self._restart_required_packs.add(pack.id)
+        hot_attached = _hot_attach_pending_packs(self)
         if hot_attached or len(self._restart_required_packs) != before_restart:
             self._bump_state_revision()
 
@@ -1407,6 +1325,7 @@ class PluginApplicationHost:
     async def startup(self) -> None:
         if self._started:
             return
+        _HOST_LOOPS[self] = asyncio.get_running_loop()
         started = time.perf_counter()
         logger.info(
             "Plugin startup host begin attached_packs=%d enabled_packs=%d",

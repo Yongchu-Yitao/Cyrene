@@ -57,9 +57,16 @@ from .context.compaction import (
     COMPACT_BLOCK_PREFIX,
     compact_messages,
     resolve_compaction_trigger_ratio,
-    message_token_estimate,
     messages_token_estimate,
     replace_compacted_summary,
+)
+from .context.token_meter import (
+    UsageAnchor,
+    build_token_meter_sample,
+    estimate_tool_definitions_tokens,
+    extract_usage_anchor,
+    measure_context_tokens,
+    project_anchored_tokens,
 )
 from .context.projection import (
     project_model_messages,
@@ -318,6 +325,9 @@ class _PreparedModelInput:
     routing_tokens: int
     services: dict[str, Any]
     tool_results_shrunk: bool = False
+    surface_tokens: int = 0
+    token_baseline: str = "estimated"
+    anchor: UsageAnchor | None = None
 
 
 class AgentSession:
@@ -2881,11 +2891,7 @@ class AgentSession:
             )
             seen.add(name)
         frozen_definitions = tuple(definitions)
-        tool_tokens = (
-            message_token_estimate({"role": "system", "tools": definitions})
-            if definitions
-            else 0
-        )
+        tool_tokens = estimate_tool_definitions_tokens(definitions)
         self._tool_defs_cache = (cache_key, frozen_definitions, tool_tokens)
         return frozen_definitions, tool_tokens
 
@@ -2953,25 +2959,58 @@ class AgentSession:
                         sort_keys=True,
                     ),
                 })
-            message_tokens = messages_token_estimate(messages)
+            active_tc = str(self.task_contexts.field("active") or "").strip()
+            raw_identity = self._plugin_context_data.get("model_identity")
+            expected_candidate_id = (
+                str(raw_identity.get("candidateId") or "").strip()
+                if isinstance(raw_identity, Mapping)
+                else ""
+            )
+            expected_model = (
+                str(raw_identity.get("model") or "").strip()
+                if isinstance(raw_identity, Mapping)
+                else ""
+            )
+            from .context.tool_results import result_session_id
+
+            anchor = extract_usage_anchor(
+                path,
+                active_task_context_id=active_tc,
+                tool_result_service=self._plugin_service_values.get("tool_results"),
+                session_id=result_session_id(self._plugin_context_data, self.tree.id),
+                context_limit_tokens=self._configured_compaction_limit() or None,
+            )
+            measurement = measure_context_tokens(
+                messages,
+                tool_tokens=tool_tokens,
+                anchor=anchor,
+                active_task_context_id=active_tc,
+                expected_model=expected_model,
+                expected_candidate_id=expected_candidate_id,
+            )
             prepared = _PreparedModelInput(
                 trigger_id=trigger.id,
                 registry_sync_token=self.registry.sync_token,
                 messages=messages,
                 tools=tools,
-                message_tokens=message_tokens,
-                tool_tokens=tool_tokens,
-                compaction_tokens=message_tokens + tool_tokens,
-                routing_tokens=message_tokens + tool_tokens,
+                message_tokens=measurement.message_tokens,
+                tool_tokens=measurement.tool_tokens,
+                surface_tokens=measurement.surface_tokens,
+                compaction_tokens=measurement.tokens,
+                routing_tokens=measurement.tokens,
+                token_baseline=measurement.baseline,
+                anchor=anchor if measurement.baseline == "usage" else None,
                 services=dict(self._plugin_service_values),
                 tool_results_shrunk=tool_results_shrunk,
             )
             op.finish(
                 message_count=len(messages),
                 tool_count=len(tools),
-                message_tokens=message_tokens,
-                tool_tokens=tool_tokens,
+                message_tokens=measurement.message_tokens,
+                tool_tokens=measurement.tool_tokens,
+                surface_tokens=measurement.surface_tokens,
                 routing_tokens=prepared.routing_tokens,
+                token_baseline=measurement.baseline,
                 registry_sync_token=prepared.registry_sync_token,
             )
             return prepared
@@ -3078,6 +3117,7 @@ class AgentSession:
         prepared: _PreparedModelInput | None = None,
     ) -> tuple[ContextNode | None, dict[str, Any]]:
         limit = max(0, int(context_limit or 0))
+        prepared = prepared or self._prepare_model_input(trigger)
         messages, reserved_tokens, before = self._compaction_input(trigger, prepared)
         base_result: dict[str, Any] = {
             "compacted": False,
@@ -3100,10 +3140,12 @@ class AgentSession:
         trigger_ratio = resolve_compaction_trigger_ratio(self._plugin_context_data)
         compacted = compact_messages(
             compact_input, context_limit=limit, force=force, reserved_tokens=reserved_tokens,
-            before_tokens=before if compact_input is messages else None, trigger_ratio=trigger_ratio,
+            before_tokens=before if compact_input is messages else None,
+            trigger_tokens=prepared.compaction_tokens, trigger_ratio=trigger_ratio,
         )
         if not compacted.compacted:
-            base_result["reason"] = "below_trigger" if not force and before <= int(limit * trigger_ratio) else "nothing_to_compact"
+            below_trigger = not force and prepared.compaction_tokens <= int(limit * trigger_ratio)
+            base_result["reason"] = "below_trigger" if below_trigger else "nothing_to_compact"
             # A fresh leaf has no compaction to replay. Hash the task document
             # only when a matching child could already exist.
             if not self.store.has_child(self.tree.id, trigger.id) or not any(
@@ -3545,18 +3587,23 @@ class AgentSession:
     def _assistant_model_value(
         self, output: Mapping[str, Any], calls: list[Any], *,
         streamed: bool, transition_key: str, run_id: str, batch_key: str,
+        prepared: _PreparedModelInput | None = None,
+        task_context_id: str | None = None,
     ) -> dict[str, Any]:
-        return {
+        model_name = str(output.get("model") or self.model_plugin)
+        model_identity = self._json_value(
+            output.get("model_identity") or {}
+        )
+        usage = self._json_value(output.get("usage") or {})
+        payload: dict[str, Any] = {
             "role": "assistant",
             "content": str(output.get("content") or ""),
             "reasoning": str(output.get("reasoning") or ""),
             "reasoning_details": output.get("reasoning_details") or [],
             "tool_calls": calls,
-            "model": str(output.get("model") or self.model_plugin),
-            "model_identity": self._json_value(
-                output.get("model_identity") or {}
-            ),
-            "usage": self._json_value(output.get("usage") or {}),
+            "model": model_name,
+            "model_identity": model_identity,
+            "usage": usage,
             "model_observation_id": str(
                 output.get("observation_node_id") or ""
             ),
@@ -3571,6 +3618,21 @@ class AgentSession:
             "caused_by": transition_key,
             "batch_key": batch_key,
         }
+        if prepared is not None:
+            candidate_id = (
+                str(model_identity.get("candidateId") or "").strip()
+                if isinstance(model_identity, Mapping)
+                else ""
+            )
+            payload["token_meter_sample"] = build_token_meter_sample(
+                usage,
+                message_tokens=prepared.message_tokens,
+                tool_tokens=prepared.tool_tokens,
+                model=model_name,
+                candidate_id=candidate_id,
+                task_context_id=str(task_context_id or ""),
+            )
+        return payload
 
     async def _prepare_hook_model_actions(self, trigger, run_id, prepared):
         previous = trigger.value.get("hook_model_actions", [])
@@ -3618,10 +3680,17 @@ class AgentSession:
         if "hook_model_actions" in trigger.value and pending.get("answer"):
             messages.append({"role": "user", "content": pending["text"] + "\n" + pending["answer"]})
         message_tokens = messages_token_estimate(messages)
-        tool_tokens = message_token_estimate({"role": "system", "tools": tools}) if tools else 0
-        return replace(prepared, messages=messages, tools=tools, message_tokens=message_tokens,
-                       tool_tokens=tool_tokens, compaction_tokens=message_tokens + tool_tokens,
-                       routing_tokens=message_tokens + tool_tokens)
+        tool_tokens = estimate_tool_definitions_tokens(tools)
+        measurement = project_anchored_tokens(
+            message_tokens=message_tokens,
+            tool_tokens=tool_tokens,
+            anchor=prepared.anchor,
+        )
+        return replace(prepared, messages=messages, tools=tools, message_tokens=measurement.message_tokens,
+                       tool_tokens=measurement.tool_tokens, surface_tokens=measurement.surface_tokens,
+                       compaction_tokens=measurement.tokens, routing_tokens=measurement.tokens,
+                       token_baseline=measurement.baseline,
+                       anchor=prepared.anchor if measurement.baseline == "usage" else None)
 
     async def _prepare_advance_input(self, trigger, run_id):
         with model_read_scope(self.store, self.tree.id):
@@ -3998,7 +4067,8 @@ class AgentSession:
                     trigger.id,
                     {**self._assistant_model_value(
                         output, calls, streamed=streamed, transition_key=transition_key,
-                        run_id=run_id, batch_key=batch_key,
+                        run_id=run_id, batch_key=batch_key, prepared=prepared,
+                        task_context_id=owner,
                     ), "task_context_id": owner, "task_control": control_batch,
                         "answer_complete": not calls},
                     node_id=self._stable_id("assistant", transition_key),

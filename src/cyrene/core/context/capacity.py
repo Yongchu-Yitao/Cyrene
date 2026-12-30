@@ -8,10 +8,11 @@ import threading
 import time
 from pathlib import Path
 
-from .compaction import (
-    message_token_estimate,
-    messages_token_estimate,
-    resolve_compaction_trigger_ratio,
+from .compaction import resolve_compaction_trigger_ratio
+from .token_meter import (
+    estimate_message_tokens as message_token_estimate,
+    estimate_messages_tokens as messages_token_estimate,
+    estimate_tool_definitions_tokens,
 )
 
 WARNING_RATIO = 0.85
@@ -118,7 +119,7 @@ def check_load(service, state, target, *, path=None):
         path = path()
     tools = list(s._direct_model_tool_definitions())
     estimated = messages_token_estimate(project_tasks(path, proposed))
-    estimated += message_token_estimate({'role': 'system', 'tools': tools}) if tools else 0
+    estimated += estimate_tool_definitions_tokens(tools)
     # Include the successful control receipt that the following request will carry.
     estimated += message_token_estimate({'role': 'tool', 'content': {
         'context_id': target, 'active_context_id': target, 'saved': True}})

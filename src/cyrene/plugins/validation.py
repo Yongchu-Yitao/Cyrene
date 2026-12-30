@@ -44,11 +44,79 @@ def _assigned_constructor(tree: ast.AST, variable: str, constructor: str) -> ast
     return None
 
 
-def _literal_keyword(call: ast.Call, name: str, default: Any = None) -> Any:
+def _collect_module_constants(tree: ast.AST | None) -> dict[str, ast.AST]:
+    constants: dict[str, ast.AST] = {}
+    if tree is None:
+        return constants
+    for node in getattr(tree, "body", ()):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    constants[target.id] = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            constants[node.target.id] = node.value
+    return constants
+
+
+def _eval_ast_op(
+    node: ast.AST,
+    constants: dict[str, ast.AST],
+    seen: frozenset[str],
+) -> Any:
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _eval_ast_literal(node.left, constants, seen)
+        right = _eval_ast_literal(node.right, constants, seen)
+        if (isinstance(left, str) and isinstance(right, str)) or (
+            isinstance(left, (int, float)) and isinstance(right, (int, float))
+        ):
+            return left + right
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        val = _eval_ast_literal(node.operand, constants, seen)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return +val if isinstance(node.op, ast.UAdd) else -val
+    raise ValueError("unsupported AST node")
+
+
+def _eval_ast_literal(
+    node: ast.AST,
+    constants: dict[str, ast.AST],
+    seen: frozenset[str] = frozenset(),
+) -> Any:
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id in seen or node.id not in constants:
+            raise ValueError(f"unresolved symbol: {node.id}")
+        return _eval_ast_literal(constants[node.id], constants, seen | {node.id})
+    if isinstance(node, ast.Tuple):
+        return tuple(_eval_ast_literal(el, constants, seen) for el in node.elts)
+    if isinstance(node, ast.List):
+        return [_eval_ast_literal(el, constants, seen) for el in node.elts]
+    if isinstance(node, ast.Dict):
+        out: dict[Any, Any] = {}
+        for k, v in zip(node.keys, node.values):
+            if k is None:
+                spread = _eval_ast_literal(v, constants, seen)
+                if not isinstance(spread, dict):
+                    raise ValueError("non-dict spread")
+                out.update(spread)
+            else:
+                out[_eval_ast_literal(k, constants, seen)] = _eval_ast_literal(v, constants, seen)
+        return out
+    return _eval_ast_op(node, constants, seen)
+
+
+def _literal_keyword(
+    call: ast.Call,
+    name: str,
+    default: Any = None,
+    constants: dict[str, ast.AST] | None = None,
+) -> Any:
+    consts = constants or {}
     for keyword in call.keywords:
         if keyword.arg == name:
             try:
-                return ast.literal_eval(keyword.value)
+                return _eval_ast_literal(keyword.value, consts)
             except (ValueError, TypeError):
                 return default
     return default
@@ -91,13 +159,14 @@ def validate_standalone_plugin(source: Path) -> dict[str, Any]:
         plugin_name = source.stem
         plugin_kind = "tool"
     else:
-        plugin_name = str(_literal_keyword(call, "name", source.stem) or source.stem)
-        plugin_kind = str(_literal_keyword(call, "kind", "tool") or "tool")
+        consts = _collect_module_constants(tree)
+        plugin_name = str(_literal_keyword(call, "name", source.stem, consts) or source.stem)
+        plugin_kind = str(_literal_keyword(call, "kind", "tool", consts) or "tool")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", plugin_name):
             errors.append(f"Plugin name contains unsupported characters: {plugin_name}")
         if plugin_kind not in {"tool", "model"}:
             errors.append("Plugin kind must be tool or model")
-        metadata = _literal_keyword(call, "metadata", None)
+        metadata = _literal_keyword(call, "metadata", None, consts)
         if metadata is None:
             warnings.append("metadata is dynamic; i18n requires runtime validation")
         elif not isinstance(metadata, dict) or not isinstance(metadata.get("i18n", {}), dict):
@@ -186,17 +255,16 @@ def validate_pack_directory(root: Path) -> dict[str, Any]:
         pack_id = root.name
         metadata: Any = {}
     else:
-        pack_id = str(_literal_keyword(call, "id", root.name) or root.name)
-        metadata = _literal_keyword(call, "metadata", None)
+        consts = _collect_module_constants(tree)
+        pack_id = str(_literal_keyword(call, "id", root.name, consts) or root.name)
+        metadata = _literal_keyword(call, "metadata", None, consts)
         if metadata is None:
             warnings.append("metadata is dynamic; frontend contributions require runtime validation")
             metadata = {}
     assigned_pack = _assigned_constructor(tree, "plugin_pack", "PluginPack") if tree is not None else None
     if assigned_pack is None:
         errors.append("__init__.py must expose the PluginPack as plugin_pack")
-    if not pack_id or any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-" for character in pack_id):
-        errors.append("PluginPack id contains unsupported characters")
-    elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", pack_id):
+    if not pack_id or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", pack_id):
         errors.append("PluginPack id contains unsupported characters")
     views = metadata.get("frontend_views", ()) if isinstance(metadata, dict) else ()
     tools = metadata.get("project_tools", ()) if isinstance(metadata, dict) else ()

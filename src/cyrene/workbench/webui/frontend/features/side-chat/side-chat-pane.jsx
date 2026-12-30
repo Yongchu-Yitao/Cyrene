@@ -1,4 +1,5 @@
 import { WBC_ICONS, WbcSplitPickerMenu, WorkbenchChatModel, useWbcEffect, useWbcRef, useWbcState, wbcErrorText, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcPreserveLiveTimelineAnchors, wbcT } from "../../workbench-chat.jsx"
+import { ensurePickerItems, splitPickerButtonProps } from "../chat/split-picker-helpers.mjs"
 import { WbcMain, wbcIsLiveAgentRequest } from "../chat/conversation.jsx"
 import { isPermissionQuestion } from "../chat/behavior.mjs"
 import { WorkbenchChatRuntimes } from "../chat/file-resources.jsx"
@@ -28,10 +29,16 @@ function useSideChatCompletionSync(chatId, runtimeEngine, onFinished, onError) {
   }, [chatId, runtimeEngine]);
 }
 
+function wbcSideChatPickerItems(sideChat, sideChats) {
+  return ensurePickerItems(sideChats, sideChat, function (item) {
+    return String(item && item.id || "").trim();
+  });
+}
+
 function WbcSideChatHeader({ sideChat, sideChats, onSelect, onCreateNew, onDelete }) {
   var [pickerOpen, setPickerOpen] = useWbcState(false);
   var headerRef = useWbcRef(null);
-  var items = Array.isArray(sideChats) ? sideChats : [];
+  var items = wbcSideChatPickerItems(sideChat, sideChats);
   var title = sideChatDisplayTitle(sideChat);
 
   useWbcEffect(function () {
@@ -45,13 +52,7 @@ function WbcSideChatHeader({ sideChat, sideChats, onSelect, onCreateNew, onDelet
 
   return (
     <header className="wbc-side-agent-split-head wbc-side-chat-head" ref={headerRef}>
-      <button
-        type="button"
-        className="wbc-side-agent-split-picker"
-        onClick={function () { setPickerOpen(function (open) { return !open; }); }}
-        aria-expanded={pickerOpen}
-        aria-haspopup="listbox"
-      >
+      <button type="button" {...splitPickerButtonProps(items.length > 0, pickerOpen, setPickerOpen)}>
         <span className="wbc-side-agent-split-title">
           <span>{wbcT("workbenchChat.sideChat.tab", "Side chat")}</span>
           <b title={title}>{title}</b>
@@ -434,4 +435,4 @@ function WbcSideChatPane({ sideChat, sideChats, project, runtimeEngine, initialS
   );
 }
 
-export { WbcSideChatHeader, WbcSideChatPane, WbcSideChatQuote }
+export { WbcSideChatHeader, WbcSideChatPane, WbcSideChatQuote, wbcSideChatPickerItems }

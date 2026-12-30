@@ -390,6 +390,9 @@ class DetachedPanes {
     this.detachedBrowserSurfaceWindows.set(sessionId, record.window);
     const manager = this.browserSessions.browserTabManagers.get(sessionId);
     if (manager) {
+      if (typeof this.browserSessions.isWindowObscured === 'function' && typeof manager.setObscured === 'function') {
+        manager.setObscured(this.browserSessions.isWindowObscured(record.window));
+      }
       manager.syncAttachedView();
       manager.emitState();
     }
@@ -404,6 +407,10 @@ class DetachedPanes {
     const manager = this.browserSessions.browserTabManagers.get(sessionId);
     if (manager) {
       manager.setBounds({ visible: false });
+      if (typeof this.browserSessions.isWindowObscured === 'function' && typeof manager.setObscured === 'function') {
+        const owner = typeof manager.ownerWindow === 'function' ? manager.ownerWindow() : this.getMainWindow();
+        manager.setObscured(this.browserSessions.isWindowObscured(owner));
+      }
       manager.syncAttachedView();
       manager.emitState();
     }

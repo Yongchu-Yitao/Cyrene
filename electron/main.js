@@ -15,6 +15,7 @@ const {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   Notification,
   screen,
   session,
@@ -1447,10 +1448,11 @@ class BrowserTabManager {
       tabSnapshots: () => Array.from(this.tabs.values()).map((tab) => this.tabState(tab)).filter(Boolean),
       tabCount: () => this.tabs.size, surfaceBounds: () => this.pageViewBounds(this.bounds),
       hostReady: () => !this.videoPresentation.videoFullscreen.active
-        && ((this.visible && !this.obscured && !this._boundsTransitioning) || this.tabPicker.hasAnchoredOpen()),
+        && !this.obscured
+        && ((this.visible && !this._boundsTransitioning) || this.tabPicker.hasAnchoredOpen()),
     });
     this.visible = false;
-    this.obscured = browserSessions.browserSurfaceObscured;
+    this.obscured = browserSessions.isWindowObscured(this.ownerWindow());
     this.zoomEnabled = true;
     this.resizeEdgeHintEnabled = false;
     this.resizeEdgeHintActive = false;
@@ -2679,10 +2681,14 @@ class BrowserTabManager {
 
   async settlePageViewport(view, bounds, forcePulse = false) {
     if (!view || !view.webContents || view.webContents.isDestroyed()) return false;
+    const token = this._boundsTransitionToken;
+    const tabId = this.activeTabId;
+    const stale = () => token !== this._boundsTransitionToken || tabId !== this.activeTabId;
     const target = this.pageViewBounds(bounds);
     try { view.setBounds(target); } catch (_) {}
     try { view.webContents.invalidate(); } catch (_) {}
     if (!forcePulse && await this.waitForPageViewport(view, target, 3)) return true;
+    if (stale()) return false;
 
     // Electron 35 on macOS can acknowledge the first hidden PiP -> maximized
     // setBounds call without delivering a resize to Chromium's layout viewport.
@@ -2696,6 +2702,7 @@ class BrowserTabManager {
     };
     try { view.setBounds(pulse); } catch (_) {}
     await new Promise((resolve) => setTimeout(resolve, 24));
+    if (stale()) return false;
     try { view.setBounds(target); } catch (_) {}
     try { view.webContents.invalidate(); } catch (_) {}
     return this.waitForPageViewport(view, target, 6);
@@ -2733,7 +2740,12 @@ class BrowserTabManager {
     }).catch(() => {});
   }
 
-  setTabPicker(info = {}) { return this.tabPicker.setTabPicker(info); }
+  setTabPicker(info = {}) {
+    if (this.obscured && info && info.visible === true) {
+      return this.tabPicker.dismissTabPicker(false);
+    }
+    return this.tabPicker.setTabPicker(info);
+  }
 
   handleTabPickerAction(action = {}) {
     const type = String(action.type || '');
@@ -2860,14 +2872,23 @@ class BrowserTabManager {
 
   async prepareBoundsTransition() {
     const token = ++this._boundsTransitionToken;
+    try {
+      return await this._prepareBoundsFrame(token);
+    } catch (error) {
+      if (token !== this._boundsTransitionToken) return this._abortBoundsTransition(token);
+      this._boundsTransitioning = false;
+      this.syncAttachedView();
+      throw error;
+    }
+  }
+
+  async _prepareBoundsFrame(token) {
     this._boundsTransitioning = true;
     if (this._syncTimer) { clearTimeout(this._syncTimer); this._syncTimer = null; }
     this.syncAttachedView();
     const active = this.tabs.get(this.activeTabId);
-    if (!active || active.view.webContents.isDestroyed()) {
-      this._boundsTransitioning = false;
-      return { ...this.state(), ok: false, error: 'No active browser view.' };
-    }
+    const current = () => this._canRunBoundsTransition(active, token);
+    if (!current()) return this._abortBoundsTransition(token, 'No active browser view.');
     const targetCornerRadius = this.pageCornerRadius;
     const targetBounds = this.pageViewBounds(this.bounds);
     // A hidden WebContentsView keeps its last compositor surface on macOS even
@@ -2888,8 +2909,10 @@ class BrowserTabManager {
     try { active.view.setBounds(stagingBounds); } catch (_) {}
     try { active.view.setVisible(true); } catch (_) {}
     await this.applyPageZoom(active.view, targetBounds, this.zoomEnabled !== false, { fast: true });
+    if (!current()) return this._abortBoundsTransition(token);
     this.applyPageFrameStyle(active.view, targetCornerRadius);
     const viewportReady = await this.settlePageViewport(active.view, stagingBounds);
+    if (!current()) return this._abortBoundsTransition(token);
     // The 1x1 edge intersection lets capturePage read the already-rasterized
     // target surface quickly. Validate its physical pixel size because macOS
     // can occasionally hand back the previous surface; use CDP only as the
@@ -2908,6 +2931,7 @@ class BrowserTabManager {
       active.view.webContents.capturePage().catch(() => null),
       new Promise((resolve) => setTimeout(resolve, 120)),
     ]);
+    if (!current()) return this._abortBoundsTransition(token);
     if (targetImage) {
       const imageSize = targetImage.getSize();
       if (Math.abs(imageSize.width - expectedPixelWidth) <= 4
@@ -2940,12 +2964,12 @@ class BrowserTabManager {
         targetPngBase64 = String(capture && capture.data || '');
       }
     } catch (_) {}
+    if (!current()) return this._abortBoundsTransition(token);
     // Leave the native view hidden at its final on-screen geometry. The target
     // bitmap remains visible in the renderer until commitBoundsTransition()
     // reveals this already-sized compositor surface.
     try { active.view.setVisible(false); } catch (_) {}
     try { active.view.setBounds(targetBounds); } catch (_) {}
-    if (token !== this._boundsTransitionToken) return { ...this.state(), ok: false, error: 'Browser transition was superseded.' };
     // A preview is optional polish, not permission to keep the live surface
     // hidden. If capture fails, immediately recover the native view at the
     // target bounds so fallback mode changes cannot strand a white panel.
@@ -2958,6 +2982,7 @@ class BrowserTabManager {
       ...this.state(),
       ok: !!targetPngBase64,
       transitionPrepared: !!targetPngBase64,
+      transitionToken: token,
       viewportReady,
       pngBase64: targetPngBase64,
     };
@@ -2966,12 +2991,12 @@ class BrowserTabManager {
   async commitBoundsTransition() {
     const token = this._boundsTransitionToken;
     const active = this.tabs.get(this.activeTabId);
-    if (!active || active.view.webContents.isDestroyed()) {
+    if (!this._canRunBoundsTransition(active, token)) {
       this._boundsTransitioning = false;
+      this.syncAttachedView();
       return this.state();
     }
     const targetBounds = this.pageViewBounds(this.bounds);
-    let viewportReady = false;
     this._boundsTransitioning = false;
     this.syncAttachedView();
     await new Promise((resolve) => setTimeout(resolve, 34));
@@ -2979,15 +3004,16 @@ class BrowserTabManager {
     // visible compositor surface still holds the previous size. Always pulse
     // once after reattachment, then wait for a visible frame before allowing
     // the renderer to remove its bitmap proxy.
-    if (token === this._boundsTransitionToken) {
-      viewportReady = await this.settlePageViewport(active.view, targetBounds, true);
-      await Promise.race([
-        active.view.webContents.capturePage().catch(() => null),
-        new Promise((resolve) => setTimeout(resolve, 180)),
-      ]);
-    }
-    if (token === this._boundsTransitionToken) this.repaintView(active);
-    if (!viewportReady && token === this._boundsTransitionToken) {
+    if (!this._canRunBoundsTransition(active, token)) return this.state();
+    const viewportReady = await this.settlePageViewport(active.view, targetBounds, true);
+    if (!this._canRunBoundsTransition(active, token)) return this.state();
+    await Promise.race([
+      active.view.webContents.capturePage().catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, 180)),
+    ]);
+    if (!this._canRunBoundsTransition(active, token)) return this.state();
+    this.repaintView(active);
+    if (!viewportReady) {
       console.warn(
         `[electron] Browser viewport did not settle at ${targetBounds.width}x${targetBounds.height}.`
       );
@@ -2996,23 +3022,16 @@ class BrowserTabManager {
   }
 
   async settleBoundsTransition() {
-    let prepared;
-    try {
-      prepared = await this.prepareBoundsTransition();
-    } catch (error) {
-      this._boundsTransitioning = false;
-      this.syncAttachedView();
-      throw error;
-    }
-    if (!prepared || prepared.ok === false) {
-      this._boundsTransitioning = false;
-      this.syncAttachedView();
-      return prepared || this.state();
-    }
+    const prepared = await this.prepareBoundsTransition();
+    if (!prepared || prepared.ok === false) return prepared || this.state();
+    if (prepared.transitionToken !== this._boundsTransitionToken) return this.state();
     return this.commitBoundsTransition();
   }
 
   setBounds(info = {}) {
+    // A delayed commit must not even replace the newer renderer's bounds.
+    if (info.transition === 'commit' && info.transitionToken != null
+      && info.transitionToken !== this._boundsTransitionToken) return this.state();
     const width = Math.max(0, Math.round(Number(info.width) || 0));
     const height = Math.max(0, Math.round(Number(info.height) || 0));
     this.bounds = {
@@ -3039,7 +3058,7 @@ class BrowserTabManager {
     if (active) this.applyResizeEdgeHint(active.view);
     // A newly mounted split surface is authoritative. It may arrive after a
     // cancelled/failed PiP transition whose renderer never reached commit.
-    if (info.forceVisible === true && this._boundsTransitioning) {
+    if (info.forceVisible === true) {
       this._boundsTransitionToken += 1;
       this._boundsTransitioning = false;
     }
@@ -3058,11 +3077,7 @@ class BrowserTabManager {
       if (this._syncTimer) { clearTimeout(this._syncTimer); this._syncTimer = null; }
       this.syncAttachedView();
     } else if (info.transition === 'prepare') {
-      return this.prepareBoundsTransition().catch((error) => {
-        this._boundsTransitioning = false;
-        this.syncAttachedView();
-        throw error;
-      });
+      return this.prepareBoundsTransition();
     } else if (info.transition === 'commit') {
       return this.commitBoundsTransition();
     } else if (info.transition === true) {
@@ -3076,9 +3091,44 @@ class BrowserTabManager {
     return this.state();
   }
 
+  _canRunBoundsTransition(active, token = this._boundsTransitionToken) {
+    return Boolean(
+      active
+      && active === this.tabs.get(this.activeTabId)
+      && !active.view.webContents.isDestroyed()
+      && this.visible
+      && !this.obscured
+      && token === this._boundsTransitionToken
+    );
+  }
+
+  _abortBoundsTransition(token, error = 'Browser transition was superseded.') {
+    if (token === this._boundsTransitionToken) {
+      this._boundsTransitioning = false;
+      this.syncAttachedView();
+    }
+    return { ...this.state(), ok: false, superseded: true, error };
+  }
+
+  hideForHostNavigation() {
+    this._boundsTransitionToken += 1;
+    this._boundsTransitioning = false;
+    if (this._syncTimer) { clearTimeout(this._syncTimer); this._syncTimer = null; }
+    if (this._repaintTimer) { clearTimeout(this._repaintTimer); this._repaintTimer = null; }
+    this.visible = false;
+    this.hideAllAgentCursors();
+    this.tabPicker.dispose();
+    if (this.videoPresentation.videoFullscreen.active && !this.videoPresentation.videoFullscreen.external) {
+      this.finishVideoFullscreen();
+    }
+    this.syncAttachedView();
+  }
+
   setObscured(obscured = false) {
     this.obscured = obscured === true;
     if (this.obscured) {
+      this._boundsTransitionToken += 1;
+      this._boundsTransitioning = false;
       this.hideAllAgentCursors();
       this.tabPicker.dismissTabPicker(false);
     }
@@ -4747,6 +4797,7 @@ function scheduleBrowserManagerStatePublish(...args) { return browserSessions.sc
 function getBrowserTabManager(...args) { return browserSessions.getBrowserTabManager(...args); }
 function activateBrowserSession(...args) { return browserSessions.activateBrowserSession(...args); }
 function hideAllBrowserSessions(...args) { return browserSessions.hideAllBrowserSessions(...args); }
+function hideBrowserSessionsForWindow(...args) { return browserSessions.hideBrowserSessionsForWindow(...args); }
 function setBrowserSurfaceObscured(...args) { return browserSessions.setBrowserSurfaceObscured(...args); }
 function closeAllBrowserSessions(...args) { return browserSessions.closeAllBrowserSessions(...args); }
 function closeBrowserSession(...args) { return browserSessions.closeBrowserSession(...args); }
@@ -5678,8 +5729,8 @@ function positionQuickChatWindow() {
 }
 
 function installLocalNavigationGuards(window, port, { allowLocalPopups = false } = {}) {
-  // 页面导航/刷新时隐藏原生浏览器视图（但保留 tabs）。
-  // 只在导航允许（即目标为本地后端）时隐藏，防止导航被阻止后浏览器不恢复。
+  // 页面导航/刷新时隐藏该窗口关联的原生浏览器视图（但保留 tabs），
+  // 避免影响到其他独立窗口中的浏览器，也防止新文档启动画面期间浏览器提前显示。
   window.webContents.on('will-navigate', (event, navigationUrl) => {
     try {
       const target = new URL(navigationUrl);
@@ -5691,14 +5742,26 @@ function installLocalNavigationGuards(window, port, { allowLocalPopups = false }
       event.preventDefault();
       return;
     }
-    // Navigation allowed — hide the browser view
-    hideAllBrowserSessions();
+    // Navigation allowed — hide browser views hosted by this window
+    hideBrowserSessionsForWindow(window);
   });
   // did-start-navigation 补充 will-navigate 不触发的场景（Cmd+R 等），
   // 但排除 SPA 同文档导航（hash 变更 / pushState）。
   window.webContents.on('did-start-navigation', (event, url, isInPlace, isMainFrame) => {
     if (isInPlace) return;
-    if (isMainFrame) hideAllBrowserSessions();
+    if (isMainFrame) hideBrowserSessionsForWindow(window);
+  });
+  // 主文档真正提交导航后锁定该窗口的遮挡状态，直到新页面的启动画面完成关闭。
+  window.webContents.on('did-navigate', () => {
+    hideBrowserSessionsForWindow(window);
+    setBrowserSurfaceObscured(true, window);
+  });
+  window.webContents.on('did-fail-load', (_event, errorCode, _errorDescription, _validatedUrl, isMainFrame) => {
+    if (isMainFrame === false || Number(errorCode) === -3) return;
+    hideBrowserSessionsForWindow(window);
+  });
+  window.webContents.on('render-process-gone', () => {
+    hideBrowserSessionsForWindow(window);
   });
 
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -6120,6 +6183,7 @@ function buildMainWindowOptions() {
     height: 800,
     minWidth: 800,
     minHeight: 600,
+    backgroundColor: nativeTheme && nativeTheme.shouldUseDarkColors ? '#101114' : '#f5f6f8',
     title: 'Cyrene',
     show: false,
     webPreferences: {
@@ -6178,7 +6242,7 @@ async function createMainWindowOnce(isCurrent) {
   });
 
   win.on('closed', () => {
-    hideAllBrowserSessions();
+    hideBrowserSessionsForWindow(win);
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -6598,7 +6662,12 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('browser:set-bounds', (_event, info) => handleBrowserRpc('setBounds', info || {}, info || {}));
     ipcMain.handle('browser:set-tab-picker', (_event, info) => handleBrowserRpc('setTabPicker', info || {}, info || {}));
     ipcMain.handle('browser:set-context', (_event, info) => handleBrowserRpc('setContext', info || {}));
-    ipcMain.handle('browser:set-obscured', (_event, info) => handleBrowserRpc('setObscured', info || {}, info || {}));
+    ipcMain.handle('browser:set-obscured', (event, info) => {
+      const obscured = info && typeof info === 'object' ? info.obscured === true : info === true;
+      const targetWindow = BrowserWindow.fromWebContents(event.sender);
+      if (!targetWindow || targetWindow.isDestroyed()) return { ok: false };
+      return setBrowserSurfaceObscured(obscured, targetWindow);
+    });
     ipcMain.handle('browser:create-tab', async (_event, info) => {
       const result = await handleBrowserRpc('createTab', info || {}, info || {});
       getBrowserTabManager(browserRpcSessionId(info || {}, info || {})).recordUserEvent('navigate', { payload: { action: 'create_tab', url: info && info.url || '' } });

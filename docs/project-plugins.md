@@ -334,20 +334,37 @@ await context.notifications.send(
 
 Each entry in `metadata["frontend_views"]` supports:
 - `network_origins`: explicit `https://` or loopback origins added to the iframe's dynamic CSP `connect-src`.
-- `host_capabilities`: opt-in capability gates (`clipboard_text`, `theme_tokens`, `ui_feedback`, `notifications`, `navigation`, `context_read`, `composer_draft`, `events_subscribe`).
-- Including `<script src="/static/app/plugin-bridge.js"></script>` and calling `window.CyrenePluginBridge.connect()` provides automatic theme token sync, auto-height `resize`, `bridge.call(...)`, `bridge.hostCall(...)`, and `bridge.notify(...)`.
+- `host_capabilities`: opt-in capability gates (`clipboard_text`, `theme_tokens`, `ui_feedback`, `notifications`, `navigation`, `context_read`, `composer_draft`, `events_subscribe`, `audio`).
+- Including `<script src="/static/app/plugin-bridge.js"></script>` and calling `window.CyrenePluginBridge.connect()` provides automatic theme token sync, auto-height `resize`, `bridge.call(...)`, `bridge.hostCall(...)`, `bridge.notify(...)`, and `bridge.audio.{playCue, playAsset, speak, stop, listCues}`.
 
-### Elevated capabilities and runtime ESM `<PluginSlot>`
+### Elevated capabilities and runtime ESM `<PluginSlot>` (including floating `shell.overlay` widgets)
 
 Third-party packs declaring `ui_slots`, `theme_stylesheet`, or `notification_interceptor` are **untrusted by default** until explicitly granted in Settings → Plugins (`PUT /api/plugins/packs/{pack_id}/trust`).
 
-An ESM slot module (e.g. `ui/slots.mjs`) exports `register(sdk)` receiving the frozen `CyrenePluginSDK v1` and returning `{ slots, dispose }`. Every slot renders inside an isolated `ErrorBoundary`, automatically invokes `dispose()` on disable/untrust/reload, and pauses when Safe Mode (`?safe_mode=1`) is active.
+An ESM slot module (e.g. `ui/slots.mjs`) exports `register(sdk)` receiving the frozen `CyrenePluginSDK v1` (`sdk.React`, `sdk.ui.{Icon, PluginView, AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard}`, `sdk.assets.url(relPath)`, `sdk.audio.{playCue, playAsset, speak, stop, listCues}`, `sdk.storage.{get, set, remove}`, `sdk.rpc.call`, `sdk.notifications`, `sdk.feedback`, `sdk.nav.open`, `sdk.events.subscribe`, `sdk.theme`, `sdk.i18n`, `sdk.getContext`) and returning `{ slots, dispose }`.
+
+- **Floating in-app widgets / mascots**: Register `slots=("shell.overlay",)` (scaffolded via `PluginScaffold(plugin_type="overlay_widget")`), render a click-through `position: fixed; inset: 0; pointer-events: none; z-index: 880` layer with `pointer-events: auto` on the widget itself, load sprites with `sdk.assets.url(...)`, and persist dragged coordinates with `sdk.storage`. Every slot renders inside an isolated `ErrorBoundary`, automatically invokes `dispose()` on disable/untrust/reload, and pauses when Safe Mode (`?safe_mode=1`) is active.
+
+### Read-only runtime observation and push events (`context.runtime`)
+
+`PluginApplicationContext` exposes `context.runtime` (`PluginRuntimeObserver`) so plugins never need to inspect internal Workbench modules or SQLite directly:
+
+- `context.runtime.get_active_snapshot(limit=10)` returns sanitized sessions (`phase`, `turn`, `step`, `current_tool`, `plan`, `goal`, `subagents`, `pending_question`) and their pending `approvals`. The limit applies to the returned lists. The `counts` field covers all matching sessions. A session that is both running and awaiting approval counts once toward `live`.
+- `context.runtime.list_sessions(...)`, `get_session(chat_id)`, `list_projects()`, `get_workbench_summary()`;
+- `context.runtime.subscribe_events(cb, event_types=...)` (auto-cleaned on pack stop/reload) and `context.runtime.publish_plugin_event(topic, payload)` (pushes `plugin.<pack_id>.<topic>` over SSE straight to `PluginView` iframes and `<PluginSlot>` components).
+
+### Audio, sound effects, and voice (`sdk.audio` / `audio` capability)
+
+- **Notification sound**: pass `sound="chime"|"bell"|"success"|"warning"|"error"|"urgent"|"pop"` or a pack audio asset path (`"assets/ding.wav"`) to `context.notifications.send(...)` / `sdk.notifications.send(...)` (or via `delivery={"sound": ...}`). Built-in notifications remain silent by default.
+- **Pack audio assets**: `.mp3`, `.wav`, `.ogg`, `.m4a`, `.webm` files (≤ 10 MB) under `assets/`, `sounds/`, `audio/`, or `ui/` are served automatically via `/api/plugins/packs/<pack_id>/assets/<path>`.
+- **Frontend playback**: elevated `<PluginSlot>` modules use `sdk.audio.{playCue, playAsset, speak, stop, listCues}`; sandboxed `PluginView v2` iframes opt into `"host_capabilities": ("audio",)` and call `bridge.audio.*`. Playback is rate-limited per pack, respects mute (`localStorage["cyrene-plugin-audio-muted"] === "1"`), and stops cleanly on `dispose()`.
+- **Backend voice**: when the built-in `cyrene_voice` pack is enabled, Python handlers can use `context.services.get("voice")` for TTS (`synthesize` / `synthesize_api_stream_async`) and STT (`transcribe` / `transcribe_api_async`).
 
 ## Authoring flow
 
 The Agent uses
-`PluginAuthoringGuide → PluginScaffold → Read/Write → PluginValidate → PluginInstall → toolbox invocation` to
-create and verify tool plugins. Edit workspace drafts with Read/Write; use PluginSourceManager
+`PluginAuthoringGuide(topic=...) → PluginScaffold → Read/Write → PluginValidate → PluginInstall → PluginManager(action="inspect"|"call_rpc") / toolbox invocation` to
+create and verify plugins. Edit workspace drafts with Read/Write; use PluginSourceManager
 only for installed sources. Static validation or FakeContext tests do not prove host integration.
 Report load failures and required restarts explicitly. `PluginScaffold.plugin_type` supports:
 
@@ -357,6 +374,9 @@ Report load failures and required restarts explicitly. `PluginScaffold.plugin_ty
 - `context_plugin`: a `SessionStart` Hook that builds context;
 - `application_plugin`: application routes, services, and lifecycle;
 - `ui_plugin`: a Workbench split-pane view with backend RPC;
+- `overlay_widget`: a draggable floating overlay widget/pet in `shell.overlay` (`WORKBENCH_UI_SLOT`) powered by `context.runtime`;
+- `theme_pack`: a declarative light/dark `WORKBENCH_THEME` pack;
+- `workbench_page`: a full-page `WORKBENCH_PAGE` + `WORKBENCH_SETTINGS_PAGE` + `PluginView v2`;
 - `full_pack`: a composable pack combining these contributions.
 
 Generated sources include English and Chinese metadata. `PluginReload` rescans

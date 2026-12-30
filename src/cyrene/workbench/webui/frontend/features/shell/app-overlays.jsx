@@ -95,6 +95,10 @@ function WorkbenchAppModals({
 }
 
 function WorkbenchOnboardingShell({ onboarding, appearance, onComplete, t }) {
+  React.useEffect(function () {
+    wbSetBrowserOverlayObscured(1);
+    return function () { wbSetBrowserOverlayObscured(-1); };
+  }, []);
   return (
     <div className="workbench-shell wb-ob-shell" data-screen-label="Cyrene · onboarding">
       <div className="wb-ob-topbar"><WorkbenchWindowControls t={t} /></div>

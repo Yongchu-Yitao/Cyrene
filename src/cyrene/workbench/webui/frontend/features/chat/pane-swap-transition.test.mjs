@@ -39,7 +39,7 @@ function makeCard(id, side, box, visible = true) {
     },
     classList: { add: c => classes.add(c), has: c => classes.has(c), contains: c => classes.has(c) },
     parentNode: null,
-    getAttribute: k => attrs[k] || null,
+    getAttribute: k => (k in attrs ? attrs[k] : null),
     setAttribute: (k, v) => { attrs[k] = String(v) },
     removeAttribute: k => { delete attrs[k] },
     getBoundingClientRect: () => ({
@@ -477,4 +477,173 @@ test("opening a viewer beside a scrolled-up chat anchors the visible reading blo
   now = 240
   frames.shift()(now)
   assert.equal(thread.scrollTop, 1640)
+})
+
+test("mutual side-to-side swap animates both cards, keeps column divider steady, and marks the moved card as lead", () => {
+  const frames = []
+  let now = 100
+  const { runPaneSwapTransition } = loadSwapModule({
+    performance: { now: () => now },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+    window: {
+      requestAnimationFrame(cb) { frames.push(cb); return frames.length },
+      cancelAnimationFrame() {},
+      matchMedia: () => ({ matches: false }),
+      ReactDOM: { flushSync: fn => fn() },
+      dispatchEvent() {},
+    },
+  })
+
+  const left = makeCard("chat:main", "left", { left: 8, top: 58, width: 984, height: 930 })
+  const right = makeCard("viewer:1", "right", { left: 1004, top: 58, width: 520, height: 930 })
+  const resizer = { style: {} }
+  let liveCards = [left, right]
+  const ghosts = []
+  const layout = {
+    clientLeft: 0,
+    clientTop: 0,
+    classList: { contains: c => c === "split" },
+    getBoundingClientRect: () => ({ left: 64, right: 1600, top: 0, width: 1536, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild(node) { node.parentNode = layout; ghosts.push(node) },
+    removeChild(node) { const idx = ghosts.indexOf(node); if (idx >= 0) ghosts.splice(idx, 1); node.parentNode = null },
+    querySelector: sel => (sel.includes("resizer") ? resizer : null),
+    querySelectorAll(sel) {
+      if (sel.includes("wbc-pane-swap-ghost")) return ghosts.slice()
+      if (sel.includes("wbc-pane-card")) return liveCards.slice()
+      return []
+    },
+  }
+  const root = {
+    classList: { contains: () => false },
+    getBoundingClientRect: () => ({ left: 0, right: 1600, top: 0, width: 1600, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    querySelector: sel => (sel === ".wbc-pane-layout" ? layout : null),
+  }
+
+  runPaneSwapTransition(root, () => {
+    right._setSide("left", { left: 8, top: 58, width: 984, height: 930 })
+    left._setSide("right", { left: 1004, top: 58, width: 520, height: 930 })
+    liveCards = [right, left]
+  }, { cloneOnlyIds: [], allowSingleColumn: true, leadCardId: "viewer:1" })
+
+  assert.equal(ghosts.length, 0)
+  assert.equal(right.style.transform, "translate3d(996px, 0px, 0)")
+  assert.equal(right.style.width, "520px")
+  assert.equal(left.style.transform, "translate3d(-996px, 0px, 0)")
+  assert.equal(left.style.width, "984px")
+  assert.equal(resizer.style.transform, undefined)
+  assert.equal(right.getAttribute("data-pane-swap-lead"), "")
+  assert.equal(left.getAttribute("data-pane-swap-lead"), null)
+
+  now = 240
+  frames.shift()(now)
+  assert.notEqual(right.style.transform, "translate3d(996px, 0px, 0)")
+  assert.notEqual(left.style.transform, "translate3d(-996px, 0px, 0)")
+
+  now = 650
+  frames.shift()(now)
+  assert.equal(right.style.transform, "")
+  assert.equal(right.style.width, "")
+  assert.equal(left.style.transform, "")
+  assert.equal(left.style.width, "")
+  assert.equal(right.getAttribute("data-pane-swap-lead"), null)
+  assert.equal(right.getAttribute("data-pane-swap-moving"), null)
+})
+
+test("single-column vertical flip animates when allowSingleColumn is set", () => {
+  const frames = []
+  let now = 100
+  const { runPaneSwapTransition } = loadSwapModule({
+    performance: { now: () => now },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+    window: {
+      requestAnimationFrame(cb) { frames.push(cb); return frames.length },
+      cancelAnimationFrame() {},
+      matchMedia: () => ({ matches: false }),
+      ReactDOM: { flushSync: fn => fn() },
+      dispatchEvent() {},
+    },
+  })
+
+  const top = makeCard("chat:main", "left", { left: 8, top: 58, width: 1178, height: 300 })
+  const bottom = makeCard("viewer:1", "left", { left: 8, top: 370, width: 1178, height: 618 })
+  let liveCards = [top, bottom]
+  const layout = {
+    clientLeft: 0,
+    clientTop: 0,
+    classList: { contains: c => c === "single" },
+    getBoundingClientRect: () => ({ left: 64, right: 1250, top: 0, width: 1186, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild() {},
+    removeChild() {},
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      if (sel.includes("wbc-pane-card")) return liveCards.slice()
+      return []
+    },
+  }
+  const root = {
+    classList: { contains: () => false },
+    getBoundingClientRect: () => ({ left: 0, right: 1250, top: 0, width: 1250, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    querySelector: sel => (sel === ".wbc-pane-layout" ? layout : null),
+  }
+
+  runPaneSwapTransition(root, () => {
+    bottom._setSide("left", { left: 8, top: 58, width: 1178, height: 300 })
+    top._setSide("left", { left: 8, top: 370, width: 1178, height: 618 })
+    liveCards = [bottom, top]
+  }, { cloneOnlyIds: [], allowSingleColumn: true, leadCardId: "viewer:1" })
+
+  assert.equal(bottom.style.transform, "translate3d(0px, 312px, 0)")
+  assert.equal(bottom.style.height, "618px")
+  assert.equal(top.style.transform, "translate3d(0px, -312px, 0)")
+  assert.equal(top.style.height, "300px")
+  assert.equal(bottom.getAttribute("data-pane-swap-lead"), "")
+
+  now = 240
+  frames.shift()(now)
+  assert.notEqual(bottom.style.transform, "translate3d(0px, 312px, 0)")
+  assert.notEqual(top.style.transform, "translate3d(0px, -312px, 0)")
+
+  now = 650
+  frames.shift()(now)
+  assert.equal(bottom.style.transform, "")
+  assert.equal(bottom.style.height, "")
+  assert.equal(top.style.transform, "")
+  assert.equal(top.style.height, "")
+})
+
+test("runPaneSwapTransition clears data-pane-swapping if commit throws", () => {
+  const { runPaneSwapTransition } = loadSwapModule({
+    window: {
+      requestAnimationFrame() { return 1 },
+      cancelAnimationFrame() {},
+      matchMedia: () => ({ matches: false }),
+      ReactDOM: { flushSync: fn => fn() },
+    },
+  })
+
+  const rootAttrs = {}
+  const layout = {
+    clientLeft: 0,
+    clientTop: 0,
+    classList: { contains: c => c === "split" },
+    getBoundingClientRect: () => ({ left: 64, right: 1600, top: 0, width: 1536, height: 1000 }),
+    querySelectorAll: () => [],
+  }
+  const root = {
+    classList: { contains: () => false },
+    setAttribute: (k, v) => { rootAttrs[k] = String(v) },
+    removeAttribute: k => { delete rootAttrs[k] },
+    querySelector: sel => (sel === ".wbc-pane-layout" ? layout : null),
+  }
+
+  assert.throws(() => runPaneSwapTransition(root, () => { throw new Error("boom") }), /boom/)
+  assert.equal(rootAttrs["data-pane-swapping"], undefined)
 })

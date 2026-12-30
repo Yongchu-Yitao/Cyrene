@@ -32,6 +32,18 @@ from cyrene.plugins.validation import (
     validate_standalone_plugin,
 )
 
+from .guides_and_templates import (
+    AUTHORING_GUIDE,
+    AUTHORING_GUIDE_ZH,
+    GUIDE_TOPICS,
+    get_topic_guide,
+)
+from .scaffold_templates import (
+    EXTRA_SCAFFOLD_TYPES,
+    build_extra_scaffold_files,
+    dispatch_runtime_manage_action,
+)
+
 SCAFFOLD_TYPES = (
     "standalone_tool",
     "tool_pack",
@@ -40,362 +52,8 @@ SCAFFOLD_TYPES = (
     "application_plugin",
     "ui_plugin",
     "full_pack",
+    *EXTRA_SCAFFOLD_TYPES,
 )
-
-
-AUTHORING_GUIDE = """# Create a Cyrene Plugin
-
-## Fast path
-
-1. Call `PluginScaffold` with a new workspace path, `pack_id`, display `name`, and one type below.
-2. Use `Read` / `Write` to edit generated workspace files. Use `PluginSourceManager` only for installed source files.
-3. Call `PluginValidate`; fix every reported error.
-4. Call `PluginInstall`. Use `PluginManager` to check or change the installed activation state.
-   Check loaded/enabled separately: installation preserves existing activation switches.
-   other_failures belong to other sources. PluginManager list reports application_running,
-   restart_required and setup/startup errors; enabled alone does not mean operational.
-   A failed installation remains editable through PluginSourceManager; use failed_sources
-   from PluginManager list and delete with kind="source", id=<listed id> before reinstalling.
-5. Verify the installed contribution according to its type below. Static validation or a
-   Python script with FakeContext does not prove host integration. Report load failures,
-   unverified behavior, and required restart explicitly.
-
-Do not use obsolete `activate(context)` entry points, create `plugin.json`, or write the obsolete `custom-tools/.cyrene-tool-index.json`. A standalone file exports `plugin`; a pack directory exports
-`plugin_pack` from `__init__.py`. Keep stable ids ASCII and add English/Chinese `metadata.i18n`.
-
-Setup functions (`setup` and `application_setup`) must use synchronous `def`.
-Use async tool handlers for network requests; setup only registers services and prepares state.
-If asynchronous application initialization is necessary, register it with `context.on_startup`.
-
-## Choose exactly one scaffold type
-
-- `standalone_tool`: one model-callable `.py` tool.
-- `tool_pack`: a pack with a tool and room for more tools.
-- `model_plugin`: an OpenAI-compatible model Provider with model discovery and completion.
-- `context_plugin`: a `SessionStart` Hook that mounts Agent context.
-- `application_plugin`: routes, services, startup, and shutdown.
-- `ui_plugin`: application backend plus sandboxed Workbench UI and RPC example.
-- `full_pack`: tool + model Provider + context Hook + application backend + UI in one pack.
-
-Generated pack files are intentionally small: `tool.py` exposes `TOOL_PLUGIN`, `model.py`
-exposes `MODEL_PLUGIN`, `context.py` registers the Hook, `application.py` registers backend
-services/RPC, and `ui/index.html` is the sandboxed view. `__init__.py` composes them.
-
-## Show a tool result inside a chat
-
-For a tool with its own interactive UI, start with
-`PluginScaffold({"path":"reports","pack_id":"reports","name":"Reports","plugin_type":"ui_plugin","plugin_name":"ShowReport","chat_inline_view":true})`.
-The same option works with `full_pack`. Edit the generated `tool.py` and `ui/index.html`.
-The successful handler returns `{"presentation":{"kind":"plugin_view","view_id":"main","state":{"message":"Ready"}}}`
-alongside the business result. Match `view_id` to an enabled `frontend_views[].id` in the same pack.
-The host binds the pack, project and instance for direct calls and `toolbox.invoke`.
-
-The existing PluginView sends `init` from `cyrene-host`. Read `event.data.context.state` for initial
-or restored inputs. On edits, send a JSON object patch with
-`parent.postMessage({source:"cyrene-plugin",type:"state",state:{message:input.value}}, "*")`.
-The host restores that instance in chat history and keeps edits in the same browser.
-Persist shared business data via a registered frontend RPC. Keep assets inside the pack.
-`project_tools` adds a sidebar entry and `WORKBENCH_SURFACE` adds a dynamic split pane;
-both are optional for inline views. Application contribution changes may require restart.
-
-## Plugin Topbar Islands (`metadata.topbar_islands`)
-
-A pack can declare one or more declarative topbar islands in `metadata["topbar_islands"]` that
-peel out leftward from the right-side Plugin Menu island using the Workbench Gooey animation.
-Each item declares `id`, `title`, `width` (`"dot"` for a 36px circular droplet or `"full"` for an
-adaptive 36-148px content-sized pill), `compact_fallback` (`"dot"` or `"menu"`), `mode` (`"ephemeral"` or
-`"persistent"`), `priority` (0-100), `accent` (`"accent"|"green"|"amber"|"blue"|"red"|"neutral"`),
-optional icon fields (`icon_asset` relative `.svg`/`.png`/`.webp` inside the pack, `icon_name` from built-in icons:
-`monitor`, `terminal`, `code`, `cpu`, `database`, `server`, `git`, `bug`, `wrench`, `plug`, `chart`, `gauge`,
-`activity`, `zap`, `flame`, `clock`, `timer`, `battery`, `coins`, `wallet`, `globe`, `cloud`, `wifi`,
-`download`, `upload`, `link`, `sun`, `cloud-sun`, `bell`, `mail`, `calendar`, `file`, `folder`, `music`,
-`shield`, `key`, `sparkles`, or 1-2 char `icon_text`), optional `show_icon` (`bool` or `{"dot": bool, "full": bool}`;
-defaults to hidden in `dot` mode and shown in `full` mode), optional `dot_label` for custom content in `dot` mode
-when the icon is hidden, optional `popover` (`{"mode": "native"|"view", "view": "<frontend_view_id>"}`), and optional
-`actions`. When an island hides its icon, its text is directly tinted by `tone`. Never render an iframe inside the
-36px topbar pill; update live state from Python via
-`context.topbar_island.update(island_id, label=..., dot_label=..., badge=..., indicator=..., tone=..., show_icon=..., popover_data=...)`
-and `context.topbar_island.dismiss(island_id)`, or from a sandboxed `PluginView` via
-`parent.postMessage({source: "cyrene-plugin", type: "topbar-island:update", islandId, state}, "*")`.
-Viewport width determines how many islands fit on the topbar; overflow stays in the Plugin Menu.
-`project_tools` entries also support `icon_asset` and all built-in `icon_name` values.
-
-## Deep UI & Unified Notifications (M1–M3)
-
-In addition to `frontend_views`, `project_tools`, and `topbar_islands`, a `PluginPack` can declare
-typed extension points in `contributions=(...)` (note: the field name is `contributions`, not `extensions`):
-
-- **Unified Notifications**:
-  - Call `await context.notifications.send(title, body, category=..., severity="info|success|warning|error|urgent", dedupe_key=..., progress=0.0..1.0, target={...}, actions=[...], delivery={"persist": True, "toast": True, "desktop": False, "channels": [...]})` inside `application_setup` handlers, plus `update(...)` and `dismiss(...)`.
-  - Contribute custom notification tabs via `ExtensionContribution(NOTIFICATION_CATEGORY, NotificationCategoryContribution(...))`, external delivery adapters via `NOTIFICATION_CHANNEL`, and elevated routing/DND rules via `NOTIFICATION_INTERCEPTOR` (requires user trust for `notification_interceptor`; `system_critical` notifications cannot be suppressed).
-- **Themes & Settings**:
-  - `WORKBENCH_THEME` (`WorkbenchThemeContribution`): declarative CSS variable tokens (`dark`/`light`), custom fonts, background image/blur/opacity, code highlight tokens, preview swatches, and optional elevated `stylesheet` (requires `theme_stylesheet` trust).
-  - `WORKBENCH_SETTINGS_PAGE` (`WorkbenchSettingsPageContribution`): plugin-owned Settings tab with native schema-driven form (from `PluginSettingsContribution` + `plugin_setting_spec(..., tab="plugin:<pack>/<page>", ui={...})`), or embedded `PluginView` / `slot_id`.
-- **Deep Workbench Surfaces**:
-  - `WORKBENCH_PAGE` (full-page dock module), `WORKBENCH_MENU_ITEM` (`file_context_menu`, `url_context_menu`, `selection_menu`, `message_actions`, `chat_menu`), `WORKBENCH_COMPOSER_ITEM` (`toggle`, `action`, `mention_provider`), `WORKBENCH_SHORTCUT` (integrated with Settings → Shortcuts), `WORKBENCH_SEARCH_PRESENTER`, `MARKDOWN_RENDERER`, `TOOL_RESULT_RENDERER`, `MESSAGE_DECORATOR`, and client slash commands via `WorkbenchSlashCommandContribution(id=..., title=..., execution="client", client_action="open_page:<id>"|"open_view:<id>"|"open_settings:<id>"|"rpc:<method>")`.
-  - `PluginView v2`: `frontend_views[]` supports `network_origins` (explicit `https://` / loopback origins for CSP `connect-src`), expanded `host_capabilities` (`clipboard_text`, `theme_tokens`, `ui_feedback`, `notifications`, `navigation`, `context_read`, `composer_draft`, `events_subscribe`), auto-height `resize` messages, and `/static/app/plugin-bridge.js`.
-- **Elevated Runtime ESM `<PluginSlot>` (`WORKBENCH_UI_SLOT`)**:
-  - Register `ExtensionContribution(WORKBENCH_UI_SLOT, WorkbenchUiSlotContribution(id=..., entry="ui/slots.mjs", slots=(...)))`.
-  - Module exports `register(sdk)` receiving frozen `CyrenePluginSDK v1` (`sdk.React`, `sdk.ui`, `sdk.rpc`, `sdk.notifications`, `sdk.feedback`, `sdk.nav`, `sdk.events`, `sdk.theme`, `sdk.i18n`, `sdk.getContext()`) and returns `{ slots: { "<slot>": Component }, dispose() {} }`.
-  - Requires explicit user trust (`ui_slots`) in Plugin Center (`PUT /api/plugins/packs/{id}/trust`), is isolated per slot by ErrorBoundary, and pauses automatically in Safe Mode (`?safe_mode=1`).
-- See `examples/plugins/deep_ui_notifications` for a complete end-to-end reference pack covering all M1–M3 contributions.
-
-For standalone automatic triggers outside a pack, call `HookManager(action="generate")` with
-`hook={name, event, action_instruction, matcher?}`. For `PreToolUse`/`PostToolUse`, set
-`matcher` to an exact runtime tool name; omit it or use `*` to match every tool. System source changes require exact diff review;
-system Hook changes additionally require the matching one-time confirmation token.
-## Tool contract
-
-A tool is `Plugin(name, description, input_schema, handler)`; its sync or async handler
-receives `(arguments: dict, context: PluginContext)`. Declare an object input_schema with
-properties, required fields and additionalProperties=False; the Runtime validates inputs.
-Prefer JSON-serializable return values. An `{ok: False}` business result is still a returned
-value: inspect it during verification. For runtime failure use PluginExecutionError with
-PluginFailure; choose retry_scope/circuit_scope deliberately. Do not expose secrets in errors.
-Set timeout_seconds for bounded work and HTTP timeouts for network requests. Use async I/O
-in async handlers; a runtime timeout cannot undo external side effects. Set allow_parallel=True
-only if concurrent calls are safe, especially when sharing files or mutable state.
-metadata.read_only=True is only for tools without writes; privileged effects should declare
-permission_boundary rather than assuming arbitrary Python I/O inherits Read/Write review.
-
-## Context, storage, and existing models
-
-PluginContext has workspace, data and services; it does NOT have the old context.data_dir.
-Keep user deliverables in context.workspace, checking that it is available and constraining
-user-controlled paths. For plugin-owned persistent state, use application_setup's
-PluginApplicationContext.data_directory / "plugin_data" / <pack_id>. This is a shared host
-root, so namespace your files and publish the path/service with context.provide("<pack_id>.state", path).
-The handler consumes context.services["<pack_id>.state"]. Create directories explicitly;
-never write state into installed Python source or guess a user's Library path. Application
-setup adds an application contribution and may require restart. A session setup may publish
-session-local services via PluginSetupContext.provide; its data_directory belongs to that
-session host and should not be assumed identical to the application root. Services can be
-absent in standalone tests or disabled configurations; report the missing requirement.
-
-To use a configured model, keep an ordinary tool and call context.services["model"].complete;
-model_plugin is for implementing a Provider, not for every tool that calls a model.
-For helper output consumed by the tool, remove only model_stream from a copied context:
-
-```python
-from dataclasses import replace
-
-async def summarize(arguments, context):
-    gateway = context.services.get("model")
-    if gateway is None:
-        raise RuntimeError("Configured model service is unavailable")
-    helper_context = replace(context, services={
-        key: value for key, value in context.services.items() if key != "model_stream"
-    })
-    response = await gateway.complete(
-        [{"role": "user", "content": arguments["text"]}],
-        route="secondary", caller="plugin:example_summary",
-        session_id=str(context.data.get("session_id") or context.tree_id or ""),
-        max_tokens=600, context=helper_context,
-    )
-    return {"summary": str(response.get("content") or "")}
-```
-
-primary follows the selected conversation model; secondary uses the configured helper route;
-vision is for image-capable requests. Do not read API keys for this Gateway path. Returned tool
-calls are not automatically executed by the Gateway.
-
-## Editing and review
-
-Use PluginManager list and PluginSourceManager list/read to find installed source. Before
-replacing or deleting an existing file, submit its read-time expected_sha256; on mismatch,
-read again and reconcile the changes. SourceManager takes paths relative to plugin_directory,
-or @core/<path> when editable core sources exist. PluginInstall refuses an existing target.
-Each source mutation reloads immediately (core changes require restart); complete the edit
-plan first and avoid incompatible intermediate files. There is no automatic rollback: retain
-the original content, inspect failures, and repair through the same source tools.
-
-Outside full-access mode, system source edits require review of the exact diff before user_confirmed=True; system Hook
-changes also require the returned matching confirmation_token. These fields do not replace
-actual user approval. If a preview is truncated, show the remaining diff before confirmation.
-For pending permission approval, resume the exact approved operation; do not rewrite the
-command, switch to Bash, or edit an obsolete index to evade a denial. Report a denied action
-and its reason; inspect the correct supported workflow or request genuinely missing approval.
-
-## Verify by contribution type
-
-- Tool: check PluginManager activation, discover with toolbox.list/describe, and invoke with
-  suitable authorized arguments through toolbox.invoke or the direct entry. Check both Runtime
-  failure and the returned business result. Read-only verification should be preferred.
-- Context: open a session with the pack enabled and verify the actual Hook output/context.
-  SessionStart runs once; TurnStart is for per-turn values. Keep Hook ids stable on rebind.
-- Application: after any required restart, verify the registered service/route and startup;
-  check shutdown cleanup when applicable. Registry loading alone does not prove startup worked.
-- UI: verify the registered frontend RPC. For inline views, invoke the installed tool in ordinary
-  chat, edit the generated field and reopen the conversation. Verify one view under that tool
-  message with the edited value. A second invocation should start with its own inputs.
-- Model Provider: configure its connection, verify discovery when supported and a completion.
-- Full pack: verify each contributed capability; a pack with no executable tools need not
-  invent a dummy tool for acceptance.
-
-"""
-
-AUTHORING_GUIDE_ZH = """# 创建 Cyrene 插件
-
-## 最短流程
-
-1. 调用 `PluginScaffold`，提供新的工作区路径、`pack_id`、显示名称和下列一种类型。
-2. 用 `Read` / `Write` 编辑工作区生成文件；`PluginSourceManager` 仅用于已安装的源码。
-3. 调用 `PluginValidate`，修复全部错误。
-4. 调用 `PluginInstall`；用 `PluginManager` 检查或修改安装后的启用状态。
-   分别检查 loaded/enabled，安装会保留原有启停设置；other_failures 属于其他源码。
-   PluginManager list 返回 application_running、restart_required 和 setup/startup 错误，
-   enabled 不等于实际运行。失败安装可通过 PluginSourceManager 修复；需要重装时，从
-   PluginManager list 的 failed_sources 获取 id，以 kind="source" 删除该条目后再安装。
-5. 按下方贡献类型验收。静态校验或 FakeContext 脚本不等于宿主集成成功；
-   如实报告加载失败、尚未验证的行为和需要重启的状态。
-
-不要使用废弃的 `activate(context)` 入口、创建 `plugin.json`，也不要写入废弃的 `custom-tools/.cyrene-tool-index.json`。独立文件必须导出 `plugin`；插件包目录必须从 `__init__.py`
-导出 `plugin_pack`。稳定 ID 使用 ASCII，并提供中英文 `metadata.i18n`。
-
-## 选择一种脚手架
-
-`setup` 和 `application_setup` 必须使用同步 `def`。网络请求可直接放在异步工具 handler 中；
-setup 只注册服务和准备状态。确需异步应用初始化时，通过 `context.on_startup` 注册。
-
-- `standalone_tool`：单个可被模型调用的 `.py` 工具。
-- `tool_pack`：包含一个工具、可继续扩展多个工具的插件包。
-- `model_plugin`：支持模型发现与补全的 OpenAI-compatible Provider。
-- `context_plugin`：通过 `SessionStart` Hook 挂载 Agent 上下文。
-- `application_plugin`：路由、服务、启动与关闭逻辑。
-- `ui_plugin`：应用后端、沙箱化 Workbench UI 和 RPC 示例。
-- `full_pack`：在同一个包中包含工具、模型 Provider、Context Hook、应用后端和 UI。
-
-生成文件保持精简：`tool.py` 导出 `TOOL_PLUGIN`，`model.py` 导出 `MODEL_PLUGIN`，
-`context.py` 注册 Hook，`application.py` 注册后端服务/RPC，`ui/index.html` 提供沙箱
-视图，最后由 `__init__.py` 组合。
-
-## 在聊天消息下展示工具界面
-
-需要让工具在普通聊天中展示交互界面时，调用
-`PluginScaffold({"path":"reports","pack_id":"reports","name":"报表","plugin_type":"ui_plugin","plugin_name":"ShowReport","chat_inline_view":true})`。
-`full_pack` 也支持这个选项。编辑生成的 `tool.py` 和 `ui/index.html`：
-工具成功时随业务结果返回 `{"presentation":{"kind":"plugin_view","view_id":"main","state":{"message":"就绪"}}}`。
-`view_id` 对应本包已启用的 `frontend_views[].id`。直接调用和 `toolbox.invoke` 都由宿主绑定插件包、项目和调用实例。
-
-页面收到 `cyrene-host` 的 `init` 消息时，从 `event.data.context.state` 读取初始值或恢复值。
-用户编辑后，用 `parent.postMessage({source:"cyrene-plugin",type:"state",state:{message:input.value}}, "*")`
-发送 JSON 对象补丁。重开对话会恢复该实例，同一浏览器保留编辑进度。跨设备的业务数据通过已注册的 RPC 持久化。
-UI 资源放在插件包内。`project_tools` 用于侧栏入口，`WORKBENCH_SURFACE` 用于动态分屏，两者对聊天内联展示均为可选。
-修改应用贡献后可能需要重启。
-
-## 顶栏插件岛（`metadata.topbar_islands`）
-
-插件包可在 `metadata["topbar_islands"]` 中声明顶栏插件岛，活跃时会以水滴分裂动画从右侧插件菜单岛向左展开。
-每项支持 `id`、`title`、`width`（`"dot"` 36px 圆形小点或 `"full"` 36-148px 按内容自适应胶囊）、
-`compact_fallback`（`"dot"` 或 `"menu"`）、`mode`（`"ephemeral"` 或 `"persistent"`）、
-`priority`（0-100）、`accent`、图标字段（`icon_asset` 包内 `.svg`/`.png`/`.webp` 相对路径、内置 `icon_name`：
-`monitor`/`terminal`/`code`/`cpu`/`database`/`server`/`git`/`bug`/`wrench`/`plug`/`chart`/`gauge`/
-`activity`/`zap`/`flame`/`clock`/`timer`/`battery`/`coins`/`wallet`/`globe`/`cloud`/`wifi`/
-`download`/`upload`/`link`/`sun`/`cloud-sun`/`bell`/`mail`/`calendar`/`file`/`folder`/`music`/
-`shield`/`key`/`sparkles`，或 1-2 字 `icon_text`）、`show_icon`（布尔值或 `{"dot": bool, "full": bool}`，
-默认 `dot` 隐藏图标、`full` 显示图标）、`dot_label`（`dot` 无图标时的自定义显示内容）、
-可选 `popover`（`{"mode": "native"|"view", "view": "<视图id>"}`）以及 `actions`。
-隐藏图标时，胶囊内文字直接按 `tone` 着色。顶栏胶囊由宿主声明式渲染（禁止直接塞入 iframe），后端可通过
-`context.topbar_island.update(island_id, label=..., dot_label=..., badge=..., indicator=..., tone=..., show_icon=..., popover_data=...)`
-/ `dismiss(island_id)` 更新实时状态，前端视图也可通过
-`parent.postMessage({source: "cyrene-plugin", type: "topbar-island:update", islandId, state}, "*")` 推送。
-窗口宽度决定可上岛数量，超出部分自动收纳在插件菜单中。`project_tools` 同样支持 `icon_asset` 和上述内置 `icon_name`。
-
-## 深度 UI 扩展与统一通知体系（M1–M3）
-
-除 `frontend_views`、`project_tools`、`topbar_islands` 外，`PluginPack` 可在 `contributions=(...)`（注意参数名是 `contributions`，不是 `extensions`）中声明以下类型化扩展点：
-
-- **统一通知系统**：
-  - 在 `application_setup` 注册的后端逻辑中通过 `await context.notifications.send(...)` / `update(...)` / `dismiss(...)` 发送富通知，支持 `dedupe_key` 幂等覆盖、`progress` 进度条、`severity`、最多 3 个交互按钮 `actions`（`rpc`/`navigate`/`dismiss`）、统一跳转目标 `target` 及 `delivery`（持久化、Toast、桌面通知、外部渠道）。
-  - 可通过 `NOTIFICATION_CATEGORY` 注册自定义通知分类标签、通过 `NOTIFICATION_CHANNEL` 扩展外部投递通道、通过 `NOTIFICATION_INTERCEPTOR` 注册通知拦截/免打扰规则（高级能力，需用户在插件中心显式授权 `notification_interceptor`，且禁止静默 `system_critical` 通知）。
-- **主题包与专属设置页**：
-  - `WORKBENCH_THEME`（`WorkbenchThemeContribution`）：声明式深浅色 CSS 变量、自定义字体、背景图与模糊度、代码高亮主题及预览色卡；可选高级 `stylesheet` 需授权 `theme_stylesheet`。
-  - `WORKBENCH_SETTINGS_PAGE`：在设置侧栏新增插件专属设置页，结合 `PluginSettingsContribution` 与 `plugin_setting_spec(..., tab="plugin:<pack>/<page>", ui={...})` 自动生成原生表单，也可嵌入 `PluginView` 或 `slot_id`。
-- **深度工作台 UI 表面**：
-  - 支持 `WORKBENCH_PAGE`（一级全屏页）、`WORKBENCH_MENU_ITEM`（文件/链接/选区/消息/会话 5 类菜单）、`WORKBENCH_COMPOSER_ITEM`（输入框工具栏开关/按钮/补全）、`WORKBENCH_SHORTCUT`（联动设置→快捷键）、`WORKBENCH_SEARCH_PRESENTER`、`MARKDOWN_RENDERER`、`TOOL_RESULT_RENDERER`、`MESSAGE_DECORATOR`，以及客户端斜杠命令 `WorkbenchSlashCommandContribution(id=..., title=..., execution="client", client_action="open_page:<id>"|"open_view:<id>"|"open_settings:<id>"|"rpc:<method>")`。
-  - `PluginView v2`：`frontend_views[]` 支持 `network_origins` 动态 CSP 白名单、8 项 `host_capabilities`、自动高度 `resize` 与主题同步，并可引入 `/static/app/plugin-bridge.js`。
-- **高级运行时 ESM `<PluginSlot>`（`WORKBENCH_UI_SLOT`）**：
-  - 导出 `register(sdk)` 接收只读冻结的 `CyrenePluginSDK v1` 并返回 `{ slots, dispose }`；运行前需在插件中心显式授予 `ui_slots` 信任，每个插槽均由 ErrorBoundary 隔离，支持 `?safe_mode=1` 安全模式一键暂停。
-- 完整端到端参考示例见 `examples/plugins/deep_ui_notifications`。
-
-若要创建包外的自动触发，调用 `HookManager(action="generate")`，并传入
-`hook={name, event, action_instruction, matcher?}`。对于 `PreToolUse`/`PostToolUse`，
-`matcher` 填运行时工具名称；省略或填 `*` 表示所有工具。系统源码修改必须先审核完整差异；系统 Hook
-修改还必须携带与该修改完全匹配的一次性确认令牌。
-## 工具契约
-
-工具定义为 `Plugin(name, description, input_schema, handler)`；同步或异步 handler
-接收 `(arguments: dict, context: PluginContext)`。input_schema 使用 object，明确 properties、
-required 和 additionalProperties=False；Runtime 会校验输入。返回值优先使用可 JSON 序列化数据。
-`{ok: False}` 仍是正常返回值，验收时必须检查业务结果；需要 Runtime 失败时使用
-PluginExecutionError 和 PluginFailure，并明确选择 retry_scope/circuit_scope，错误中不要暴露凭据。
-为有界操作设置 timeout_seconds，网络请求另设 HTTP 超时；异步 handler 使用异步 I/O。
-超时无法撤销外部副作用。只有并发安全时才设置 allow_parallel=True，尤其注意共享文件和状态。
-metadata.read_only=True 只适用于无写入工具；需要权限提升的副作用应声明 permission_boundary，
-不能假设任意 Python 文件操作自动继承 Read/Write 的审核。
-
-## Context、数据与现有模型
-
-PluginContext 提供 workspace、data、services，没有旧接口 context.data_dir。
-用户交付物放在 context.workspace，先检查工作区可用，并约束用户输入路径。插件私有持久数据可放在
-application_setup 收到的 PluginApplicationContext.data_directory / "plugin_data" / <pack_id>。
-这是共享宿主根，必须按包隔离；用 context.provide("<pack_id>.state", path) 发布路径或服务，
-handler 从 context.services["<pack_id>.state"] 获取。显式创建目录，不把数据写进已安装源码，
-不猜测用户 Library 路径。增加 application_setup 属于应用贡献，可能需要重启。
-会话 setup 可通过 PluginSetupContext.provide 发布会话服务；其 data_directory 属于会话宿主，
-不能假定与应用数据根相同。独立测试或配置禁用时服务可能缺失，应明确报告缺少的条件。
-
-调用已配置模型只需普通工具使用 context.services["model"].complete；model_plugin 用于实现
-Provider，并非所有调用模型的工具都需要创建 Provider。辅助模型输出由工具消费时，复制 Context，
-仅移除 model_stream，避免流式内容进入主回复：
-
-```python
-from dataclasses import replace
-
-async def summarize(arguments, context):
-    gateway = context.services.get("model")
-    if gateway is None:
-        raise RuntimeError("已配置的模型服务不可用")
-    helper_context = replace(context, services={
-        key: value for key, value in context.services.items() if key != "model_stream"
-    })
-    response = await gateway.complete(
-        [{"role": "user", "content": arguments["text"]}],
-        route="secondary", caller="plugin:example_summary",
-        session_id=str(context.data.get("session_id") or context.tree_id or ""),
-        max_tokens=600, context=helper_context,
-    )
-    return {"summary": str(response.get("content") or "")}
-```
-
-primary 沿用对话模型，secondary 使用辅助路由，vision 用于需要图像能力的请求。
-使用 Gateway 不需要读取 API Key；Gateway 返回的工具调用不会被自动执行。
-
-## 修改与审核
-
-用 PluginManager list 和 PluginSourceManager list/read 定位已安装源码。替换或删除现有文件时
-提交读取时的 expected_sha256；不匹配就重新读取并合并变化。SourceManager 路径相对
-plugin_directory；存在可编辑核心源码时可使用 @core/<path>。PluginInstall 不覆盖已有目标。
-每次源码修改立即重载，核心源码修改需要重启；先完成修改计划，避免不兼容的中间文件状态。
-没有自动回滚：保留原内容，检查 failures，并通过同一源码工具修复。
-
-在完全访问模式以外，系统源码必须让用户审核具体 diff 后才能设置 user_confirmed=True；系统 Hook 修改还需匹配返回的
-confirmation_token。这些字段不能代替实际用户授权。预览被截断时，确认前补齐剩余差异。
-权限等待获准后恢复原操作，不要改写命令、换用 Bash 或写旧索引来规避拒绝。被拒绝时说明具体操作
-和原因，检查正确的受支持流程，或仅在确实缺少授权时请求用户补充。
-
-## 按贡献类型验收
-
-- 工具：检查 PluginManager 启用状态，toolbox.list/describe 发现后，以合适且获授权的参数通过
-  toolbox.invoke 或直接入口调用；同时检查 Runtime 失败和业务返回值，优先采用只读验收。
-- Context：启用后打开会话，检查真实 Hook 输出和上下文。SessionStart 只运行一次，动态每轮内容
-  使用 TurnStart；恢复绑定时保持 Hook id 稳定。
-- 应用：完成必要重启后，验证服务/路由和 startup；适用时检查 shutdown 清理。注册成功不代表启动成功。
-- UI：验证实际的前端 RPC。对内联视图，在普通聊天中调用安装后的工具，修改字段，再重开对话。确认调用消息下只有一份视图且保留修改，再次调用应使用新实例的输入。
-- 模型 Provider：配置连接后，验证支持的模型发现和一次补全。
-- 组合包：逐项验收贡献；没有可执行工具的包不需要为了验收增加虚拟工具。
-
-"""
 
 
 def _json(payload: Any) -> str:
@@ -825,15 +483,54 @@ def _ui_source(name: str) -> str:
 '''
 
 
-async def authoring_guide(_arguments: dict[str, Any], _context: PluginContext) -> str:
+async def authoring_guide(arguments: dict[str, Any], _context: PluginContext) -> str:
+    lang = "zh" if plugin_language(_context) == "zh" else "en"
+    topic = str((arguments or {}).get("topic") or "overview").strip().lower()
+    if topic and topic not in {"overview", "all"}:
+        detail = get_topic_guide(topic, lang)
+        if detail is None:
+            return _json({
+                "ok": False,
+                "error": plugin_localized(
+                    _context,
+                    "Unknown topic: {topic}. Available: {topics}",
+                    "未知专题：{topic}。可选值：{topics}",
+                    topic=topic,
+                    topics=", ".join(GUIDE_TOPICS),
+                ),
+                "available_topics": list(GUIDE_TOPICS),
+            })
+        return _json({
+            "ok": True,
+            "protocol": "PluginPack",
+            "topic": topic,
+            "available_topics": list(GUIDE_TOPICS),
+            "guide": detail,
+        })
     return _json({
         "ok": True,
         "protocol": "PluginPack",
-        "guide": (
-            AUTHORING_GUIDE_ZH
-            if plugin_language(_context) == "zh"
-            else AUTHORING_GUIDE
-        ),
+        "topic": "overview",
+        "available_topics": list(GUIDE_TOPICS),
+        "guide": AUTHORING_GUIDE_ZH if lang == "zh" else AUTHORING_GUIDE,
+    })
+
+
+def _write_pack_scaffold(
+    root: Path,
+    files: dict[str, str],
+    plugin_type: str,
+    context: PluginContext,
+) -> str:
+    root.mkdir(parents=True, exist_ok=True)
+    for relative, content in files.items():
+        destination = root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(content, encoding="utf-8")
+    validation = _localized_validation(validate_pack_directory(root), context)
+    return _json({
+        "ok": validation["ok"], "plugin_type": plugin_type,
+        "path": str(root), "files": list(files), "validation": validation,
     })
 
 
@@ -906,6 +603,9 @@ async def scaffold(arguments: dict[str, Any], context: PluginContext) -> str:
     root = target
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         return _json({"ok": False, "error": plugin_localized(context, "The scaffold target must be new or empty.", "脚手架目标必须是新目录或空目录。")})
+    if plugin_type in EXTRA_SCAFFOLD_TYPES:
+        files = build_extra_scaffold_files(plugin_type, pack_id, name, description)
+        return _write_pack_scaffold(root, files, plugin_type, context)
     flags = {
         "tool_pack": (True, False, False, False, False),
         "model_plugin": (False, True, False, False, False),
@@ -915,7 +615,6 @@ async def scaffold(arguments: dict[str, Any], context: PluginContext) -> str:
         "full_pack": (True, True, True, True, True),
     }
     include_tool, include_model, include_context, include_application, include_ui = flags[plugin_type]
-    root.mkdir(parents=True, exist_ok=True)
     files: dict[str, str] = {
         "__init__.py": _initializer_source(
             pack_id, name, description,
@@ -936,15 +635,7 @@ async def scaffold(arguments: dict[str, Any], context: PluginContext) -> str:
         files["application.py"] = _application_source(pack_id, include_ui=include_ui)
     if include_ui:
         files["ui/index.html"] = _ui_source(name)
-    for relative, content in files.items():
-        destination = root / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(content, encoding="utf-8")
-    validation = _localized_validation(validate_pack_directory(root), context)
-    return _json({
-        "ok": validation["ok"], "plugin_type": plugin_type,
-        "path": str(root), "files": list(files), "validation": validation,
-    })
+    return _write_pack_scaffold(root, files, plugin_type, context)
 
 
 async def validate(arguments: dict[str, Any], context: PluginContext) -> str:
@@ -1026,9 +717,38 @@ async def reload_plugins(_arguments: dict[str, Any], _context: PluginContext) ->
     })
 
 
+def _manage_list_payload(host: Any, registry: Any) -> dict[str, Any]:
+    packs = [{
+        "kind": "pack",
+        "id": pack.id,
+        "description": pack.description,
+        **_pack_status(host, pack.id),
+        "locked": registry.pack_locked(pack.id),
+        "source": registry.pack_source(pack.id),
+        "plugins": [plugin.canonical_name for plugin in pack.plugins],
+    } for pack in registry.list_packs()]
+    plugins = [{
+        "kind": "plugin",
+        "id": item.plugin.canonical_name,
+        "name": item.plugin.name,
+        "plugin_kind": item.plugin.kind,
+        "pack_id": item.pack_id or "",
+        **_plugin_status(host, item),
+        "locked": registry.plugin_locked(item.plugin.name),
+        "source": item.source,
+    } for item in registry.list_plugins()]
+    return {
+        "ok": True,
+        "packs": packs,
+        "plugins": plugins,
+        "failed_sources": _failed_sources(host),
+        "load_failures": [{"path": str(item.path), "error": item.error}
+                          for item in getattr(host, "load_failures", ())],
+    }
+
+
 async def manage_plugins(arguments: dict[str, Any], context: PluginContext) -> str:
     """Manage the installed state without introducing update/rollback semantics."""
-
 
     host = application_plugin_scope()
     if host is None:
@@ -1039,31 +759,13 @@ async def manage_plugins(arguments: dict[str, Any], context: PluginContext) -> s
     kind = str(arguments.get("kind") or "").strip().lower()
     identity = str(arguments.get("id") or "").strip()
     registry = host.registry
+    runtime_reply = await dispatch_runtime_manage_action(action, host, arguments)
+    if runtime_reply is not None:
+        return _json(runtime_reply)
     if action == "list":
-        packs = [{
-            "kind": "pack",
-            "id": pack.id,
-            "description": pack.description,
-            **_pack_status(host, pack.id),
-            "locked": registry.pack_locked(pack.id),
-            "source": registry.pack_source(pack.id),
-            "plugins": [plugin.canonical_name for plugin in pack.plugins],
-        } for pack in registry.list_packs()]
-        plugins = [{
-            "kind": "plugin",
-            "id": item.plugin.canonical_name,
-            "name": item.plugin.name,
-            "plugin_kind": item.plugin.kind,
-            "pack_id": item.pack_id or "",
-            **_plugin_status(host, item),
-            "locked": registry.plugin_locked(item.plugin.name),
-            "source": item.source,
-        } for item in registry.list_plugins()]
-        return _json({"ok": True, "packs": packs, "plugins": plugins, "failed_sources": _failed_sources(host),
-                      "load_failures": [{"path": str(item.path), "error": item.error}
-                                        for item in getattr(host, "load_failures", ())]})
+        return _json(_manage_list_payload(host, registry))
     if action not in {"enable", "disable", "delete"}:
-        return _json({"ok": False, "error": "action must be list, enable, disable, or delete"})
+        return _json({"ok": False, "error": "action must be list, inspect, call_rpc, enable, disable, or delete"})
     if kind not in {"pack", "plugin", "source"} or not identity:
         return _json({"ok": False, "error": "kind and id are required"})
     if action in {"enable", "disable"}:

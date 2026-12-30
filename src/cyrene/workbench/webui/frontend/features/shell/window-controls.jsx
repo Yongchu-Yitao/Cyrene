@@ -14,11 +14,12 @@ export function WorkbenchWindowControls({ t }) {
   }, [enabled, bridge]);
 
   React.useEffect(() => {
-    if (!enabled || platform !== "win32") return;
+    if (!bridge) return;
     const topbar = document.querySelector(".workbench-topbar, .wb-ob-topbar");
     if (!topbar) return;
     let frame = 0;
-    let previous = "";
+    let previousBackground = "";
+    let previousOverlay = "";
     // Normalize computed CSS colors (including modern color spaces) for IPC.
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 1;
@@ -27,18 +28,29 @@ export function WorkbenchWindowControls({ t }) {
       context.clearRect(0, 0, 1, 1);
       context.fillStyle = color;
       context.fillRect(0, 0, 1, 1);
-      return "#" + Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3)
+      const data = context.getImageData(0, 0, 1, 1).data;
+      if (!data[3]) return "";
+      return "#" + Array.from(data).slice(0, 3)
         .map(value => value.toString(16).padStart(2, "0")).join("");
     }
     function sync() {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const style = getComputedStyle(topbar);
-        const payload = { action: "overlay", color: hex(style.backgroundColor),
-          symbolColor: hex(style.color), height: Math.round(topbar.getBoundingClientRect().height) };
+        const color = hex(style.backgroundColor)
+          || hex(getComputedStyle(document.documentElement).backgroundColor);
+        if (color && color !== previousBackground) {
+          previousBackground = color;
+          bridge.invoke({ action: "background", color }).catch(() => {});
+        }
+        if (platform !== "win32") return;
+        const symbolColor = hex(style.color);
+        if (!color || !symbolColor) return;
+        const payload = { action: "overlay", color, symbolColor,
+          height: Math.round(topbar.getBoundingClientRect().height) };
         const key = JSON.stringify(payload);
-        if (key !== previous) {
-          previous = key;
+        if (key !== previousOverlay) {
+          previousOverlay = key;
           bridge.invoke(payload).catch(() => {});
         }
       });
@@ -46,13 +58,13 @@ export function WorkbenchWindowControls({ t }) {
     const observer = new MutationObserver(sync);
     // Theme and custom background tokens live on the root/body/shell.
     for (let node = topbar; node; node = node.parentElement) {
-      observer.observe(node, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+      observer.observe(node, { attributes: true, attributeFilter: ["data-theme", "data-plugin-theme", "class", "style"] });
     }
-    const resize = new ResizeObserver(sync);
-    resize.observe(topbar);
+    const resize = platform === "win32" ? new ResizeObserver(sync) : null;
+    if (resize) resize.observe(topbar);
     sync();
-    return () => { cancelAnimationFrame(frame); observer.disconnect(); resize.disconnect(); };
-  }, [enabled, platform, bridge]);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); if (resize) resize.disconnect(); };
+  }, [platform, bridge]);
 
   if (!enabled || platform !== "linux") return null;
   function invoke(action) {

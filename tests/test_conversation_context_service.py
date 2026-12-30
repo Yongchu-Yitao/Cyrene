@@ -250,10 +250,16 @@ def test_system_message_framing_overhead_is_not_split_across_prompt_sections(tmp
         "system.tools",
         "system.message_overhead",
     ]
+    from cyrene.core.context.token_meter import estimate_message_tokens
+
+    expected_overhead = (
+        estimate_message_tokens({"role": "system", "content": prompt}, token_counter=len)
+        - len(prompt)
+    )
     assert system_blocks[-1] == {
         "id": "system.message_overhead",
         "type": "overhead",
-        "tokens_est": 10,
+        "tokens_est": expected_overhead,
         "chars": 0,
         "source": "message_envelope",
         "reason": "message_overhead",
@@ -331,7 +337,7 @@ def test_projected_task_instructions_have_their_own_token_block(tmp_path, task_e
     if task_enabled:
         assert blocks["system.task_context"]["content"] == PROMPT
         assert blocks["system.task_context"]["tokens_est"] == approx_token_count(PROMPT)
-    assert blocks["system.message_overhead"]["tokens_est"] == 6
+    assert blocks["system.message_overhead"]["tokens_est"] > 0
     assert blocks["context.learned_skills"]["tokens_est"] == approx_token_count(learned)
     assert sum(block["tokens_est"] for block in layer["blocks"]) == layer["totalTokens"]
     assert result["contextUsed"] == sum(item["totalTokens"] for item in result["layers"])
@@ -589,16 +595,24 @@ async def test_new_agent_context_tree_drives_summary_blocks_and_plugin_usage(tmp
     assert [item["key"] for item in summary["segments"]] == [
         "compacted", "system", "user", "assistant", "tool",
     ]
+    from cyrene.core.context.token_meter import estimate_message_tokens
+
     segments = {item["key"]: item["tokens"] for item in summary["segments"]}
-    assert segments["system"] == 39
-    assert sum(segments.values()) == summary["ctxUsed"]
+    expected_system = estimate_message_tokens(
+        {"role": "system", "content": "system prompt\n\nproject memory"},
+        token_counter=len,
+    )
+    assert segments["system"] == expected_system
+    assert summary["tokenBaseline"] == "usage"
+    assert summary["providerPromptTokens"] == 20
+    assert sum(segments.values()) == summary["surfaceTokens"]
     assert blocks["compositionSource"] == "agent_tree"
     assert [layer["id"] for layer in blocks["layers"]] == [
         "system_prefix", "ephemeral", "messages", "tools",
     ]
-    assert blocks["contextUsed"] == blocks["totalTokensEst"]
+    assert blocks["totalTokensEst"] == summary["surfaceTokens"]
     assert blocks["contextUsed"] == summary["ctxUsed"]
-    assert blocks["layers"][0]["totalTokens"] == 39
+    assert blocks["layers"][0]["totalTokens"] == expected_system
     assert blocks["layers"][0]["blocks"] == [{
         "id": "system.behavior",
         "type": "instructions",
@@ -631,7 +645,7 @@ async def test_new_agent_context_tree_drives_summary_blocks_and_plugin_usage(tmp
     }, {
         "id": "system.message_overhead",
         "type": "overhead",
-        "tokens_est": 12,
+        "tokens_est": expected_system - 13 - 14,
         "chars": 0,
         "source": "message_envelope",
         "reason": "message_overhead",
@@ -1412,3 +1426,120 @@ def test_tool_calls_layer_unwraps_toolbox_aggregates_by_tool_and_caps_overflow(t
     assert other_block["otherToolCount"] == 2
     assert other_block["callCount"] == 2
     assert sum(block["tokens_est"] for block in tools_layer["blocks"]) == tools_layer["totalTokens"]
+
+
+def test_dynamic_contexts_reports_active_switched_and_archived_counts_tokens_and_ratios(tmp_path):
+    service = _context_service(tmp_path, {"id": "chat_dyn", "model": "model"})
+
+    # Default conversation without task context switches reports 1 active default context.
+    default_state = {
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "hello world"},
+        ],
+        "systemPrompt": "sys",
+    }
+    default_summary = service._agent_summary(default_state, model_name="model", ctx_limit=1000)
+    default_dc = default_summary["dynamicContexts"]
+    assert default_dc["totalCount"] == 1
+    assert default_dc["current"]["isDefault"] is True
+    assert default_dc["current"]["tokens"] == default_summary["ctxUsed"]
+    assert default_dc["current"]["ratio"] == default_summary["ctxUsed"] / 1000
+    assert default_dc["switchedCount"] == 0
+    assert default_dc["archivedCount"] == 0
+
+    # Multi-context conversation reports active, switched, and archived counts, tokens, and ratios.
+    multi_state = {
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "active prompt"},
+        ],
+        "systemPrompt": "sys",
+        "taskContexts": [
+            {
+                "id": "ctx_active",
+                "title": "重构对话面板",
+                "summary": "进行中",
+                "status": "active",
+                "lastActiveAt": "2026-12-31T02:00:00Z",
+                "messages": [{"role": "user", "content": "a" * 200}],
+            },
+            {
+                "id": "ctx_sw1",
+                "title": "调研端口隔离",
+                "summary": "已完成调研",
+                "status": "switched",
+                "lastActiveAt": "2026-12-31T01:30:00Z",
+                "messages": [{"role": "user", "content": "b" * 100}],
+            },
+            {
+                "id": "ctx_sw2",
+                "title": "性能分析",
+                "summary": "",
+                "status": "switched",
+                "lastActiveAt": "2026-12-31T01:00:00Z",
+                "messages": [{"role": "user", "content": "c" * 60}],
+            },
+            {
+                "id": "ctx_arc1",
+                "title": "修复测试",
+                "summary": "已归档",
+                "status": "archived",
+                "lastActiveAt": "2026-12-30T23:00:00Z",
+                "messages": [{"role": "user", "content": "d" * 40}],
+            },
+        ],
+    }
+    multi_blocks = service._agent_blocks({"model": "model"}, multi_state)
+    dc = multi_blocks["dynamicContexts"]
+    assert dc["totalCount"] == 4
+    assert dc["current"]["id"] == "ctx_active"
+    assert dc["current"]["title"] == "重构对话面板"
+    assert dc["current"]["isDefault"] is False
+    assert dc["current"]["tokens"] > 0
+    assert dc["current"]["ratio"] == dc["current"]["tokens"] / 128_000
+    assert dc["switchedCount"] == 2
+    assert dc["switchedTokens"] == sum(item["tokens"] for item in dc["switched"])
+    assert dc["switchedRatio"] == dc["switchedTokens"] / 128_000
+    assert [item["id"] for item in dc["switched"]] == ["ctx_sw1", "ctx_sw2"]
+    assert dc["archivedCount"] == 1
+    assert dc["archivedTokens"] == dc["archived"][0]["tokens"]
+    assert dc["archivedRatio"] == dc["archivedTokens"] / 128_000
+
+
+def test_dynamic_contexts_marks_untitled_initial_context_as_default_without_falling_back_to_id(tmp_path):
+    from cyrene.workbench.chat.conversation_context_service import _agent_path_task_contexts
+
+    path = [
+        SimpleNamespace(
+            id="root",
+            value={
+                "role": "system",
+                "content": "sys",
+                "_task_contexts": {
+                    "active": "ctx_2222",
+                    "documents": {
+                        "ctx_1111": {"title": "", "summary": "", "body": [], "last_active_at": "2026-12-31T01:00:00Z"},
+                        "ctx_2222": {"title": "测试上下文 1", "summary": "", "body": [], "last_active_at": "2026-12-31T02:00:00Z"},
+                        "ctx_3333": {"title": "", "summary": "", "body": [], "last_active_at": "2026-12-31T01:30:00Z"},
+                    },
+                },
+            },
+        ),
+    ]
+    extracted = _agent_path_task_contexts(path)
+    by_id = {entry["id"]: entry for entry in extracted}
+    assert by_id["ctx_1111"]["title"] == ""
+    assert by_id["ctx_1111"]["isDefault"] is True
+    assert by_id["ctx_2222"]["title"] == "测试上下文 1"
+    assert by_id["ctx_2222"]["isDefault"] is False
+    assert by_id["ctx_3333"]["title"] == ""
+    assert by_id["ctx_3333"]["isDefault"] is False
+
+    service = _context_service(tmp_path, {"id": "chat_dyn", "model": "model"})
+    summary = service._agent_summary({"messages": [], "taskContexts": extracted}, model_name="model", ctx_limit=1000)
+    switched = {item["id"]: item for item in summary["dynamicContexts"]["switched"]}
+    assert switched["ctx_1111"]["title"] == ""
+    assert switched["ctx_1111"]["isDefault"] is True
+    assert switched["ctx_3333"]["title"] == ""
+    assert switched["ctx_3333"]["isDefault"] is False

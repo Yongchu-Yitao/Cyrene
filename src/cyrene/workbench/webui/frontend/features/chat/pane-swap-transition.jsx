@@ -292,6 +292,16 @@ function wbcPrepareOutgoingGhost(layout, id, entry, contentLeft, workspaceRight)
   return { ghost: ghost, endDx: targetLeft - box.left };
 }
 
+function wbcTrackStreamResize(ctx, card, prev) {
+  if (prev.nearBottom) {
+    var stream = wbcFindCardStream(card);
+    if (stream) ctx.pinnedStreams.push(stream);
+  } else if (prev.scrollAnchor) {
+    var anchored = wbcResolveAnchoredStream(card, prev.scrollAnchor);
+    if (anchored) ctx.anchoredStreams.push(anchored);
+  }
+}
+
 function wbcAddAfterSurface(ctx, card, id, side, settleAttr) {
   ctx.afterIds.add(id);
   if (settleAttr) card.setAttribute("data-pane-card-settled", "");
@@ -307,22 +317,16 @@ function wbcAddAfterSurface(ctx, card, id, side, settleAttr) {
         w0: prev.box.width, w1: afterBox.width,
         h0: prev.box.height, h1: afterBox.height,
         resize: resize, t0: 0, t1: 1,
+        lead: String(id) === ctx.leadCardId,
       });
     }
     if (!prev.ghostOnly && prev.side !== side) {
+      ctx.crossedDirections.add(prev.side + "->" + side);
       ctx.resizerDx = side === "left"
         ? (prev.box.left + prev.box.width) - (afterBox.left + afterBox.width)
         : prev.box.left - afterBox.left;
     }
-    if (resize) {
-      if (prev.nearBottom) {
-        var stream = wbcFindCardStream(card);
-        if (stream) ctx.pinnedStreams.push(stream);
-      } else if (prev.scrollAnchor) {
-        var anchored = wbcResolveAnchoredStream(card, prev.scrollAnchor);
-        if (anchored) ctx.anchoredStreams.push(anchored);
-      }
-    }
+    if (resize) wbcTrackStreamResize(ctx, card, prev);
     return;
   }
   var startLeft = side === "left"
@@ -332,7 +336,7 @@ function wbcAddAfterSurface(ctx, card, id, side, settleAttr) {
   ctx.tracks.push({ el: card, dx0: startLeft - afterBox.left, dy0: 0, resize: false, incomingSide: side, t0: 0, t1: 1 });
 }
 
-function wbcBuildSwapPlan(root, nextLayout, before) {
+function wbcBuildSwapPlan(root, nextLayout, before, options) {
   var stageRect = nextLayout.getBoundingClientRect();
   var rootRect = root.getBoundingClientRect();
   var stageStyle = getComputedStyle(nextLayout);
@@ -340,6 +344,7 @@ function wbcBuildSwapPlan(root, nextLayout, before) {
     nextLayout: nextLayout,
     stageRect: stageRect,
     before: before,
+    leadCardId: options && options.leadCardId ? String(options.leadCardId) : "",
     contentLeft: parseFloat(stageStyle.paddingLeft) || 0,
     workspaceRight: Math.max(
       stageRect.width - (parseFloat(stageStyle.paddingRight) || 0) + SEAM_GAP,
@@ -348,6 +353,7 @@ function wbcBuildSwapPlan(root, nextLayout, before) {
     afterIds: new Set(),
     incomingSides: new Set(),
     outgoingSides: new Set(),
+    crossedDirections: new Set(),
     tracks: [],
     ghosts: [],
     pinnedStreams: [],
@@ -379,7 +385,9 @@ function wbcBuildSwapPlan(root, nextLayout, before) {
     if (tr.incomingSide && ctx.outgoingSides.has(tr.incomingSide)) tr.t0 = 0.34;
   });
 
-  var resizer = ctx.resizerDx ? nextLayout.querySelector(":scope > .wbc-pane-column-resizer") : null;
+  var resizer = ctx.crossedDirections.size === 1 && ctx.resizerDx
+    ? nextLayout.querySelector(":scope > .wbc-pane-column-resizer")
+    : null;
   if (resizer) ctx.tracks.push({ el: resizer, dx0: ctx.resizerDx, dy0: 0, resize: false, t0: 0, t1: 1 });
 
   return {
@@ -430,7 +438,10 @@ function wbcDriveSwapPlan(root, nextLayout, plan) {
     for (var i = 0; i < plan.tracks.length; i += 1) {
       var tr = plan.tracks[i];
       if (tr.outgoing) continue;
-      if (tr.el && tr.el.removeAttribute) tr.el.removeAttribute("data-pane-swap-moving");
+      if (tr.el && tr.el.removeAttribute) {
+        tr.el.removeAttribute("data-pane-swap-moving");
+        tr.el.removeAttribute("data-pane-swap-lead");
+      }
       tr.el.style.transform = "";
       if (tr.resize) {
         tr.el.style.width = "";
@@ -456,6 +467,7 @@ function wbcDriveSwapPlan(root, nextLayout, plan) {
     var moving = plan.tracks[m];
     if (!moving.outgoing && moving.el && moving.el.setAttribute) {
       moving.el.setAttribute("data-pane-swap-moving", "");
+      if (moving.lead) moving.el.setAttribute("data-pane-swap-lead", "");
     }
   }
   wbcApplySwapTime(plan, 0);
@@ -486,23 +498,35 @@ export function isPaneSwapRestore(current, restore) {
   });
 }
 
-export function runPaneSwapTransition(root, commit, options) {
-  var layout = root && root.querySelector(".wbc-pane-layout");
-  if (!layout || root.__wbcPaneSwapInCommit || !wbcPaneSwapSupported()) return commit();
-  var wasSplit = !!(layout.classList && layout.classList.contains("split"));
-  var before = wbcCaptureBeforeCards(root, layout, wasSplit, options);
-  if (root.__wbcPaneSwapAbort) root.__wbcPaneSwapAbort();
+function wbcLayoutIsSplit(layout) {
+  return !!(layout && layout.classList && layout.classList.contains("split"));
+}
+
+function wbcFlushSwapCommit(root, commit) {
   root.setAttribute("data-pane-swapping", "");
   root.__wbcPaneSwapInCommit = true;
   var result = undefined;
   try {
     window.ReactDOM.flushSync(function () { result = commit(); });
+  } catch (error) {
+    root.removeAttribute("data-pane-swapping");
+    throw error;
   } finally {
     delete root.__wbcPaneSwapInCommit;
   }
+  return result;
+}
+
+export function runPaneSwapTransition(root, commit, options) {
+  var layout = root && root.querySelector(".wbc-pane-layout");
+  if (!layout || root.__wbcPaneSwapInCommit || !wbcPaneSwapSupported()) return commit();
+  var wasSplit = wbcLayoutIsSplit(layout);
+  var before = wbcCaptureBeforeCards(root, layout, wasSplit, options);
+  if (root.__wbcPaneSwapAbort) root.__wbcPaneSwapAbort();
+  var result = wbcFlushSwapCommit(root, commit);
   var nextLayout = root.querySelector(".wbc-pane-layout");
-  var isSplit = !!(nextLayout && nextLayout.classList && nextLayout.classList.contains("split"));
-  if (!nextLayout || (!wasSplit && !isSplit)) {
+  var allowSingle = Boolean(options && options.allowSingleColumn);
+  if (!nextLayout || (!wasSplit && !wbcLayoutIsSplit(nextLayout) && !allowSingle)) {
     root.removeAttribute("data-pane-swapping");
     wbcNotifyPaneSwapEnded(root);
     wbcNotifyBrowserSwapSettled();
@@ -510,6 +534,6 @@ export function runPaneSwapTransition(root, commit, options) {
   }
   nextLayout.setAttribute("data-pane-swapping", "");
   nextLayout.removeAttribute("data-resize-collapsed");
-  wbcDriveSwapPlan(root, nextLayout, wbcBuildSwapPlan(root, nextLayout, before));
+  wbcDriveSwapPlan(root, nextLayout, wbcBuildSwapPlan(root, nextLayout, before, options));
   return result;
 }

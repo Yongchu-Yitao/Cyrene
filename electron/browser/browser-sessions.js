@@ -9,6 +9,7 @@ class BrowserSessions {
     this.browserManagerPublishTimer = null;
     this.activeBrowserSessionId = '';
     this.browserSurfaceObscured = false;
+    this.obscuredWindows = new WeakSet();
     this.getMainWindow = getMainWindow;
     this.createManager = createManager;
     this.normalizeBrowserSessionId = normalizeBrowserSessionId;
@@ -193,17 +194,61 @@ class BrowserSessions {
     return manager;
   }
 
+  _managerBelongsToWindow(manager, targetWindow) {
+    if (!targetWindow) return true;
+    const owner = typeof manager.ownerWindow === 'function' ? manager.ownerWindow() : null;
+    return (owner || manager.attachedWindow) === targetWindow;
+  }
+
+  isWindowObscured(targetWindow = null) {
+    return this.browserSurfaceObscured === true
+      || Boolean(targetWindow && this.obscuredWindows.has(targetWindow));
+  }
+
+  _hideManagerForNavigation(manager) {
+    if (typeof manager.hideForHostNavigation === 'function') {
+      manager.hideForHostNavigation();
+      return;
+    }
+    manager.setBounds({ visible: false });
+    if (manager.tabPicker && typeof manager.tabPicker.dispose === 'function') manager.tabPicker.dispose();
+  }
+
   hideAllBrowserSessions() {
     for (const manager of this.browserTabManagers.values()) {
-      manager.setBounds({ visible: false });
-      if (manager.tabPicker && typeof manager.tabPicker.dispose === 'function') manager.tabPicker.dispose();
+      this._hideManagerForNavigation(manager);
     }
   }
 
-  setBrowserSurfaceObscured(obscured = false) {
-    this.browserSurfaceObscured = obscured === true;
+  hideBrowserSessionsForWindow(targetWindow) {
+    if (!targetWindow) {
+      this.hideAllBrowserSessions();
+      return;
+    }
     for (const manager of this.browserTabManagers.values()) {
-      manager.setObscured(this.browserSurfaceObscured);
+      if (!this._managerBelongsToWindow(manager, targetWindow)) continue;
+      this._hideManagerForNavigation(manager);
+    }
+  }
+
+  setBrowserSurfaceObscured(obscured = false, targetWindow = null) {
+    const next = obscured === true;
+    if (targetWindow) {
+      if (next) this.obscuredWindows.add(targetWindow);
+      else this.obscuredWindows.delete(targetWindow);
+      for (const manager of this.browserTabManagers.values()) {
+        if (!this._managerBelongsToWindow(manager, targetWindow)) continue;
+        manager.setObscured(this.browserSurfaceObscured || next);
+      }
+      // A launch or navigation event can precede the first browser session.
+      const active = this.browserTabManagers.get(this.activeBrowserSessionId);
+      return active && this._managerBelongsToWindow(active, targetWindow)
+        ? active.state() : { ok: true, obscured: this.isWindowObscured(targetWindow) };
+    }
+    this.browserSurfaceObscured = next;
+    for (const manager of this.browserTabManagers.values()) {
+      const owner = typeof manager.ownerWindow === 'function' ? manager.ownerWindow() : null;
+      manager.setObscured(next || this.isWindowObscured(owner));
     }
     return this.getBrowserTabManager(this.activeBrowserSessionId).state();
   }
@@ -216,6 +261,7 @@ class BrowserSessions {
     this.browserManagerPublishTimer = null;
     this.activeBrowserSessionId = '';
     this.browserSurfaceObscured = false;
+    this.obscuredWindows = new WeakSet();
     this.publishBrowserManagerState();
   }
 

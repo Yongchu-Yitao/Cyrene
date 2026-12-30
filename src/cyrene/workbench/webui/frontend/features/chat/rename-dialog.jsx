@@ -79,6 +79,14 @@ function WbcRenameDialog({ chat, onClose, onRename, entity }) {
     });
   }
 
+  useWbcEffect(function () {
+    if (!chat) return undefined;
+    var overlays = typeof window !== "undefined" && window.CyreneUI && window.CyreneUI.browserOverlays;
+    if (!overlays || typeof overlays.adjust !== "function") return undefined;
+    overlays.adjust(1);
+    return function () { overlays.adjust(-1); };
+  }, [Boolean(chat)]);
+
   if (!chat) return null;
   return window.ReactDOM.createPortal(
     <div

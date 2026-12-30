@@ -2,8 +2,8 @@
 // Exposes shared host React singletons, UI primitives, read-only context, and
 // imperative commands — never internal React state setters.
 
-import { AnchoredPopoverPortal, useAnchoredPopover } from "../shared/overlay/anchored-popover.jsx"
-import { WorkbenchIcon } from "../shared/icons/icon-registry.jsx"
+import { AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard } from "../shared/overlay/anchored-popover.jsx"
+import { WorkbenchIcon, resolvePackAssetUrl } from "../shared/icons/icon-registry.jsx"
 import { isAllowedPluginEventTopic } from "../shared/iframe/sandbox-bridge.jsx"
 import { workbenchServices } from "../shared/runtime/services.jsx"
 import { PluginFrontendService, PluginView } from "./plugins.jsx"
@@ -69,6 +69,60 @@ function createScopedI18nApi() {
   });
 }
 
+function createScopedStorageApi(packId) {
+  var prefix = "cyrene-plugin:" + String(packId || "") + ":";
+  return Object.freeze({
+    get: function (key, fallback) {
+      try {
+        var raw = localStorage.getItem(prefix + String(key || ""));
+        return raw !== null ? JSON.parse(raw) : fallback;
+      } catch (error) {
+        return fallback;
+      }
+    },
+    set: function (key, value) {
+      try {
+        if (value === undefined) localStorage.removeItem(prefix + String(key || ""));
+        else localStorage.setItem(prefix + String(key || ""), JSON.stringify(value));
+      } catch (error) {}
+    },
+    remove: function (key) {
+      try { localStorage.removeItem(prefix + String(key || "")); } catch (error) {}
+    },
+  });
+}
+
+function createScopedAssetsApi(packId) {
+  return Object.freeze({
+    url: function (relativePath) {
+      return resolvePackAssetUrl(packId, relativePath);
+    },
+  });
+}
+
+function createScopedAudioApi(packId, cleanupFns) {
+  cleanupFns.push(function () {
+    try { workbenchServices.audio().stop(packId); } catch (e) {}
+  });
+  return Object.freeze({
+    playCue: function (preset, options) {
+      return workbenchServices.audio().playCue(preset || "chime", Object.assign({}, options || {}, { packId: packId }));
+    },
+    playAsset: function (relativePath, options) {
+      return workbenchServices.audio().playAsset(packId, relativePath, options || {});
+    },
+    speak: function (text, options) {
+      return workbenchServices.audio().speak(text, Object.assign({}, options || {}, { packId: packId }));
+    },
+    stop: function () {
+      return workbenchServices.audio().stop(packId);
+    },
+    listCues: function () {
+      return workbenchServices.audio().listCues();
+    },
+  });
+}
+
 function createPluginSdk(packId) {
   var pid = String(packId || "");
   var cleanups = [];
@@ -82,7 +136,11 @@ function createPluginSdk(packId) {
       PluginView: PluginView,
       AnchoredPopoverPortal: AnchoredPopoverPortal,
       useAnchoredPopover: useAnchoredPopover,
+      useBrowserOverlayGuard: useBrowserOverlayGuard,
     }),
+    assets: createScopedAssetsApi(pid),
+    audio: createScopedAudioApi(pid, cleanups),
+    storage: createScopedStorageApi(pid),
     rpc: Object.freeze({
       call: function (method, args, projectId) {
         return PluginFrontendService.call(pid, method, args, projectId || "");

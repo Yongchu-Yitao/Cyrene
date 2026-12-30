@@ -197,7 +197,7 @@
     "decisions": 27
   },
   "src/cyrene/core/session.py": {
-    "module_lines": 5613
+    "module_lines": 5683
   },
   "src/cyrene/core/session.py::AgentSession": {
     "methods": 142,
@@ -218,7 +218,7 @@
   },
   "src/cyrene/core/session.py::AgentSession._compact_task_at_node": {
     "lines": 155,
-    "decisions": 35
+    "decisions": 36
   },
   "src/cyrene/core/session.py::AgentSession._continue_reflection": {
     "decisions": 25
@@ -1636,14 +1636,15 @@
     "decisions": 49
   },
   "src/cyrene/workbench/chat/conversation_context_service.py": {
-    "module_lines": 2440
+    "module_lines": 2730
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::AgentContextRepository._read_tree": {
-    "lines": 198,
-    "decisions": 59
+    "lines": 221,
+    "decisions": 63
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::ConversationContextQueryService._agent_blocks": {
-    "decisions": 26
+    "decisions": 26,
+    "lines": 111
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::ConversationContextQueryService._timeline_payload": {
     "decisions": 29
@@ -1658,7 +1659,7 @@
     "decisions": 23
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::_agent_system_prefix_layer": {
-    "lines": 108,
+    "lines": 111,
     "decisions": 28
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::_agent_turn_context_layer": {
@@ -2248,7 +2249,7 @@
     "decisions": 23
   },
   "src/cyrene/core/context/compaction.py::compact_messages": {
-    "decisions": 23
+    "decisions": 24
   },
   "src/cyrene/core/plugin/core_impl/bash.py::bash": {
     "lines": 107
@@ -2474,8 +2475,8 @@
     "decisions": 30
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::_tool_calls_layer": {
-    "lines": 108,
-    "decisions": 31
+    "lines": 121,
+    "decisions": 34
   },
   "src/cyrene/workbench/http/plugins.py": {
     "module_lines": 1099
@@ -2513,5 +2514,14 @@
   },
   "src/cyrene/workbench/chat/viewer_selections.py::viewer_selections_prompt_block": {
     "decisions": 24
+  },
+  "src/cyrene/core/context/token_meter.py::find_anchor_candidate": {
+    "decisions": 33
+  },
+  "src/cyrene/core/session.py::AgentSession._prepare_model_input": {
+    "lines": 108
+  },
+  "src/cyrene/workbench/chat/conversation_context_service.py::ConversationContextQueryService._dynamic_contexts_payload": {
+    "decisions": 22
   }
 }

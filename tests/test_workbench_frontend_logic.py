@@ -85,7 +85,7 @@ def test_context_panel_has_only_the_new_agent_tree_projection():
 def test_external_agent_context_hides_cyrene_only_inbox_and_plugin_packs():
     source = workbench_chat_source()
     assert 'var externalAgent = !!wbcChatAgent(chat) && !wbcIsBuiltinAgent(wbcChatAgent(chat));' in source
-    assert '!externalAgent && <WbcInboxCard' in source
+    assert '!externalAgent && <WbcDynamicContextSection' in source
     assert '!externalAgent && <section className="workbench-side-section" aria-label={wbcT("workbenchChat.usedPluginPacks"' in source
 
 
@@ -735,7 +735,7 @@ def test_chat_sidebar_context_is_flat_and_overview_is_integrated():
     assert 'className="wbc-context-sections"' in context_source
     assert '<WbcContextBlockList data={contextBlocks} compact={false} />' in context_source
     assert 'className: "wbc-context-detail"' in source
-    assert '<WbcInboxCard liveView={inboxView} hideTitle={true} />' in context_source
+    assert '<WbcDynamicContextSection data={contextBlocks} formatTokens={wbcCompactNumber} />' in context_source
     assert "usedPluginPacks.length === 0" in context_source
     assert "workbenchChat.noUsedPluginPacks" in context_source
     plugin_pack_heading = context_source.index('className="wbc-context-empty-head wbc-plugin-pack-head"')
@@ -1467,7 +1467,8 @@ process.stdout.write(JSON.stringify([
     assert 'onDrop(event, card.id, "replace")' in context_surface
     assert 'wbcT("workbenchChat.dropConversationReplace"' in context_surface
     assert "var committedEdge = wbcCommittedPaneDropEdge(context, targetCardId, edge);" in pane_drop
-    assert "effectiveEdge = (layout[target.side] || []).length >= 2 ? \"replace\" : committedEdge" in pane_drop
+    assert "var effectiveEdge = wbcEffectivePaneDropEdge(layout, target, committedEdge, isEmptyWorkspace);" in pane_drop
+    assert 'return (layout[target.side] || []).length >= 2 ? "replace" : committedEdge;' in pane_drop
 
 
 def test_pane_grip_drag_uses_rendered_position_key_for_drop_feedback():
@@ -1857,7 +1858,7 @@ def test_project_file_rows_drag_to_viewer_split_and_topbar_resource_shelf():
     project_browser = source.split("function WbcRail", 1)[1].split(
         "function WbcBrowserFloatingSurface", 1
     )[0]
-    split_drop = frontend_module_source("features/chat/page-drop-controller.jsx")
+    pane_drop = frontend_module_source("features/chat/pane-drop-controller.jsx")
 
     assert 'source: "project"' in project_resource
     assert '"/api/projects/" + encodeURIComponent(projectId) + "/files/content/"' in project_resource
@@ -1866,29 +1867,14 @@ def test_project_file_rows_drag_to_viewer_split_and_topbar_resource_shelf():
     assert "wbcSetResourceDrag(event, wbcFileDragPayload(" in source
     assert "path: file && file.path" in source
     assert "source: file && file.source" in source
-    assert "wbcHasResourceDrag(event)" in split_drop
-    assert 'resource.kind !== "file"' in split_drop
-    assert "setSplitSideDirect(side);" in split_drop
-    assert "openViewer(resource.file" in split_drop
-    assert "function wbcResourceSplitDropGeometry(pageRef)" in split_drop
-    assert "var chatSideRect = wbcChatSideZoneRect();" in split_drop
-    assert "event.clientX < geometry.rightLeft ? \"left\" : \"right\"" in split_drop
-    assert 'className="wbc-resource-file-drop-zones"' in source
-    assert 'className="wbc-chat-side-drop-hint" role="status"' in source
-    assert 'event.target.closest(".wbc-pane-card")' in split_drop
-    assert ".wbc-resource-file-drop-zones" in styles
-    resource_zones = styles.split(".wbc-resource-file-drop-zones {", 1)[1].split("}", 1)[0]
-    resource_zone = styles.split(".wbc-resource-file-drop-zone {", 1)[1].split("}", 1)[0]
-    resource_active = styles.split(".wbc-resource-file-drop-zone.active {", 1)[1].split("}", 1)[0]
-    resource_hint = styles.split(
-        ".wbc-resource-file-drop-zone .wbc-chat-side-drop-hint {", 1
-    )[1].split("}", 1)[0]
-    assert "left: 0;" in resource_zones
-    assert "display: grid;" not in resource_zones
-    assert "position: absolute;" in resource_zone
-    assert "border: 2px solid transparent;" in resource_zone
-    assert "border-color: color-mix(in srgb, var(--wb-accent) 72%, transparent);" in resource_active
-    assert "cubic-bezier(.22, 1.16, .36, 1)" in resource_hint
+    assert "wbcHasResourceDrag(event)" in pane_drop
+    assert 'resource.kind === "file"' in pane_drop
+    assert 'context.paneContentCard("file", file, context.activeChatIdRef.current)' in pane_drop
+    assert 'className="wbc-resource-file-drop-zones"' not in source
+    assert 'className="wbc-chat-side-drop-layer"' not in source
+    assert ".wbc-resource-file-drop-zones" not in styles
+    assert ".wbc-chat-side-drop-layer" not in styles
+    assert ".wbc-pane-axis-drop-sensor" in styles
     assert 'return { projectId: String(projectId || ""), path: "." };' in project_browser
     assert "fileLocation.projectId === currentFileProjectId" in project_browser
     assert 'setQuery("");' in project_browser
@@ -1961,7 +1947,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.0">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.1">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx"
     ).read_text(encoding="utf-8")
@@ -3992,6 +3978,12 @@ def test_electron_browser_bounds_follow_floating_window_with_frame_coalescing():
     assert "{ fast: true }" in prepare_transition_block
     assert "debug.sendCommand('Page.captureScreenshot'" in prepare_transition_block
     assert "active.view.setBounds(targetBounds)" in prepare_transition_block
+    assert prepare_transition_block.index("Page.captureScreenshot") < prepare_transition_block.rindex(
+        "if (!current()) return this._abortBoundsTransition(token)"
+    ) < prepare_transition_block.index("active.view.setVisible(false)")
+    assert set_bounds_block.index("info.transitionToken !== this._boundsTransitionToken") < set_bounds_block.index("this.bounds =")
+    assert "transitionToken: prepared.transitionToken" in browser_view
+    assert "transitionToken: modeTargetPreviewRef.current?.transitionToken" in browser_view
     assert "const targetImage = await Promise.race" in prepare_transition_block
     assert "targetImage.getSize()" in prepare_transition_block
     assert "targetPngBase64 = targetImage.toPNG().toString('base64');" in prepare_transition_block
@@ -5083,7 +5075,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在进行的任务" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.1"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -5764,12 +5756,12 @@ def test_workbench_context_tab_has_durable_agent_inbox_card():
     inbox_card = source.split("function WbcInboxCard", 1)[1].split(
         "function WbcContextTab", 1
     )[0]
-    inbox_call = '<WbcInboxCard liveView={inboxView} hideTitle={true} />'
-    assert inbox_call in context_tab
-    assert context_tab.index(inbox_call) > context_tab.index(
+    dynamic_call = '<WbcDynamicContextSection data={contextBlocks} formatTokens={wbcCompactNumber} />'
+    assert dynamic_call in context_tab
+    assert context_tab.index(dynamic_call) > context_tab.index(
         'workbenchChat.conversationContext'
     )
-    assert context_tab.index(inbox_call) < context_tab.index(
+    assert context_tab.index(dynamic_call) < context_tab.index(
         'workbenchChat.usedPluginPacks'
     )
     assert '"/inbox"' in source
@@ -8211,6 +8203,7 @@ def test_code_blocks_use_declared_language_and_resilient_clipboard_actions():
     assert '"workbenchChat.codeBlock.edit"' in editor
     assert 'window.addEventListener("cyrene:i18n-changed", localizeActions)' in actions
     assert 'if (!codeElement || codeElement.tagName !== "CODE") return;' in actions
+    assert "document.querySelectorAll(_containerSelector)" in actions
     assert "pre.prepend(bar);" in actions
     assert "createScrollbarManager" in scrollbar
     toolbar_rule = styles.split(".code-block-actions {", 1)[1].split("}", 1)[0]
@@ -8394,7 +8387,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.5.0" in index
+    assert "workbench.css?v=0.9.5.1" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8414,7 +8407,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.1"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8872,7 +8865,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.1"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8929,7 +8922,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.1"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -10841,7 +10834,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.0">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.1">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

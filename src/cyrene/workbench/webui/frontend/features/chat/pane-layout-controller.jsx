@@ -212,6 +212,7 @@ function wbcCloseDeletedChatSplits(context, chatId) {
 }
 
 function wbcMovePaneCardOtherSide(context, cardId) {
+  notifyPaneLayoutChange();
   wbcUpdatePaneLayout(context, function (layout) {
     return flipPaneLayout(layout, cardId);
   });
@@ -222,6 +223,7 @@ function wbcMovePaneCard(context, cardId, options) {
   var layout = wbcPaneLayoutFor(context);
   var next = wbcMovePaneCardLayout(layout, cardId, options);
   var location = wbcPaneCardLocation(next, cardId);
+  notifyPaneLayoutChange();
   wbcUpdatePaneLayout(context, next);
   return {
     card_id: String(cardId || ""),
@@ -233,6 +235,7 @@ function wbcMovePaneCard(context, cardId, options) {
 
 function wbcSwapPaneCards(context, firstCardId, secondCardId) {
   var next = wbcSwapPaneCardsLayout(wbcPaneLayoutFor(context), firstCardId, secondCardId);
+  notifyPaneLayoutChange();
   wbcUpdatePaneLayout(context, next);
   return { first_card_id: String(firstCardId || ""), second_card_id: String(secondCardId || "") };
 }

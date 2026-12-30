@@ -16,6 +16,7 @@ function fixture(platform = 'linux') {
     maximize: () => { maximized = true; win.emit('maximize'); },
     unmaximize: () => { maximized = false; win.emit('unmaximize'); },
     close: () => calls.push('close'),
+    setBackgroundColor: color => calls.push(['background', color]),
     setTitleBarOverlay: options => calls.push(options),
     webContents: { mainFrame: {}, isDestroyed: () => false, send: (...args) => calls.push(args) },
   });
@@ -66,6 +67,17 @@ test('Windows overlay accepts validated theme updates only', () => {
   assert.equal(f.invoke({ ...update, height: -1 }).ok, false);
   assert.equal(f.invoke({ ...update, color: 'invalid' }).ok, false);
   assert.equal(fixture().invoke(update).ok, false);
+});
+
+test('window background color accepts validated hex updates on all platforms', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const f = fixture(platform);
+    assert.equal(f.invoke({ action: 'background', color: '#101114' }).ok, true);
+    assert.deepEqual(f.calls, [['background', '#101114']]);
+    assert.equal(f.invoke({ action: 'background', color: 'rgb(0,0,0)' }).ok, false);
+    assert.equal(f.handler({ ...f.event, sender: {} }, { action: 'background', color: '#101114' }).ok, false);
+    assert.equal(f.handler({ ...f.event, senderFrame: {} }, { action: 'background', color: '#101114' }).ok, false);
+  }
 });
 
 test('OS-driven window state changes update controls; macOS has no listeners', () => {

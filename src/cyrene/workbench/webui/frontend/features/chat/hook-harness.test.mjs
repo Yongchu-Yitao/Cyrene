@@ -50,6 +50,12 @@ export function harness(file, extras = {}) {
     dependencies.isPermissionQuestionKind = behaviorContext.module.exports.isPermissionQuestionKind;
     dependencies.isPermissionQuestion = behaviorContext.module.exports.isPermissionQuestion;
   }
+  if (!dependencies.ensurePickerItems) {
+    const pickerContext = {...context, module:{exports:{}}};
+    const pickerSrc = readFileSync(new URL("./split-picker-helpers.mjs", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(pickerSrc, {loader:"js", format:"cjs"}).code, pickerContext);
+    Object.assign(dependencies, pickerContext.module.exports);
+  }
   if (file.endsWith("assistant-chat.jsx") && !dependencies.useHistoryWindow) {
     const historyContext = {...context, module:{exports:{}}};
     const source = readFileSync(new URL("./history-window.jsx", import.meta.url), "utf8");

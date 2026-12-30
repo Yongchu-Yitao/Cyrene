@@ -356,6 +356,13 @@ def test_duplex_high_water_compaction_ratio_and_recall_anchor(monkeypatch):
     limit_72 = max(1, int(before / 0.72))
     assert compact_messages(messages, context_limit=limit_72).compacted is True
     assert compact_messages(messages, context_limit=limit_72, trigger_ratio=DUPLEX_COMPACT_TRIGGER_RATIO).compacted is False
+    # Provider usage governs the trigger, while savings use the original estimate.
+    assert not compact_messages(messages, context_limit=limit_72, trigger_tokens=limit_72 // 2).compacted
+    metered = compact_messages(
+        messages, context_limit=limit_72, trigger_tokens=int(limit_72 * 0.86),
+        trigger_ratio=DUPLEX_COMPACT_TRIGGER_RATIO,
+    )
+    assert metered.compacted and metered.before_tokens == before
 
     # 86% utilization: triggers under duplex 82% and embeds the search_context recall anchor.
     limit_86 = max(1, int(before / 0.86))

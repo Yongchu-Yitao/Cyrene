@@ -57,3 +57,62 @@ test('download ownership survives detached contents and completion clears the ex
   sessions.closeAllBrowserSessions();
   assert.equal(sessions.browserManagerPublishTimer,null);
 });
+
+test('window-scoped navigation hide and obscurity only affect managers hosted by that window', () => {
+  const calls = [];
+  const mainWin = { id: 'main' };
+  const detachedWin = { id: 'detached' };
+  const quickChatWin = { id: 'quick-chat' };
+  const owners = new Map([['main-session', mainWin], ['detached-session', detachedWin]]);
+  const sessions = new BrowserSessions({
+    getMainWindow: () => mainWin,
+    normalizeBrowserSessionId: value => String(value || ''),
+    createManager: sessionId => ({
+      sessionId, tabs: new Map(), visible: true, obscured: false,
+      ownerWindow: () => owners.get(sessionId) || mainWin,
+      state() { return { sessionId, tabs: [] }; },
+      setContext() {},
+      syncAttachedView() {},
+      emitState() {},
+      hideAllAgentCursors() {},
+      hideForHostNavigation() { calls.push(['hide-nav', sessionId]); },
+      setBounds(bounds) { calls.push(['bounds', sessionId, bounds]); },
+      setObscured(value) { this.obscured = value; calls.push(['obscured', sessionId, value]); },
+      closeAll() {},
+    }),
+  });
+  const mainMgr = sessions.getBrowserTabManager('main-session');
+  const detachedMgr = sessions.getBrowserTabManager('detached-session');
+  // The previous native attachment can linger while ownership changes.
+  detachedMgr.attachedWindow = mainWin;
+
+  // Navigating Quick Chat must not hide browsers hosted in main or detached windows.
+  sessions.hideBrowserSessionsForWindow(quickChatWin);
+  assert.deepEqual(calls, []);
+
+  // Reloading main window hides and obscures only main-window sessions.
+  sessions.hideBrowserSessionsForWindow(mainWin);
+  sessions.setBrowserSurfaceObscured(true, mainWin);
+  assert.equal(sessions.browserTabManagers.size, 2);
+  assert.deepEqual(calls, [
+    ['hide-nav', 'main-session'],
+    ['obscured', 'main-session', true],
+  ]);
+  assert.equal(sessions.isWindowObscured(mainWin), true);
+  assert.equal(sessions.isWindowObscured(detachedWin), false);
+  assert.equal(mainMgr.obscured, true);
+  assert.equal(detachedMgr.obscured, false);
+
+  // Obscuring detached window leaves main window untouched when detached clears.
+  sessions.setBrowserSurfaceObscured(true, detachedWin);
+  sessions.setBrowserSurfaceObscured(false, detachedWin);
+  assert.equal(sessions.isWindowObscured(mainWin), true);
+  assert.equal(sessions.isWindowObscured(detachedWin), false);
+  assert.equal(mainMgr.obscured, true);
+  assert.equal(detachedMgr.obscured, false);
+
+  // Clearing main window after launch screen restores only main window.
+  sessions.setBrowserSurfaceObscured(false, mainWin);
+  assert.equal(sessions.isWindowObscured(mainWin), false);
+  assert.equal(mainMgr.obscured, false);
+});

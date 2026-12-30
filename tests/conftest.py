@@ -80,7 +80,6 @@ _WORKBENCH_CHAT_SOURCE_FILES = (
     "features/shell/topbar-menus.jsx",
     "features/shell/topbar-session-view.jsx",
     "features/chat/chat-action-controller.jsx",
-    "features/chat/page-drop-controller.jsx",
     "features/chat/page-resource-controller.jsx",
     "features/chat/page-context-menu.jsx",
     "features/chat/pane-card-drag-controller.jsx",

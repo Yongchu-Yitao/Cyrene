@@ -120,7 +120,12 @@ body,
 }
 
 html {
+  background-color: var(--wb-user-bg-dark, #101114);
   transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+html[data-theme="light"] {
+  background-color: var(--wb-user-bg-light, #f5f6f8);
 }
 
 html[data-booting="1"],
