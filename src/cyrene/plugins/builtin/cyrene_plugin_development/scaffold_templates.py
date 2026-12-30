@@ -399,7 +399,8 @@ def inspect_pack_runtime(host: Any, pack_id: str) -> dict[str, Any]:
     if pack is None:
         return {"ok": False, "error": f"PluginPack not found: {pack_id}"}
     contribs = host.workbench_contributions()
-    by_pack = lambda key: [item for item in contribs.get(key, ()) if item.get("pack_id") == pack_id]
+    def by_pack(key):
+        return [item for item in contribs.get(key, ()) if item.get("pack_id") == pack_id]
     live_islands = {
         key: state for key, state in get_topbar_island_registry().snapshot().items()
         if key.startswith(f"{pack_id}/")
