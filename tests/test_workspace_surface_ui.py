@@ -55,7 +55,7 @@ def test_workspace_errors_use_the_shared_bottom_right_toast() -> None:
     workspace_styles = WORKSPACE_STYLES.read_text(encoding="utf-8")
     workbench_styles = WORKBENCH_STYLES.read_text(encoding="utf-8")
     runtime_workbench_styles = RUNTIME_WORKBENCH_STYLES.read_text(encoding="utf-8")
-    feedback_service = FEEDBACK_SERVICE.read_text(encoding="utf-8")
+    feedback_service = "\n".join(path.read_text(encoding="utf-8") for path in (FEEDBACK_SERVICE, FEEDBACK_SERVICE.with_name("toast-parts.jsx")))
     toast_host = workbench_styles.split(".workbench-toast-host {", 1)[1].split("}", 1)[0]
 
     assert 'feedback.showToast(message, "error", { key: feedbackKey })' in source

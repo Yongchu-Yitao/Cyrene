@@ -40,6 +40,7 @@ class PluginApplicationContext:
     )
     registry: Any | None = None
     topbar_island: Any | None = None
+    notifications: Any | None = None
 
     @staticmethod
     def _name(value: str, label: str) -> str:

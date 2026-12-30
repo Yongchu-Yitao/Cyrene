@@ -25,6 +25,7 @@ function setup(picked) {
     settingsFetch: async (...args) => { requests.push(args); return {} },
     readSettingsResponse: async value => value,
     useEffectSt: fn => effects.push(fn),
+    createPackTrustUpdater: () => () => {},
   }
   vm.createContext(sandbox)
   vm.runInContext(transformSync(source, { loader: 'jsx' }).code, sandbox)

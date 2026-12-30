@@ -31,7 +31,7 @@ function ShortcutsPanel(p) {
 
   function conflictLabel(id, list, tt) {
     for (var i = 0; i < list.length; i++) {
-      if (list[i].id === id) return tt(list[i].labelKey);
+      if (list[i].id === id) return list[i].title || tt(list[i].labelKey);
     }
     return id;
   }
@@ -249,8 +249,8 @@ function ShortcutsPanel(p) {
             var canRebind = item.allowRebind !== false;
             return React.createElement("div", { className: "wb-shortcut-row", key: item.id },
               React.createElement("div", { className: "wb-shortcut-info" },
-                React.createElement("b", null, t(item.labelKey)),
-                React.createElement("small", null, t(item.descKey)),
+                React.createElement("b", null, item.title || t(item.labelKey)),
+                React.createElement("small", null, item.description || (item.descKey ? t(item.descKey) : "")),
               ),
               React.createElement("div", { className: "wb-shortcut-controls" },
                 isCapturing

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Aurora Hub</title>
+  <style>
+    body { margin: 0; padding: 16px; font-family: var(--sans, system-ui, sans-serif); color: var(--text, #e5e7eb); background: var(--bg, #0b1220); }
+    .card { padding: 14px; border-radius: 12px; border: 1px solid var(--line, rgba(255,255,255,0.12)); background: var(--bg-1, #111a2e); }
+    button { padding: 6px 12px; border-radius: 8px; border: 0; background: var(--accent, #5eead4); color: #052e2b; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin-top:0">Aurora Hub</h2>
+    <p id="status">Connecting to Cyrene host bridge…</p>
+    <button id="notifyBtn" type="button">Send Interactive Notification</button>
+  </div>
+  <script src="/static/app/plugin-bridge.js"></script>
+  <script>
+    const bridge = window.CyrenePluginBridge.connect();
+    bridge.onInit((ctx) => {
+      document.getElementById("status").textContent = "Theme: " + ctx.theme + " · Pack: " + ctx.packId;
+    });
+    document.getElementById("notifyBtn").addEventListener("click", () => {
+      bridge.call("send_demo_notification", { title: "Build Succeeded", body: "Triggered from Aurora Hub" });
+    });
+  </script>
+</body>
+</html>

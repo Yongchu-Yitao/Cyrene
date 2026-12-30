@@ -72,6 +72,14 @@ function wbcSetVoiceQueueClearer(clearer) {
   }
 
   function stop() {
+    var hadActive = Boolean(
+      activeKey
+      || activeRequest
+      || activePlaybackCancel
+      || activeAudio
+      || activeUrl
+      || autoStreamState
+    );
     activeSequenceId += 1;
     autoStreamState = null;
     if (activeRequest) {
@@ -85,7 +93,7 @@ function wbcSetVoiceQueueClearer(clearer) {
     }
     releaseAudio();
     activeKey = "";
-    notify();
+    if (hadActive) notify();
   }
 
   function responseError(response) {

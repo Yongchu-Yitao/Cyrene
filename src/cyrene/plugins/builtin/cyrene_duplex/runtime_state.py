@@ -80,6 +80,30 @@ class DuplexHostPort(Protocol):
     async def deliver_batch_to_assistant(self, session_id: str, batch: DeliveryBatch) -> bool: ...
 
 
+async def host_session_status(host: Any, session_id: str) -> str:
+    """Read host session status off the event loop when the host provides an async path."""
+    async_fn = getattr(host, "session_status_async", None)
+    if callable(async_fn):
+        return str(await async_fn(session_id))
+    return str(host.session_status(session_id))
+
+
+async def host_live_pending_question(host: Any, session_id: str) -> dict[str, Any] | None:
+    """Read host pending question off the event loop when the host provides an async path."""
+    async_fn = getattr(host, "live_pending_question_async", None)
+    if callable(async_fn):
+        return await async_fn(session_id)
+    return host.live_pending_question(session_id)
+
+
+async def host_read_only_context_snapshot(host: Any, session_id: str) -> dict[str, Any]:
+    """Read host context snapshot off the event loop when the host provides an async path."""
+    async_fn = getattr(host, "read_only_context_snapshot_async", None)
+    if callable(async_fn):
+        return await async_fn(session_id)
+    return host.read_only_context_snapshot(session_id)
+
+
 @dataclass(frozen=True, slots=True)
 class TalkPrefixSnapshot:
     """Append-only frozen baseline prefix for KV-cache reuse across multi-turn Talk replies."""
@@ -129,6 +153,7 @@ class SessionRuntime:
     mute_current_turn_tts: bool = False
     muted_turn_run_id: str = ""
     voice_wake_timer: asyncio.Task[None] | None = None
+    voice_mode_revision: int = 0
     voice_wake_token: int = 0
     sentence_buffer: VoiceSentenceBuffer = field(default_factory=VoiceSentenceBuffer)
     tts_queue: asyncio.Queue[tuple[int, int, str, SpokenSegment | None, bool] | None] = field(default_factory=asyncio.Queue)
@@ -157,4 +182,7 @@ __all__ = [
     "NON_WORK_DIRECT_TOOLS",
     "SessionRuntime",
     "TalkPrefixSnapshot",
+    "host_live_pending_question",
+    "host_read_only_context_snapshot",
+    "host_session_status",
 ]

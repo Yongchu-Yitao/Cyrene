@@ -218,6 +218,17 @@ def _configure_io_executor() -> None:
     loop.set_default_executor(ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cyrene-io"))
 
 
+def _cleanup_project_workspaces_best_effort() -> None:
+    try:
+        from cyrene.workbench.projects.project_repository import (
+            cleanup_registered_project_workspaces,
+        )
+
+        cleanup_registered_project_workspaces()
+    except Exception:
+        logger.debug("Registered project workspace cleanup skipped", exc_info=True)
+
+
 def create_app(
     bot: Any,
     db_path: str,
@@ -240,6 +251,7 @@ def create_app(
             if scheduler is not None:
                 scheduler.start()
             await _start_workbench_chat_runs()
+            _cleanup_project_workspaces_best_effort()
             yield
         finally:
             doctor = getattr(_app.state, "doctor_service", None)

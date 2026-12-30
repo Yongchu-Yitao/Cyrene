@@ -5,6 +5,7 @@ import { WbcTraceDetailsList, WbcTraceSummaryButton } from "./trace-cards.jsx"
 import { WbcAssistantActionControls, WbcMessageCheckSlot, WbcUserMessageFooter, WbcUserMessageInlineEditor, useWbcMessageActions, wbcMessageRowInteractionProps } from "./message-actions.jsx"
 import { homeInsertionIndex } from "./home-timeline.mjs"
 import { WbcInlinePluginView } from "./inline-plugin-view.jsx"
+import { WbcPluginMessageDecorators } from "./plugin-chat-extensions.jsx"
 import { legacyCardReply } from "./markdown-card-references.mjs"
 import { WbcInlineCard } from "./assistant-cards.jsx"
 import { currentMessageRenderEnv, equalActivityGroupProps, equalAssistantProps, equalUserProps, snapshotStaticMessage, snapshotStaticUserMessage } from "./message-memo.mjs"
@@ -574,6 +575,7 @@ function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessag
     <div className={row.className} onClick={row.onClick} onContextMenu={row.onContextMenu}>
       <WbcMessageCheckSlot msgId={msg.id} actions={actions} />
       <div className="wbc-msg user">
+        <WbcPluginMessageDecorators msg={msg} position="header" chatId={actions.chatId} projectId={actions.projectId} />
         {hasAttachments && hasCopy ? (
           <WbcUserAttachments attachments={attachments} onOpenFile={onOpenFile} />
         ) : null}
@@ -582,6 +584,7 @@ function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessag
             ? <WbcUserMessageBubble msg={msg} />
             : <WbcUserAttachments attachments={attachments} onOpenFile={onOpenFile} />}
         </div>
+        <WbcPluginMessageDecorators msg={msg} position="footer" chatId={actions.chatId} projectId={actions.projectId} />
         <WbcUserMessageFooter
           msg={msg} copied={copied} onCopy={copyText}
           canEdit={Boolean(canEdit && onEditMessage)} onStartEdit={startEdit}
@@ -1204,6 +1207,7 @@ function WbcAssistantMessageFooter({ copied, msg, onCopy, onRetryMessage, voiceS
       copied={copied} msg={msg} onCopy={onCopy} onRetryMessage={onRetryMessage}
       voiceSnapshot={voiceSnapshot} BrowserIcon={BrowserIcon} onSpeak={WbcVoice.speak} actions={actions}
     />
+    <WbcPluginMessageDecorators msg={msg} position="footer" chatId={actions.chatId} projectId={actions.projectId} />
   </div>;
 }
 
@@ -1351,6 +1355,7 @@ function WbcAssistantMessage({ msg, liveRuntime, onOpenFile, onRetryMessage, cha
     <div className={row.className} onClick={row.onClick} onContextMenu={row.onContextMenu}>
       <WbcMessageCheckSlot msgId={msg.id} actions={actions} hidden={live} />
       <div className="wbc-msg assistant">
+        <WbcPluginMessageDecorators msg={msg} position="header" chatId={actions.chatId} projectId={actions.projectId} />
         {speakerName ? <div className="wbc-msg-speaker">{speakerName}</div> : null}
         {!live && msg.trace && msg.trace.length > 0 && <WbcTraceCard trace={msg.trace} onOpenFile={onOpenFile} />}
         {msg.markdownParts ? <div className="wbc-msg-body" ref={bodyRef}>

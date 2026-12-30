@@ -1,5 +1,6 @@
-import { feedbackCloseIcon, feedbackConfirmIcon, feedbackToastIcon } from "./icons.jsx"
+import { feedbackConfirmIcon } from "./icons.jsx"
 import { WbModalHeader } from "./modal-parts.jsx"
+import { FeedbackToastList, buildToastRecord } from "./toast-parts.jsx"
 
 // Shared non-blocking feedback service for Workbench and Quick Chat.
 // Imperative callers and the React host use the same queue and lifecycle.
@@ -56,59 +57,24 @@ import { WbModalHeader } from "./modal-parts.jsx"
 
   function showToast(message, type, options) {
     var opts = options || {};
-    if (type === "error" && typeof opts.onAction !== "function") {
+    if (type === "error" && typeof opts.onAction !== "function" && !(Array.isArray(opts.actions) && opts.actions.length)) {
       opts = Object.assign({}, opts, { actionLabel: text("doctor.title", "Cyrene Doctor"), onAction: function () {
         root.dispatchEvent(new CustomEvent("cyrene:diagnose-error"));
       } });
     }
     var toastKey = opts.key == null ? "" : String(opts.key);
-    var existing = toastKey
-      ? toasts.find(function (toast) { return toast.key === toastKey; })
-      : null;
+    var existing = toastKey ? toasts.find(function (toast) { return toast.key === toastKey; }) : null;
     var id = existing ? existing.id : ++sequence;
-    var kind = type || "info";
-    var duration = opts.duration != null
-      ? opts.duration
-      : (kind === "error" ? 6000 : 3200);
-    var nextToast = {
-      id: id,
-      key: toastKey,
-      message: message == null ? "" : String(message),
-      type: kind,
-      duration: duration,
-      actionLabel: opts.actionLabel == null ? "" : String(opts.actionLabel),
-      onAction: typeof opts.onAction === "function" ? opts.onAction : null,
-    };
-    if (toastTimers[id]) {
-      window.clearTimeout(toastTimers[id]);
-      delete toastTimers[id];
-    }
+    var nextToast = buildToastRecord(id, message, type, opts);
+    if (toastTimers[id]) { window.clearTimeout(toastTimers[id]); delete toastTimers[id]; }
     toasts = existing
       ? toasts.map(function (toast) { return toast.id === id ? nextToast : toast; })
       : toasts.concat([nextToast]);
     emit();
-    if (duration > 0) {
-      toastTimers[id] = window.setTimeout(function () {
-        delete toastTimers[id];
-        dismissToast(id);
-      }, duration);
+    if (nextToast.duration > 0) {
+      toastTimers[id] = window.setTimeout(function () { delete toastTimers[id]; dismissToast(id); }, nextToast.duration);
     }
     return id;
-  }
-
-  function invokeToastAction(toast) {
-    if (!toast || typeof toast.onAction !== "function") return;
-    dismissToast(toast.id);
-    try {
-      var result = toast.onAction();
-      if (result && typeof result.catch === "function") {
-        result.catch(function (error) {
-          console.error("Cyrene: toast action failed", error);
-        });
-      }
-    } catch (error) {
-      console.error("Cyrene: toast action failed", error);
-    }
   }
 
   function confirmModal(options) {
@@ -157,23 +123,7 @@ import { WbModalHeader } from "./modal-parts.jsx"
   }
 
   function ToastList({ items }) {
-    if (!items.length) return null;
-    return (
-      <div className="workbench-toast-host" aria-live="polite">
-        {items.map(function (toast) {
-          return (
-            <div key={toast.id} className={"workbench-toast is-" + toast.type} role="status">
-              <span className="workbench-toast-icon" aria-hidden="true">{feedbackToastIcon(toast.type)}</span>
-              <span className="workbench-toast-msg">{toast.message}</span>
-              {toast.actionLabel && toast.onAction ? (
-                <button type="button" className="workbench-toast-action" onClick={function () { invokeToastAction(toast); }}>{toast.actionLabel}</button>
-              ) : null}
-              <button type="button" className="workbench-toast-close" onClick={function () { dismissToast(toast.id); }} aria-label={text("common.close", "Close")}>{feedbackCloseIcon(13)}</button>
-            </div>
-          );
-        })}
-      </div>
-    );
+    return <FeedbackToastList items={items} dismissToast={dismissToast} closeLabel={text("common.close", "Close")} />;
   }
 
   function ConfirmDialog({ active }) {
@@ -234,30 +184,27 @@ import { WbModalHeader } from "./modal-parts.jsx"
 
     useEffect(function () {
       if (!active) return undefined;
+      var rootEl = typeof document !== "undefined" ? document.documentElement : null;
+      if (rootEl) rootEl.dataset.wbModalOpen = "true";
       var overlays;
       try { overlays = platform.require("browser-overlays"); } catch (error) {}
-      if (!overlays || typeof overlays.adjust !== "function") return undefined;
-      overlays.adjust(1);
-      return function () { overlays.adjust(-1); };
+      if (overlays && typeof overlays.adjust === "function") overlays.adjust(1);
+      return function () {
+        if (rootEl) delete rootEl.dataset.wbModalOpen;
+        if (overlays && typeof overlays.adjust === "function") overlays.adjust(-1);
+      };
     }, [active ? active.id : 0]);
 
     useEffect(function () {
       if (!active) return undefined;
       function onKey(event) {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          resolveConfirm(active.id, false);
-        } else if (event.key === "Enter") {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          resolveConfirm(active.id, true);
-        }
+        if (event.key !== "Escape" && event.key !== "Enter") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        resolveConfirm(active.id, event.key === "Enter");
       }
       document.addEventListener("keydown", onKey, true);
-      return function () {
-        document.removeEventListener("keydown", onKey, true);
-      };
+      return function () { document.removeEventListener("keydown", onKey, true); };
     }, [active ? active.id : 0]);
 
     return (

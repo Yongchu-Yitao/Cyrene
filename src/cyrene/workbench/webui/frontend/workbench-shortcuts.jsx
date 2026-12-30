@@ -1,4 +1,44 @@
 import { workbenchServices } from "./shared/runtime/services.jsx"
+import { isMacPlatform } from "./shared/runtime/platform.mjs"
+import { pluginLocalizedField } from "./platform/plugins.jsx"
+
+function readPluginShortcutActions() {
+  try {
+    var snap = workbenchServices.plugins().snapshot();
+    var raw = Array.isArray(snap && snap.workbenchShortcuts) ? snap.workbenchShortcuts : [];
+    return raw.map(function (item) {
+      return {
+        id: String(item.id || ""),
+        title: pluginLocalizedField(item, "title") || item.title || item.id,
+        description: pluginLocalizedField(item, "description") || item.description || "",
+        labelKey: "",
+        descKey: "",
+        group: item.scope === "chat" ? "composer" : "global",
+        allowRebind: true,
+        keys: Array.isArray(item.keys) ? item.keys.slice() : [],
+        pluginShortcut: item,
+      };
+    }).filter(function (item) { return Boolean(item.id && item.keys.length); });
+  } catch (error) {
+    return [];
+  }
+}
+
+function invokeMatchedPluginShortcut(matchesFn, event, scope, ctx) {
+  var candidates = readPluginShortcutActions().filter(function (a) {
+    return !scope || (a.pluginShortcut && a.pluginShortcut.scope === scope);
+  });
+  for (var i = 0; i < candidates.length; i += 1) {
+    if (!matchesFn(event, candidates[i].id)) continue;
+    event.preventDefault();
+    try {
+      return workbenchServices.pluginContributions().runShortcut(candidates[i].pluginShortcut, ctx || {});
+    } catch (error) {
+      return false;
+    }
+  }
+  return false;
+}
 // Workbench keyboard-shortcut manager.
 //
 // Goals:
@@ -27,19 +67,7 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
   var localMutationGeneration = 0;
   var pendingRemoteWrites = 0;
 
-  // ---- platform detection -------------------------------------------------
-
-  function isMacPlatform() {
-    try {
-      var nav = window.navigator || {};
-      var uaData = nav.userAgentData;
-      if (uaData && uaData.platform) return /mac/i.test(uaData.platform);
-      if (nav.platform) return /mac|iphone|ipad|ipod/i.test(nav.platform);
-      return /mac|iphone|ipad|ipod/i.test(nav.userAgent || "");
-    } catch (e) {
-      return false;
-    }
-  }
+  function allActions() { return ACTIONS.concat(readPluginShortcutActions()); }
 
   // ---- action catalogue ---------------------------------------------------
   //
@@ -242,7 +270,7 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
 
   function shortcutPatch(before, after, resetEverything) {
     var patch = {};
-    ACTIONS.forEach(function (action) {
+    allActions().forEach(function (action) {
       var id = action.id;
       var hadBefore = Object.prototype.hasOwnProperty.call(before || {}, id);
       var hasAfter = Object.prototype.hasOwnProperty.call(after || {}, id);
@@ -279,7 +307,7 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
   function resolveBindings() {
     var custom = loadCustom();
     var map = {};
-    ACTIONS.forEach(function (action) {
+    allActions().forEach(function (action) {
       var customKeys = custom && custom[action.id];
       map[action.id] = normalizeKeys(customKeys && customKeys.length ? customKeys : action.keys);
     });
@@ -431,20 +459,27 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
 
   function list() {
     var custom = loadCustom();
-    return ACTIONS.map(function (action) {
+    return allActions().map(function (action) {
       var keys = custom && custom[action.id] && custom[action.id].length
         ? normalizeKeys(custom[action.id])
         : action.keys.slice();
       return {
         id: action.id,
+        title: action.title || "",
+        description: action.description || "",
         labelKey: action.labelKey,
         descKey: action.descKey,
         group: action.group,
         allowRebind: action.allowRebind !== false,
         keys: keys,
         isCustom: !!(custom && custom[action.id] && custom[action.id].length),
+        pluginShortcut: action.pluginShortcut || null,
       };
     });
+  }
+
+  function dispatchPluginShortcut(event, scope, ctx) {
+    return invokeMatchedPluginShortcut(matches, event, scope, ctx);
   }
 
   function get(actionId) {
@@ -472,6 +507,7 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
     shortcutGlyph: shortcutGlyph,
     isMacPlatform: isMacPlatform,
     captureEvent: captureEvent,
+    dispatchPluginShortcut: dispatchPluginShortcut,
     isCustom: isCustom,
   });
 

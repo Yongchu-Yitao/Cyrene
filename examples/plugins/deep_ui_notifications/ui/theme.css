@@ -1,0 +1,4 @@
+/* Elevated optional stylesheet for Aurora Mint theme */
+:root[data-plugin-theme="deep_ui_notifications/aurora"] .workbench-topbar {
+  backdrop-filter: blur(18px);
+}

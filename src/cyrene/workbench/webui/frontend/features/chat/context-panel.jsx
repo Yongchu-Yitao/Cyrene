@@ -9,7 +9,7 @@ import { WbcResourceListRow } from "./resource-list.jsx"
 import { contextBlockColorIndex } from "./behavior.mjs"
 import { WbcSurfaceHost } from "./dynamic-surfaces.jsx"
 import { wbcSurfaceResourceKey } from "./dynamic-surface-broker.mjs"
-import { WbcCopyableId, wbcCacheBarColor, wbcContextHoverProps, wbcContextSegProps, wbcContextUsageState, wbcOrderContextLayers, wbcSideFileVisual } from "./conversation-panel-ui.jsx"
+import { WbcCopyableId, useWbcContextHoverSync, wbcBuildContextLayerEntries, wbcCacheBarColor, wbcContextGroupProps, wbcContextHoverProps, wbcContextLayerSectionHoverProps, wbcContextSegProps, wbcContextUsageState, wbcOrderContextLayers, wbcSideFileVisual } from "./conversation-panel-ui.jsx"
 
 // Workbench chat feature module with explicit ESM dependencies.
 function WbcUsageRing({ usage }) {
@@ -702,9 +702,9 @@ function wbcBlockLabel(block) {
 // stays a pure renderer so expanding the Context tab never waits on a fetch.
 function WbcContextLayerDisclosure({ layerId, label, tokens, items, hoverTarget, onHover }) {
   var [open, setOpen] = useWbcState(true);
-  return React.createElement("div", {
+  return React.createElement("div", Object.assign({
       className: "wbc-ctx-layer-detail" + (open ? " is-open" : " is-collapsed"),
-    },
+    }, wbcContextLayerSectionHoverProps(layerId, onHover)),
     React.createElement("button", Object.assign({
         type: "button",
         className: "wbc-ctx-legend-layer-head",
@@ -725,13 +725,18 @@ function WbcContextLayerDisclosure({ layerId, label, tokens, items, hoverTarget,
       React.createElement("div", { className: "wbc-ctx-layer-collapse-inner" },
         React.createElement("div", { className: "wbc-ctx-legend-layer-body" },
           items.map(function (item) {
-            var segId = layerId + "-" + item.key;
+            var segId = item.id || (layerId + "-" + item.key);
             return React.createElement("div", Object.assign(
-                { key: item.key, className: "wbc-ctx-legend-item" },
+                { key: item.key, className: "wbc-ctx-legend-item", title: item.title || undefined },
                 wbcContextHoverProps("seg", segId, layerId, hoverTarget, onHover)
               ),
               React.createElement("i", { className: "wbc-ctx-dot " + item.dotClass }),
-              React.createElement("span", null, item.label),
+              React.createElement("span", { className: "wbc-ctx-legend-label" },
+                React.createElement("span", { className: "wbc-ctx-legend-name" }, item.label),
+                item.count > 0 && !item.isOther
+                  ? React.createElement("small", { className: "wbc-ctx-legend-count" }, "×" + item.count)
+                  : null
+              ),
               React.createElement("em", null, wbcCompactNumber(item.tokens))
             );
           })
@@ -743,28 +748,18 @@ function WbcContextLayerDisclosure({ layerId, label, tokens, items, hoverTarget,
 
 function WbcContextBlockList({ data, compact }) {
   var [hoverTarget, setHoverTarget] = useWbcState(null);
-  if (!data || !Array.isArray(data.layers) || data.layers.length === 0) {
+  var detailRef = useWbcRef(null);
+  var hasLayers = Boolean(data && Array.isArray(data.layers) && data.layers.length > 0);
+  useWbcContextHoverSync(detailRef, setHoverTarget, hasLayers && !compact);
+  if (!hasLayers) {
     return React.createElement("p", { className: "workbench-muted" },
       wbcT("workbenchChat.ctxBlocks.empty", "Send a message and the context composition will appear here."));
   }
 
   var layers = data.layers;
-  // Total for the bar: include all layers (system + ephemeral + messages)
   var barTotal = layers.reduce(function (sum, l) { return sum + (Number(l.totalTokens) || 0); }, 0);
-  // Use the same complete next-request context total shown in Overview.
   var total = Number(data.contextUsed);
   if (!Number.isFinite(total) || total < 0) total = barTotal;
-
-  // Build legend: explode system_prefix and messages sub-blocks for the bar
-  function msgSubClass(b) {
-    var key = b.type || "";
-    return "sub msg-sub seg-" + key;
-  }
-  function sysSubClass(b) {
-    var shade = contextBlockColorIndex(b);
-    return "sub sys-sub sys-sub-" + shade;
-  }
-  // Enforce consistent order: system_prefix → ephemeral → messages
   var orderedLayers = wbcOrderContextLayers(layers);
 
   if (compact) {
@@ -807,93 +802,75 @@ function WbcContextBlockList({ data, compact }) {
     );
   }
 
-  function _ctxSegFromBlock(b, isMsg) {
-    var t = Number(b.tokens_est) || 0;
-    if (t <= 0) return null;
-    var key = isMsg ? (b.type || "") : (b.id || "");
-    var label = isMsg
-      ? wbcT("workbenchChat.ctx.seg." + key, WBC_CTX_SEG_LABEL[key] && WBC_CTX_SEG_LABEL[key][1] || key)
-      : wbcBlockLabel(b);
-    var dotClass = isMsg ? msgSubClass(b) : sysSubClass(b);
-    return { key: key, tokens: t, label: label, dotClass: dotClass };
-  }
-
-  var segItems = [];
-  orderedLayers.forEach(function (layer) {
-    var tokens = Number(layer.totalTokens) || 0;
-    if (tokens <= 0) return;
-    var blocks = Array.isArray(layer.blocks) ? layer.blocks : [];
-    var isMsg = layer.id === "messages";
-    var isSys = layer.id === "system_prefix";
-    var explode = (isMsg || isSys) && blocks.length > 0;
-    if (explode) {
-      blocks.forEach(function (b) {
-        var seg = _ctxSegFromBlock(b, isMsg);
-        if (!seg) return;
-        var pct = barTotal > 0 ? (seg.tokens / barTotal) * 100 : 0;
-        segItems.push({ id: layer.id + "-" + seg.key, layerId: layer.id, tokens: seg.tokens, label: seg.label, pct: pct, dotClass: seg.dotClass });
-      });
-    } else {
-      var label = wbcT("workbenchChat.ctxBlocks.layer." + layer.id, layer.label);
-      var pct = barTotal > 0 ? (tokens / barTotal) * 100 : 0;
-      segItems.push({ id: layer.id, layerId: layer.id, tokens: tokens, label: label, pct: pct, dotClass: "seg-" + layer.id });
-    }
+  var layerEntries = wbcBuildContextLayerEntries(layers, {
+    formatTokens: wbcCompactNumber,
+    systemLabel: wbcBlockLabel,
+    systemColorIndex: contextBlockColorIndex,
+    messageLabel: function (key) {
+      return wbcT("workbenchChat.ctx.seg." + key, WBC_CTX_SEG_LABEL[key] && WBC_CTX_SEG_LABEL[key][1] || key);
+    },
   });
 
-  return React.createElement("div", { className: "wbc-context-detail" },
-    // Gauge head
-    React.createElement("div", { className: "wbc-ctx-gauge-head" },
-      React.createElement("div", { className: "wbc-ctx-token-total" },
-        React.createElement("b", null, wbcCompactNumber(total))
+  return React.createElement("div", {
+      ref: detailRef,
+      className: "wbc-context-detail",
+      onMouseLeave: function () { setHoverTarget(null); },
+    },
+    React.createElement("div", { className: "wbc-ctx-sticky-head" },
+      React.createElement("div", { className: "wbc-ctx-gauge-head" },
+        React.createElement("div", { className: "wbc-ctx-token-total" },
+          React.createElement("b", null, wbcCompactNumber(total))
+        ),
+        React.createElement("span", null, Number(data.contextLimit || 0) > 0
+          ? ("/ " + wbcCompactNumber(data.contextLimit) + " " + wbcT("workbenchChat.ctxBlocks.totalTokens", "tokens"))
+          : wbcT("workbenchChat.ctxBlocks.totalTokens", "tokens"))
       ),
-      React.createElement("span", null, Number(data.contextLimit || 0) > 0
-        ? ("/ " + wbcCompactNumber(data.contextLimit) + " " + wbcT("workbenchChat.ctxBlocks.totalTokens", "tokens"))
-        : wbcT("workbenchChat.ctxBlocks.totalTokens", "tokens"))
-    ),
-    // Split bar
-    segItems.length > 0 && React.createElement("div", {
-        className: "wbc-ctx-split",
-        onMouseLeave: function () { setHoverTarget(null); },
-      },
-      React.createElement("div", { className: "wbc-ctx-splitbar" + (hoverTarget ? " has-hover" : "") },
-        segItems.map(function (item) {
-          var segTitle = item.label + " · " + wbcCompactNumber(item.tokens);
-          return React.createElement("span", wbcContextSegProps(item, segTitle, hoverTarget, setHoverTarget));
-        })
-      ),
-      // Grouped legend: layer headers with sub-item color→name→tokens
-      React.createElement("div", { className: "wbc-ctx-legend-group" },
-        orderedLayers.map(function (layer) {
-          var tokens = Number(layer.totalTokens) || 0;
-          if (tokens <= 0) return null;
-          var blocks = Array.isArray(layer.blocks) ? layer.blocks : [];
-          var isMsg = layer.id === "messages";
-          var isSys = layer.id === "system_prefix";
-          var layerLabel = wbcT("workbenchChat.ctxBlocks.layer." + layer.id, layer.label);
-          if (!(isMsg || isSys) || blocks.length === 0) {
-            return React.createElement("div", Object.assign(
-                { key: layer.id, className: "wbc-ctx-layer-row" },
-                wbcContextHoverProps("row", layer.id, layer.id, hoverTarget, setHoverTarget)
-              ),
-              React.createElement("i", { className: "wbc-ctx-dot seg-" + layer.id, "aria-hidden": "true" }),
-              React.createElement("span", null, layerLabel),
-              React.createElement("em", null, wbcCompactNumber(tokens))
-            );
+      layerEntries.length > 0 && React.createElement("div", {
+          className: "wbc-ctx-splitbar" + (hoverTarget ? " has-hover" : ""),
+          onMouseLeave: function () { setHoverTarget(null); },
+        },
+        layerEntries.map(function (entry) {
+          if (!entry.multi) {
+            return React.createElement("span", wbcContextSegProps(
+              { id: entry.id, layerId: entry.id, tokens: entry.tokens, dotClass: entry.dotClass, single: true },
+              entry.title,
+              hoverTarget,
+              setHoverTarget
+            ));
           }
-          var items = blocks.map(function (b) {
-            return _ctxSegFromBlock(b, isMsg);
-          }).filter(Boolean);
-          return React.createElement(WbcContextLayerDisclosure, {
-            key: layer.id,
-            layerId: layer.id,
-            label: layerLabel,
-            tokens: tokens,
-            items: items,
-            hoverTarget: hoverTarget,
-            onHover: setHoverTarget,
-          });
+          return React.createElement("div", wbcContextGroupProps(entry, hoverTarget, setHoverTarget),
+            entry.items.map(function (item) {
+              return React.createElement("span", wbcContextSegProps(item, item.title, hoverTarget, setHoverTarget));
+            })
+          );
         })
       )
+    ),
+    layerEntries.length > 0 && React.createElement("div", {
+        className: "wbc-ctx-legend-group",
+        onMouseLeave: function () { setHoverTarget(null); },
+      },
+      layerEntries.map(function (entry) {
+        if (!entry.multi) {
+          return React.createElement("div", Object.assign(
+              { key: entry.id, className: "wbc-ctx-layer-row" },
+              wbcContextHoverProps("row", entry.id, entry.id, hoverTarget, setHoverTarget)
+            ),
+            React.createElement("i", { className: "wbc-ctx-dot " + entry.dotClass, "aria-hidden": "true" }),
+            React.createElement("span", null, entry.label),
+            React.createElement("em", null, wbcCompactNumber(entry.tokens))
+          );
+        }
+        return React.createElement(WbcContextLayerDisclosure, {
+          key: entry.id,
+          layerId: entry.id,
+          label: entry.label,
+          tokens: entry.tokens,
+          items: entry.items,
+          hoverTarget: hoverTarget,
+          onHover: setHoverTarget,
+        });
+      })
     )
   );
 }

@@ -2,6 +2,7 @@ import { replyStyleChanges } from "./features/settings/reply-style.jsx"
 import { SettingsBreadcrumb } from "./features/settings/breadcrumb.jsx"
 import { agentSettingsPayload } from "./features/settings/agent-limits.jsx"
 import { SettingsNavigation } from "./features/settings/navigation.jsx"
+import { PluginSettingsPagePanel, mergePluginSettingsConfig, resolveTabTitle, usePluginSettingsPages } from "./features/settings/plugin-settings-page.jsx"
 import { useWorkbenchI18n } from "./workbench-i18n.jsx"
 import { DoctorPanel } from "./features/doctor/doctor.jsx"
 import {
@@ -90,15 +91,8 @@ var LEGACY_SETTINGS_ANCHORS = {
 
 // ── Settings Page ──
 function SettingsPage({
-  collapsed,
-  collapseControl,
-  moduleDock,
-  initialTab,
-  theme: initialTheme,
-  actualTheme,
-  onToggleTheme,
-  project,
-  scrollToId,
+  collapsed, collapseControl, moduleDock, initialTab,
+  theme: initialTheme, actualTheme, onToggleTheme, project, scrollToId, pluginSettings,
 }) {
   var { t, lang, setLang } = useWorkbenchI18n();
   var dataStore = workbenchServices.data();
@@ -113,7 +107,7 @@ function SettingsPage({
   }
   function normalizeSettingsTab(value) {
     var target = LEGACY_SETTINGS_TABS[value] || value;
-    return TABS_BY_ID[target] && settingsTabAvailable(target) ? target : "general";
+    return pluginSettings.tabsById[target] && settingsTabAvailable(target) ? target : "general";
   }
   const [navigation, setNavigation] = useStateSt({ anchor: scrollToId, connection: "", revision: 0 });
   const rawAnchor = String(navigation.anchor || "");
@@ -763,8 +757,8 @@ function SettingsPage({
     return function () { unregister.forEach(function (remove) { remove(); }); };
   }, [tab, t, pluginModules.join("|")]);
 
-  const group = SETTINGS_TAB_GROUPS.find(item => item.ids.includes(tab));
-  const breadcrumb = group && <SettingsBreadcrumb parent={t(group.labelKey)} current={t(TABS_BY_ID[tab].labelKey)}/>;
+  const group = pluginSettings.groups.find(item => item.ids.includes(tab));
+  const breadcrumb = group && <SettingsBreadcrumb parent={t(group.labelKey)} current={resolveTabTitle(pluginSettings.tabsById, tab, t)}/>;
   return React.createElement("div", {
     className: "settings-overlay",
   },
@@ -778,7 +772,7 @@ function SettingsPage({
       React.createElement("div", { className: "settings-overlay-body" },
         // Sidebar tabs
         React.createElement("nav", { className: "settings-overlay-nav workbench-integrated-rail" + (collapsed ? " is-collapsed" : ""), "aria-label": t("nav.settings") },
-          <SettingsNavigation tab={tab} t={t} groups={SETTINGS_TAB_GROUPS} tabs={TABS_BY_ID}
+          <SettingsNavigation tab={tab} t={t} groups={pluginSettings.groups} tabs={pluginSettings.tabsById}
             available={settingsTabAvailable} navigate={navigate} collapsed={collapsed} collapseControl={collapseControl}/>,
           moduleDock || null,
         ),
@@ -821,13 +815,20 @@ function SettingsPage({
           (tab === "budget" || tab === "usage") && React.createElement(BudgetPanel, { t, config, mode: tab }),
           tab === "doctor" && React.createElement(DoctorPanel, {}),
           tab === "about" && AboutPanel({ t, config }),
+          React.createElement(PluginSettingsPagePanel, { page: pluginSettings.pageById[tab], project: project, t: t }),
         ),
       ),
     ),
   );
 }
 
+function SettingsOverlayHost(props) {
+  var pages = usePluginSettingsPages();
+  var pluginSettings = mergePluginSettingsConfig(TABS_BY_ID, SETTINGS_TAB_GROUPS, pages);
+  return React.createElement(SettingsPage, Object.assign({}, props, { pluginSettings: pluginSettings }));
+}
+
 // ── Export ──
 window.CyreneUI.settings = window.CyreneUI.register("settings", {
-  Page: SettingsPage,
+  Page: SettingsOverlayHost,
 });

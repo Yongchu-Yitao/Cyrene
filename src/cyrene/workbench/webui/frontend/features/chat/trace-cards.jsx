@@ -1,5 +1,7 @@
 import { WBC_ICONS, useWbcEffect, useWbcLayoutEffect, useWbcRef, useWbcState, wbcT } from "../../workbench-chat.jsx"
 import { openFileContextMenu } from "../../shared/file-context-menu/index.jsx"
+import { useWbcMessageActions } from "./message-actions.jsx"
+import { usePluginToolResults, WbcPluginToolResultView } from "./plugin-chat-extensions.jsx"
 import { buildTraceDetailModel } from "./trace-detail.mjs"
 
 const TILE_ICONS = {
@@ -273,9 +275,11 @@ function WbcTraceDetailItem({ entry, live, onOpenFile, onPreviewImage }) {
 export function WbcTraceDetailsList({ items, live, expanded, onOpenFile }) {
   var [lightboxImage, setLightboxImage] = useWbcState(null);
   var list = Array.isArray(items) ? items : [];
+  var results = usePluginToolResults(list);
+  var { projectId } = useWbcMessageActions();
   if (!list.length) return null;
 
-  var allImageModels = list.length >= 2 && list.every(function (item) {
+  var allImageModels = !results.some(Boolean) && list.length >= 2 && list.every(function (item) {
     return item.kind === "trace" && buildTraceDetailModel(item.entry, wbcT).kind === "image_card";
   }) ? list.map(function (item) { return buildTraceDetailModel(item.entry, wbcT).image; }) : null;
 
@@ -296,7 +300,9 @@ export function WbcTraceDetailsList({ items, live, expanded, onOpenFile }) {
             var entry = item.entry || {};
             return (
               <div className="wbc-trace-detail-item" key={(entry.toolCallId || "trace") + ":" + item.index}>
-                <WbcTraceDetailItem entry={entry} live={live} onOpenFile={onOpenFile} onPreviewImage={setLightboxImage} />
+                {results[idx]
+                  ? <WbcPluginToolResultView {...results[idx]} projectId={projectId} instanceId={entry.toolCallId} />
+                  : <WbcTraceDetailItem entry={entry} live={live} onOpenFile={onOpenFile} onPreviewImage={setLightboxImage} />}
               </div>
             );
           })}

@@ -45,7 +45,7 @@
     "heartbeat",
     "llm_call",
     "map_pin",
-    "notification", "notification_changed", "office_session_update",
+    "notification", "notification_changed", "notification_toast", "office_session_update",
     "phase_transition",
     "plan",
     "plan_progress", "plugin_registry_changed", "plugin_topbar_island_update",
@@ -95,7 +95,7 @@
       return false;
     }
     if (!rememberIdentity(eventIdentity(event))) return false;
-    if (!KNOWN_EVENT_NAMES.has(event.type)) {
+    if (!KNOWN_EVENT_NAMES.has(event.type) && event.type.indexOf("plugin.") !== 0) {
       console.debug("Cyrene: received unknown UI event", event.type);
     }
     recent.push(event);

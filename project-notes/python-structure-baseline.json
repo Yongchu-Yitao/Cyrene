@@ -449,8 +449,8 @@
     "decisions": 36
   },
   "src/cyrene/platform/settings_service.py::_normalize": {
-    "decisions": 53,
-    "nesting": 8
+    "decisions": 56,
+    "nesting": 10
   },
   "src/cyrene/platform/settings_service.py::validate_changes": {
     "decisions": 37
@@ -475,7 +475,7 @@
     "decisions": 22
   },
   "src/cyrene/plugins/application.py::PluginApplicationHost": {
-    "methods": 43,
+    "methods": 48,
     "fields": 31
   },
   "src/cyrene/plugins/background.py::BackgroundPluginHost._invoke": {
@@ -1160,7 +1160,7 @@
     "decisions": 39
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py": {
-    "module_lines": 1539
+    "module_lines": 1576
   },
   "src/cyrene/plugins/builtin/cyrene_plugin_development/tools.py::_model_source": {
     "lines": 100
@@ -1482,8 +1482,8 @@
     "decisions": 24
   },
   "src/cyrene/plugins/validation.py::validate_pack_directory": {
-    "lines": 164,
-    "decisions": 93
+    "lines": 186,
+    "decisions": 102
   },
   "src/cyrene/workbench/application/app_control.py::_consume_explicit_user_delegation": {
     "lines": 154,
@@ -1567,7 +1567,7 @@
     "decisions": 24
   },
   "src/cyrene/workbench/chat/chat_groups.py": {
-    "module_lines": 1240
+    "module_lines": 1247
   },
   "src/cyrene/workbench/chat/chat_groups.py::_apply_mutation_intent": {
     "decisions": 47
@@ -1635,7 +1635,7 @@
     "decisions": 49
   },
   "src/cyrene/workbench/chat/conversation_context_service.py": {
-    "module_lines": 2285
+    "module_lines": 2440
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::AgentContextRepository._read_tree": {
     "lines": 198,
@@ -1729,7 +1729,7 @@
     "decisions": 21
   },
   "src/cyrene/workbench/http/plugins.py::register_plugin_routes": {
-    "lines": 297
+    "lines": 443
   },
   "src/cyrene/workbench/http/settings/plugin_service.py::_activation_update_error": {
     "lines": 110,
@@ -1987,7 +1987,7 @@
     "decisions": 30
   },
   "src/cyrene/plugins/application.py": {
-    "module_lines": 1255
+    "module_lines": 1516
   },
   "src/cyrene/plugins/application.py::PluginApplicationHost.attach": {
     "lines": 107,
@@ -2077,7 +2077,7 @@
     "decisions": 26
   },
   "src/cyrene/workbench/http/plugins.py::plugin_registry_status": {
-    "lines": 116
+    "lines": 144
   },
   "src/cyrene/workbench/http/workbench/chat_routes/delete_routes.py::register_delete_routes.api_workbench_delete_chat": {
     "decisions": 22
@@ -2285,7 +2285,7 @@
     "lines": 118
   },
   "src/cyrene/plugins/application.py::PluginApplicationHost.frontend_asset_path": {
-    "decisions": 27
+    "decisions": 52
   },
   "src/cyrene/plugins/application.py::PluginApplicationHost._attach_single_pack": {
     "decisions": 26
@@ -2403,7 +2403,8 @@
     "nesting": 6
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator._arbitrate_and_apply": {
-    "decisions": 23
+    "decisions": 23,
+    "lines": 104
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/coordinator.py::DuplexCoordinator._execute_side_reply": {
     "lines": 184,
@@ -2438,12 +2439,47 @@
     "lines": 216
   },
   "src/cyrene/plugins/builtin/cyrene_duplex/audio_floor.py::AudioFloorManager": {
-    "methods": 29
+    "methods": 30
   },
   "src/cyrene/plugins/builtin/cyrene_voice/deepseek.py::stream_tts_async": {
     "decisions": 27
   },
   "src/cyrene/plugins/builtin/cyrene_voice/engine.py": {
     "module_lines": 1046
+  },
+  "src/cyrene/plugins/application.py::PluginApplicationHost.workbench_contributions": {
+    "lines": 146,
+    "decisions": 31
+  },
+  "src/cyrene/plugins/notifications.py::_sanitize_actions": {
+    "decisions": 21
+  },
+  "src/cyrene/plugins/notifications.py::NotificationHub._run_interceptors": {
+    "decisions": 23
+  },
+  "src/cyrene/plugins/notifications.py::NotificationHub.update": {
+    "decisions": 39
+  },
+  "src/cyrene/plugins/ui_contributions.py": {
+    "module_lines": 1037
+  },
+  "src/cyrene/plugins/ui_contributions.py::WorkbenchThemeContribution.__post_init__": {
+    "decisions": 28
+  },
+  "src/cyrene/workbench/application/notifications.py::upsert_notification": {
+    "decisions": 40
+  },
+  "src/cyrene/workbench/application/notifications.py::list_notifications": {
+    "decisions": 30
+  },
+  "src/cyrene/workbench/chat/conversation_context_service.py::_tool_calls_layer": {
+    "lines": 108,
+    "decisions": 31
+  },
+  "src/cyrene/workbench/http/plugins.py": {
+    "module_lines": 1099
+  },
+  "src/cyrene/workbench/http/plugins.py::register_plugin_routes.api_plugin_pack_notify": {
+    "decisions": 23
   }
 }

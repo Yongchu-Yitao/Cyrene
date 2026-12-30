@@ -30,30 +30,64 @@ function wbcOrderChatsByPinned(chats, pinnedChatIds) {
   });
 }
 
+var wbcDelegatedMarqueeInstalled = false;
+
+function wbcMeasureMarqueeElement(viewport) {
+  if (!viewport || !viewport.isConnected || viewport.clientWidth <= 0) return;
+  var track = viewport.querySelector(".wbc-hover-marquee-track");
+  if (!track) return;
+  var distance = Math.max(0, Math.ceil(track.scrollWidth - viewport.clientWidth));
+  var overflow = distance > 1;
+  viewport.classList.toggle("overflow", overflow);
+  if (overflow) {
+    var duration = Math.max(7, Math.min(18, 5.5 + (distance / 45)));
+    track.style.setProperty("--wbc-marquee-distance", distance + "px");
+    track.style.setProperty("--wbc-marquee-duration", duration + "s");
+    viewport.setAttribute("title", String(track.textContent || ""));
+  } else {
+    track.style.removeProperty("--wbc-marquee-distance");
+    track.style.removeProperty("--wbc-marquee-duration");
+    viewport.removeAttribute("title");
+  }
+}
+
+function wbcEnsureDelegatedMarqueeListeners() {
+  if (typeof document === "undefined" || wbcDelegatedMarqueeInstalled) return;
+  wbcDelegatedMarqueeInstalled = true;
+  var hostSelector = ".wbc-chat-card, .wbc-chat-group-toggle, .workbench-session-tab, .wbc-hover-marquee";
+  function measureTarget(target, useClosest) {
+    if (!target || typeof target.matches !== "function") return;
+    var host = useClosest && typeof target.closest === "function"
+      ? target.closest(hostSelector)
+      : (target.matches(hostSelector) ? target : null);
+    if (!host) return;
+    if (host.classList && host.classList.contains("wbc-hover-marquee")) {
+      wbcMeasureMarqueeElement(host);
+      return;
+    }
+    host.querySelectorAll(".wbc-hover-marquee").forEach(wbcMeasureMarqueeElement);
+  }
+  document.addEventListener("pointerenter", function (event) { measureTarget(event && event.target, false); }, true);
+  document.addEventListener("focusin", function (event) { measureTarget(event && event.target, true); }, true);
+}
+
 function WbcHoverMarquee({ text, className, auto }) {
   var viewportRef = useWbcRef(null);
   var trackRef = useWbcRef(null);
-  var [metrics, setMetrics] = useWbcState({ overflow: false, distance: 0, duration: 7 });
   var value = String(text || "");
 
   useWbcEffect(function () {
+    if (!auto) {
+      wbcEnsureDelegatedMarqueeListeners();
+      var node = viewportRef.current;
+      if (node && node.classList && node.classList.contains("overflow")) {
+        node.classList.remove("overflow");
+        node.removeAttribute("title");
+      }
+      return undefined;
+    }
     function measure() {
-      var viewport = viewportRef.current;
-      var track = trackRef.current;
-      if (!viewport || !track) return;
-      var distance = Math.max(0, Math.ceil(track.scrollWidth - viewport.clientWidth));
-      var next = {
-        overflow: distance > 1,
-        distance: distance,
-        duration: Math.max(7, Math.min(18, 5.5 + (distance / 45))),
-      };
-      setMetrics(function (current) {
-        return current.overflow === next.overflow
-          && current.distance === next.distance
-          && current.duration === next.duration
-          ? current
-          : next;
-      });
+      wbcMeasureMarqueeElement(viewportRef.current);
     }
     measure();
     var observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
@@ -64,22 +98,14 @@ function WbcHoverMarquee({ text, className, auto }) {
       if (observer) observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [value]);
+  }, [value, auto]);
 
   return (
     <span
       ref={viewportRef}
-      className={"wbc-hover-marquee" + (metrics.overflow ? " overflow" : "") + (auto ? " auto" : "") + (className ? (" " + className) : "")}
-      title={metrics.overflow ? value : undefined}
+      className={"wbc-hover-marquee" + (auto ? " auto" : "") + (className ? (" " + className) : "")}
     >
-      <span
-        ref={trackRef}
-        className="wbc-hover-marquee-track"
-        style={{
-          "--wbc-marquee-distance": metrics.distance + "px",
-          "--wbc-marquee-duration": metrics.duration + "s",
-        }}
-      >{value}</span>
+      <span ref={trackRef} className="wbc-hover-marquee-track">{value}</span>
     </span>
   );
 }
@@ -473,4 +499,16 @@ function wbcProjectFileResource(projectId, entry) {
 }
 
 
-export { WBC_CHAT_GROUPS_PREFIX, WBC_CHAT_ORDER_PREFIX, WbcConversationStatusPreview, WbcHoverMarquee, wbcBuildChatRailItems, wbcConversationTrackIsCompleted, wbcConversationTrackIsRunning, wbcConversationTrackPositions, wbcConversationTrackState, wbcConversationTrackRuntimeText, wbcCreateChatGroup, wbcFindChatGroup, wbcLoadChatGroups, wbcLoadChatOrder, wbcMoveChatOrder, wbcMoveChatOrderBlock, wbcNormalizeChatGroups, wbcNormalizeChatOrder, wbcOrderChatsByPinned, wbcProjectFileResource, wbcProjectFileVisual, wbcRemoveChatFromGroups, wbcViewportChatIds }
+function wbcTrackStateSummary(entries) {
+  var idSet = new Set();
+  var parts = [];
+  (Array.isArray(entries) ? entries : []).forEach(function (item) {
+    var chatId = String(item && item.chat && item.chat.id || "");
+    if (!chatId) return;
+    idSet.add(chatId);
+    parts.push(chatId + ":" + String(item && item.state && item.state.kind || ""));
+  });
+  return { idSet: idSet, key: parts.join(",") };
+}
+
+export { WBC_CHAT_GROUPS_PREFIX, WBC_CHAT_ORDER_PREFIX, WbcConversationStatusPreview, WbcHoverMarquee, wbcBuildChatRailItems, wbcConversationTrackIsCompleted, wbcConversationTrackIsRunning, wbcConversationTrackPositions, wbcConversationTrackState, wbcConversationTrackRuntimeText, wbcCreateChatGroup, wbcFindChatGroup, wbcLoadChatGroups, wbcLoadChatOrder, wbcMeasureMarqueeElement, wbcMoveChatOrder, wbcMoveChatOrderBlock, wbcNormalizeChatGroups, wbcNormalizeChatOrder, wbcOrderChatsByPinned, wbcProjectFileResource, wbcProjectFileVisual, wbcRemoveChatFromGroups, wbcTrackStateSummary, wbcViewportChatIds }

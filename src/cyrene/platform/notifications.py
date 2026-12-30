@@ -39,6 +39,23 @@ _NOTIFICATION_ENABLED = os.getenv("NOTIFICATION_ENABLED", "1") not in ("0", "fal
 _ALL_CHANNELS = ("desktop", "webhook", "telegram", "wechat", "sse")
 
 
+def _plugin_notification_channels() -> dict[str, tuple[str, Any]]:
+    try:
+        from cyrene.plugins.application import application_plugin_scope
+        from cyrene.plugins.ui_contributions import NOTIFICATION_CHANNEL
+
+        host = application_plugin_scope()
+        if host is None:
+            return {}
+        out: dict[str, tuple[str, Any]] = {}
+        for pack_id, contrib in host.application_extensions(NOTIFICATION_CHANNEL):
+            out[f"{pack_id}/{contrib.id}"] = (pack_id, contrib)
+            out.setdefault(contrib.id, (pack_id, contrib))
+        return out
+    except Exception:
+        return {}
+
+
 async def notify(
     title: str,
     body: str,
@@ -56,9 +73,9 @@ async def notify(
             ``"auto"`` tries channels in order (desktop → webhook → telegram →
             wechat → sse) and **stops after the first success**, so a delivered
             desktop notification never fans out to external messengers (#45);
-            ``"broadcast"`` delivers through *every* configured channel; or a
-            single channel name (``"desktop"``, ``"webhook"``, ``"telegram"``,
-            ``"wechat"``, ``"sse"``).
+            ``"broadcast"`` delivers through *every* configured channel (including
+            enabled plugin notification channels); or a single built-in/plugin
+            channel name.
         webhook_url: Override the configured webhook URL.
         webhook_type: Override the configured webhook type.
 
@@ -70,11 +87,16 @@ async def notify(
             "Notifications are disabled.", "通知已禁用。"
         )}
 
+    plugin_channels = _plugin_notification_channels()
     if channel == "auto":
         order, stop_after_first = list(_ALL_CHANNELS), True
     elif channel == "broadcast":
-        order, stop_after_first = list(_ALL_CHANNELS), False
-    elif channel in _ALL_CHANNELS:
+        extra = [
+            key for key, (_, contrib) in plugin_channels.items()
+            if "/" in key and contrib.default_enabled
+        ]
+        order, stop_after_first = [*_ALL_CHANNELS, *extra], False
+    elif channel in _ALL_CHANNELS or channel in plugin_channels:
         order, stop_after_first = [channel], False
     else:
         return {"ok": False, "error": localized(
@@ -85,7 +107,10 @@ async def notify(
 
     results: dict[str, Any] = {}
     for ch in order:
-        res = await _dispatch_channel(ch, title, body, webhook_url, webhook_type)
+        if ch in plugin_channels and ch not in _ALL_CHANNELS:
+            res = await _dispatch_plugin_channel(plugin_channels[ch], title, body)
+        else:
+            res = await _dispatch_channel(ch, title, body, webhook_url, webhook_type)
         if res is None:
             # Channel not applicable (e.g. no webhook URL). Surface it as an
             # error only when that channel was explicitly requested.
@@ -102,6 +127,32 @@ async def notify(
 
     any_ok = any(r.get("ok") for r in results.values())
     return {"ok": any_ok, "channels": results}
+
+
+async def _dispatch_plugin_channel(
+    entry: tuple[str, Any],
+    title: str,
+    body: str,
+) -> dict[str, Any] | None:
+    import asyncio
+    import inspect
+    from collections.abc import Mapping
+
+    pack_id, contrib = entry
+    if callable(contrib.is_configured):
+        try:
+            if not contrib.is_configured():
+                return None
+        except Exception:
+            return {"ok": False, "error": "Channel configuration check failed."}
+    try:
+        raw = contrib.handler({"title": title, "body": body, "packId": pack_id, "severity": "info"})
+        if inspect.isawaitable(raw):
+            raw = await asyncio.wait_for(raw, timeout=10.0)
+        return dict(raw) if isinstance(raw, Mapping) else {"ok": bool(raw)}
+    except Exception as exc:
+        logger.warning("Plugin notification channel %s/%s failed: %s", pack_id, contrib.id, exc)
+        return {"ok": False, "error": str(exc)}
 
 
 async def _dispatch_channel(

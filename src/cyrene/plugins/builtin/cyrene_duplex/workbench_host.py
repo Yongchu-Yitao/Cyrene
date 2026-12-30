@@ -346,7 +346,7 @@ class WorkbenchDuplexHostPort:
 
     def live_pending_question(self, session_id: str) -> dict[str, Any] | None:
         port = self._port()
-        chat = port.service.repository.get(session_id)
+        chat = port.service.repository.get_metadata(session_id)
         pending = chat.get("pendingQuestion") if isinstance(chat, Mapping) else None
         if isinstance(pending, Mapping) and pending:
             return dict(pending)
@@ -360,6 +360,19 @@ class WorkbenchDuplexHostPort:
         port = self._port()
         runtime = port.run_manager.conversation_runtime
         return runtime.read_only_context_snapshot(session_id, max_messages=10)
+
+    async def session_status_async(self, session_id: str) -> str:
+        port = self._port()
+        run = port.run_manager.get(session_id)
+        if run is not None and run.status == "running":
+            return "running"
+        return await asyncio.to_thread(self.session_status, session_id)
+
+    async def live_pending_question_async(self, session_id: str) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self.live_pending_question, session_id)
+
+    async def read_only_context_snapshot_async(self, session_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self.read_only_context_snapshot, session_id)
 
     async def start_main_turn(
         self,

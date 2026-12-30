@@ -2,6 +2,7 @@ import { SettingsBreadcrumb } from "./features/settings/breadcrumb.jsx"
 import { EditorDialog } from "./features/settings/editor-dialog.jsx"
 import {Disclosure} from "./features/settings/disclosure.jsx"
 import {ActionIcon} from "./features/settings/action-icon.jsx"
+import { showSettingsToast } from "./features/settings/shared.jsx"
 import { workbenchServices } from "./shared/runtime/services.jsx"
 // Model configuration settings — provider connections, model profiles and routes.
 // Loaded as a classic script and registered through the shared CyreneUI registry.
@@ -260,16 +261,6 @@ function useConnectionMenuLifecycle(v) {
       try { return props.t(key, values || null, fallback); } catch (error) {}
     }
     return fallback;
-  }
-
-  function showSettingsToast(message, type) {
-    if (!message) return;
-    try {
-      var feedback = workbenchServices.feedback();
-      if (feedback && typeof feedback.showToast === "function") {
-        feedback.showToast(String(message), type || "info");
-      }
-    } catch (error) {}
   }
 
   function localizedModelConfigurationError(error, props) {

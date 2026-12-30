@@ -1087,31 +1087,42 @@ def delete_chat_change_sets(db_path: str, chat_id: str) -> int:
         _ensure_normalized_store(db_path)
         conn = _changes_connect(db_path)
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            ids = [
-                str(row[0])
-                for row in conn.execute(
-                    "SELECT change_set_id FROM workbench_chat_change_sets WHERE chat_id = ?",
-                    (str(chat_id),),
-                ).fetchall()
-            ]
-            if ids:
-                conn.executemany(
-                    "DELETE FROM workbench_chat_change_files WHERE change_set_id = ?",
-                    [(item_id,) for item_id in ids],
-                )
-                conn.execute(
-                    "DELETE FROM workbench_chat_change_sets WHERE chat_id = ?",
-                    (str(chat_id),),
-                )
-                _touch_normalized_store(conn)
-            conn.commit()
-            return len(ids)
-        except Exception:
-            conn.rollback()
-            raise
+            has_rows = conn.execute(
+                "SELECT 1 FROM workbench_chat_change_sets WHERE chat_id = ? LIMIT 1",
+                (str(chat_id),),
+            ).fetchone()
+            if has_rows is None:
+                return 0
         finally:
             conn.close()
+        with sqlite_write_lock(db_path):
+            conn = _changes_connect(db_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                ids = [
+                    str(row[0])
+                    for row in conn.execute(
+                        "SELECT change_set_id FROM workbench_chat_change_sets WHERE chat_id = ?",
+                        (str(chat_id),),
+                    ).fetchall()
+                ]
+                if ids:
+                    conn.executemany(
+                        "DELETE FROM workbench_chat_change_files WHERE change_set_id = ?",
+                        [(item_id,) for item_id in ids],
+                    )
+                    conn.execute(
+                        "DELETE FROM workbench_chat_change_sets WHERE chat_id = ?",
+                        (str(chat_id),),
+                    )
+                    _touch_normalized_store(conn)
+                conn.commit()
+                return len(ids)
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
     payload = _read_store(db_path)
     items = payload.get("changeSets") if isinstance(payload.get("changeSets"), list) else []
     kept = [

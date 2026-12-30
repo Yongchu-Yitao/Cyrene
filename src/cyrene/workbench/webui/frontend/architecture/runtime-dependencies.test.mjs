@@ -17,44 +17,65 @@ function load(file, dependencies, globals = {}, expose = '') {
   return context.module.exports
 }
 
-test('notification center opens, reloads and restores the browser on dismissal', () => {
-  let open = false, stateIndex = 0, obscured = 0
-  const cleanups = [], listeners = new Map(), reloads = []
+test('anchored popover portal guards the browser overlay and restores on dismissal', () => {
+  let obscured = 0
+  const cleanups = [], docListeners = new Map(), winListeners = new Map()
+  let closedCount = 0
   const React = {
-    useState(initial) {
-      const slot = stateIndex++
-      return [slot === 0 ? open : initial, value => { if (slot === 0) open = value }]
-    },
-    useRef: () => ({ current: { contains: () => false } }),
+    useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useRef: v => ({ current: v }),
     useEffect: effect => { const cleanup = effect(); if (cleanup) cleanups.push(cleanup) },
     createElement: (type, props, ...children) => ({ type, props, children }),
   }
-  const mod = load('features/shell/topbar.jsx', {
-    workbenchServices: { model: () => ({}), i18n: () => ({ use: () => ({ t: key => key }) }) },
+  const ReactDOM = { createPortal: (node) => node }
+  const mod = load('shared/overlay/anchored-popover.jsx', {
     wbSetBrowserOverlayObscured: delta => { obscured += delta },
-  }, { React, document: {
-    addEventListener: (name, fn) => listeners.set(name, fn),
-    removeEventListener: name => listeners.delete(name),
-  } }, '\nexport { WorkbenchNotificationCenter };')
-  const render = () => {
+    isReducedMotion: () => true,
+  }, {
+    React,
+    ReactDOM,
+    window: {
+      innerWidth: 1200,
+      innerHeight: 800,
+      addEventListener: (name, fn) => winListeners.set(name, fn),
+      removeEventListener: name => winListeners.delete(name),
+    },
+    document: {
+      body: {},
+      addEventListener: (name, fn) => docListeners.set(name, fn),
+      removeEventListener: name => docListeners.delete(name),
+    },
+  })
+  const render = (menu) => {
     cleanups.splice(0).forEach(cleanup => cleanup())
-    stateIndex = 0
-    return mod.WorkbenchNotificationCenter({ notifications: { items: [] }, onReload: (...args) => reloads.push(args) })
+    return mod.AnchoredPopoverPortal({
+      menu,
+      onClose: () => { closedCount += 1 },
+      dialogClassName: 'workbench-notif-popover',
+      ariaLabel: 'Notifications',
+    })
   }
-  for (const dismiss of ['escape', 'outside', 'unmount']) {
-    const closed = render()
+  for (const dismiss of ['escape', 'scrim', 'unmount']) {
+    closedCount = 0
+    assert.equal(render(null), null)
     assert.equal(obscured, 0)
-    closed.children[0].props.onClick()
-    const opened = render()
+    const opened = render({ left: 100, top: 56, width: 384, originX: 192, portalTheme: {}, closing: false })
     assert.equal(opened.children[1].props.className, 'workbench-notif-popover')
     assert.equal(obscured, 1)
-    assert.deepEqual(reloads.at(-1), ['all', 80])
-    if (dismiss === 'escape') listeners.get('keydown')({ key: 'Escape' })
-    if (dismiss === 'outside') listeners.get('mousedown')({ target: {} })
-    if (dismiss === 'unmount') cleanups.splice(0).forEach(cleanup => cleanup())
-    else render()
+    if (dismiss === 'escape') {
+      docListeners.get('keydown')({ key: 'Escape' })
+      assert.equal(closedCount, 1)
+      render(null)
+    } else if (dismiss === 'scrim') {
+      opened.children[0].props.onPointerDown()
+      assert.equal(closedCount, 1)
+      render(null)
+    } else {
+      cleanups.splice(0).forEach(cleanup => cleanup())
+    }
     assert.equal(obscured, 0)
-    assert.equal(listeners.size, 0)
+    assert.equal(docListeners.size, 0)
+    assert.equal(winListeners.size, 0)
   }
 })
 

@@ -1,5 +1,5 @@
 import { attachmentSubmissionBlocked, composerSendDisabled, requiresVisionModel } from "./composer-vision.mjs"
-import { prepareComposerSubmission, wbcApplyClientSlashChoice, wbcAvailableContextIds, wbcBuildClientCommands, wbcNonClientSlashCommands, wbcParseSlashCommandText, wbcSubmitAwaitingAnswer, wbcTryClientCommand } from "./composer-submission.jsx"
+import { prepareComposerSubmission, wbcApplyClientSlashChoice, wbcAvailableContextIds, wbcBuildClientCommands, wbcFilterComposerSlashCommands, wbcMergeSlashPool, wbcParseSlashCommandText, wbcSubmitAwaitingAnswer, wbcTryClientCommand } from "./composer-submission.jsx"
 import { handleComposerKey } from "./composer-keyboard.jsx"
 import { listenAssistantDeviceSelection } from "../shell/assistant-device-actions.mjs"
 import { useWbcComposerSettings, resolveComposerSettings, wbcNormalizeContextActivations } from "./composer-settings.jsx"
@@ -14,7 +14,7 @@ import { WbcVisionModelNotice, useWbcComposerAttachments } from "./composer-atta
 import { useWbcComposerAgentFlow } from "./composer-flow.jsx"
 import { useWbcComposerAgentCatalog, useWbcComposerAgentConfig, useWbcComposerConfiguredModels, useWbcComposerExecutors, wbcPersistBoostChoice, wbcPersistBoostExternalChoice, wbcPersistEffortChoice, wbcResolveSwitchedBoost } from "./composer-model-state.jsx"
 import { useWbcComposerVoice } from "./composer-voice.jsx"
-import { WbcComposerContextIndicator } from "./context-indicator.jsx"
+import { WbcComposerContextIndicator } from "./context-indicator.jsx"; import { WbcPluginComposerItems, usePluginMentions } from "./plugin-chat-extensions.jsx"
 import { WBC_MODEL_MENU_ICONS, WbcBoostOnlyControl, WbcModelOptionButton, WbcPermissionModeControl, WbcReasoningEffortSlider } from "./composer-effort-slider.jsx"
 
 var WBC_CONTEXT_ACTIVATION_KEYS = ["mcpServers", "skills", "pluginPacks"];
@@ -56,6 +56,14 @@ function wbcTranslateSlashCommand(declared) {
 function wbcComposerBoostState(compact, builtin, agentManaged, modelState) {
   var supported = Boolean(!compact);
   return { supported: supported, active: Boolean(supported && modelState.boostActive) };
+}
+
+function useComposerMentions({ draft, compact, running, awaitingAnswer, projectId, chatId }) {
+  var [dismissed, setMentionDismissedDraft] = useWbcState("");
+  var mentionExecutors = useWbcComposerExecutors(!compact);
+  var mentionDraft = !compact && !running && !awaitingAnswer && dismissed !== draft ? draft : "";
+  var pluginMentions = usePluginMentions(mentionDraft, projectId, chatId);
+  return { mentionExecutors, mentionDraft, pluginMentions, setMentionDismissedDraft };
 }
 
 function wbcActiveMentionMatch(draft) {
@@ -173,14 +181,12 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   var [slashActiveIndex, setSlashActiveIndex] = useWbcState(0);
   var [slashDismissedDraft, setSlashDismissedDraft] = useWbcState("");
   var [mentionActiveIndex, setMentionActiveIndex] = useWbcState(0);
-  var [mentionDismissedDraft, setMentionDismissedDraft] = useWbcState("");
   var [toolsOpen, setToolsOpen] = useWbcState(false);
   var [modelOpen, setModelOpen] = useWbcState(false);
   var [modelPanel, setModelPanel] = useWbcState("root");
   var agentCatalog = useWbcComposerAgentCatalog(agentPickerEnabled);
   var agentOptions = agentCatalog.options;
   var agentOptionsLoaded = agentCatalog.loaded;
-  var mentionExecutors = useWbcComposerExecutors(!compact);
   var contextResource = useWbcComposerContextResource(projectId, projectWorkspacePath, composerContextAvailable);
   var { contextState, contextCatalogLoading, contextCatalogLoaded } = contextResource;
   var contextCatalogPayload = contextState && contextState.catalog && typeof contextState.catalog === "object"
@@ -514,7 +520,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   }
   function submit(messageOverride) {
     var text = String(typeof messageOverride === "string" ? messageOverride : draft).trim();
-    if (wbcTryClientCommand(text, command, clientCommands, attachments, onClientCommand, clearForClientCommand)) return;
+    if (wbcTryClientCommand(text, command, clientCommands, attachments, onClientCommand, clearForClientCommand, { projectId, chatId })) return;
     if (awaitingAnswer) {
       wbcSubmitAwaitingAnswer({ text, canAnswerInComposer, chat, onAnswer, onSend, draftRef, setDraft, persistCurrentDraft });
       return;
@@ -570,7 +576,9 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   var voiceSnapshot = composerVoice.voiceSnapshot;
   var toggleVoiceInput = composerVoice.toggleVoiceInput;
 
-  var mentionMatch = !compact && !running && !awaitingAnswer ? wbcActiveMentionMatch(draft) : null;
+  var { mentionExecutors, mentionDraft, pluginMentions, setMentionDismissedDraft } =
+    useComposerMentions({ draft, compact, running, awaitingAnswer, projectId, chatId });
+  var mentionMatch = wbcActiveMentionMatch(mentionDraft);
   var mentionItems = mentionMatch
     ? mentionExecutors.filter(function (ex) {
         if (!ex || ex.available === false) return false;
@@ -578,17 +586,19 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
         if (!q) return true;
         var hay = [ex.executorId, ex.agentId, ex.displayName, wbcMentionHandle(ex)].concat(ex.aliases || []).join(" ").toLowerCase();
         return hay.indexOf(q) >= 0;
+      }).map(function (ex) {
+        return { ...ex, insertText: "@" + wbcMentionHandle(ex), start: mentionMatch.start };
       })
     : [];
-  var mentionDraftOpen = Boolean(mentionMatch && mentionItems.length > 0 && mentionDismissedDraft !== draft);
+  mentionItems = mentionItems.concat(pluginMentions);
+  var mentionDraftOpen = mentionItems.length > 0;
   var safeMentionActiveIndex = mentionItems.length > 0
     ? Math.min(mentionActiveIndex, mentionItems.length - 1)
     : 0;
 
   function chooseMentionAgent(executor) {
-    if (!executor || !mentionMatch) return;
-    var handle = wbcMentionHandle(executor);
-    var nextDraft = draft.slice(0, mentionMatch.start) + "@" + handle + " ";
+    if (!executor) return;
+    var nextDraft = draft.slice(0, executor.start) + executor.insertText + " ";
     draftRef.current = nextDraft;
     setDraft(nextDraft);
     setMentionDismissedDraft("");
@@ -609,7 +619,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
 
   function chooseSlashCommand(item, trigger) {
     if (!item) return;
-    if (wbcApplyClientSlashChoice(item, trigger, attachments, { onClientCommand, setToolsOpen, setSlashDismissedDraft, draftRef, setDraft, taRef, clearAll: clearForClientCommand })) return;
+    if (wbcApplyClientSlashChoice(item, trigger, attachments, { context: { projectId, chatId }, onClientCommand, setToolsOpen, setSlashDismissedDraft, draftRef, setDraft, taRef, clearAll: clearForClientCommand })) return;
     setCommand(item.id);
     setToolsOpen(false);
     draftRef.current = "";
@@ -622,20 +632,9 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
     return !!item.id && (item.group !== "pluginPack" || pluginPacksAvailable);
   });
   var translatedModes = WBC_MODES.map(function (m) { return wbcModeMeta(m.id); });
-  var slashQuery = draft.indexOf("/") === 0 ? draft.slice(1).toLowerCase() : "";
   var clientCommands = wbcBuildClientCommands(translatedCommands, sideChatAvailable, excludeClientCommands);
-  var baseSlashPool = slashCommandsCapabilityDriven
-    ? agentSlashCommands.map(function (declared) {
-        var builtin = translatedCommands.find(function (item) { return item.id === declared.id; });
-        return builtin || { id: declared.id, label: declared.label || declared.id, desc: declared.description || declared.inputHint || "", external: true };
-      })
-    : wbcNonClientSlashCommands(translatedCommands);
-  var slashPool = baseSlashPool.concat(clientCommands);
-  var activeSlashPool = running ? clientCommands : slashPool;
-  var slashItems = activeSlashPool.filter(function (c) {
-    return !slashQuery || c.id.indexOf(slashQuery) !== -1 || String(c.label || "").toLowerCase().indexOf(slashQuery) !== -1;
-  });
-  var slashDraftOpen = draft.indexOf("/") === 0 && !/\s/.test(draft) && slashItems.length > 0 && slashDismissedDraft !== draft;
+  var slashPool = wbcMergeSlashPool(slashCommandsCapabilityDriven, agentSlashCommands, translatedCommands, clientCommands);
+  var { slashQuery, slashItems, slashDraftOpen } = wbcFilterComposerSlashCommands({ draft, running, slashPool, clientCommands, slashDismissedDraft });
   function slashCommandIcon(item) {
     if (WBC_COMMAND_ICONS[item.id]) return WBC_COMMAND_ICONS[item.id];
     if (item.group === "skill") return WBC_ICONS.book;
@@ -1107,7 +1106,6 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
             <div className="wbc-mention-list">
               {mentionItems.map(function (ex, idx) {
                 var active = idx === safeMentionActiveIndex;
-                var handle = wbcMentionHandle(ex);
                 var isBuiltin = Boolean(ex && ex.isBuiltin);
                 return (
                   <button
@@ -1116,14 +1114,14 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
                     role="option"
                     aria-selected={active}
                     className={"wbc-mention-opt" + (active ? " active" : "")}
-                    onMouseEnter={function () { setMentionActiveIndex(idx); }}
+                    onMouseEnter={setMentionActiveIndex.bind(null, idx)}
                     onMouseDown={function (ev) { ev.preventDefault(); chooseMentionAgent(ex); }}
                   >
                     <span className={"wbc-mention-ico" + (isBuiltin ? " is-builtin" : "")} aria-hidden="true">
                       {wbcMentionAgentIcon(ex)}
                     </span>
                     <span className="wbc-mention-name">{ex.displayName}</span>
-                    <span className="wbc-mention-handle">{"@" + handle}</span>
+                    <span className="wbc-mention-handle">{ex.insertText}</span>
                   </button>
                 );
               })}
@@ -1165,7 +1163,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
                 ? (capSteer ? (runningPlaceholder || wbcT("workbenchChat.placeholderRunning", "Send guidance to the running agent...")) : wbcT("workbenchChat.capability.waitForAgent", "Waiting for the Agent to finish…"))
                 : (placeholder || wbcT("workbenchChat.placeholder", "Message Cyrene..."))}
         />
-        <div className="wbc-composer-actions">
+        <div className="wbc-composer-actions"><WbcPluginComposerItems projectId={projectId} chatId={chatId} draftRef={draftRef} setDraft={setDraft} />
           <input ref={fileRef} type="file" multiple accept={!capFile && capImage ? "image/*" : undefined} style={{ display: "none" }} onChange={onFilePick} />
           {(capFile || capImage) && (
             <button type="button" data-tour="chat_attach" className="wbc-composer-icon" title={uploading ? wbcT("workbenchChat.uploading", "Uploading...") : wbcT("workbenchChat.addAttachment", "Add attachment")} disabled={uploading || !canSteerWhileRunning || awaitingAnswer} onClick={pickFiles}>

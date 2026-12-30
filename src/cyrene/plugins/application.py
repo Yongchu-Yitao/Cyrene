@@ -53,6 +53,36 @@ from .contributions import (
     workspace_file_types,
     workspace_project_types,
 )
+from .ui_contributions import (
+    MARKDOWN_RENDERER,
+    MESSAGE_DECORATOR,
+    NOTIFICATION_CATEGORY,
+    NOTIFICATION_CHANNEL,
+    TOOL_RESULT_RENDERER,
+    WORKBENCH_COMPOSER_ITEM,
+    WORKBENCH_MENU_ITEM,
+    WORKBENCH_PAGE,
+    WORKBENCH_SEARCH_PRESENTER,
+    WORKBENCH_SETTINGS_PAGE,
+    WORKBENCH_SHORTCUT,
+    WORKBENCH_THEME,
+    WORKBENCH_UI_SLOT,
+    serialize_markdown_renderer,
+    serialize_message_decorator,
+    serialize_notification_category,
+    serialize_notification_channel,
+    serialize_tool_result_renderer,
+    serialize_workbench_composer_item,
+    serialize_workbench_menu_item,
+    serialize_workbench_page,
+    serialize_workbench_search_presenter,
+    serialize_workbench_settings_page,
+    serialize_workbench_shortcut,
+    serialize_workbench_theme,
+    serialize_workbench_ui_slot,
+)
+from .notifications import PluginNotificationHandle, get_notification_hub
+from .trust import is_pack_capability_trusted
 from .update import prepare_plugin_updates, verify_restarted_updates
 from .context import (
     PluginApplicationContext,
@@ -87,6 +117,10 @@ _DEFAULT_ROUTER_LIFESPAN_TYPE = type(APIRouter().lifespan_context)
 _ICON_ASSET_EXTENSIONS = frozenset({
     ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico",
 })
+_FONT_ASSET_EXTENSIONS = frozenset({
+    ".woff2", ".woff", ".ttf", ".otf",
+})
+_ESM_ASSET_EXTENSIONS = frozenset({".mjs", ".js"})
 
 
 def _publish_plugin_registry_changed(revision: int) -> None:
@@ -275,6 +309,7 @@ class PluginApplicationHost:
                 "model_context_limit": configured_context_limit,
                 "plugin_seed": seed_builtin_plugin_directory,
                 "plugin_application_extensions": self.application_extensions,
+                "notifications": get_notification_hub(),
             },
         )
         self._service_owners: dict[str, str] = {}
@@ -419,6 +454,10 @@ class PluginApplicationHost:
 
     def _bump_state_revision(self) -> None:
         self._state_revision += 1
+
+    def bump_state_revision(self) -> int:
+        self._bump_state_revision()
+        return self._state_revision
 
     @property
     def started(self) -> bool:
@@ -624,6 +663,19 @@ class PluginApplicationHost:
         actions: list[dict[str, Any]] = []
         project_types: list[dict[str, Any]] = []
         commands: list[dict[str, Any]] = []
+        notification_categories: list[dict[str, Any]] = []
+        notification_channels: list[dict[str, Any]] = []
+        themes: list[dict[str, Any]] = []
+        settings_pages: list[dict[str, Any]] = []
+        pages: list[dict[str, Any]] = []
+        menu_items: list[dict[str, Any]] = []
+        composer_items: list[dict[str, Any]] = []
+        shortcuts: list[dict[str, Any]] = []
+        search_presenters: list[dict[str, Any]] = []
+        markdown_renderers: list[dict[str, Any]] = []
+        tool_result_renderers: list[dict[str, Any]] = []
+        message_decorators: list[dict[str, Any]] = []
+        ui_slots: list[dict[str, Any]] = []
         for pack in self.registry.list_packs():
             if not self.pack_operational(pack.id):
                 continue
@@ -669,6 +721,60 @@ class PluginApplicationHost:
                 serialize_workbench_slash_command(pack, value)
                 for value in workbench_slash_commands(pack)
             )
+            notification_categories.extend(
+                serialize_notification_category(pack, value)
+                for value in pack.extensions.values(NOTIFICATION_CATEGORY)
+            )
+            notification_channels.extend(
+                serialize_notification_channel(pack, value)
+                for value in pack.extensions.values(NOTIFICATION_CHANNEL)
+            )
+            stylesheet_trusted = is_pack_capability_trusted(pack.id, "theme_stylesheet")
+            themes.extend(
+                serialize_workbench_theme(pack, value, stylesheet_trusted=stylesheet_trusted)
+                for value in pack.extensions.values(WORKBENCH_THEME)
+            )
+            settings_pages.extend(
+                serialize_workbench_settings_page(pack, value)
+                for value in pack.extensions.values(WORKBENCH_SETTINGS_PAGE)
+            )
+            pages.extend(
+                serialize_workbench_page(pack, value)
+                for value in pack.extensions.values(WORKBENCH_PAGE)
+            )
+            menu_items.extend(
+                serialize_workbench_menu_item(pack, value)
+                for value in pack.extensions.values(WORKBENCH_MENU_ITEM)
+            )
+            composer_items.extend(
+                serialize_workbench_composer_item(pack, value)
+                for value in pack.extensions.values(WORKBENCH_COMPOSER_ITEM)
+            )
+            shortcuts.extend(
+                serialize_workbench_shortcut(pack, value)
+                for value in pack.extensions.values(WORKBENCH_SHORTCUT)
+            )
+            search_presenters.extend(
+                serialize_workbench_search_presenter(pack, value)
+                for value in pack.extensions.values(WORKBENCH_SEARCH_PRESENTER)
+            )
+            markdown_renderers.extend(
+                serialize_markdown_renderer(pack, value)
+                for value in pack.extensions.values(MARKDOWN_RENDERER)
+            )
+            tool_result_renderers.extend(
+                serialize_tool_result_renderer(pack, value)
+                for value in pack.extensions.values(TOOL_RESULT_RENDERER)
+            )
+            message_decorators.extend(
+                serialize_message_decorator(pack, value)
+                for value in pack.extensions.values(MESSAGE_DECORATOR)
+            )
+            slots_trusted = is_pack_capability_trusted(pack.id, "ui_slots")
+            ui_slots.extend(
+                serialize_workbench_ui_slot(pack, value, trusted=slots_trusted)
+                for value in pack.extensions.values(WORKBENCH_UI_SLOT)
+            )
         return {
             "views": views,
             "project_tools": project_tools,
@@ -678,12 +784,45 @@ class PluginApplicationHost:
             "actions": actions,
             "project_types": project_types,
             "commands": commands,
+            "notification_categories": notification_categories,
+            "notification_channels": notification_channels,
+            "themes": themes,
+            "settings_pages": settings_pages,
+            "pages": pages,
+            "menu_items": menu_items,
+            "composer_items": composer_items,
+            "shortcuts": shortcuts,
+            "search_presenters": search_presenters,
+            "markdown_renderers": markdown_renderers,
+            "tool_result_renderers": tool_result_renderers,
+            "message_decorators": message_decorators,
+            "ui_slots": ui_slots,
         }
 
     def frontend_contributions(self) -> dict[str, list[dict[str, Any]]]:
         """Compatibility alias for callers using the original UI-only name."""
 
         return self.workbench_contributions()
+
+    @staticmethod
+    def _is_elevated_asset_blocked(pack: Any, pack_id: str, rel_norm: str) -> bool:
+        declared_slots = {
+            str(slot.entry).replace("\\", "/")
+            for slot in pack.extensions.values(WORKBENCH_UI_SLOT)
+            if slot.entry
+        }
+        if rel_norm in declared_slots:
+            return True
+        declared_css = {
+            str(theme.stylesheet).replace("\\", "/")
+            for theme in pack.extensions.values(WORKBENCH_THEME)
+            if theme.stylesheet
+        }
+        if rel_norm in declared_css and not is_pack_capability_trusted(
+            pack_id, "theme_stylesheet"
+        ):
+            return True
+        return False
 
     def frontend_asset_path(self, pack_id: str, asset_path: str) -> Path:
         """Resolve one enabled view asset without exposing the pack's Python source."""
@@ -708,6 +847,9 @@ class PluginApplicationHost:
         target = (source / relative).resolve()
         if target != source and source not in target.parents:
             raise PluginRegistryError("Plugin frontend asset path is invalid")
+        rel_norm = str(relative).replace("\\", "/")
+        if self._is_elevated_asset_blocked(pack, normalized_pack, rel_norm):
+            raise PluginRegistryError("Plugin frontend asset was not found")
         allowed = False
         for view in frontend_views(pack):
             view_root = (source / Path(str(view.get("entry") or "")).parent).resolve()
@@ -722,13 +864,130 @@ class PluginApplicationHost:
                 for item in (*_plugin_topbar_islands(pack), *_plugin_project_tools(pack))
                 if item.get("icon_asset")
             }
-            if str(relative).replace("\\", "/") in declared_icons:
+            for point in (
+                NOTIFICATION_CATEGORY,
+                WORKBENCH_SETTINGS_PAGE,
+                WORKBENCH_PAGE,
+                WORKBENCH_MENU_ITEM,
+                WORKBENCH_COMPOSER_ITEM,
+                WORKBENCH_SEARCH_PRESENTER,
+            ):
+                for contrib in pack.extensions.values(point):
+                    if getattr(contrib, "icon_asset", ""):
+                        declared_icons.add(str(contrib.icon_asset).replace("\\", "/"))
+            for theme in pack.extensions.values(WORKBENCH_THEME):
+                for mode_cfg in theme.background.values():
+                    if isinstance(mode_cfg, Mapping) and mode_cfg.get("asset"):
+                        declared_icons.add(str(mode_cfg["asset"]).replace("\\", "/"))
+            if rel_norm in declared_icons:
                 allowed = True
             elif relative.parts and relative.parts[0] in {"assets", "icons", "ui"}:
                 allowed = True
+        if not allowed and target.suffix.lower() in _FONT_ASSET_EXTENSIONS and not any(
+            part.startswith(".") for part in relative.parts
+        ):
+            declared_fonts = {
+                str(font.get("asset") or "").replace("\\", "/")
+                for theme in pack.extensions.values(WORKBENCH_THEME)
+                for font in theme.fonts
+                if font.get("asset")
+            }
+            if rel_norm in declared_fonts:
+                allowed = True
+        if not allowed and target.suffix.lower() == ".css" and not any(
+            part.startswith(".") for part in relative.parts
+        ):
+            if is_pack_capability_trusted(normalized_pack, "theme_stylesheet"):
+                declared_css = {
+                    str(theme.stylesheet).replace("\\", "/")
+                    for theme in pack.extensions.values(WORKBENCH_THEME)
+                    if theme.stylesheet
+                }
+                if rel_norm in declared_css:
+                    allowed = True
         if not allowed or not target.is_file():
             raise PluginRegistryError("Plugin frontend asset was not found")
         return target
+
+    def frontend_esm_path(self, pack_id: str, asset_path: str) -> Path:
+        """Resolve one trusted ESM UI slot asset inside an operational pack."""
+
+        normalized_pack = str(pack_id or "").strip()
+        if not self.pack_operational(normalized_pack):
+            raise PluginRegistryError(f"Plugin pack is unavailable: {normalized_pack}")
+        if not is_pack_capability_trusted(normalized_pack, "ui_slots"):
+            raise PermissionError(f"Plugin pack is not trusted for ui_slots: {normalized_pack}")
+        pack = next(
+            (item for item in self.registry.list_packs() if item.id == normalized_pack),
+            None,
+        )
+        if pack is None:
+            raise PluginRegistryError(f"Plugin pack is not registered: {normalized_pack}")
+        source = Path(self.registry.pack_source(normalized_pack)).resolve()
+        if not source.is_dir():
+            raise PluginRegistryError("Plugin ESM slots require a pack directory")
+        relative = Path(str(asset_path or "").replace("\\", "/"))
+        if (
+            relative.is_absolute()
+            or ".." in relative.parts
+            or any(part.startswith(".") for part in relative.parts)
+            or relative.suffix.lower() not in _ESM_ASSET_EXTENSIONS
+        ):
+            raise PluginRegistryError("Plugin ESM asset path is invalid")
+        target = (source / relative).resolve()
+        if target != source and source not in target.parents:
+            raise PluginRegistryError("Plugin ESM asset path is invalid")
+        allowed = False
+        for slot in pack.extensions.values(WORKBENCH_UI_SLOT):
+            slot_root = (source / Path(slot.entry).parent).resolve()
+            if target == slot_root or slot_root in target.parents:
+                allowed = True
+                break
+        if not allowed or not target.is_file():
+            raise PluginRegistryError("Plugin ESM asset was not found")
+        return target
+
+    def frontend_view_network_origins(self, pack_id: str) -> tuple[str, ...]:
+        """Return deduplicated validated network origins declared on a pack's frontend views."""
+
+        normalized_pack = str(pack_id or "").strip()
+        if not self.pack_operational(normalized_pack):
+            return ()
+        pack = next(
+            (item for item in self.registry.list_packs() if item.id == normalized_pack),
+            None,
+        )
+        if pack is None:
+            return ()
+        origins: list[str] = []
+        seen: set[str] = set()
+        for view in frontend_views(pack):
+            for origin in view.get("network_origins") or ():
+                text = str(origin or "").strip()
+                if text and text not in seen:
+                    seen.add(text)
+                    origins.append(text)
+        return tuple(origins)
+
+    def pack_has_host_capability(self, pack_id: str, capability: str) -> bool:
+        """Return whether an operational pack declares *capability* for UI host calls."""
+
+        normalized_pack = str(pack_id or "").strip()
+        cap = str(capability or "").strip()
+        if not cap or not self.pack_operational(normalized_pack):
+            return False
+        pack = next(
+            (item for item in self.registry.list_packs() if item.id == normalized_pack),
+            None,
+        )
+        if pack is None:
+            return False
+        for view in frontend_views(pack):
+            if cap in (view.get("host_capabilities") or ()):
+                return True
+        if cap == "notifications" and pack.extensions.values(WORKBENCH_UI_SLOT):
+            return is_pack_capability_trusted(normalized_pack, "ui_slots")
+        return False
 
     async def call_frontend_method(
         self,
@@ -912,6 +1171,7 @@ class PluginApplicationHost:
                 frontend_methods=frontend_methods,
                 registry=self.registry,
                 topbar_island=PluginTopbarIslandHandle(pack.id),
+                notifications=PluginNotificationHandle(pack.id),
             )
             app_before = self._app_mutation_snapshot()
             for setup in pack.application_setups:
@@ -1183,6 +1443,7 @@ class PluginApplicationHost:
             return
         for pack_id in reversed(self._attached_packs):
             await self._stop_pack(pack_id, timeout_seconds=timeout_seconds)
+        await get_notification_hub().cancel_deferred(self)
         self._started = False
         self._bump_state_revision()
         from cyrene.plugins.background import reconcile_background_plugin_hosts

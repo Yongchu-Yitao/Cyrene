@@ -39,6 +39,8 @@ function mount(name, initialExpanded = false) {
       return items;
     },
     useWorkbenchI18n(){},
+    usePluginToolResults: () => [],
+    useWbcMessageActions: () => ({}),
     useWbcRef(initial){return ref ||= {current:initial}},
     useWbcState(initial){return [typeof initial === 'function' ? initial() : initial, () => {}]},
     useWbcEffect(){},

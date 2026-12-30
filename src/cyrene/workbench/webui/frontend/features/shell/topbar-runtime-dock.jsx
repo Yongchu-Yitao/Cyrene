@@ -1,9 +1,8 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
-import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
+import { AnchoredPopoverPortal, useAnchoredPopover } from "../../shared/overlay/anchored-popover.jsx"
 import { pluginLocalizedField } from "../../platform/plugins.jsx"
 import { wbcSetPluginViewDrag, wbcSetResourceDrag } from "../../workbench-chat.jsx"
 import { WorkbenchAssetIcon } from "./topbar-session-view.jsx"
-import { readTopbarMenuTop, readTopbarPortalTheme } from "./topbar-presentation.jsx"
 import { useTopbarVisibility } from "./topbar-visibility-store.jsx"
 import { openTopbarContextMenu } from "./topbar-context-menu.jsx"
 import {
@@ -198,95 +197,48 @@ function useRuntimeDockData(projectId, popoverOpen) {
 }
 
 function useRuntimePopoverState() {
-  var [menu, setMenu] = useDockState(null);
+  var pop = useAnchoredPopover({ width: 340, align: "right", originPad: 24 });
   var [tab, setTab] = useDockState("terminal");
-  var closeTimerRef = useDockRef(0);
-
-  useDockEffect(function () {
-    return function () { if (closeTimerRef.current) clearTimeout(closeTimerRef.current); };
-  }, []);
-
-  function close() {
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    var reduced = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) { closeTimerRef.current = 0; setMenu(null); return; }
-    setMenu(function (cur) { return cur ? Object.assign({}, cur, { closing: true }) : cur; });
-    closeTimerRef.current = setTimeout(function () { closeTimerRef.current = 0; setMenu(null); }, 150);
-  }
 
   function openOrToggle(event, targetTab) {
     event.preventDefault();
     event.stopPropagation();
-    if (menu && !menu.closing && tab === targetTab) { close(); return; }
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = 0;
+    if (pop.isOpen && tab === targetTab) { pop.close(); return; }
     setTab(targetTab);
-    if (menu && !menu.closing) return;
+    if (pop.isOpen) return;
     var anchor = event.currentTarget.closest(".workbench-runtime-dock") || event.currentTarget;
-    var rect = anchor.getBoundingClientRect();
-    var width = Math.min(340, window.innerWidth - 16);
-    var left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
-    var originX = Math.max(24, Math.min(width - 24, Math.round(rect.left + rect.width / 2 - left)));
-    setMenu({
-      left: left,
-      top: Math.min(window.innerHeight - 16, readTopbarMenuTop(rect)),
-      originX: originX,
-      portalTheme: readTopbarPortalTheme(),
-      closing: false,
-    });
+    pop.open(anchor);
   }
 
-  return { menu: menu, tab: tab, setTab: setTab, isOpen: !!(menu && !menu.closing), openOrToggle: openOrToggle, close: close };
+  return { menu: pop.menu, tab: tab, setTab: setTab, isOpen: pop.isOpen, openOrToggle: openOrToggle, close: pop.close };
 }
 
 function usePluginIslandPopoverState(topbarIslands, topbarIslandStates) {
-  var [popover, setPopover] = useDockState(null);
-  var closeTimerRef = useDockRef(0);
-
-  useDockEffect(function () {
-    return function () { if (closeTimerRef.current) clearTimeout(closeTimerRef.current); };
-  }, []);
-
-  function close() {
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    var reduced = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) { closeTimerRef.current = 0; setPopover(null); return; }
-    setPopover(function (cur) { return cur ? Object.assign({}, cur, { closing: true }) : cur; });
-    closeTimerRef.current = setTimeout(function () { closeTimerRef.current = 0; setPopover(null); }, 150);
-  }
+  var pop = useAnchoredPopover({ width: 320, align: "center", originPad: 24 });
 
   function openOrToggle(event, slot) {
     event.preventDefault();
     event.stopPropagation();
-    if (popover && !popover.closing && popover.key === slot.key) { close(); return; }
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = 0;
+    if (pop.isOpen && pop.menu && pop.menu.key === slot.key) { pop.close(); return; }
     var popCfg = slot.decl && slot.decl.popover;
     var widthPx = popCfg && popCfg.mode === "view" ? (Number(popCfg.width) || 360) : 320;
-    var anchor = computePluginIslandPopoverAnchor(event.currentTarget, widthPx);
-    setPopover(Object.assign({}, anchor, {
-      key: slot.key,
-      decl: slot.decl,
-      state: slot.state,
-      closing: false,
-      dragging: false,
-    }));
+    pop.open(event.currentTarget, { key: slot.key, decl: slot.decl, state: slot.state, dragging: false }, { width: widthPx });
   }
 
   function setDragging(flag) {
-    setPopover(function (cur) { return cur ? Object.assign({}, cur, { dragging: !!flag }) : cur; });
+    pop.patch({ dragging: Boolean(flag) });
   }
 
   var livePopover = null;
-  if (popover) {
+  if (pop.menu) {
     var freshDecl = (topbarIslands || []).find(function (item) {
-      return String(item && item.key || (item.pack_id + "/" + item.id)) === popover.key;
-    }) || popover.decl;
-    var freshState = (topbarIslandStates && topbarIslandStates[popover.key]) || popover.state;
-    livePopover = Object.assign({}, popover, { decl: freshDecl, state: freshState });
+      return String(item && item.key || (item.pack_id + "/" + item.id)) === pop.menu.key;
+    }) || pop.menu.decl;
+    var freshState = (topbarIslandStates && topbarIslandStates[pop.menu.key]) || pop.menu.state;
+    livePopover = Object.assign({}, pop.menu, { decl: freshDecl, state: freshState });
   }
 
-  return { popover: livePopover, openKey: livePopover && !livePopover.closing ? livePopover.key : "", openOrToggle: openOrToggle, close: close, setDragging: setDragging };
+  return { popover: livePopover, openKey: livePopover && !livePopover.closing ? livePopover.key : "", openOrToggle: openOrToggle, close: pop.close, setDragging: setDragging };
 }
 
 function WorkbenchTerminalIcon() {
@@ -704,64 +656,46 @@ function WorkbenchRuntimePopoverHeader({ tab, setTab, terminalCount, pluginCount
 }
 
 function WorkbenchRuntimePopover({ menu, tab, setTab, dragging, projectId, activePage, terminals, pluginTools, overflowIslands, allLiveIslands, candidates, onClose, onCreateTerminal, onOpenTerminal, onDeleteTerminal, onOpenPlugin, onSelectIsland, onStartDrag, onEndDrag, onSettings, t }) {
-  useDockEffect(function () {
-    if (!menu) return undefined;
-    wbSetBrowserOverlayObscured(1);
-    function onKey(event) { if (event.key === "Escape") onClose(); }
-    window.addEventListener("resize", onClose);
-    document.addEventListener("keydown", onKey);
-    return function () {
-      wbSetBrowserOverlayObscured(-1);
-      window.removeEventListener("resize", onClose);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [!!menu]);
-
-  if (!menu || typeof ReactDOM === "undefined") return null;
-  var portalCls = "workbench-session-menu-portal workbench-runtime-popover-portal"
-    + (menu.closing ? " is-closing" : "")
-    + (dragging ? " is-dragging" : "");
-  var popoverStyle = Object.assign({}, menu.portalTheme, {
-    left: menu.left,
-    top: menu.top,
-    transformOrigin: (menu.originX || 170) + "px 0px",
-  });
   var activePluginCount = pluginTools.filter(function (tool) { return isPluginToolActive(tool, candidates); }).length;
 
-  return ReactDOM.createPortal((
-    <div className={portalCls} style={menu.portalTheme}>
-      <div className="workbench-session-menu-scrim" onPointerDown={onClose} />
-      <div className="workbench-runtime-popover" role="dialog" aria-label={t("workbench.runtimeDock.title", "Terminals and plugins")} style={popoverStyle}>
-        <WorkbenchRuntimePopoverHeader
-          tab={tab}
-          setTab={setTab}
-          terminalCount={terminals.length}
-          pluginCount={pluginTools.length}
-          activePluginCount={activePluginCount}
-          onCreateTerminal={onCreateTerminal}
+  return (
+    <AnchoredPopoverPortal
+      menu={menu}
+      onClose={onClose}
+      portalClassName={"workbench-runtime-popover-portal" + (dragging ? " is-dragging" : "")}
+      dialogClassName="workbench-runtime-popover"
+      ariaLabel={t("workbench.runtimeDock.title", "Terminals and plugins")}
+      defaultOriginX={170}
+    >
+      <WorkbenchRuntimePopoverHeader
+        tab={tab}
+        setTab={setTab}
+        terminalCount={terminals.length}
+        pluginCount={pluginTools.length}
+        activePluginCount={activePluginCount}
+        onCreateTerminal={onCreateTerminal}
+        t={t}
+      />
+      {tab === "terminal" ? (
+        <WorkbenchRuntimeTerminalList terminals={terminals} onOpenTerminal={onOpenTerminal} onDeleteTerminal={onDeleteTerminal} onStartDrag={onStartDrag} onEndDrag={onEndDrag} t={t} />
+      ) : (
+        <WorkbenchRuntimePluginList
+          pluginTools={pluginTools}
+          overflowIslands={overflowIslands}
+          allLiveIslands={allLiveIslands}
+          projectId={projectId}
+          activePage={activePage}
+          candidates={candidates}
+          onOpenPlugin={onOpenPlugin}
+          onSelectIsland={onSelectIsland}
+          onStartDrag={onStartDrag}
+          onEndDrag={onEndDrag}
+          onSettings={onSettings}
           t={t}
         />
-        {tab === "terminal" ? (
-          <WorkbenchRuntimeTerminalList terminals={terminals} onOpenTerminal={onOpenTerminal} onDeleteTerminal={onDeleteTerminal} onStartDrag={onStartDrag} onEndDrag={onEndDrag} t={t} />
-        ) : (
-          <WorkbenchRuntimePluginList
-            pluginTools={pluginTools}
-            overflowIslands={overflowIslands}
-            allLiveIslands={allLiveIslands}
-            projectId={projectId}
-            activePage={activePage}
-            candidates={candidates}
-            onOpenPlugin={onOpenPlugin}
-            onSelectIsland={onSelectIsland}
-            onStartDrag={onStartDrag}
-            onEndDrag={onEndDrag}
-            onSettings={onSettings}
-            t={t}
-          />
-        )}
-      </div>
-    </div>
-  ), document.body);
+      )}
+    </AnchoredPopoverPortal>
+  );
 }
 
 function WorkbenchRightMotherSizer({ termSizerRef, pluginSizerRef, runningTerminals, pluginTools, overflowCount, candidates, t }) {

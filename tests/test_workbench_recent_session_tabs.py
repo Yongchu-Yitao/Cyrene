@@ -435,7 +435,7 @@ def test_session_tab_context_menu_supports_pinning_resources_and_removal():
     assert ".workbench-session-context-menu.workbench-session-menu::-webkit-scrollbar" in css
     assert 'className="workbench-account-menu workbench-session-menu workbench-session-context-menu"' in shell
     assert 'className="workbench-session-menu-portal"' in shell
-    assert "portalTheme[name] = computedTheme.getPropertyValue(name)" in shell
+    assert "portalTheme[name] = computed.getPropertyValue(name)" in shell
     assert "workbench-session-menu" in css
     # Overlay obscuring and cleanup are executed by completion-owners.test.mjs.
     assert "pendingTopbarResourceRef" in chat

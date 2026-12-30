@@ -594,7 +594,7 @@ async def test_new_agent_context_tree_drives_summary_blocks_and_plugin_usage(tmp
     assert sum(segments.values()) == summary["ctxUsed"]
     assert blocks["compositionSource"] == "agent_tree"
     assert [layer["id"] for layer in blocks["layers"]] == [
-        "system_prefix", "ephemeral", "messages",
+        "system_prefix", "ephemeral", "messages", "tools",
     ]
     assert blocks["contextUsed"] == blocks["totalTokensEst"]
     assert blocks["contextUsed"] == summary["ctxUsed"]
@@ -638,6 +638,12 @@ async def test_new_agent_context_tree_drives_summary_blocks_and_plugin_usage(tmp
     }]
     assert blocks["layers"][1]["totalTokens"] == 14
     assert blocks["layers"][2]["totalTokens"] == blocks["messageTokens"]
+    assert all(b["id"] != "segment.tool" for b in blocks["layers"][2]["blocks"])
+    assert blocks["layers"][3]["totalTokens"] == segments["tool"]
+    assert {b["toolName"] for b in blocks["layers"][3]["blocks"]} == {
+        "subagent.spawn",
+        "CustomLint",
+    }
     assert blocks["contextLimit"] == 128_000
     assert blocks["usedPluginPacks"] == ["cyrene_subagent", "cyrene_code"]
     assert "usedStandaloneTools" not in blocks
@@ -1329,3 +1335,80 @@ async def test_ui_context_summary_and_blocks_bound_large_tool_results(tmp_path, 
     # 100k context limit => tool batch budget is 100_000 // 50 == 2_000 tokens.
     assert summary["ctxUsed"] < 5_000
     assert blocks["contextUsed"] == summary["ctxUsed"]
+
+
+def test_tool_calls_layer_unwraps_toolbox_aggregates_by_tool_and_caps_overflow(tmp_path):
+    service = _context_service(tmp_path, {"id": "chat_tools", "model": "model"})
+    tool_calls = [
+        {"id": "c1", "function": {"name": "Read", "arguments": '{"path":"a.py"}'}},
+        {"id": "c2", "function": {"name": "Read", "arguments": '{"path":"b.py"}'}},
+        {
+            "id": "c3",
+            "function": {
+                "name": "toolbox",
+                "arguments": '{"operation":"invoke","name":"browser_snapshot","arguments":{"url":"https://a"}}',
+            },
+        },
+        {
+            "id": "c4",
+            "function": {
+                "name": "toolbox",
+                "arguments": '{"operation":"list"}',
+            },
+        },
+        {"id": "c5", "function": {"name": "Bash", "arguments": '{"cmd":"ls"}'}},
+        {"id": "c6", "function": {"name": "Grep", "arguments": '{"q":"foo"}'}},
+        {"id": "c7", "function": {"name": "Edit", "arguments": '{"path":"x"}'}},
+        {"id": "c8", "function": {"name": "Glob", "arguments": '{"p":"*"}'}},
+    ]
+    state = {
+        "messages": [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "check files"},
+            {"role": "assistant", "content": "", "tool_calls": tool_calls},
+            {"role": "tool", "tool_call_id": "c1", "name": "Read", "content": "x" * 600},
+            {"role": "tool", "tool_call_id": "c2", "name": "Read", "content": "y" * 400},
+            {"role": "tool", "tool_call_id": "c3", "name": "toolbox", "content": "z" * 500},
+            {"role": "tool", "tool_call_id": "c4", "name": "toolbox", "content": "l" * 120},
+            {"role": "tool", "tool_call_id": "c5", "name": "Bash", "content": "b" * 300},
+            {"role": "tool", "tool_call_id": "c6", "name": "Grep", "content": "g" * 200},
+            {"role": "tool", "tool_call_id": "c7", "name": "Edit", "content": "e" * 80},
+            {"role": "tool", "tool_call_id": "c8", "name": "Glob", "content": "p" * 20},
+            {"role": "assistant", "content": "done"},
+        ],
+        "systemPrompt": "system prompt",
+    }
+
+    blocks = service._agent_blocks({"model": "model"}, state)
+    summary = service._agent_summary(state, model_name="model", ctx_limit=128_000)
+    segments = {item["key"]: item["tokens"] for item in summary["segments"]}
+
+    assert [layer["id"] for layer in blocks["layers"]] == [
+        "system_prefix", "messages", "tools",
+    ]
+    assert blocks["contextUsed"] == summary["ctxUsed"]
+    assert blocks["totalTokensEst"] == summary["ctxUsed"]
+
+    messages_layer = blocks["layers"][1]
+    assert all(block["id"] != "segment.tool" for block in messages_layer["blocks"])
+
+    tools_layer = blocks["layers"][2]
+    assert tools_layer["totalTokens"] == segments["tool"]
+    assert tools_layer["callCount"] == 8
+    assert len(tools_layer["blocks"]) == 6
+    assert [block["toolName"] for block in tools_layer["blocks"]] == [
+        "Read",
+        "browser_snapshot",
+        "Bash",
+        "Grep",
+        "toolbox.list",
+        "other",
+    ]
+    assert tools_layer["blocks"][0]["callCount"] == 2
+    assert tools_layer["blocks"][0]["argTokens"] > 0
+    assert tools_layer["blocks"][0]["resultTokens"] > 0
+    other_block = tools_layer["blocks"][-1]
+    assert other_block["type"] == "tool_other"
+    assert other_block["otherToolCount"] == 2
+    assert other_block["callCount"] == 2
+    assert sum(block["tokens_est"] for block in tools_layer["blocks"]) == tools_layer["totalTokens"]

@@ -327,7 +327,7 @@ function WorkbenchApp({ theme, actualTheme, onToggleTheme, needsOnboarding, onbo
   useWorkbenchGlobalShortcuts(
     searchOpen, newProjectOpen, store, setSearchOpen, createChat,
     setSettingsTab, setSettingsScrollTo, setFullPage,
-    toggleWorkspaceSidebar, selectProject
+    toggleWorkspaceSidebar, selectProject, fullPage, activeChatId
   );
 
   useWorkbenchEffect(function () {

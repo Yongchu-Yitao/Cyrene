@@ -1,7 +1,13 @@
 import os
 
 from cyrene.core.plugin import registry as plugin_registry
-from cyrene.platform.paths import cleanup_temporary_artifacts, resolve_app_paths
+from cyrene.platform.paths import (
+    cleanup_temporary_artifacts,
+    cleanup_workspace_ephemeral,
+    cleanup_workspace_scratch,
+    ensure_git_excludes_cyrene,
+    resolve_app_paths,
+)
 
 
 def test_source_paths_use_independent_development_roots():
@@ -140,3 +146,114 @@ def test_cleanup_temporary_artifacts_removes_only_expired_children(tmp_path):
     assert not old_file.exists()
     assert not old_dir.exists()
     assert new_file.exists()
+
+
+def test_cleanup_workspace_scratch_reclaims_expired_entries_and_skips_symlinks(tmp_path):
+    workspace = tmp_path / "workspace"
+    top_scratch = workspace / ".cyrene" / "scratch"
+    nested_scratch = workspace / "demo-project" / ".cyrene" / "scratch"
+    top_scratch.mkdir(parents=True)
+    nested_scratch.mkdir(parents=True)
+    deliverable = workspace / "demo-project" / "index.html"
+    deliverable.write_text("<h1>keep</h1>", encoding="utf-8")
+
+    stale_dir = top_scratch / "old-run"
+    stale_dir.mkdir()
+    stale_child = stale_dir / "shot.png"
+    stale_child.write_text("old", encoding="utf-8")
+
+    active_dir = top_scratch / "active-run"
+    active_dir.mkdir()
+    fresh_child = active_dir / "recent.png"
+    fresh_child.write_text("new", encoding="utf-8")
+
+    nested_stale = nested_scratch / "verify.mjs"
+    nested_stale.write_text("stale", encoding="utf-8")
+
+    outside = tmp_path / "outside-keep"
+    outside.mkdir()
+    outside_file = outside / "important.txt"
+    outside_file.write_text("keep", encoding="utf-8")
+    linked_project = workspace / "linked-project"
+    linked_project.symlink_to(outside, target_is_directory=True)
+    (outside / ".cyrene" / "scratch").mkdir(parents=True)
+    outside_scratch_file = outside / ".cyrene" / "scratch" / "stay.txt"
+    outside_scratch_file.write_text("stay", encoding="utf-8")
+
+    now = 5_000.0
+    for target in (stale_child, stale_dir, active_dir, nested_stale, outside_scratch_file):
+        os.utime(target, (now - 300, now - 300))
+    os.utime(fresh_child, (now - 10, now - 10))
+
+    removed = cleanup_workspace_scratch(workspace, ttl_seconds=60, now=now)
+
+    assert set(removed) == {stale_dir, nested_stale}
+    assert not stale_dir.exists()
+    assert not nested_stale.exists()
+    assert active_dir.exists() and fresh_child.exists()
+    assert deliverable.exists()
+    assert outside_file.exists() and outside_scratch_file.exists()
+
+
+def test_ensure_git_excludes_cyrene_handles_repo_and_worktree_without_touching_gitignore(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git" / "info").mkdir(parents=True)
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.write_text("# existing\n*.log\n", encoding="utf-8")
+
+    assert ensure_git_excludes_cyrene(repo) is True
+    assert ensure_git_excludes_cyrene(repo) is True
+    content = exclude.read_text(encoding="utf-8")
+    assert content.count(".cyrene/") == 1
+    assert not (repo / ".gitignore").exists()
+
+    # Worktree pointing to common git dir
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    wt_gitdir = repo / ".git" / "worktrees" / "wt"
+    wt_gitdir.mkdir(parents=True)
+    (wt_gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    (worktree / ".git").write_text(f"gitdir: {wt_gitdir}\n", encoding="utf-8")
+    exclude.write_text("# fresh\n", encoding="utf-8")
+
+    assert ensure_git_excludes_cyrene(worktree) is True
+    assert ".cyrene/" in exclude.read_text(encoding="utf-8")
+    assert ensure_git_excludes_cyrene(tmp_path / "non-git") is False
+
+
+def test_cleanup_workspace_ephemeral_applies_separate_scratch_and_trash_ttls(tmp_path):
+    workspace = tmp_path / "ws"
+    scratch = workspace / ".cyrene" / "scratch"
+    trash = workspace / ".cyrene" / "trash"
+    scratch.mkdir(parents=True)
+    trash.mkdir(parents=True)
+
+    old_scratch = scratch / "old.png"
+    old_scratch.write_text("old", encoding="utf-8")
+    recent_trash = trash / "20261228_abc"
+    recent_trash.mkdir()
+    recent_trash_file = recent_trash / "keep.txt"
+    recent_trash_file.write_text("recoverable", encoding="utf-8")
+    expired_trash = trash / "20261201_old"
+    expired_trash.mkdir()
+    expired_trash_file = expired_trash / "gone.txt"
+    expired_trash_file.write_text("expired", encoding="utf-8")
+
+    now = 1_000_000.0
+    os.utime(old_scratch, (now - 48 * 3600, now - 48 * 3600))
+    os.utime(recent_trash_file, (now - 48 * 3600, now - 48 * 3600))
+    os.utime(recent_trash, (now - 48 * 3600, now - 48 * 3600))
+    os.utime(expired_trash_file, (now - 10 * 24 * 3600, now - 10 * 24 * 3600))
+    os.utime(expired_trash, (now - 10 * 24 * 3600, now - 10 * 24 * 3600))
+
+    removed = cleanup_workspace_ephemeral(
+        workspace,
+        scratch_ttl_seconds=24 * 3600,
+        trash_ttl_seconds=7 * 24 * 3600,
+        now=now,
+    )
+
+    assert set(removed) == {old_scratch, expired_trash}
+    assert not old_scratch.exists()
+    assert recent_trash.exists() and recent_trash_file.exists()
+    assert not expired_trash.exists()

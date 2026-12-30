@@ -1,3 +1,4 @@
+import { wbErrorText } from "../../shared/errors.jsx"
 import {
   workbenchServices,
   useStateSt,
@@ -81,13 +82,6 @@ function taskIsActive(task) {
 
 function taskIsTerminal(task) {
   return TERMINAL_TASK_STATES.indexOf(String(task && task.status || "")) >= 0
-}
-
-function errorText(value) {
-  if (!value) return ""
-  if (typeof value === "string") return value
-  if (value.message || value.detail || value.error) return String(value.message || value.detail || value.error)
-  try { return JSON.stringify(value) } catch (error) { return String(value) }
 }
 
 function sourceText(source) {
@@ -279,7 +273,7 @@ function useTaskController(model, catalogController) {
       catalogController.notify(text(t, "settings.pluginCenterInstallCancelled", "Installation cancelled.", "安装已取消。"), "info")
     } else {
       catalogController.loadKind(model.kind).catch(function () {})
-      catalogController.notify(errorText(nextTask.error) || String(nextTask.message || text(t, "settings.pluginCenterInstallFailed", "Installation failed.", "安装失败。")), "error")
+      catalogController.notify(wbErrorText(nextTask.error) || String(nextTask.message || text(t, "settings.pluginCenterInstallFailed", "Installation failed.", "安装失败。")), "error")
     }
   }
   function cancelTask(selectedTask) {

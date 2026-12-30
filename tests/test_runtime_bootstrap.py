@@ -29,10 +29,12 @@ async def test_initialize_runtime_owns_shared_host_setup(monkeypatch, tmp_path):
     init_db = AsyncMock()
     ensure_inbox = Mock()
     clean_temp = Mock()
+    clean_ephemeral = Mock()
     enable_events = Mock()
     monkeypatch.setattr(bootstrap, "init_db", init_db)
     monkeypatch.setattr(bootstrap, "ensure_inbox", ensure_inbox)
     monkeypatch.setattr(bootstrap, "cleanup_temporary_artifacts", clean_temp)
+    monkeypatch.setattr(bootstrap, "cleanup_workspace_ephemeral", clean_ephemeral)
     monkeypatch.setattr(debug, "enable_event_bus", enable_events)
 
     await bootstrap.initialize_runtime(
@@ -45,6 +47,7 @@ async def test_initialize_runtime_owns_shared_host_setup(monkeypatch, tmp_path):
     init_db.assert_awaited_once_with(str(store / "cyrene.db"))
     ensure_inbox.assert_called_once_with("cyrene")
     clean_temp.assert_called_once_with(temp)
+    clean_ephemeral.assert_called_once_with(workspace)
     enable_events.assert_called_once_with()
 
 

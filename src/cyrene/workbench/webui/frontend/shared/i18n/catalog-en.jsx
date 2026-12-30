@@ -3646,6 +3646,7 @@ export const WORKBENCH_TRANSLATIONS_EN = {
     "toolName.Edit": "Edit",
     "toolName.Glob": "Find files",
     "toolName.Grep": "Search",
+    "toolName.Trash": "Move to trash",
     "toolName.WebFetch": "Fetch URL",
     "toolName.WebSearch": "Web search",
     "workbenchChat.imageModelRequired": "Select a vision-capable model before sending images.",

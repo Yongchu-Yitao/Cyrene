@@ -75,19 +75,24 @@ test('shortcut UI retries only its action patch and preserves concurrent user or
   };
   window.window = window;
   const context = vm.createContext({
-    window, console, Event: FakeEvent, localStorage, Promise, JSON, Object,
+    window, navigator: window.navigator, console, Event: FakeEvent, localStorage, Promise, JSON, Object,
     Array, String, Math, setTimeout, clearTimeout,
   });
   for (const relative of [
     '../src/cyrene/workbench/webui/frontend/platform/runtime.jsx',
+    '../src/cyrene/workbench/webui/frontend/shared/runtime/platform.mjs',
     '../src/cyrene/workbench/webui/frontend/workbench-shortcuts.jsx',
   ]) {
     let source = fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
     if (relative.endsWith('workbench-shortcuts.jsx')) {
       source = source.replace(
-        /^import[^\n]*\n/,
-        'const workbenchServices = { events: () => null };\n',
+        /^import[^\n]*\n/gm,
+        '',
       );
+    }
+    source = source.replace(/^export\s*\{[^}]*\}\s*;?\s*$/gm, '');
+    if (relative.endsWith('workbench-shortcuts.jsx')) {
+      source = 'const workbenchServices = { events: () => null, plugins: () => ({ snapshot: () => ({ workbenchShortcuts: [] }) }) };\n' + source;
     }
     vm.runInContext(
       source,

@@ -1,12 +1,11 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
-import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
+import { AnchoredPopoverPortal, useAnchoredPopover } from "../../shared/overlay/anchored-popover.jsx"
 import {
   DEFAULT_MIN_DWELL_MS,
   DEFAULT_TOOL_TTL_MS,
   wbClassifySensorTool,
   wbLiveStatus,
 } from "../../shared/runtime/live-status.jsx"
-import { readTopbarMenuTop, readTopbarPortalTheme } from "./topbar-presentation.jsx"
 
 var { useEffect: useWbEffect, useRef: useWbRef, useState: useWbState } = React;
 
@@ -71,13 +70,31 @@ function applyMicEqualizerLevels(el, levels) {
   }
 }
 
+function isWorkbenchModalBackdropActive() {
+  if (typeof document === "undefined") return false;
+  return Boolean(
+    document.hidden
+    || (document.documentElement && document.documentElement.dataset.wbModalOpen === "true")
+  );
+}
+
+function WorkbenchMicEqualizerPlaceholder() {
+  return (
+    <span className="workbench-status-mic-eq is-sizer" aria-hidden="true">
+      <i /><i /><i /><i /><i />
+    </span>
+  );
+}
+
 function WorkbenchMicEqualizer() {
   var eqRef = useWbRef(null);
   useWbEffect(function () {
     if (typeof window === "undefined") return undefined;
     applyMicEqualizerLevels(eqRef.current, window.__cyreneMicLevels || null);
     function onLevels(event) {
-      applyMicEqualizerLevels(eqRef.current, event && event.detail && event.detail.levels);
+      var levels = event && event.detail && event.detail.levels;
+      if (levels && isWorkbenchModalBackdropActive()) return;
+      applyMicEqualizerLevels(eqRef.current, levels);
     }
     window.addEventListener("cyrene:mic-levels", onLevels);
     return function () { window.removeEventListener("cyrene:mic-levels", onLevels); };
@@ -89,16 +106,17 @@ function WorkbenchMicEqualizer() {
   );
 }
 
-function WorkbenchStatusGlyph({ kind, compactEq }) {
+function WorkbenchStatusGlyph({ kind, compactEq, isSizer }) {
   var meta = wbLiveStatus.getKindMeta(kind);
   var style = { "--wb-sensor-color": meta.color };
   if (kind === "mic") {
+    var eqNode = isSizer ? <WorkbenchMicEqualizerPlaceholder /> : <WorkbenchMicEqualizer />;
     return (
       <>
         <span className="workbench-status-glyph is-mic" style={style}>
-          {compactEq ? <WorkbenchMicEqualizer /> : <WorkbenchSensorSvg kind="mic" size={14} />}
+          {compactEq ? eqNode : <WorkbenchSensorSvg kind="mic" size={14} />}
         </span>
-        {!compactEq ? <WorkbenchMicEqualizer /> : null}
+        {!compactEq ? eqNode : null}
       </>
     );
   }
@@ -208,19 +226,19 @@ function useLiveStatusBroadcast(snap, popoverOpen, t) {
   return broadcastText;
 }
 
-function WorkbenchStatusDropletIcons({ activeKinds, isBroadcast }) {
+function WorkbenchStatusDropletIcons({ activeKinds, isBroadcast, isSizer }) {
   if (!activeKinds.length) return null;
   if (isBroadcast) {
     return (
       <span className="workbench-island-status-icons">
-        <WorkbenchStatusGlyph kind={activeKinds[0]} compactEq={false} />
+        <WorkbenchStatusGlyph kind={activeKinds[0]} compactEq={false} isSizer={isSizer} />
       </span>
     );
   }
   if (activeKinds.length === 1) {
     return (
       <span className="workbench-island-status-icons">
-        <WorkbenchStatusGlyph kind={activeKinds[0]} compactEq={true} />
+        <WorkbenchStatusGlyph kind={activeKinds[0]} compactEq={true} isSizer={isSizer} />
       </span>
     );
   }
@@ -230,7 +248,7 @@ function WorkbenchStatusDropletIcons({ activeKinds, isBroadcast }) {
         return (
           <React.Fragment key={kind}>
             {idx > 0 ? <span className="workbench-island-status-dot-sep" aria-hidden="true" /> : null}
-            <WorkbenchStatusGlyph kind={kind} compactEq={true} />
+            <WorkbenchStatusGlyph kind={kind} compactEq={true} isSizer={isSizer} />
           </React.Fragment>
         );
       })}
@@ -300,7 +318,7 @@ function WorkbenchStatusDropletSatellite(p) {
       <div ref={p.statusMeasureRef} className="workbench-island-sat-sizer" aria-hidden="true">
         <div className="workbench-island-status-sizer-row">
           <span className={m.btnCls}>
-            <WorkbenchStatusDropletIcons activeKinds={p.activeKinds} isBroadcast={m.isBroadcast} />
+            <WorkbenchStatusDropletIcons activeKinds={p.activeKinds} isBroadcast={m.isBroadcast} isSizer={true} />
             {m.isBroadcast ? <span className="workbench-island-status-copy is-sizer">{p.broadcastText}</span> : null}
           </span>
         </div>
@@ -348,65 +366,50 @@ function WorkbenchStatusPopoverPortal({ menu, snap, onStopKind, onStopAll, onSet
 
   useWbEffect(function () {
     if (!menu) return undefined;
-    wbSetBrowserOverlayObscured(1);
     setNowMs(Date.now());
     var tick = setInterval(function () { setNowMs(Date.now()); }, 1000);
-    function onKey(event) { if (event.key === "Escape") onClose(); }
-    window.addEventListener("resize", onClose);
-    document.addEventListener("keydown", onKey);
-    return function () {
-      clearInterval(tick);
-      wbSetBrowserOverlayObscured(-1);
-      window.removeEventListener("resize", onClose);
-      document.removeEventListener("keydown", onKey);
-    };
+    return function () { clearInterval(tick); };
   }, [!!menu]);
 
-  if (!menu || typeof ReactDOM === "undefined") return null;
   var activeKinds = snap && Array.isArray(snap.activeKinds) ? snap.activeKinds : [];
   var byKind = snap && snap.byKind || {};
-  var portalCls = "workbench-session-menu-portal workbench-status-popover-portal" + (menu.closing ? " is-closing" : "");
-  var popoverStyle = {
-    ...menu.portalTheme,
-    left: menu.left,
-    top: menu.top,
-    transformOrigin: (menu.originX || 166) + "px 0px",
-  };
 
-  return ReactDOM.createPortal((
-    <div className={portalCls} style={menu.portalTheme}>
-      <div className="workbench-session-menu-scrim" onPointerDown={onClose} />
-      <div className="workbench-status-popover" role="dialog" aria-label={t("liveStatus.title", "Active permissions")} style={popoverStyle}>
-        <div className="workbench-status-pop-head">
-          <div className="workbench-status-pop-head-left">
-            <b>{t("liveStatus.title", "Active permissions")}</b>
-            <span className="workbench-status-pop-count">{t("liveStatus.activeCount", { count: activeKinds.length }, "{count} active")}</span>
-          </div>
-          {activeKinds.length ? (
-            <button type="button" className="workbench-status-stop-all" onClick={onStopAll}>
-              {t("liveStatus.stopAll", "Stop all")}
-            </button>
-          ) : null}
+  return (
+    <AnchoredPopoverPortal
+      menu={menu}
+      onClose={onClose}
+      portalClassName="workbench-status-popover-portal"
+      dialogClassName="workbench-status-popover"
+      ariaLabel={t("liveStatus.title", "Active permissions")}
+      defaultOriginX={166}
+    >
+      <div className="workbench-status-pop-head">
+        <div className="workbench-status-pop-head-left">
+          <b>{t("liveStatus.title", "Active permissions")}</b>
+          <span className="workbench-status-pop-count">{t("liveStatus.activeCount", { count: activeKinds.length }, "{count} active")}</span>
         </div>
-        <div className="workbench-status-pop-list">
-          {activeKinds.map(function (kind) {
-            return <WorkbenchStatusPopoverCard key={kind} kind={kind} entries={byKind[kind] || []} nowMs={nowMs} onStopKind={onStopKind} t={t} />;
-          })}
-        </div>
-        <div className="workbench-status-pop-foot">
-          <span>{t("liveStatus.localControlHint", "All sensitive access is controlled locally")}</span>
-        </div>
+        {activeKinds.length ? (
+          <button type="button" className="workbench-status-stop-all" onClick={onStopAll}>
+            {t("liveStatus.stopAll", "Stop all")}
+          </button>
+        ) : null}
       </div>
-    </div>
-  ), document.body);
+      <div className="workbench-status-pop-list">
+        {activeKinds.map(function (kind) {
+          return <WorkbenchStatusPopoverCard key={kind} kind={kind} entries={byKind[kind] || []} nowMs={nowMs} onStopKind={onStopKind} t={t} />;
+        })}
+      </div>
+      <div className="workbench-status-pop-foot">
+        <span>{t("liveStatus.localControlHint", "All sensitive access is controlled locally")}</span>
+      </div>
+    </AnchoredPopoverPortal>
+  );
 }
 
 function useIslandStatusController({ onStopSession, onSettings, t }) {
   var [snap, setSnap] = useWbState(function () { return wbLiveStatus.snapshot(); });
-  var [menu, setMenu] = useWbState(null);
-  var closeTimerRef = useWbRef(0);
-  var isOpen = !!(menu && !menu.closing);
-  var broadcastText = useLiveStatusBroadcast(snap, isOpen, t);
+  var pop = useAnchoredPopover({ width: 332, align: "center", originPad: 20 });
+  var broadcastText = useLiveStatusBroadcast(snap, pop.isOpen, t);
 
   useLiveStatusBridge(onStopSession);
 
@@ -416,47 +419,29 @@ function useIslandStatusController({ onStopSession, onSettings, t }) {
   }, []);
 
   useWbEffect(function () {
-    return function () { if (closeTimerRef.current) clearTimeout(closeTimerRef.current); };
-  }, []);
-
-  useWbEffect(function () {
-    if (isOpen && (!snap.activeKinds || !snap.activeKinds.length)) close();
-  }, [isOpen, snap.activeKinds.length]);
-
-  function close() {
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    var reduced = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) { closeTimerRef.current = 0; setMenu(null); return; }
-    setMenu(function (cur) { return cur ? Object.assign({}, cur, { closing: true }) : cur; });
-    closeTimerRef.current = setTimeout(function () { closeTimerRef.current = 0; setMenu(null); }, 150);
-  }
+    if (pop.isOpen && (!snap.activeKinds || !snap.activeKinds.length)) pop.close();
+  }, [pop.isOpen, snap.activeKinds.length]);
 
   function toggle(event) {
     event.preventDefault();
     event.stopPropagation();
-    if (isOpen) { close(); return; }
+    if (pop.isOpen) { pop.close(); return; }
     if (!snap.activeKinds || !snap.activeKinds.length) return;
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = 0;
-    var rect = event.currentTarget.getBoundingClientRect();
-    var width = Math.min(332, window.innerWidth - 16);
-    var left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 8));
-    var originX = Math.max(20, Math.min(width - 20, Math.round(rect.left + rect.width / 2 - left)));
-    setMenu({ left: left, top: Math.min(window.innerHeight - 16, readTopbarMenuTop(rect)), originX: originX, portalTheme: readTopbarPortalTheme(), closing: false });
+    pop.open(event.currentTarget);
   }
 
   function stopKind(kind) { wbLiveStatus.stopKind(kind); }
-  function stopAll() { wbLiveStatus.stopAll(); close(); }
-  function openSettings() { close(); if (onSettings) onSettings(); }
+  function stopAll() { wbLiveStatus.stopAll(); pop.close(); }
+  function openSettings() { pop.close(); if (onSettings) onSettings(); }
 
   return {
     snap: snap,
     activeKinds: snap.activeKinds || [],
-    menu: menu,
-    isOpen: isOpen,
+    menu: pop.menu,
+    isOpen: pop.isOpen,
     broadcastText: broadcastText,
     toggle: toggle,
-    close: close,
+    close: pop.close,
     stopKind: stopKind,
     stopAll: stopAll,
     openSettings: openSettings,

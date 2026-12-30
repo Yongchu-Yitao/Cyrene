@@ -34,9 +34,12 @@ export function SettingsNavigation({tab, t, groups, tabs, available, navigate, c
     setQuery("")
     navigate(id, anchor, connection)
   }
+  function tabTitle(item) {
+    return item.title || (item.labelKey ? t(item.labelKey) : item.id)
+  }
   const results = term ? [
     ...Object.values(tabs).map(item => ({
-      tab: item.id, title: t(item.labelKey), terms: [item.id, groups.find(g => g.ids.includes(item.id))?.labelKey].filter(Boolean).map(key => key.startsWith("settings.") ? t(key) : key),
+      tab: item.id, title: tabTitle(item), terms: [item.id, item.page?.description || "", groups.find(g => g.ids.includes(item.id))?.labelKey].filter(Boolean).map(key => key.startsWith("settings.") ? t(key) : key),
     })),
     ...index.items.map(item => ({
       tab: item.tab, anchor: item.id, title: t(item.labelKey), terms: [...item.keywords || [], item.hintKey && t(item.hintKey)],
@@ -45,10 +48,11 @@ export function SettingsNavigation({tab, t, groups, tabs, available, navigate, c
   ].filter(item => available(item.tab) && [item.title, ...item.terms].join(" ").toLowerCase().includes(term)) : []
   function tabButton(id) {
     const item = tabs[id]
+    const label = tabTitle(item)
     return <button key={id} type="button" className={"settings-overlay-tab" + (id === tab ? " active" : "")}
-      aria-current={id === tab ? "page" : undefined} title={t(item.labelKey)} onClick={() => go(id)}>
+      aria-current={id === tab ? "page" : undefined} title={label} onClick={() => go(id)}>
       {collapsed && <span className="settings-overlay-tab-icon"><ActionIcon name={item.icon}/></span>}
-      <span>{t(item.labelKey)}</span>
+      <span>{label}</span>
     </button>
   }
   function handleSearchKey(event) {
@@ -66,7 +70,7 @@ export function SettingsNavigation({tab, t, groups, tabs, available, navigate, c
       {collapsed ? Object.values(tabs).filter(item => !item.hidden && available(item.id)).map(item => tabButton(item.id)) : term ? <>{results.length === 0 && <small role="status">{t("settings.noSettingsResults")}</small>}
         {results.map(item => <button className="settings-overlay-tab settings-search-result" key={[item.tab,item.anchor,item.connection].join("/")}
           onClick={() => go(item.tab,item.anchor,item.connection)}><span>{item.title}</span>
-          {(item.anchor || item.connection) && <small>{t(tabs[item.tab].labelKey)}</small>}</button>)}</> :
+          {(item.anchor || item.connection) && <small>{tabTitle(tabs[item.tab])}</small>}</button>)}</> :
         <><div className="settings-profile-link">
           <button type="button" className="group-trigger" aria-current={tab === "profile" ? "page" : undefined}
             onClick={() => go("profile")}><ActionIcon name={tabs.profile.icon}/><span>{t(tabs.profile.labelKey)}</span></button>

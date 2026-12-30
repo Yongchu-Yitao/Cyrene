@@ -1,4 +1,5 @@
 import {ChoiceCards} from "./choice-cards.jsx"
+import { PluginThemeSelector } from "./plugin-theme-selector.jsx"
 import {
   useStateSt,
   useEffectSt,
@@ -326,6 +327,7 @@ function AppearancePanel(p) {
       <ChoiceCards compact label={t("settings.theme")} value={tweaks.theme} onChange={value=>setTweak("theme",value)} options={["system","light","dark"].map(id=>({id,title:t("settings."+id)}))}/>,
       undefined, "setting-theme",
     ),
+    React.createElement(PluginThemeSelector, { t: t, actualTheme: actualTheme }),
     FieldRow(t("settings.themeColor"), t("settings.themeColorHint", { theme: actualTheme || t("settings.system") }),
       React.createElement("div", { className: "wb-accent-picker", ref: accentPickerRef },
         React.createElement("div", { className: "wb-color-swatches" },

@@ -24,7 +24,13 @@ from cyrene.core.plugin import (
     RegisteredPlugin,
 )
 from cyrene.plugins import PluginApplicationHost
+from cyrene.plugins.notifications import PluginNotificationHandle
 from cyrene.plugins.topbar_islands import get_topbar_island_registry
+from cyrene.plugins.trust import (
+    pack_declared_elevated_capabilities,
+    pack_trusted_capabilities,
+    set_pack_trusted_capabilities,
+)
 from cyrene.core.plugin.registry import PluginNotFoundError
 from cyrene.workbench.core_adapter.hook_listing import (
     runtime_hook_listing_state,
@@ -193,6 +199,8 @@ def _pack_value(
         "model_count": sum(plugin["kind"] == "model" for plugin in plugins),
         "plugins": plugins,
         "workbench_entries": _workbench_entry_values(pack, entry_visibility),
+        "elevated_capabilities": list(pack_declared_elevated_capabilities(pack)),
+        "trusted_capabilities": list(pack_trusted_capabilities(pack.id)),
         "source": source,
         "source_path": source_path,
         "user_created": _user_created_source(source_value, seeded),
@@ -458,6 +466,20 @@ def plugin_registry_status(
             "workspace_file_types": frontend["file_types"],
             "workspace_actions": frontend["actions"],
             "workspace_project_types": frontend["project_types"],
+            "workbench_slash_commands": frontend["commands"],
+            "notification_categories": frontend["notification_categories"],
+            "notification_channels": frontend["notification_channels"],
+            "workbench_themes": frontend["themes"],
+            "workbench_settings_pages": frontend["settings_pages"],
+            "workbench_pages": frontend["pages"],
+            "workbench_menu_items": frontend["menu_items"],
+            "workbench_composer_items": frontend["composer_items"],
+            "workbench_shortcuts": frontend["shortcuts"],
+            "workbench_search_presenters": frontend["search_presenters"],
+            "markdown_renderers": frontend["markdown_renderers"],
+            "tool_result_renderers": frontend["tool_result_renderers"],
+            "message_decorators": frontend["message_decorators"],
+            "workbench_ui_slots": frontend["ui_slots"],
             "workbench_entries": workbench_entries,
         }
     else:
@@ -508,6 +530,20 @@ def plugin_registry_status(
             "workspace_file_types": frontend["file_types"],
             "workspace_actions": frontend["actions"],
             "workspace_project_types": frontend["project_types"],
+            "workbench_slash_commands": frontend["commands"],
+            "notification_categories": frontend["notification_categories"],
+            "notification_channels": frontend["notification_channels"],
+            "workbench_themes": frontend["themes"],
+            "workbench_settings_pages": frontend["settings_pages"],
+            "workbench_pages": frontend["pages"],
+            "workbench_menu_items": frontend["menu_items"],
+            "workbench_composer_items": frontend["composer_items"],
+            "workbench_shortcuts": frontend["shortcuts"],
+            "workbench_search_presenters": frontend["search_presenters"],
+            "markdown_renderers": frontend["markdown_renderers"],
+            "tool_result_renderers": frontend["tool_result_renderers"],
+            "message_decorators": frontend["message_decorators"],
+            "workbench_ui_slots": frontend["ui_slots"],
             "workbench_entries": workbench_entries,
         }
     with _PLUGIN_STATUS_CACHE_LOCK:
@@ -696,6 +732,8 @@ def register_plugin_routes(
                 "plugin_view_asset_not_found",
             )
         media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        network_origins = host.frontend_view_network_origins(pack_id)
+        connect_src = " ".join(network_origins) if network_origins else "'none'"
         return FileResponse(
             target,
             media_type=media_type,
@@ -705,12 +743,156 @@ def register_plugin_routes(
                     "default-src 'self' data: blob:; "
                     "script-src 'self' 'unsafe-inline'; "
                     "style-src 'self' 'unsafe-inline'; "
+                    "font-src 'self' data: blob:; "
                     "img-src 'self' data: blob: https:; "
                     "media-src 'self' data: blob: https:; "
-                    "connect-src 'none'"
+                    f"connect-src {connect_src}"
                 ),
             },
         )
+
+    @router.get("/api/plugins/packs/{pack_id}/esm/{asset_path:path}")
+    async def api_plugin_esm_asset(pack_id: str, asset_path: str):
+        try:
+            target = host.frontend_esm_path(pack_id, asset_path)
+        except PermissionError:
+            return localized_error_response(
+                "This plugin pack is not trusted to run elevated UI slot modules.",
+                "该插件包未获授权运行高级 UI 插槽模块。",
+                403,
+                "plugin_ui_slot_untrusted",
+            )
+        except (OSError, PluginRegistryError, ValueError):
+            return localized_error_response(
+                "Plugin ESM module not found.",
+                "未找到插件 ESM 模块。",
+                404,
+                "plugin_esm_asset_not_found",
+            )
+        return FileResponse(
+            target,
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @router.put("/api/plugins/packs/{pack_id}/trust")
+    async def api_update_plugin_pack_trust(pack_id: str, request: Request):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or not isinstance(body.get("capabilities"), list):
+                raise ValueError("capabilities must be a list of strings")
+            pack = next(
+                (item for item in host.registry.list_packs() if item.id == pack_id),
+                None,
+            )
+            if pack is None:
+                raise LookupError("plugin pack not found")
+            set_pack_trusted_capabilities(pack_id, body["capabilities"])
+            with _PLUGIN_STATUS_CACHE_LOCK:
+                _PLUGIN_STATUS_CACHE.clear()
+            rev = host.bump_state_revision()
+            try:
+                from cyrene.observability.debug import publish_event_sync
+
+                publish_event_sync({"type": "plugin_registry_changed", "revision": rev})
+            except Exception:
+                pass
+        except LookupError:
+            return localized_error_response(
+                "Plugin pack not found.",
+                "未找到插件包。",
+                404,
+                "plugin_pack_not_found",
+            )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return localized_error_response(
+                "Invalid plugin capability trust settings.",
+                "插件高级能力授权配置无效。",
+                400,
+                "plugin_trust_invalid",
+            )
+        return plugin_registry_status(host)
+
+    @router.post("/api/plugins/packs/{pack_id}/notify")
+    async def api_plugin_pack_notify(pack_id: str, request: Request):
+        if not host.pack_operational(pack_id):
+            return localized_error_response(
+                "Plugin pack is unavailable.",
+                "插件包当前不可用。",
+                404,
+                "plugin_pack_unavailable",
+            )
+        if not host.pack_has_host_capability(pack_id, "notifications"):
+            return localized_error_response(
+                "This plugin pack has not declared the notifications capability.",
+                "该插件包未声明通知发送能力。",
+                403,
+                "plugin_notifications_forbidden",
+            )
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("body must be an object")
+            action = str(body.get("action") or "send").strip().lower()
+            handle = PluginNotificationHandle(pack_id)
+            if action == "dismiss":
+                identifier = str(body.get("id") or body.get("dedupe_key") or "").strip()
+                if not identifier:
+                    raise ValueError("id or dedupe_key is required")
+                return await handle.dismiss(identifier)
+            if action == "update":
+                identifier = str(body.get("id") or body.get("dedupe_key") or "").strip()
+                if not identifier:
+                    raise ValueError("id or dedupe_key is required")
+                patch_fields = {
+                    k: body[k]
+                    for k in (
+                        "title", "body", "category", "tab", "severity",
+                        "group_key", "icon", "progress", "target", "actions",
+                        "delivery", "ttl_seconds", "project_ref", "source_label",
+                        "link_label", "meta", "silent_update",
+                    )
+                    if k in body
+                }
+                return await handle.update(identifier, **patch_fields)
+            if action == "send":
+                send_fields = {
+                    k: body[k]
+                    for k in (
+                        "category", "tab", "severity", "dedupe_key", "group_key",
+                        "icon", "progress", "target", "actions", "delivery",
+                        "ttl_seconds", "project_ref", "source_label",
+                        "link_label", "meta",
+                    )
+                    if k in body
+                }
+                return await handle.send(
+                    title=str(body.get("title") or ""),
+                    body=str(body.get("body") or ""),
+                    **send_fields,
+                )
+            raise ValueError(f"unsupported notify action: {action}")
+        except LookupError:
+            return localized_error_response(
+                "Notification not found.",
+                "未找到该通知。",
+                404,
+                "notification_not_found",
+            )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return localized_error_response(
+                "Invalid plugin notification payload.",
+                "插件通知参数无效。",
+                400,
+                "plugin_notification_invalid",
+            )
+        except RuntimeError as exc:
+            return localized_error_response(
+                str(exc),
+                str(exc),
+                429 if "rate limit" in str(exc).lower() else 400,
+                "plugin_notification_failed",
+            )
 
     @router.post("/api/plugins/packs/{pack_id}/call")
     async def api_call_plugin_frontend(pack_id: str, request: Request):

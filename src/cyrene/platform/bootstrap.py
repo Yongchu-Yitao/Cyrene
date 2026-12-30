@@ -18,7 +18,7 @@ from cyrene.config import (
 from cyrene.platform.context import HostMode, RuntimeContext
 from cyrene.platform.database import init_db
 from cyrene.platform.inbox import ensure_inbox
-from cyrene.platform.paths import PATHS, cleanup_temporary_artifacts
+from cyrene.platform.paths import PATHS, cleanup_temporary_artifacts, cleanup_workspace_ephemeral
 from cyrene.platform.task_lifecycle import cancel_and_wait
 
 logger = logging.getLogger(__name__)
@@ -66,6 +66,7 @@ async def initialize_runtime(
             directory.mkdir(parents=True, exist_ok=True)
         if clean_temp and "temp_cleanup" not in context.initialized_components:
             cleanup_temporary_artifacts(context.paths.temp)
+            cleanup_workspace_ephemeral(context.paths.workspace)
             context.initialized_components.add("temp_cleanup")
 
         if "core" not in context.initialized_components:

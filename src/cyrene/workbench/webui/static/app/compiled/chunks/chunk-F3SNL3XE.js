@@ -1,0 +1,1 @@
+import{a as e}from"./chunk-SFJOTEXF.js";function o(t){if(!t)return"";if(typeof t=="string")return t;try{var r=e.api();if(r&&typeof r.errorText=="function")return r.errorText(t)}catch{}if(t.message||t.detail||t.error)return String(t.message||t.detail||t.error);try{return JSON.stringify(t)}catch{return String(t)}}export{o as a};

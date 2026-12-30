@@ -746,8 +746,15 @@ function wbSuppressOnScreenNotifications(payload, view, model) {
 // Convert the stable locator stored with a notification into the same payload
 // used by global-search navigation. Keeping one navigation path means a click
 // can open an already-mounted module or wait for that module to finish loading.
+function wbExplicitNotificationTarget(item) {
+  if (!item || !item.target || typeof item.target !== "object" || !item.target.type) return null;
+  return Object.assign({ projectId: item.projectId || "", notificationId: item.id || "" }, item.target);
+}
+
 function wbNotificationNavigationTarget(item) {
   if (!item) return null;
+  var explicit = wbExplicitNotificationTarget(item);
+  if (explicit) return explicit;
   var meta = item.meta && typeof item.meta === "object" ? item.meta : {};
   var base = {
     projectId: item.projectId || "",

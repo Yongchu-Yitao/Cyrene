@@ -1,8 +1,7 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { openFileContextMenu, openUrlContextMenu } from "../../shared/file-context-menu/index.jsx"
-import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
+import { AnchoredPopoverPortal, useAnchoredPopover } from "../../shared/overlay/anchored-popover.jsx"
 import { WbcHoverMarquee } from "../chat/rail.jsx"
-import { readTopbarMenuTop, readTopbarPortalTheme } from "./topbar-presentation.jsx"
 import { wbSessionStatusLabel, WorkbenchSessionStatusIcon, WorkbenchAssetIcon } from "./topbar-session-view.jsx"
 import {
   WorkbenchNotifDropletSatellite,
@@ -90,96 +89,79 @@ function WorkbenchPinChip({ resource, t, onOpenPinnedResource, onUnpinResource, 
 }
 
 function WorkbenchPinnedPopover({ menu, resources, t, onClose, onOpenPinnedResource, onUnpinResource, onCopyReference }) {
-  useWbEffect(function () {
-    if (!menu) return undefined;
-    wbSetBrowserOverlayObscured(1);
-    function onKey(event) { if (event.key === "Escape") onClose(); }
-    window.addEventListener("resize", onClose);
-    document.addEventListener("keydown", onKey);
-    return function () {
-      wbSetBrowserOverlayObscured(-1);
-      window.removeEventListener("resize", onClose);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [!!menu]);
-
-  if (!menu || typeof ReactDOM === "undefined") return null;
-  var portalCls = "workbench-session-menu-portal workbench-pinned-popover-portal" + (menu.closing ? " is-closing" : "");
-  var popoverStyle = {
-    ...menu.portalTheme,
-    left: menu.left,
-    top: menu.top,
-    transformOrigin: (menu.originX || 170) + "px 0px",
-  };
-  return ReactDOM.createPortal((
-    <div className={portalCls} style={menu.portalTheme}>
-      <div className="workbench-session-menu-scrim" onPointerDown={onClose} />
-      <div className="workbench-account-menu workbench-pinned-popover" role="dialog" aria-label={t("workbench.resourceShelf.title", "Pinned resources")} style={popoverStyle}>
-        <div className="workbench-pinned-popover-head">
-          <strong>{t("workbench.resourceShelf.title", "Pinned resources")}</strong>
-          <span className="workbench-island-badge">{resources.length}</span>
-        </div>
-        {resources.length ? (
-          <div className="workbench-pinned-popover-list">
-            {resources.map(function (resource) {
-              var label = wbResourceLabel(resource, t);
-              return (
-                <div
-                  key={resource.id}
-                  className="workbench-pinned-popover-row"
-                  data-cyrene-context-menu={resource.kind === "file" || (resource.kind === "browser" && resource.url) ? "true" : undefined}
-                  onContextMenu={resource.kind === "file" ? function (event) {
-                    onClose();
-                    openFileContextMenu(event, resource.file && Object.keys(resource.file).length ? resource.file : resource, {
-                      chatId: resource.ownerSessionId,
-                      projectId: resource.ownerProjectId,
-                      onPreview: onOpenPinnedResource ? function () { onOpenPinnedResource(resource); } : null,
-                      trailingItems: onUnpinResource ? [{
-                        id: "unpin-popover-file",
-                        label: t("workbench.resourceShelf.remove", "Remove from topbar"),
-                        icon: "x",
-                        danger: true,
-                        onSelect: function () { onUnpinResource(resource); },
-                      }] : [],
-                    });
-                  } : (resource.kind === "browser" && resource.url ? function (event) {
-                    onClose();
-                    openUrlContextMenu(event, { url: resource.url, title: label, chatId: resource.ownerSessionId, tabId: resource.tabId }, {
-                      chatId: resource.ownerSessionId,
-                      onOpenBuiltIn: onOpenPinnedResource ? function () { onOpenPinnedResource(resource); } : null,
-                      trailingItems: onUnpinResource ? [{
-                        id: "unpin-popover-browser",
-                        label: t("workbench.resourceShelf.remove", "Remove from topbar"),
-                        icon: "x",
-                        danger: true,
-                        onSelect: function () { onUnpinResource(resource); },
-                      }] : [],
-                    });
-                  } : undefined)}
-                >
-                  <button type="button" className="workbench-pinned-popover-open" onClick={function () { onClose(); onOpenPinnedResource && onOpenPinnedResource(resource); }}>
-                    <span className={"workbench-island-pin-chip-icon " + String(resource.kind || "")} aria-hidden="true"><WorkbenchResourceIcon resource={resource} /></span>
-                    <span className="workbench-pinned-popover-copy"><b>{label}</b>{resource.url || resource.path ? <small>{resource.url || resource.path}</small> : null}</span>
-                  </button>
-                  <button type="button" className="workbench-pinned-popover-action" title={t("workbench.resourceShelf.copyReference", "Copy reference")} aria-label={t("workbench.resourceShelf.copyReference", "Copy reference")} onClick={function () { onCopyReference && onCopyReference(resource); }}>
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></svg>
-                  </button>
-                  <button type="button" className="workbench-pinned-popover-action danger" title={t("workbench.resourceShelf.remove", "Remove from topbar")} aria-label={t("workbench.resourceShelf.remove", "Remove from topbar")} onClick={function () { onUnpinResource && onUnpinResource(resource); }}>
-                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><path d="m4.5 4.5 7 7m0-7-7 7" /></svg>
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="workbench-pinned-popover-empty">
-            <b>{t("workbench.island.emptyPins", "No pinned resources yet")}</b>
-            <span>{t("workbench.resourceShelf.dropHint", "Drag a conversation, file, selected text, browser, or knowledge item here to pin it")}</span>
-          </div>
-        )}
+  return (
+    <AnchoredPopoverPortal
+      menu={menu}
+      onClose={onClose}
+      portalClassName="workbench-pinned-popover-portal"
+      dialogClassName="workbench-account-menu workbench-pinned-popover"
+      ariaLabel={t("workbench.resourceShelf.title", "Pinned resources")}
+      defaultOriginX={170}
+    >
+      <div className="workbench-pinned-popover-head">
+        <strong>{t("workbench.resourceShelf.title", "Pinned resources")}</strong>
+        <span className="workbench-island-badge">{resources.length}</span>
       </div>
-    </div>
-  ), document.body);
+      {resources.length ? (
+        <div className="workbench-pinned-popover-list">
+          {resources.map(function (resource) {
+            var label = wbResourceLabel(resource, t);
+            return (
+              <div
+                key={resource.id}
+                className="workbench-pinned-popover-row"
+                data-cyrene-context-menu={resource.kind === "file" || (resource.kind === "browser" && resource.url) ? "true" : undefined}
+                onContextMenu={resource.kind === "file" ? function (event) {
+                  onClose();
+                  openFileContextMenu(event, resource.file && Object.keys(resource.file).length ? resource.file : resource, {
+                    chatId: resource.ownerSessionId,
+                    projectId: resource.ownerProjectId,
+                    onPreview: onOpenPinnedResource ? function () { onOpenPinnedResource(resource); } : null,
+                    trailingItems: onUnpinResource ? [{
+                      id: "unpin-popover-file",
+                      label: t("workbench.resourceShelf.remove", "Remove from topbar"),
+                      icon: "x",
+                      danger: true,
+                      onSelect: function () { onUnpinResource(resource); },
+                    }] : [],
+                  });
+                } : (resource.kind === "browser" && resource.url ? function (event) {
+                  onClose();
+                  openUrlContextMenu(event, { url: resource.url, title: label, chatId: resource.ownerSessionId, tabId: resource.tabId }, {
+                    chatId: resource.ownerSessionId,
+                    onOpenBuiltIn: onOpenPinnedResource ? function () { onOpenPinnedResource(resource); } : null,
+                    trailingItems: onUnpinResource ? [{
+                      id: "unpin-popover-browser",
+                      label: t("workbench.resourceShelf.remove", "Remove from topbar"),
+                      icon: "x",
+                      danger: true,
+                      onSelect: function () { onUnpinResource(resource); },
+                    }] : [],
+                  });
+                } : undefined)}
+              >
+                <button type="button" className="workbench-pinned-popover-open" onClick={function () { onClose(); onOpenPinnedResource && onOpenPinnedResource(resource); }}>
+                  <span className={"workbench-island-pin-chip-icon " + String(resource.kind || "")} aria-hidden="true"><WorkbenchResourceIcon resource={resource} /></span>
+                  <span className="workbench-pinned-popover-copy"><b>{label}</b>{resource.url || resource.path ? <small>{resource.url || resource.path}</small> : null}</span>
+                </button>
+                <button type="button" className="workbench-pinned-popover-action" title={t("workbench.resourceShelf.copyReference", "Copy reference")} aria-label={t("workbench.resourceShelf.copyReference", "Copy reference")} onClick={function () { onCopyReference && onCopyReference(resource); }}>
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></svg>
+                </button>
+                <button type="button" className="workbench-pinned-popover-action danger" title={t("workbench.resourceShelf.remove", "Remove from topbar")} aria-label={t("workbench.resourceShelf.remove", "Remove from topbar")} onClick={function () { onUnpinResource && onUnpinResource(resource); }}>
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><path d="m4.5 4.5 7 7m0-7-7 7" /></svg>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="workbench-pinned-popover-empty">
+          <b>{t("workbench.island.emptyPins", "No pinned resources yet")}</b>
+          <span>{t("workbench.resourceShelf.dropHint", "Drag a conversation, file, selected text, browser, or knowledge item here to pin it")}</span>
+        </div>
+      )}
+    </AnchoredPopoverPortal>
+  );
 }
 
 function useIslandViewport() {
@@ -653,50 +635,14 @@ function wbIslandGeometry(topo, sizes, notifSplit, statusSplit, sideSplit) {
 }
 
 function usePinnedPopoverState() {
-  var [menu, setMenu] = useWbState(null);
-  var closeTimerRef = useWbRef(0);
-
-  useWbEffect(function () {
-    return function () {
-      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    };
-  }, []);
-
-  function close() {
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    var reduced = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) {
-      closeTimerRef.current = 0;
-      setMenu(null);
-      return;
-    }
-    setMenu(function (cur) { return cur ? Object.assign({}, cur, { closing: true }) : cur; });
-    closeTimerRef.current = setTimeout(function () {
-      closeTimerRef.current = 0;
-      setMenu(null);
-    }, 150);
-  }
-
+  var pop = useAnchoredPopover({ width: 340, align: "center", originPad: 16 });
   function toggle(event) {
     event.preventDefault();
     event.stopPropagation();
-    if (menu && !menu.closing) { close(); return; }
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = 0;
-    var rect = event.currentTarget.getBoundingClientRect();
-    var width = Math.min(340, window.innerWidth - 16);
-    var left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 8));
-    var originX = Math.max(16, Math.min(width - 16, Math.round(rect.left + rect.width / 2 - left)));
-    setMenu({
-      left: left,
-      top: Math.min(window.innerHeight - 16, readTopbarMenuTop(rect)),
-      originX: originX,
-      portalTheme: readTopbarPortalTheme(),
-      closing: false,
-    });
+    if (pop.isOpen) { pop.close(); return; }
+    pop.open(event.currentTarget);
   }
-
-  return { menu: menu, isOpen: !!(menu && !menu.closing), toggle: toggle, close: close };
+  return { menu: pop.menu, isOpen: pop.isOpen, toggle: toggle, close: pop.close };
 }
 
 function wbIslandMeasureKey(topo, notifSplit, statusSplit, sideSplit, unreadCount, notifCtrl, statusCtrl, dragInFlight, props) {
@@ -750,7 +696,7 @@ function WorkbenchTopbarIsland(props) {
       <WorkbenchStatusDropletSatellite activeKinds={statusCtrl.activeKinds} broadcastText={statusCtrl.broadcastText} menuOpen={statusCtrl.isOpen} statusWidth={geo.statusWidth} statusGap={geo.statusGap} ready={geo.ready} statusMeasureRef={measureRefs.status} onToggleMenu={statusCtrl.toggle} onKeyDown={props.onKeyDown} t={props.t} />
       <WorkbenchSideRestoreDroplet sideSplit={sideSplit} sideGap={geo.sideGap} ready={geo.ready} onExpandChatSide={props.onExpandChatSide} onKeyDown={props.onKeyDown} t={props.t} />
       <WorkbenchPinnedPopover menu={pinnedPop.menu} resources={props.resources} t={props.t} onClose={pinnedPop.close} onOpenPinnedResource={props.onOpenPinnedResource} onUnpinResource={props.onUnpinResource} onCopyReference={props.onCopyResourceReference} />
-      <WorkbenchNotifPopoverPortal menu={notifCtrl.menu} notifications={props.notifications} tab={notifCtrl.tab} busy={notifCtrl.busy} onTabChange={notifCtrl.setTab} onMarkAllRead={notifCtrl.markAllRead} onMarkOneRead={notifCtrl.markOneRead} onOpenItem={notifCtrl.openItem} onSettings={notifCtrl.openSettings} onClose={notifCtrl.close} t={props.t} />
+      <WorkbenchNotifPopoverPortal menu={notifCtrl.menu} notifications={props.notifications} tab={notifCtrl.tab} busy={notifCtrl.busy} busyActionKey={notifCtrl.busyActionKey} onTabChange={notifCtrl.setTab} onMarkAllRead={notifCtrl.markAllRead} onMarkOneRead={notifCtrl.markOneRead} onDismissItem={notifCtrl.dismissItem} onRunAction={notifCtrl.runAction} onOpenItem={notifCtrl.openItem} onSettings={notifCtrl.openSettings} onClose={notifCtrl.close} t={props.t} />
       <WorkbenchStatusPopoverPortal menu={statusCtrl.menu} snap={statusCtrl.snap} onStopKind={statusCtrl.stopKind} onStopAll={statusCtrl.stopAll} onSettings={statusCtrl.openSettings} onClose={statusCtrl.close} t={props.t} />
     </div>
   );

@@ -207,14 +207,12 @@ test("icon visibility defaults to hidden in dot and shown in full, with custom o
   const { resolveIslandShowIcon, resolveDotNoIconContent } = loadJsxModule(
     "features/shell/topbar-plugin-island.jsx",
     {
-      workbenchServices: {},
-      wbSetBrowserOverlayObscured: () => {},
+      AnchoredPopoverPortal: () => null,
+      computeAnchoredBounds: () => ({ left: 0, top: 52, originX: 160, width: 320, portalTheme: {} }),
       PluginFrontendService: {},
       PluginView: () => null,
       pluginLocalizedField: () => "",
       wbcSetPluginViewDrag: () => {},
-      readTopbarMenuTop: () => 52,
-      readTopbarPortalTheme: () => ({}),
       pluginIslandGlyph: () => null,
     },
   );
@@ -239,8 +237,10 @@ test("icon visibility defaults to hidden in dot and shown in full, with custom o
 });
 
 test("plugin icon catalog includes expanded built-ins and safe custom asset URL builder", () => {
+  const iconReg = loadJsxModule("shared/icons/icon-registry.jsx");
   const { PLUGIN_ICON_NAMES, resolvePluginIconAssetUrl } = loadJsxModule(
     "features/shell/plugin-icons.jsx",
+    iconReg,
   );
   assert.ok(PLUGIN_ICON_NAMES.length >= 25);
   assert.ok(PLUGIN_ICON_NAMES.includes("gauge"));

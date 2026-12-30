@@ -1,4 +1,7 @@
 import { PersonalAssistantPage } from "./assistant-page.jsx"
+import { WorkbenchPluginPage } from "./plugin-page.jsx"
+import { WorkbenchPluginViewModal } from "../../platform/plugins.jsx"
+import { PluginSafeModeBanner, PluginSlot } from "../../platform/plugin-slots.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WorkbenchTopbar } from "./topbar.jsx"
 import { ConversationBoard } from "../chat/conversation-board.jsx"
@@ -263,6 +266,12 @@ function WorkbenchModuleSurfaces({ context }) {
     </WorkbenchStableSurface>}
     <WorkbenchChatModuleSurface context={context} />
     <WorkbenchSecondaryModuleSurfaces context={context} />
+    {context.presentation.isPluginPage && <WorkbenchStableSurface active={true} enterMotion={true}>
+      <WorkbenchPluginPage pageId={context.navigation.fullPage} project={context.store.activeProject} t={context.t} />
+    </WorkbenchStableSurface>}
+    <PluginSafeModeBanner t={context.t} />
+    <PluginSlot name="shell.overlay" context={{ activePage: context.navigation.fullPage, projectId: context.store.activeProject && context.store.activeProject.id || "" }} />
+    <WorkbenchPluginViewModal />
   </>;
 }
 

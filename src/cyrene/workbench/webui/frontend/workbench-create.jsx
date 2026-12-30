@@ -1,4 +1,5 @@
 import { workbenchServices } from "./shared/runtime/services.jsx"
+import { wbErrorText } from "./shared/errors.jsx"
 import { wbSetBrowserOverlayObscured } from "./shared/browser/overlays.jsx"
 import { ProjectColorSwatches } from "./features/shell/project-edit-parts.jsx"
 
@@ -8,14 +9,6 @@ var PROJECT_COLORS = ["#7c6cf0", "#3b82f6", "#22c08a", "#f5a623", "#ef4d57", "#a
 
 function T(key, params, fallback) {
   return workbenchServices.i18n().t(key, params, fallback);
-}
-
-function errorText(error) {
-  try {
-    var api = workbenchServices.api();
-    if (api && typeof api.errorText === "function") return api.errorText(error);
-  } catch (ignored) {}
-  return String((error && error.message) || error || "");
 }
 
 function ProjectIcon({ name, size }) {
@@ -242,7 +235,7 @@ function WorkbenchNewProjectModal(props) {
       if (result && result.path) setWorkspacePath(result.path);
       else if (result && result.error) setError(result.error);
     }).catch(function (err) {
-      setError(errorText(err));
+      setError(wbErrorText(err));
     }).finally(function () { setPickingPath(false); });
   }
 
@@ -254,7 +247,7 @@ function WorkbenchNewProjectModal(props) {
       name: trimmedName, description: description.trim(), icon: icon,
       color: color, workspacePath: workspacePath.trim() || undefined,
     })).catch(function (err) {
-      setError(errorText(err));
+      setError(wbErrorText(err));
       setBusy(false);
     });
   }

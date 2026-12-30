@@ -62,10 +62,9 @@ test("left gooey cluster splits on work page and merges rightward on other pages
 test("runtime dock sorts running terminals first and filters exited one-shot terminals", () => {
   const { sortDockTerminals, isPluginToolActive } = loadShellModule("features/shell/topbar-runtime-dock.jsx", {
     "../../shared/runtime/services.jsx": { workbenchServices: {} },
-    "../../shared/browser/overlays.jsx": { wbSetBrowserOverlayObscured: () => {} },
+    "../../shared/overlay/anchored-popover.jsx": { AnchoredPopoverPortal: () => null, useAnchoredPopover: () => ({ menu: null, isOpen: false, open: () => {}, close: () => {}, patch: () => {} }) },
     "../../platform/plugins.jsx": { pluginLocalizedField: () => "" },
     "../../workbench-chat.jsx": { wbcSetPluginViewDrag: () => {}, wbcSetResourceDrag: () => {} },
-    "./topbar-presentation.jsx": { readTopbarMenuTop: () => 52, readTopbarPortalTheme: () => ({}) },
   })
 
   const sorted = sortDockTerminals([

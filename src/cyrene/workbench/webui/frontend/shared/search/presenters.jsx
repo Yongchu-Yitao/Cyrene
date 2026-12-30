@@ -1,4 +1,5 @@
 import { DATA } from "../../platform/data-store.jsx"
+import { pluginLocalizedField } from "../../platform/plugins.jsx"
 import { workbenchServices } from "../runtime/services.jsx"
 
 var SEARCH_TYPES = [
@@ -482,11 +483,32 @@ function renderSkeletonRows() {
   );
 }
 
+function getPluginSearchMeta() {
+  try {
+    var list = workbenchServices.pluginContributions().searchPresenters();
+    var extraTypes = [];
+    var extraOrder = [];
+    var extraLabels = {};
+    list.forEach(function (item) {
+      var id = String(item && item.result_type || "");
+      if (!id) return;
+      var title = pluginLocalizedField(item, "title") || item.title || id;
+      extraTypes.push({ id: id, labelKey: "", title: title });
+      extraOrder.push(id);
+      extraLabels[id] = title;
+    });
+    return { extraTypes: extraTypes, extraOrder: extraOrder, extraLabels: extraLabels };
+  } catch (error) {
+    return { extraTypes: [], extraOrder: [], extraLabels: {} };
+  }
+}
+
 export {
   SEARCH_TYPES,
   SEARCH_TYPE_ORDER,
   SEARCH_GROUP_KEYS,
   SearchIcon,
+  getPluginSearchMeta,
   getQuickActionEntries,
   getIdleCommandEntries,
   matchCommands,

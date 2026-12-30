@@ -335,6 +335,7 @@ def test_remote_desktop_frontend_and_electron_host_are_packaged():
         root
         / "src/cyrene/workbench/webui/frontend/platform/plugins.jsx"
     ).read_text(encoding="utf-8")
+    plugin_host += (root / "src/cyrene/workbench/webui/frontend/shared/iframe/sandbox-bridge.jsx").read_text(encoding="utf-8")
     application = (
         root
         / "src/cyrene/plugins/builtin/cyrene_remote_desktop/application.py"
@@ -537,7 +538,7 @@ def test_remote_desktop_frontend_and_electron_host_are_packaged():
     assert ':root[data-theme="light"]' in plugin_styles
     assert "color: var(--text)" in plugin_styles
     assert 'type: "theme"' in plugin_host
-    assert "themeObserver.observe" in plugin_host
+    assert "workbenchServices.theme().subscribe(postTheme)" in plugin_host
     assert "applyTheme(context.theme)" in plugin_ui
     assert '"local_bind": {"host": "127.0.0.1", "port": 0}' in providers
     assert "rdp_port_occupied_by_other_service" in providers

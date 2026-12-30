@@ -22,7 +22,17 @@ _ACTION_OUTPUTS = frozenset({"diagnostics", "artifact", "endpoint", "terminal"})
 _PLUGIN_IFRAME_PERMISSIONS = frozenset({
     "autoplay", "camera", "display-capture", "microphone",
 })
-_PLUGIN_HOST_CAPABILITIES = frozenset({"clipboard_text"})
+_PLUGIN_HOST_CAPABILITIES = frozenset({
+    "clipboard_text",
+    "theme_tokens",
+    "ui_feedback",
+    "notifications",
+    "navigation",
+    "context_read",
+    "composer_draft",
+    "events_subscribe",
+})
+_CLIENT_ACTION_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 _EXTENSION_DEPENDENCY = re.compile(
     r"^(?:toolchain|cli):[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
 )
@@ -265,9 +275,10 @@ class WorkbenchSlashCommandContribution:
                 "Workbench slash command workflow_service and workflow_action must be declared together"
             )
         if self.execution == "client":
-            object.__setattr__(
-                self, "client_action", _identifier(self.client_action, "Workbench slash command client_action")
-            )
+            action = str(self.client_action or "").strip()
+            if not _CLIENT_ACTION_IDENTIFIER.fullmatch(action):
+                raise ValueError(f"invalid Workbench slash command client_action: {action!r}")
+            object.__setattr__(self, "client_action", action)
             if self.workflow_service or self.workflow_action or self.system_prompt:
                 raise ValueError(
                     "Client Workbench slash command cannot declare workflow_service, workflow_action, or system_prompt"
@@ -495,6 +506,14 @@ def _validate_frontend_views(views: Any) -> set[str]:
                 _PLUGIN_HOST_CAPABILITIES,
                 "Plugin frontend view host_capabilities",
             )
+        if "network_origins" in raw:
+            from .ui_contributions import validate_network_origin
+
+            origins = raw.get("network_origins")
+            if not isinstance(origins, (list, tuple)):
+                raise TypeError("Plugin frontend view network_origins must be an array")
+            for origin in origins:
+                validate_network_origin(origin)
     return view_ids
 
 
@@ -713,6 +732,9 @@ def validate_workbench_contributions(pack: PluginPack) -> None:
     _require_unique_ids(workspace_actions(pack), kind="Workspace action", pack_id=pack.id)
     _require_unique_ids(workspace_project_types(pack), kind="Workspace project type", pack_id=pack.id)
     _require_unique_ids(workbench_slash_commands(pack), kind="Workbench command", pack_id=pack.id)
+    from .ui_contributions import validate_extended_ui_contributions
+
+    validate_extended_ui_contributions(pack, view_ids)
 
 
 __all__ = [

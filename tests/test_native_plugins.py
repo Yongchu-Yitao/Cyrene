@@ -174,12 +174,13 @@ def test_seeded_canonical_plugins_complete_toolbox_chain(tmp_path):
             "Edit",
             "Glob",
             "Grep",
+            "Trash",
         }
         direct_names = {
             definition["function"]["name"]
             for definition in registry.direct_tool_definitions()
         }
-        assert {"Edit", "Glob", "Grep", "ask_user"} <= direct_names
+        assert {"Edit", "Glob", "Grep", "Trash", "ask_user"} <= direct_names
 
         globbed = await runtime.call(
             "Glob",
@@ -569,7 +570,7 @@ def test_frozen_build_reads_the_packaged_canonical_tree(tmp_path, monkeypatch):
     (pack / "__init__.py").write_bytes(b"pack\n")
     for name in ("__init__.py", "application.py", "schedule_spec.py", "tools.py"):
         (schedule_pack / name).write_bytes(name.encode("utf-8"))
-    for name in ("edit.py", "glob.py", "grep.py", "ask_user.py"):
+    for name in ("edit.py", "glob.py", "grep.py", "trash.py", "ask_user.py"):
         (canonical / name).write_bytes(name.encode("utf-8"))
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -586,5 +587,6 @@ def test_frozen_build_reads_the_packaged_canonical_tree(tmp_path, monkeypatch):
         "edit.py": b"edit.py",
         "glob.py": b"glob.py",
         "grep.py": b"grep.py",
+        "trash.py": b"trash.py",
         "ask_user.py": b"ask_user.py",
     }

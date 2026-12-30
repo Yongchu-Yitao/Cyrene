@@ -39,6 +39,7 @@ MUTATING_ASSISTANT_TOOLS = frozenset({
     "card.archive",
     "Write",
     "Edit",
+    "Trash",
 })
 
 

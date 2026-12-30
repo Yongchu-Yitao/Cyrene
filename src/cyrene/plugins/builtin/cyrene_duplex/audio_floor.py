@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 import logging
+import time
 from typing import Any
 from uuid import uuid4
 import zlib
@@ -13,10 +14,16 @@ from cyrene.localization import localized
 
 from .models import DuplexInput, PlaybackWatermark, SpokenSegment, UtteranceProjection
 from .protocol import BINARY_FRAME_AUDIO_DOWN, pack_binary_audio_frame
-from .runtime_state import DuplexHostPort, SessionRuntime
+from .runtime_state import (
+    DuplexHostPort,
+    SessionRuntime,
+    host_live_pending_question,
+    host_session_status,
+)
 from .store import DuplexStore
 from .voice_adapters import (
     ApiVoiceCapabilities,
+    CyreneApiVoiceEgress,
     VoiceSentenceBuffer,
     resolve_api_voice_capabilities,
 )
@@ -246,15 +253,30 @@ class AudioFloorManager:
         self.voice_ingress = voice_ingress
         self.voice_egress: ApiVoiceEgressPort = voice_egress or NullApiVoiceEgress()
         self._voice_capabilities_fn = voice_capabilities_fn
+        self._voice_caps_cache: ApiVoiceCapabilities | None = None
+        self._voice_caps_cached_at: float = 0.0
+        self._voice_caps_ttl_s: float = 2.0
         self._schedule_fn = schedule_fn
         self._voice_wake_delay_ms = max(0, int(voice_wake_delay_ms))
 
-    def voice_capabilities(self) -> ApiVoiceCapabilities:
+    def voice_capabilities(self, *, force_refresh: bool = False) -> ApiVoiceCapabilities:
         if self._voice_capabilities_fn is not None:
             return self._voice_capabilities_fn()
-        if self.voice_ingress is None or self.voice_egress.provider_id == "disabled":
+        if self.voice_ingress is None or isinstance(self.voice_egress, NullApiVoiceEgress):
             return ApiVoiceCapabilities()
-        return resolve_api_voice_capabilities()
+        if not isinstance(self.voice_egress, CyreneApiVoiceEgress) and self.voice_egress.provider_id == "disabled":
+            return ApiVoiceCapabilities()
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and self._voice_caps_cache is not None
+            and (now - self._voice_caps_cached_at) < self._voice_caps_ttl_s
+        ):
+            return self._voice_caps_cache
+        resolved = resolve_api_voice_capabilities()
+        self._voice_caps_cache = resolved
+        self._voice_caps_cached_at = now
+        return resolved
 
     def is_assistant_speaking(self, rt: SessionRuntime) -> bool:
         if not rt.voice_mode:
@@ -324,7 +346,7 @@ class AudioFloorManager:
             effective_gen = (
                 int(min_generation)
                 if min_generation is not None
-                else int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+                else self.store.get_generation(rt.session_id)
             )
             self._emit(
                 rt.session_id,
@@ -587,7 +609,7 @@ class AudioFloorManager:
         first_segment: SpokenSegment,
         append: bool = False,
     ) -> None:
-        current_gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+        current_gen = self.store.get_generation(rt.session_id)
         if not rt.voice_mode or generation < current_gen or audio_epoch < rt.audio_epoch:
             return
         cancel_event = rt.tts_cancel_event
@@ -638,7 +660,7 @@ class AudioFloorManager:
                 utterance_id=utterance_id,
                 cancel_event=cancel_event,
             ):
-                latest_gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+                latest_gen = self.store.get_generation(rt.session_id)
                 if not rt.voice_mode or cancel_event.is_set() or generation < latest_gen or audio_epoch < rt.audio_epoch:
                     break
                 rt.tts_seq = (rt.tts_seq + 1) & 0xFFFF
@@ -684,7 +706,7 @@ class AudioFloorManager:
         segment: SpokenSegment,
         append: bool = False,
     ) -> None:
-        current_gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+        current_gen = self.store.get_generation(rt.session_id)
         if not rt.voice_mode or generation < current_gen or audio_epoch < rt.audio_epoch:
             return
         cancel_event = rt.tts_cancel_event
@@ -696,7 +718,7 @@ class AudioFloorManager:
             utterance_id=utterance_id,
             cancel_event=cancel_event,
         ):
-            latest_gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+            latest_gen = self.store.get_generation(rt.session_id)
             if not rt.voice_mode or cancel_event.is_set() or generation < latest_gen or audio_epoch < rt.audio_epoch:
                 break
             rt.tts_seq = (rt.tts_seq + 1) & 0xFFFF
@@ -733,23 +755,33 @@ class AudioFloorManager:
             self._emit_binary(rt.session_id, frame_bytes)
 
     async def set_voice_mode(self, rt: SessionRuntime, *, enabled: bool, wake_agent: bool = True, reason: str = "") -> dict[str, Any]:
-        caps = self.voice_capabilities()
+        caps = self.voice_capabilities(force_refresh=True)
         if enabled and not caps.voice_duplex:
             self._emit(rt.session_id, "voice.unavailable", {"code": "api_voice_not_configured", "capabilities": caps.as_dict()})
             return {"ok": False, "enabled": False, "code": "api_voice_not_configured", "capabilities": caps.as_dict()}
+        rt.voice_mode_revision += 1
+        self.cancel_voice_wakeup(rt)
         if not enabled:
             return await self._disable_voice_mode(rt, caps=caps, reason=reason)
         return await self._enable_voice_mode(rt, caps=caps, wake_agent=wake_agent)
 
+    def _superseded_mode(self, rt: SessionRuntime) -> dict[str, Any]:
+        return {
+            "ok": True, "enabled": rt.voice_mode, "superseded": True,
+            "woke_agent": False, "generation": self.store.get_generation(rt.session_id),
+        }
+
     async def _disable_voice_mode(self, rt: SessionRuntime, *, caps: ApiVoiceCapabilities, reason: str) -> dict[str, Any]:
+        revision = rt.voice_mode_revision
         rt.voice_mode = False
         rt.barge_in_interrupted_at_ms = 0
-        self.cancel_voice_wakeup(rt)
         rt.sentence_buffer.reset()
         if self.voice_ingress is not None and hasattr(self.voice_ingress, "clear_session"):
             self.voice_ingress.clear_session(rt.session_id)
         gen = self.store.bump_generation(rt.session_id)
         await self.abort_tts_below(rt, gen)
+        if revision != rt.voice_mode_revision or rt.voice_mode:
+            return self._superseded_mode(rt)
         stop_reason = str(reason or "voice_mode_stopped").strip() or "voice_mode_stopped"
         self._emit(
             rt.session_id,
@@ -761,22 +793,29 @@ class AudioFloorManager:
         return {"ok": True, "enabled": False, "woke_agent": False, "reason": stop_reason, "generation": gen, "capabilities": caps.as_dict()}
 
     async def _enable_voice_mode(self, rt: SessionRuntime, *, caps: ApiVoiceCapabilities, wake_agent: bool) -> dict[str, Any]:
+        revision, token = rt.voice_mode_revision, rt.voice_wake_token
         rt.voice_mode = True
         self._ensure_tts_worker(rt)
-        gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
-        status = self.host.session_status(rt.session_id)
+        status = await host_session_status(self.host, rt.session_id)
+        if revision != rt.voice_mode_revision or not rt.voice_mode:
+            return self._superseded_mode(rt)
+        gen = self.store.get_generation(rt.session_id)
+        wake_agent = wake_agent and token == rt.voice_wake_token
         woke_agent = False
         wake_scheduled = False
         self._emit(rt.session_id, "voice.mode.changed", {"enabled": True, "state": "listening", "capabilities": caps.as_dict()}, generation=gen)
         if wake_agent and status == "idle":
             if self._voice_wake_delay_ms <= 0 and self._schedule_fn is None:
-                self.cancel_voice_wakeup(rt)
-                woke_agent = await self._run_idle_voice_wakeup(rt, rt.voice_wake_token)
+                woke_agent = await self._run_idle_voice_wakeup(rt, token)
+                if revision != rt.voice_mode_revision or not rt.voice_mode:
+                    return self._superseded_mode(rt)
             else:
                 wake_scheduled = True
                 self._schedule_idle_voice_wakeup(rt)
         elif wake_agent and status == "awaiting_user":
-            pending = self.host.live_pending_question(rt.session_id) or {}
+            pending = (await host_live_pending_question(self.host, rt.session_id)) or {}
+            if revision != rt.voice_mode_revision or not rt.voice_mode or token != rt.voice_wake_token:
+                return self._superseded_mode(rt)
             spoken = _pending_voice_prompt(str(pending.get("text") or "").strip())
             utt_id = f"voice_pending_{uuid4().hex[:8]}"
             self.supersede_tts_audio(rt, reason="voice_pending_prompt", new_utterance_id=utt_id, min_generation=gen, emit_flush=True)
@@ -784,16 +823,18 @@ class AudioFloorManager:
         return {"ok": True, "enabled": True, "woke_agent": woke_agent, "wake_scheduled": wake_scheduled, "wake_delay_ms": self._voice_wake_delay_ms, "generation": gen, "capabilities": caps.as_dict()}
 
     async def _run_idle_voice_wakeup(self, rt: SessionRuntime, expected_token: int) -> bool:
+        if not rt.voice_mode or rt.voice_wake_token != expected_token:
+            return False
         if (
-            not rt.voice_mode
+            await host_session_status(self.host, rt.session_id) != "idle"
+            or not rt.voice_mode
             or rt.voice_wake_token != expected_token
-            or self.host.session_status(rt.session_id) != "idle"
             or rt.coalescer.input_active
             or rt.coalescer.has_pending
             or self.is_assistant_speaking(rt)
         ):
             return False
-        gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+        gen = self.store.get_generation(rt.session_id)
         self._emit(rt.session_id, "voice.mode.changed", {"enabled": True, "state": "waking", "capabilities": self.voice_capabilities().as_dict()}, generation=gen)
         titles = [t.title or t.task_id for t in self.store.list_tasks(rt.session_id, active_only=True)]
         wake_prompt = _voice_wake_prompt(titles)

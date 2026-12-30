@@ -120,6 +120,26 @@ and `context.topbar_island.dismiss(island_id)`, or from a sandboxed `PluginView`
 Viewport width determines how many islands fit on the topbar; overflow stays in the Plugin Menu.
 `project_tools` entries also support `icon_asset` and all built-in `icon_name` values.
 
+## Deep UI & Unified Notifications (M1–M3)
+
+In addition to `frontend_views`, `project_tools`, and `topbar_islands`, a `PluginPack` can declare
+typed extension points in `contributions=(...)` (note: the field name is `contributions`, not `extensions`):
+
+- **Unified Notifications**:
+  - Call `await context.notifications.send(title, body, category=..., severity="info|success|warning|error|urgent", dedupe_key=..., progress=0.0..1.0, target={...}, actions=[...], delivery={"persist": True, "toast": True, "desktop": False, "channels": [...]})` inside `application_setup` handlers, plus `update(...)` and `dismiss(...)`.
+  - Contribute custom notification tabs via `ExtensionContribution(NOTIFICATION_CATEGORY, NotificationCategoryContribution(...))`, external delivery adapters via `NOTIFICATION_CHANNEL`, and elevated routing/DND rules via `NOTIFICATION_INTERCEPTOR` (requires user trust for `notification_interceptor`; `system_critical` notifications cannot be suppressed).
+- **Themes & Settings**:
+  - `WORKBENCH_THEME` (`WorkbenchThemeContribution`): declarative CSS variable tokens (`dark`/`light`), custom fonts, background image/blur/opacity, code highlight tokens, preview swatches, and optional elevated `stylesheet` (requires `theme_stylesheet` trust).
+  - `WORKBENCH_SETTINGS_PAGE` (`WorkbenchSettingsPageContribution`): plugin-owned Settings tab with native schema-driven form (from `PluginSettingsContribution` + `plugin_setting_spec(..., tab="plugin:<pack>/<page>", ui={...})`), or embedded `PluginView` / `slot_id`.
+- **Deep Workbench Surfaces**:
+  - `WORKBENCH_PAGE` (full-page dock module), `WORKBENCH_MENU_ITEM` (`file_context_menu`, `url_context_menu`, `selection_menu`, `message_actions`, `chat_menu`), `WORKBENCH_COMPOSER_ITEM` (`toggle`, `action`, `mention_provider`), `WORKBENCH_SHORTCUT` (integrated with Settings → Shortcuts), `WORKBENCH_SEARCH_PRESENTER`, `MARKDOWN_RENDERER`, `TOOL_RESULT_RENDERER`, `MESSAGE_DECORATOR`, and client slash commands via `WorkbenchSlashCommandContribution(id=..., title=..., execution="client", client_action="open_page:<id>"|"open_view:<id>"|"open_settings:<id>"|"rpc:<method>")`.
+  - `PluginView v2`: `frontend_views[]` supports `network_origins` (explicit `https://` / loopback origins for CSP `connect-src`), expanded `host_capabilities` (`clipboard_text`, `theme_tokens`, `ui_feedback`, `notifications`, `navigation`, `context_read`, `composer_draft`, `events_subscribe`), auto-height `resize` messages, and `/static/app/plugin-bridge.js`.
+- **Elevated Runtime ESM `<PluginSlot>` (`WORKBENCH_UI_SLOT`)**:
+  - Register `ExtensionContribution(WORKBENCH_UI_SLOT, WorkbenchUiSlotContribution(id=..., entry="ui/slots.mjs", slots=(...)))`.
+  - Module exports `register(sdk)` receiving frozen `CyrenePluginSDK v1` (`sdk.React`, `sdk.ui`, `sdk.rpc`, `sdk.notifications`, `sdk.feedback`, `sdk.nav`, `sdk.events`, `sdk.theme`, `sdk.i18n`, `sdk.getContext()`) and returns `{ slots: { "<slot>": Component }, dispose() {} }`.
+  - Requires explicit user trust (`ui_slots`) in Plugin Center (`PUT /api/plugins/packs/{id}/trust`), is isolated per slot by ErrorBoundary, and pauses automatically in Safe Mode (`?safe_mode=1`).
+- See `examples/plugins/deep_ui_notifications` for a complete end-to-end reference pack covering all M1–M3 contributions.
+
 For standalone automatic triggers outside a pack, call `HookManager(action="generate")` with
 `hook={name, event, action_instruction, matcher?}`. For `PreToolUse`/`PostToolUse`, set
 `matcher` to an exact runtime tool name; omit it or use `*` to match every tool. System source changes require exact diff review;
@@ -280,6 +300,23 @@ UI 资源放在插件包内。`project_tools` 用于侧栏入口，`WORKBENCH_SU
 / `dismiss(island_id)` 更新实时状态，前端视图也可通过
 `parent.postMessage({source: "cyrene-plugin", type: "topbar-island:update", islandId, state}, "*")` 推送。
 窗口宽度决定可上岛数量，超出部分自动收纳在插件菜单中。`project_tools` 同样支持 `icon_asset` 和上述内置 `icon_name`。
+
+## 深度 UI 扩展与统一通知体系（M1–M3）
+
+除 `frontend_views`、`project_tools`、`topbar_islands` 外，`PluginPack` 可在 `contributions=(...)`（注意参数名是 `contributions`，不是 `extensions`）中声明以下类型化扩展点：
+
+- **统一通知系统**：
+  - 在 `application_setup` 注册的后端逻辑中通过 `await context.notifications.send(...)` / `update(...)` / `dismiss(...)` 发送富通知，支持 `dedupe_key` 幂等覆盖、`progress` 进度条、`severity`、最多 3 个交互按钮 `actions`（`rpc`/`navigate`/`dismiss`）、统一跳转目标 `target` 及 `delivery`（持久化、Toast、桌面通知、外部渠道）。
+  - 可通过 `NOTIFICATION_CATEGORY` 注册自定义通知分类标签、通过 `NOTIFICATION_CHANNEL` 扩展外部投递通道、通过 `NOTIFICATION_INTERCEPTOR` 注册通知拦截/免打扰规则（高级能力，需用户在插件中心显式授权 `notification_interceptor`，且禁止静默 `system_critical` 通知）。
+- **主题包与专属设置页**：
+  - `WORKBENCH_THEME`（`WorkbenchThemeContribution`）：声明式深浅色 CSS 变量、自定义字体、背景图与模糊度、代码高亮主题及预览色卡；可选高级 `stylesheet` 需授权 `theme_stylesheet`。
+  - `WORKBENCH_SETTINGS_PAGE`：在设置侧栏新增插件专属设置页，结合 `PluginSettingsContribution` 与 `plugin_setting_spec(..., tab="plugin:<pack>/<page>", ui={...})` 自动生成原生表单，也可嵌入 `PluginView` 或 `slot_id`。
+- **深度工作台 UI 表面**：
+  - 支持 `WORKBENCH_PAGE`（一级全屏页）、`WORKBENCH_MENU_ITEM`（文件/链接/选区/消息/会话 5 类菜单）、`WORKBENCH_COMPOSER_ITEM`（输入框工具栏开关/按钮/补全）、`WORKBENCH_SHORTCUT`（联动设置→快捷键）、`WORKBENCH_SEARCH_PRESENTER`、`MARKDOWN_RENDERER`、`TOOL_RESULT_RENDERER`、`MESSAGE_DECORATOR`，以及客户端斜杠命令 `WorkbenchSlashCommandContribution(id=..., title=..., execution="client", client_action="open_page:<id>"|"open_view:<id>"|"open_settings:<id>"|"rpc:<method>")`。
+  - `PluginView v2`：`frontend_views[]` 支持 `network_origins` 动态 CSP 白名单、8 项 `host_capabilities`、自动高度 `resize` 与主题同步，并可引入 `/static/app/plugin-bridge.js`。
+- **高级运行时 ESM `<PluginSlot>`（`WORKBENCH_UI_SLOT`）**：
+  - 导出 `register(sdk)` 接收只读冻结的 `CyrenePluginSDK v1` 并返回 `{ slots, dispose }`；运行前需在插件中心显式授予 `ui_slots` 信任，每个插槽均由 ErrorBoundary 隔离，支持 `?safe_mode=1` 安全模式一键暂停。
+- 完整端到端参考示例见 `examples/plugins/deep_ui_notifications`。
 
 若要创建包外的自动触发，调用 `HookManager(action="generate")`，并传入
 `hook={name, event, action_instruction, matcher?}`。对于 `PreToolUse`/`PostToolUse`，

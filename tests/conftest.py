@@ -126,6 +126,7 @@ _WORKBENCH_CHAT_SOURCE_FILES = (
 )
 
 _WORKBENCH_SHELL_SOURCE_FILES = (
+    "shared/overlay/anchored-popover.jsx",
     "features/layout/workspace-drawers.jsx",
     "features/shell/topbar-presentation.jsx",
     "shared/runtime/services.jsx",

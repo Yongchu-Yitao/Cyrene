@@ -702,7 +702,8 @@ def test_overflowing_chat_card_and_topbar_tab_text_scrolls_on_hover():
     assert '<WbcHoverMarquee text={chat.title || wbcT(' in chat_source
     assert '<WbcHoverMarquee text={chat.preview || wbcT(' in chat_source
     assert '<WbcHoverMarquee text={ctx.title} className="workbench-session-tab-title" auto={ctx.isLive} />' in shell_source
-    assert 'metrics.overflow ? " overflow" : ""' in chat_source
+    assert 'viewport.classList.toggle("overflow", overflow)' in chat_source
+    assert "wbcEnsureDelegatedMarqueeListeners()" in chat_source
     assert 'auto ? " auto" : ""' in chat_source
     assert ".wbc-hover-marquee.overflow:hover .wbc-hover-marquee-track" in styles
     assert ".wbc-hover-marquee.overflow.auto .wbc-hover-marquee-track" in styles
@@ -917,7 +918,7 @@ def test_workbench_chat_rails_use_hidden_scrollbars():
     chat_scrollbar_css = styles.split(
         ".wbc-chat-list::-webkit-scrollbar {", 1
     )[1].split("}", 1)[0]
-    side_body_css = styles.split(".wbc-side-body {", 1)[1].split("}", 1)[0]
+    side_body_css = styles.split("\n.wbc-side-body {", 1)[1].split("}", 1)[0]
     side_scrollbar_css = styles.split(
         ".wbc-side-body::-webkit-scrollbar {", 1
     )[1].split("}", 1)[0]
@@ -1064,7 +1065,7 @@ def test_workbench_chat_sidebar_is_a_top_aligned_floating_accordion():
     side_css = right_panel_styles.split(".wbc-side {", 1)[1].split("}", 1)[0]
     surface_css = styles.split(".wbc-panel-accordion-surface {", 1)[1].split("}", 1)[0]
     accordion_css = styles.split(".wbc-side-accordion {", 1)[1].split("}", 1)[0]
-    side_body_css = styles.split(".wbc-side-body {", 1)[1].split("}", 1)[0]
+    side_body_css = styles.split("\n.wbc-side-body {", 1)[1].split("}", 1)[0]
     flush_css = styles.split(".wbc-side-body.flush {", 1)[1].split("}", 1)[0]
 
     assert '<WbcPanelAccordionSurface className="wbc-side-card">' in source
@@ -1110,7 +1111,7 @@ def test_workbench_chat_primary_cards_share_an_opaque_dark_surface():
 def test_workbench_chat_sidebar_expanded_lists_share_a_responsive_content_system():
     styles = workbench_style_source()
 
-    trigger_css = styles.split(".wbc-side-accordion-trigger {", 1)[1].split("}", 1)[0]
+    trigger_css = styles.split("\n.wbc-side-accordion-trigger {", 1)[1].split("}", 1)[0]
     card_css = styles.split("\n.wbc-side-card {", 1)[1].split("}", 1)[0]
     file_row_css = styles.split(".wbc-side-body .wbc-file-row {", 1)[1].split("}", 1)[0]
     compact_container = styles.split("@container wbc-side-card (max-width: 320px) {", 1)[1]
@@ -1960,7 +1961,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.6">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.7">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx"
     ).read_text(encoding="utf-8")
@@ -5104,7 +5105,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.6"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.7"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -6380,7 +6381,8 @@ def test_workbench_keeps_one_persistent_module_dock_across_workspace_switches():
     assert 'ref={mobileGridRef}' in source
     assert 'wbApplyStoredRightWidth' in source
     assert "moduleDock: p.isSettings ? navigation.renderDockSlot() : null" in source
-    assert "var activeDestination = isSettings ? null" in source
+    assert "var activeDestination = wbResolveActiveDestination(fullPage," in source
+    assert "if (flags.isSettings) return null;" in source
     assert grid_markup.count("<WorkbenchSidebarDock") == 1
     assert "persistent={true}" in grid_markup
     assert "collapsed={railCollapsed}" in grid_markup
@@ -6609,10 +6611,22 @@ def test_workbench_keeps_one_persistent_module_dock_across_workspace_switches():
 
 def test_chat_rail_show_all_expands_recent_items():
     source = workbench_chat_source()
+    styles = workbench_style_source()
 
     assert 'var [showAllRecent, setShowAllRecent] = useWbcState(false);' in source
+    assert "useWbcRailViewport({" in source
+    assert "var recentOverviewLimit = railViewport.recentOverviewLimit;" in source
     assert "showAllRecent\n    ? recentRailItems\n    : recentRailItems.slice(0, recentOverviewLimit)" in source
     assert "setShowAllRecent(true);" in source
+    assert 'data-recent-clipped={railViewport.recentClippedAttr}' in source
+    assert 'className="wbc-rail-show-all-dock"' in source
+    assert 'className="wbc-rail-show-all-label"' in source
+    assert "WBC_ICONS.chevronDown" in source
+    show_all_css = styles.split(".wbc-rail-show-all {", 1)[1].split("}", 1)[0]
+    assert "border-radius: 999px;" in show_all_css
+    assert "justify-content: center;" in show_all_css
+    assert 'mask-image: linear-gradient(' in styles.split('.wbc-chat-list-primary[data-recent-clipped="true"] > .wbc-chat-list-primary-scroll {', 1)[1].split("}", 1)[0]
+    assert 'html[data-theme="dark"] .wbc-rail-show-all {' in styles
 
 
 def test_primary_workspace_pages_replay_the_conversation_style_enter_motion():
@@ -6620,7 +6634,8 @@ def test_primary_workspace_pages_replay_the_conversation_style_enter_motion():
     styles = workbench_style_source()
 
     assert "function WorkbenchStableSurface({ active, enterMotion, children })" in source
-    assert source.count("enterMotion={true}") == 3
+    assert source.count("enterMotion={true}") == 4
+    assert "context.presentation.isPluginPage && <WorkbenchStableSurface active={true} enterMotion={true}" in source
     assert '<WorkbenchStableSurface active={presentation.isChat || presentation.isBoard}>' in source
     assert '<WorkbenchStableSurface active={p.isKnowledge} enterMotion={true}>' in source
     assert '<WorkbenchStableSurface active={p.isSchedule} enterMotion={true}>' in source
@@ -8154,7 +8169,9 @@ def test_workbench_copy_uses_electron_clipboard_bridge():
     assert "ipcRenderer.invoke('clipboard:read-text')" in preload
     assert "ipcMain.handle('clipboard:write-text'" in main
     assert "ipcMain.handle('clipboard:read-text'" in main
-    assert "Promise.resolve(hostResult)" in plugins
+    bridge = frontend_module_source("shared/iframe/sandbox-bridge.jsx")
+    assert 'from "../shared/iframe/sandbox-bridge.jsx"' in plugins
+    assert "Promise.resolve(window.cyrene.writeClipboardText(text))" in bridge
     assert "clipboard.readText()" not in preload
     assert 'typeof window.cyrene.writeClipboardText === "function"' in chat
     assert "window.cyrene.writeClipboardText(text);" in chat
@@ -8368,7 +8385,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.4.6" in index
+    assert "workbench.css?v=0.9.4.7" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8388,7 +8405,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.6"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.7"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8846,7 +8863,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.6"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.7"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8903,7 +8920,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.6"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.7"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -9034,6 +9051,7 @@ def _run_workbench_shortcuts_js(expression: str):
         (root / "src/cyrene/workbench/webui/frontend/workbench-shortcuts.jsx").read_text(encoding="utf-8"),
         flags=re.MULTILINE,
     )
+    platform_source = re.sub(r"^export\s+.*$", "", frontend_module_source("shared/runtime/platform.mjs"), flags=re.MULTILINE)
     script = f"""
     const fs = require("fs");
     const store = {{}};
@@ -9051,6 +9069,8 @@ def _run_workbench_shortcuts_js(expression: str):
     var workbenchServices = new Proxy({{}}, {{
       get: (_target, name) => () => window.CyreneUI.require(String(name))
     }});
+    Object.defineProperty(global, "navigator", {{ value: window.navigator, configurable: true }});
+    eval({json.dumps(platform_source)});
     eval({json.dumps(shortcuts_source)});
     const result = ({expression});
     process.stdout.write(JSON.stringify(result));
@@ -10778,7 +10798,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.6">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.7">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

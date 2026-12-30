@@ -57,6 +57,7 @@ function renderPanel({ config = {}, pluginModules = ['agents', 'extensions', 'bo
     },
     readSettingsResponse: async response => response,
     showSettingsToast: (...args) => toasts.push(args),
+    wbErrorText: value => (typeof value === 'string' ? value : String((value && (value.message || value.detail || value.error)) || value || '')),
     // Real signatures from ./shared.jsx (helper functions, NOT JSX components)
     PageDescription: text => createElement('div', { className: 'wb-section-title' }, createElement('p', null, text)),
     SectionBlock: (title, extra, ...children) => createElement(

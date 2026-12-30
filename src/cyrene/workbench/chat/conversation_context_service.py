@@ -1302,12 +1302,163 @@ class AgentContextRepository:
         return state
 
 
+_TOOL_LAYER_TOP_LIMIT = 5
+
+
+def _message_content_tokens(
+    content: Any,
+    approx_token_count: Callable[[str], int],
+) -> int:
+    def tokens(value: Any) -> int:
+        return max(0, int(approx_token_count(str(value or "")) or 0))
+
+    if isinstance(content, list):
+        return sum(
+            tokens(block.get("text"))
+            for block in content
+            if isinstance(block, Mapping) and block.get("type") == "text"
+        )
+    return tokens(content)
+
+
+def _resolve_tool_call_name(name: Any, arguments: Any) -> str:
+    raw = str(name or "").strip()
+    if not raw:
+        return "tool"
+    lowered = raw.lower()
+    if lowered == "toolbox" or lowered.endswith("_tools"):
+        parsed = arguments
+        if isinstance(parsed, str):
+            try:
+                parsed = json.loads(parsed)
+            except Exception:
+                parsed = None
+        if isinstance(parsed, Mapping):
+            op = str(parsed.get("operation") or "").strip().lower()
+            inner = str(parsed.get("name") or "").strip()
+            if op == "invoke" and inner:
+                return inner
+            if lowered == "toolbox" and op in {"list", "describe"}:
+                return f"toolbox.{op}"
+    return raw
+
+
+def _tool_calls_layer(
+    messages: list[dict[str, Any]],
+    approx_token_count: Callable[[str], int],
+) -> dict[str, Any] | None:
+    def tokens(value: Any) -> int:
+        return max(0, int(approx_token_count(str(value or "")) or 0))
+
+    call_id_to_tool: dict[str, str] = {}
+    stats: dict[str, dict[str, int]] = {}
+
+    def bucket(name: str) -> dict[str, int]:
+        return stats.setdefault(
+            name,
+            {"tokens": 0, "calls": 0, "arg_tokens": 0, "result_tokens": 0},
+        )
+
+    for message in messages:
+        if message.get("compacted_block"):
+            continue
+        role = str(message.get("role") or "")
+        if role == "assistant":
+            for call in message.get("tool_calls") or ():
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                function = function if isinstance(function, Mapping) else {}
+                raw_name = function.get("name")
+                raw_args = function.get("arguments")
+                tool_name = _resolve_tool_call_name(raw_name, raw_args)
+                call_tokens = tokens(raw_name) + tokens(raw_args)
+                call_id = str(call.get("id") or "").strip()
+                if call_id:
+                    call_id_to_tool[call_id] = tool_name
+                entry = bucket(tool_name)
+                entry["tokens"] += call_tokens
+                entry["arg_tokens"] += call_tokens
+                entry["calls"] += 1
+        elif role == "tool":
+            base = 4 + tokens(role)
+            content_tokens = _message_content_tokens(
+                message.get("content"),
+                approx_token_count,
+            )
+            result_tokens = (
+                base + content_tokens + tokens(message.get("tool_call_id"))
+            )
+            call_id = str(message.get("tool_call_id") or "").strip()
+            mapped = call_id_to_tool.get(call_id) if call_id else None
+            tool_name = mapped or str(message.get("name") or "").strip() or "tool"
+            entry = bucket(tool_name)
+            entry["tokens"] += result_tokens
+            entry["result_tokens"] += result_tokens
+            if mapped is None:
+                entry["calls"] += 1
+
+    ordered = sorted(
+        ((name, entry) for name, entry in stats.items() if entry["tokens"] > 0),
+        key=lambda item: (-item[1]["tokens"], -item[1]["calls"], item[0].lower()),
+    )
+    if not ordered:
+        return None
+
+    if len(ordered) > _TOOL_LAYER_TOP_LIMIT + 1:
+        visible = ordered[:_TOOL_LAYER_TOP_LIMIT]
+        overflow = ordered[_TOOL_LAYER_TOP_LIMIT:]
+    else:
+        visible = ordered
+        overflow = []
+
+    blocks: list[dict[str, Any]] = [
+        {
+            "id": f"tool.{name}",
+            "type": "tool",
+            "toolName": name,
+            "tokens_est": entry["tokens"],
+            "callCount": entry["calls"],
+            "argTokens": entry["arg_tokens"],
+            "resultTokens": entry["result_tokens"],
+            "source": "tool_calls",
+            "reason": name,
+        }
+        for name, entry in visible
+    ]
+    if overflow:
+        blocks.append({
+            "id": "tool.other",
+            "type": "tool_other",
+            "toolName": "other",
+            "tokens_est": sum(entry["tokens"] for _, entry in overflow),
+            "callCount": sum(entry["calls"] for _, entry in overflow),
+            "argTokens": sum(entry["arg_tokens"] for _, entry in overflow),
+            "resultTokens": sum(entry["result_tokens"] for _, entry in overflow),
+            "otherToolCount": len(overflow),
+            "source": "tool_calls",
+            "reason": "other",
+        })
+
+    total_tokens = sum(entry["tokens"] for _, entry in ordered)
+    return {
+        "id": "tools",
+        "label": localized("Tool Calls", "工具调用"),
+        "sublabel": None,
+        "blocks": blocks,
+        "totalTokens": total_tokens,
+        "callCount": sum(entry["calls"] for _, entry in ordered),
+        "argTokens": sum(entry["arg_tokens"] for _, entry in ordered),
+        "resultTokens": sum(entry["result_tokens"] for _, entry in ordered),
+    }
+
+
 def _message_layer(
     segments: dict[str, int],
     total: int,
 ) -> dict[str, Any] | None:
     blocks = []
-    for key in ("compacted", "system", "user", "assistant", "tool"):
+    for key in ("compacted", "system", "user", "assistant"):
         tokens = int(segments.get(key, 0) or 0)
         if tokens > 0:
             blocks.append({
@@ -1954,10 +2105,19 @@ class ConversationContextQueryService:
             self.approx_token_count,
         )
         segments["user"] = max(0, int(segments.get("user") or 0) - turn_tokens)
-        message_total = sum(segments.values())
+        message_total = sum(
+            int(segments.get(key) or 0)
+            for key in ("compacted", "system", "user", "assistant")
+        )
         message_layer = _message_layer(segments, message_total)
         if message_layer is not None:
             layers.append(message_layer)
+        tools_layer = _tool_calls_layer(
+            conversation_messages,
+            self.approx_token_count,
+        )
+        if tools_layer is not None:
+            layers.append(tools_layer)
         total = sum(int(layer.get("totalTokens") or 0) for layer in layers)
         payload = self._blocks_payload(
             layers,

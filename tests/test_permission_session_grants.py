@@ -244,62 +244,65 @@ def test_full_access_allows_handler_boundaries_without_confirmation(tmp_path, ru
     "cd '{scratch}' && rm -rf snake_smoke layout dead.png 2>&1 | tail -5; echo '--- remaining:'; find . -maxdepth 1 -newermt \"2026-12-12 10:36\" -print | sort",
     "cd '{scratch}' && rm -rf snake_smoke layout; echo 'exit='$?; find . -maxdepth 1 | sort",
     "cd '{scratch}' && rm -rf preview && mkdir -p preview && ls -la preview",
+    "cd '{workspace}'; rm -rf .cyrene/scratch; ls -la .cyrene 2>/dev/null | head",
+    "cd '{workspace}' && rm -f .cyrene/scratch/probe.js && rmdir .cyrene/scratch 2>/dev/null; rmdir .cyrene 2>/dev/null; git status --short | head",
+    "cd '{workspace}' && rm -rf .cyrene/scratch && ls -la dist/app.html && node --check app.js && echo OK",
+    "cd '{workspace}' && rm -f .cyrene/scratch/a.js; for f in src/*.js; do node --check \"$f\" || echo BAD; done; echo OK",
+    "cd '{workspace}' && rm -rf .cyrene/scratch/prof && rsync -a ./ .cyrene/scratch/prof/ && du -sh .cyrene/scratch/prof",
+    "cd '{workspace}' && rm -rf .cyrene/scratch/voxel-garden && ls -lh app.html && python3 - <<'PY'\nprint('ok')\nPY",
 ])
-def test_scratch_cleanup_respects_permission_mode(tmp_path, command):
-    from datetime import datetime, timezone
-    from cyrene.core.hook import HookEvent, PRE_TOOL_USE
-    from test_task_contexts import make_session
-
+def test_pure_scratch_cleanup_is_deterministically_allowed(tmp_path, command):
     scratch = tmp_path / ".cyrene" / "scratch"
     scratch.mkdir(parents=True)
     command = command.format(scratch=scratch, workspace=tmp_path)
-    request = bash_boundary({"command": command}, PluginContext(workspace=tmp_path))
-    assert request["kind"] == "scratch_cleanup"
-    assert request["requires_human"] is False
-    assert command in request["reason"]
-    session = make_session(tmp_path)
-    try:
-        for mode in ("default", "auto", "full_access"):
-            session._plugin_context_data["run_context"] = {"permission_mode": mode}
-            requirement = session._permission_requirement(HookEvent(
-                PRE_TOOL_USE, session.tree.id, datetime.now(timezone.utc),
-                payload={"tool": {"name": "Bash", "arguments": {"command": command}}, "permission": request},
-            ))
-            assert requirement.action == ("allow" if mode == "full_access" else "review")
-    finally:
-        session.close()
+    assert bash_boundary({"command": command}, PluginContext(workspace=tmp_path)) is None
 
 
-@pytest.mark.parametrize("command", [
-    "rm -f .cyrene/scratch/../../index.html",
-    "rm -f .cyrene/scratch/../*.html",
-    "rm -f .cyrene/scratch/*/important.txt",
-    "rm -f .cyrene/scratch/.*",
-    "rm -f .cyrene/scratch/link/*.txt",
-    "cd .cyrene/scratch && rm -f ~/important.txt",
-    "cd .cyrene/scratch && rm -f check.mjs; rm index.html",
-    "rm -f .cyrene/scratch/a.py; find / -name foo",
-    "rm -f .cyrene/scratch/a.py; find . -delete",
-    "rm -f .cyrene/scratch/a.py | xargs rm",
-    "rm -f .cyrene/scratch/a.py; echo hi > /tmp/pwn",
-    "rm -f .cyrene/scratch/link/important.txt",
-    "rm -rf *",
-    "rm -rf .",
-    "rm -rf .git",
-    "rm -rf .cyrene",
-    "rm -rf $(echo .cyrene/scratch/tmp)",
-    "git reset --hard",
-    "git clean -fd",
+@pytest.mark.parametrize("command,expected_kind", [
+    ("rm -f .cyrene/scratch/../../index.html", "destructive_confirmation"),
+    ("rm -f .cyrene/scratch/../*.html", "destructive_confirmation"),
+    ("rm -f .cyrene/scratch/*/important.txt", "destructive_confirmation"),
+    ("rm -f .cyrene/scratch/.*", "destructive_confirmation"),
+    ("rm -f .cyrene/scratch/link/*.txt", "destructive_confirmation"),
+    ("cd .cyrene/scratch && rm -f ~/important.txt", "destructive_confirmation"),
+    ("cd .cyrene/scratch && rm -f check.mjs; rm -rf *", "destructive_confirmation"),
+    ("rm -f .cyrene/scratch/a.py; find / -name foo", "broad_read_confirmation"),
+    ("rm -f .cyrene/scratch/a.py; find . -delete", "destructive_confirmation"),
+    ("rm -f .cyrene/scratch/a.py | xargs rm", "destructive_confirmation"),
+    ("rm -f .cyrene/scratch/link/important.txt", "destructive_confirmation"),
+    ("rm -rf *", "destructive_confirmation"),
+    ("rm -rf .", "destructive_confirmation"),
+    ("rm -rf .git", "destructive_confirmation"),
+    ("rm -rf .cyrene", "destructive_confirmation"),
+    ("rm -rf /tmp", "destructive_confirmation"),
+    ("rm -rf /tmp/*", "destructive_confirmation"),
+    ("rm -rf /tmp/*.log", "destructive_confirmation"),
+    ("rm -rf $(echo .cyrene/scratch/tmp)", "destructive_confirmation"),
+    ("git reset --hard", "destructive_confirmation"),
+    ("git clean -fd", "destructive_confirmation"),
 ])
-def test_unbounded_or_high_risk_deletions_still_require_human_confirmation(tmp_path, command):
+def test_unbounded_or_high_risk_deletions_still_require_human_confirmation(tmp_path, command, expected_kind):
     scratch = tmp_path / ".cyrene" / "scratch"
     scratch.mkdir(parents=True)
     outside = tmp_path / "user-files"
     outside.mkdir()
     (scratch / "link").symlink_to(outside, target_is_directory=True)
     request = bash_boundary({"command": command}, PluginContext(workspace=tmp_path))
-    assert request["kind"] == "destructive_confirmation"
+    assert request["kind"] == expected_kind
     assert request["requires_human"] is True
+    assert request.get("single_use") is True
+
+
+def test_scratch_cleanup_with_outside_redirect_triggers_write_elevation(tmp_path):
+    scratch = tmp_path / ".cyrene" / "scratch"
+    scratch.mkdir(parents=True)
+    request = bash_boundary(
+        {"command": "rm -f .cyrene/scratch/a.py; echo hi > /tmp/pwn"},
+        PluginContext(workspace=tmp_path),
+    )
+    assert request["kind"] == "write_permission_request"
+    assert request["requires_human"] is False
+    assert "/tmp/pwn" in request["path_hint"]
 
 
 @pytest.mark.parametrize("command", [
@@ -345,10 +348,7 @@ def test_nested_project_scratch_cleanup_matches_installed_task_layout(tmp_path, 
         "scratch_root": "rm -rf split-bill/.cyrene/scratch",
         "glob": "rm -f split-bill/.cyrene/scratch/*.png",
     }
-    request = bash_boundary({"command": commands[style]}, PluginContext(workspace=workspace))
-    assert request["kind"] == "scratch_cleanup"
-    assert request["requires_human"] is False
-    assert all(str(scratch) in path for path in request["paths"])
+    assert bash_boundary({"command": commands[style]}, PluginContext(workspace=workspace)) is None
 
 
 @pytest.mark.parametrize("escape", ["symlink_project", "symlink_scratch_root", "outside_workspace"])
@@ -395,6 +395,11 @@ def test_mixed_scratch_and_deliverable_does_not_classify_as_scratch_cleanup(tmp_
         'rm -f .cyrene/scratch/guide_preview.png && '
         '[ -d ~/Desktop/Echo2Gaussian_ICME_Review ]'
     ),
+    (
+        'rm -f "{scratch}/guide2.png"\n'
+        'test -f "$HOME/Desktop/Echo2Gaussian_ICME_Review/ICME_Review_Guide.html" '
+        '&& grep -q "summary" "$HOME/Desktop/Echo2Gaussian_ICME_Review/ICME_Review_Guide.html"'
+    ),
 ])
 def test_multiline_scratch_cleanup_with_home_test_checks_stays_auto_reviewable(
     tmp_path,
@@ -409,24 +414,21 @@ def test_multiline_scratch_cleanup_with_home_test_checks_stays_auto_reviewable(
     scratch.mkdir(parents=True)
     command = command_template.format(scratch=scratch)
     request = bash_boundary({"command": command}, PluginContext(workspace=workspace))
-    assert request["kind"] == "scratch_cleanup"
+    assert request["kind"] == "read_elevation"
     assert request["requires_human"] is False
-    assert request["always_review"] is True
-    assert request["paths"] == [str((scratch / "guide_preview.png").resolve())]
     home = Path.home().resolve()
     expected_dir = str((home / "Desktop" / "Echo2Gaussian_ICME_Review").resolve())
-    assert expected_dir in request["verification_paths"]
-    assert "File checks:" in request["reason"]
+    assert any(path.startswith(expected_dir) for path in request["verification_paths"])
 
     session = make_session(workspace)
     try:
-        for mode in ("default", "auto"):
+        for mode, expected in (("auto", "review"), ("full_access", "allow"), ("default", "confirm")):
             session._plugin_context_data["run_context"] = {"permission_mode": mode}
             requirement = session._permission_requirement(HookEvent(
                 PRE_TOOL_USE, session.tree.id, datetime.now(timezone.utc),
                 payload={"tool": {"name": "Bash", "arguments": {"command": command}}, "permission": request},
             ))
-            assert requirement.action == "review"
+            assert requirement.action == expected
     finally:
         session.close()
 
@@ -446,27 +448,210 @@ def test_multiline_workspace_delete_with_home_test_keeps_outside_check_scope(tmp
     assert request["verification_paths"] == [expected]
 
 
-@pytest.mark.parametrize("command", [
-    'rm -f "$HOME/Desktop/important.txt"',
-    'cd .cyrene/scratch\nrm -f a.png',
-    'rm -f .cyrene/scratch/a.png\nrm -f /tmp/outside.txt',
-    'rm -f .cyrene/scratch/a.png\nfind / -name foo',
-    'rm -f .cyrene/scratch/a.png\ncat "$HOME/.ssh/id_rsa"',
-    'rm -f .cyrene/scratch/a.png\ntest -f "$UNKNOWN_VAR/foo"',
-    'rm -f .cyrene/scratch/a.png\ntest -f ~root/foo',
-    'rm -f .cyrene/scratch/a.png\ncat <<EOF\nhi\nEOF',
-    'rm -f \\\n.cyrene/scratch/a.png',
-    'rm -f .cyrene/scratch/a.png\r\ntest -d "$HOME/Desktop"',
+@pytest.mark.parametrize("command,expected_kind", [
+    ('rm -f "$HOME/Desktop/important.txt"', "destructive_confirmation"),
+    ('cd .cyrene/scratch\nrm -rf *', "destructive_confirmation"),
+    ('cd /tmp\nrm -rf foo', "destructive_confirmation"),
+    ('rm -f .cyrene/scratch/a.png\nrm -rf /Users/other/outside', "destructive_confirmation"),
+    ('rm -f .cyrene/scratch/a.png\nfind / -name foo', "broad_read_confirmation"),
+    ('rm -f .cyrene/scratch/a.png\ncat "$HOME/.ssh/id_rsa"', "read_elevation"),
+    ('rm -f .cyrene/scratch/a.png\ntest -f ~root/foo', "read_elevation"),
+    ('cd "$HOME" && grep -rl "secret" .', "broad_read_confirmation"),
+    ('mv -f foo.dmg ~/Library/Caches/Cyrene/tmp/updates/Cyrene.dmg', "destructive_confirmation"),
+    ('rm -f .cyrene/scratch/a.png\ncat <<EOF\nhi\nEOF', "destructive_confirmation"),
+    ('rm -f \\\n.cyrene/scratch/a.png', "destructive_confirmation"),
+    ('rm -f .cyrene/scratch/a.png\r\ntest -d "$HOME/Desktop"', "destructive_confirmation"),
 ])
 def test_multiline_and_variable_bypass_attempts_still_require_human_confirmation(
     tmp_path,
     command,
+    expected_kind,
 ):
     scratch = tmp_path / ".cyrene" / "scratch"
     scratch.mkdir(parents=True)
     request = bash_boundary({"command": command}, PluginContext(workspace=tmp_path))
-    assert request["kind"] == "destructive_confirmation"
+    assert request["kind"] == expected_kind
     assert request["requires_human"] is True
+    assert request.get("single_use") is True
+
+
+def test_historical_audit_edge_cases_in_bash_boundary(tmp_path):
+    workspace = tmp_path / "project"
+    (workspace / ".cyrene" / "scratch" / "foo").mkdir(parents=True)
+    (workspace / "backups").mkdir(parents=True)
+    (workspace / "sub").mkdir(parents=True)
+    ctx = PluginContext(workspace=workspace)
+
+    # Flat brace expansion & background operator in scratch are allowed without popups
+    assert bash_boundary({"command": "rm -rf .cyrene/scratch/foo/{a,b}"}, ctx) is None
+    assert bash_boundary(
+        {"command": "rm -rf .cyrene/scratch/foo && nohup python3 dl.py > dl.log 2>&1 & sleep 1"},
+        ctx,
+    ) is None
+
+    # Literal var propagation works across BOTH delete and subsequent reads
+    lit_req = bash_boundary(
+        {"command": 'BK="backups/baseline-2026" && rm -rf "$BK" && ls -la "$BK" && du -sh "$BK"'},
+        ctx,
+    )
+    assert lit_req is not None
+    assert lit_req["kind"] == "destructive_confirmation"
+    assert lit_req["requires_human"] is False
+    assert lit_req["single_use"] is False
+
+    # macOS /tmp symlink & relative prefixed globs inside /tmp stay temp_bounded auto-review
+    for tmp_cmd in ("cd /tmp && rm -rf upds && mkdir upds", "cd /tmp && rm -f seg_*"):
+        tmp_req = bash_boundary({"command": tmp_cmd}, ctx)
+        assert tmp_req is not None, tmp_cmd
+        assert tmp_req["kind"] == "destructive_confirmation"
+        assert tmp_req["requires_human"] is False
+        assert tmp_req["single_use"] is True
+
+    # Nested double quotes inside "$(...)" parse cleanly instead of falling back to HUMAN rm
+    nested_subshell = (
+        f'rm -f "{workspace}/.cyrene/scratch/preview.png"\n'
+        'test "$(ls "$HOME/Desktop/demo"/*.pdf 2>/dev/null | wc -l | tr -d \' \')" = "29"'
+    )
+    sub_req = bash_boundary({"command": nested_subshell}, ctx)
+    assert sub_req is not None
+    assert sub_req["kind"] == "subshell_elevation"
+    assert sub_req["requires_human"] is False
+
+    # Multi-cwd delete where ALL reachable cwds stay strictly inside workspace (never auto-allowed as scratch!)
+    for multi_cmd in (
+        "cd sub && echo hi > local.txt; rm -f local.txt",
+        "cd .cyrene/scratch && rm -f check.mjs; rm index.html",
+        "cd .cyrene/scratch\nrm -f a.png",
+    ):
+        multi_req = bash_boundary({"command": multi_cmd}, ctx)
+        assert multi_req is not None, multi_cmd
+        assert multi_req["kind"] == "destructive_confirmation"
+        assert multi_req["requires_human"] is False
+
+    # Unexpanded loop variables in read commands route to auto-review read_elevation, not HUMAN
+    for read_cmd in (
+        'rm -f .cyrene/scratch/a.png\ntest -f "$UNKNOWN_VAR/foo"',
+        'for f in full dragon; do grep -E "READY|Error" /tmp/shot_$f.log | head -5; done',
+    ):
+        read_req = bash_boundary({"command": read_cmd}, ctx)
+        assert read_req is not None, read_cmd
+        assert read_req["kind"] == "read_elevation"
+        assert read_req["requires_human"] is False
+
+
+def test_bounded_tmp_cleanup_and_heredoc_delivery_checks_stay_auto_reviewable(tmp_path):
+    scratch = tmp_path / ".cyrene" / "scratch" / "voxel-garden"
+    scratch.mkdir(parents=True)
+    commands = [
+        (
+            f'cd "{tmp_path}" && rm -rf .cyrene/scratch/voxel-garden '
+            '&& rm -f /tmp/shot_*.log /tmp/playtest_final.log '
+            '&& ls -lh app.html && python3 - <<\'PY\'\nprint("ok")\nPY'
+        ),
+        (
+            f'cd "{tmp_path}" && (kill $(cat /tmp/floating_http.pid 2>/dev/null) 2>/dev/null || true) '
+            '&& rm -f /tmp/floating_http.pid /tmp/isle_debug.pid && ls .cyrene/scratch | head -30'
+        ),
+        (
+            f'cd "{tmp_path}" && ls a.js | sort > /tmp/.cy_files.txt 2>/dev/null || true; '
+            'rm -f /tmp/.cy_files.txt /tmp/.cy_lst.txt; wc -l a.js'
+        ),
+        (
+            f'cd "{tmp_path}" && zip -X /tmp/bundle.zip a.txt > /tmp/zip.log '
+            '&& mv -f /tmp/bundle.zip bundle.zip && ls -la bundle.zip'
+        ),
+    ]
+    for command in commands:
+        request = bash_boundary({"command": command}, PluginContext(workspace=tmp_path))
+        assert request["kind"] == "destructive_confirmation", command
+        assert request["requires_human"] is False, command
+        assert request["single_use"] is True, command
+        assert request["session_scope"]["tier"] == "temp_bounded"
+
+
+def test_quoted_heredoc_code_does_not_false_positive_as_dd_or_rm(tmp_path):
+    command = (
+        f'cd "{tmp_path}" && cat > npc.js <<\'EOF\'\n'
+        'const x = 1;\n'
+        'dd = 2;\n'
+        'rm = 3;\n'
+        'EOF'
+    )
+    assert bash_boundary({"command": command}, PluginContext(workspace=tmp_path)) is None
+    shell_heredoc = "bash <<'EOF'\nrm -rf /\nEOF"
+    blocked = bash_boundary({"command": shell_heredoc}, PluginContext(workspace=tmp_path))
+    assert blocked["kind"] == "destructive_confirmation"
+    assert blocked["requires_human"] is True
+
+
+def test_recursive_read_boundary_fixes_false_positives_and_keeps_real_broad_scans(tmp_path):
+    # Regression cases from installed usage: none of these recursively scan a broad root.
+    non_broad = [
+        (
+            'ls -la ~/Library/Application\\ Support/Godot/export_templates/; '
+            'find ~/Library/Application\\ Support/Godot/export_templates -maxdepth 2 | head -30; '
+            '/Applications/Godot.app/Contents/MacOS/Godot --version 2>/dev/null; '
+            'ls /Applications | grep -iE "android|java|studio"'
+        ),
+        'grep -rn "FPS" docs README.md | head -40; ls /Applications | grep -i godot',
+        'ls -ltr /Applications | head -10',
+        'ls /Volumes; echo ---; hdiutil attach /tmp/a.dmg -nobrowse -mountpoint /Volumes/A 2>&1 | tail -5',
+        f'cd "{tmp_path.parent}" && grep -rln "pref" . 2>/dev/null | grep -v "/conversations/" | head -30',
+        'find /Users/syw -maxdepth 1 -iname "*godot*" 2>/dev/null',
+        'find /tmp -maxdepth 2 -name "*.log" 2>/dev/null',
+    ]
+    for command in non_broad:
+        request = bash_boundary({"command": command}, PluginContext(workspace=tmp_path))
+        assert request is None or request["kind"] == "read_elevation", (command, request)
+        if request is not None:
+            assert request["requires_human"] is False, (command, request)
+
+    # Genuine broad recursive scans still require human confirmation and surface the offending segment.
+    home = str(Path.home().resolve())
+    long_broad = (
+        'echo "--- long prefix checking sdk paths ---"; '
+        + ("echo padding_for_reason_truncation_regression; " * 8)
+        + f'find "{home}" /private/tmp -maxdepth 4 -iname "*android*" 2>/dev/null | head'
+    )
+    broad_req = bash_boundary({"command": long_broad}, PluginContext(workspace=tmp_path))
+    assert broad_req["kind"] == "broad_read_confirmation"
+    assert broad_req["requires_human"] is True
+    assert broad_req["single_use"] is True
+    assert "触发片段：find " in broad_req["reason"]
+
+    ls_recursive = bash_boundary({"command": f'ls -laR "{home}" | head'}, PluginContext(workspace=tmp_path))
+    assert ls_recursive["kind"] == "broad_read_confirmation"
+    assert ls_recursive["requires_human"] is True
+
+
+def test_workspace_session_grant_cannot_authorize_unbounded_or_temp_deletions(tmp_path):
+    context = PluginContext(workspace=tmp_path)
+    grants = PermissionGrants(threading.RLock())
+    bounded = bash_boundary({"command": "rm first.txt"}, context)
+    assert bounded["single_use"] is False
+    bounded_scope = grants.session_fingerprint("Bash", bounded)
+    assert bounded_scope
+    grants.session.add(bounded_scope)
+
+    outside_cmd = {"command": f'rm -rf "{tmp_path.parent}/outside-dir"'}
+    outside_req = bash_boundary(outside_cmd, context)
+    assert outside_req["requires_human"] is True
+    assert outside_req["single_use"] is True
+    assert grants.session_fingerprint("Bash", outside_req) == ""
+    assert not grants.consume(
+        grants.fingerprint("Bash", outside_cmd, outside_req),
+        grants.session_fingerprint("Bash", outside_req),
+    )
+
+    tmp_cmd = {"command": "rm -f /tmp/shot_01.log"}
+    tmp_req = bash_boundary(tmp_cmd, context)
+    assert tmp_req["requires_human"] is False
+    assert tmp_req["single_use"] is True
+    assert grants.session_fingerprint("Bash", tmp_req) == ""
+    assert not grants.consume(
+        grants.fingerprint("Bash", tmp_cmd, tmp_req),
+        grants.session_fingerprint("Bash", tmp_req),
+    )
 
 
 def test_multiline_mixed_scratch_and_workspace_delete_is_not_scratch_cleanup(tmp_path):

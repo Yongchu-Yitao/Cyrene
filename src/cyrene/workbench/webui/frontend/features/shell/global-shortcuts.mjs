@@ -1,3 +1,10 @@
+function dispatchPluginGlobalShortcut(event, shortcuts, state) {
+  if (typeof shortcuts.dispatchPluginShortcut !== "function" || event.defaultPrevented || event.isComposing) return false;
+  var context = { projectId: state.projectId || "", chatId: state.fullPage === "chat" ? state.activeChatId || "" : "" };
+  if (state.fullPage === "chat" && shortcuts.dispatchPluginShortcut(event, "chat", context)) return true;
+  return shortcuts.dispatchPluginShortcut(event, "global", context);
+}
+
 function dispatchWorkbenchGlobalShortcut(event, shortcuts, state, actions) {
   if (!shortcuts || state.searchOpen || state.newProjectOpen) return false;
   var target = event.target;
@@ -17,7 +24,7 @@ function dispatchWorkbenchGlobalShortcut(event, shortcuts, state, actions) {
       if (project) { event.preventDefault(); actions.selectProject(project.id); return true; }
     }
   }
-  return false;
+  return dispatchPluginGlobalShortcut(event, shortcuts, state);
 }
 
 export { dispatchWorkbenchGlobalShortcut }

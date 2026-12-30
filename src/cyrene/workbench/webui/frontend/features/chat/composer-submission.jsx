@@ -1,5 +1,7 @@
 import { wbcNormalizeContextActivations } from "./composer-settings.jsx"
 import { getSideChatClientCommand } from "../side-chat/side-chat-api.jsx"
+import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { pluginLocalizedField } from "../../platform/plugins.jsx"
 
 export function wbcAvailableContextIds(items) {
   return new Set((items || []).filter(function (item) {
@@ -37,6 +39,25 @@ export function wbcFilterComposerSlashCommands({ draft, running, slashPool, clie
   return { slashQuery: query, slashItems: items, slashDraftOpen: slashDraftOpen };
 }
 
+function readPluginClientSlashCommands(excluded) {
+  try {
+    var snap = workbenchServices.plugins().snapshot();
+    var list = Array.isArray(snap && snap.workbenchSlashCommands) ? snap.workbenchSlashCommands : [];
+    return list.filter(function (cmd) {
+      return cmd && cmd.id && cmd.client_action && cmd.client_action !== "open_side_chat" && !excluded.has(cmd.id);
+    }).map(function (cmd) {
+      return {
+        ...cmd,
+        label: pluginLocalizedField(cmd, "title") || cmd.label || "/" + cmd.id,
+        desc: pluginLocalizedField(cmd, "description") || cmd.description || "",
+        execution: "client",
+      };
+    });
+  } catch (error) {
+    return [];
+  }
+}
+
 export function wbcBuildClientCommands(translatedCommands, sideChatAvailable, excludeClientCommands) {
   var excluded = new Set(Array.isArray(excludeClientCommands) ? excludeClientCommands : []);
   var result = (translatedCommands || []).filter(function (item) {
@@ -45,7 +66,8 @@ export function wbcBuildClientCommands(translatedCommands, sideChatAvailable, ex
   if (sideChatAvailable && !excluded.has("side") && !result.some(function (item) { return item.id === "side"; })) {
     result = result.concat([getSideChatClientCommand()]);
   }
-  return result;
+  result.forEach(function (item) { excluded.add(item.id); });
+  return result.concat(readPluginClientSlashCommands(excluded));
 }
 
 export function wbcNonClientSlashCommands(translatedCommands) {
@@ -69,21 +91,30 @@ export function wbcMergeSlashPool(slashCommandsCapabilityDriven, agentSlashComma
         var builtin = translatedCommands.find(function (item) { return item.id === declared.id; });
         return builtin || { id: declared.id, label: declared.label || declared.id, desc: declared.description || declared.inputHint || "", external: true };
       })
-    : translatedCommands.filter(function (item) { return !item || item.execution !== "client"; });
-  return base.concat(clientCommands || []);
+    : translatedCommands;
+  return wbcNonClientSlashCommands(base).concat(clientCommands || []);
 }
 
-export function wbcTryClientCommand(text, command, clientCommands, attachments, onClientCommand, clearComposer) {
-  if (!onClientCommand) return false;
+function isPluginCommand(item) {
+  return item.pack_id && item.client_action && item.client_action !== "open_side_chat";
+}
+
+export function wbcTryClientCommand(text, command, clientCommands, attachments, onClientCommand, clearComposer, context) {
   var matched = wbcMatchClientSlashCommand(text, command, clientCommands);
   if (!matched) return false;
+  if (isPluginCommand(matched.command)) {
+    // A recognized client command must never fall through to an agent turn.
+    if (workbenchServices.pluginContributions().runClientSlashCommand(matched.command, matched.message, context)) clearComposer();
+    return true;
+  }
+  if (!onClientCommand) return false;
   clearComposer();
   onClientCommand(matched.command, { message: matched.message, attachments: attachments });
   return true;
 }
 
 export function wbcApplyClientSlashChoice(item, trigger, attachments, handlers) {
-  if (!item || item.execution !== "client" || !handlers.onClientCommand) return false;
+  if (!item || item.execution !== "client" || (!handlers.onClientCommand && !isPluginCommand(item))) return false;
   handlers.setToolsOpen(false);
   handlers.setSlashDismissedDraft("");
   if (trigger === "tab") {
@@ -91,8 +122,7 @@ export function wbcApplyClientSlashChoice(item, trigger, attachments, handlers) 
     handlers.draftRef.current = nextDraft;
     handlers.setDraft(nextDraft);
   } else {
-    handlers.clearAll();
-    handlers.onClientCommand(item, { message: "", attachments: attachments });
+    wbcTryClientCommand("", item.id, [item], attachments, handlers.onClientCommand, handlers.clearAll, handlers.context);
   }
   if (handlers.taRef.current) handlers.taRef.current.focus();
   return true;

@@ -1,3 +1,4 @@
+import { wbErrorText } from "../../shared/errors.jsx"
 import {
   FieldRow,
   PageDescription,
@@ -37,13 +38,6 @@ function taskIsActive(task) {
 
 function taskIsTerminal(task) {
   return TERMINAL_TASK_STATES.indexOf(String(task && task.status || "")) >= 0
-}
-
-function errorText(value) {
-  if (!value) return ""
-  if (typeof value === "string") return value
-  if (value.message || value.detail || value.error) return String(value.message || value.detail || value.error)
-  try { return JSON.stringify(value) } catch (_error) { return String(value) }
 }
 
 function emitAgentsChanged() {
@@ -169,7 +163,7 @@ function ExternalAgentsPanel({
       notify(t("settings.pluginCenterInstallCancelled", "Installation cancelled."), "info")
     } else {
       loadAgents().catch(function () {})
-      notify(errorText(nextTask.error) || String(nextTask.message || t("settings.pluginCenterInstallFailed", "Installation failed.")), "error")
+      notify(wbErrorText(nextTask.error) || String(nextTask.message || t("settings.pluginCenterInstallFailed", "Installation failed.")), "error")
     }
   }
 

@@ -28,6 +28,8 @@ var DUPLEX_PREROLL_HOLD_CHUNKS = 10;
 var DUPLEX_RECOGNITION_HOLD_MS = 4500;
 var DUPLEX_POST_UTTERANCE_COOLDOWN_MS = 420;
 var DUPLEX_POST_SETTLE_COOLDOWN_MS = 260;
+var DUPLEX_METER_INTERVAL_MS = 85;
+var DUPLEX_CHIME_REVERB_CLEANUP_MS = 2400;
 
 function resampleFloatToPcm16(samples, sourceRate, targetRate) {
   var len = samples ? samples.length : 0;
@@ -70,6 +72,14 @@ function computeAudioWaveformBars(samples, barCount) {
     out[i] = Math.max(0, Math.min(1, Math.pow(rms * 11, 0.72)));
   }
   return out;
+}
+
+function shouldPauseMicMeter() {
+  if (typeof document === "undefined") return false;
+  return Boolean(
+    document.hidden
+    || (document.documentElement && document.documentElement.dataset.wbModalOpen === "true")
+  );
 }
 
 function publishMicLevels(levels) {
@@ -312,15 +322,26 @@ function isFrameVoiced(energy, speaking) {
   return energy.rms >= rmsThreshold || energy.peak >= peakThreshold;
 }
 
-function updateHoldingPreroll(state, pcm16, voiced, durationMs) {
+function updateHoldingPreroll(state, samples, voiced, durationMs) {
   if (voiced) {
-    state.preroll.push(pcm16);
+    state.preroll.push(samples);
     if (state.preroll.length > DUPLEX_PREROLL_HOLD_CHUNKS) state.preroll.shift();
     state.speechMs = Math.min(DUPLEX_VAD_MIN_SPEECH_MS, state.speechMs + durationMs);
   } else {
     state.speechMs = Math.max(0, state.speechMs - durationMs);
     if (!state.speechMs) state.preroll = [];
   }
+}
+
+function scheduleAudioNodeDisconnect(nodes, delayMs) {
+  if (typeof setTimeout !== "function") return;
+  setTimeout(function () {
+    nodes.forEach(function (node) {
+      if (node && typeof node.disconnect === "function") {
+        try { node.disconnect(); } catch (_) {}
+      }
+    });
+  }, delayMs);
 }
 
 function createAiryReverbBus(context) {
@@ -331,6 +352,7 @@ function createAiryReverbBus(context) {
   bus.connect(dry);
   dry.connect(context.destination);
   if (typeof context.createConvolver !== "function" || typeof context.createBuffer !== "function") {
+    scheduleAudioNodeDisconnect([bus, dry], DUPLEX_CHIME_REVERB_CLEANUP_MS);
     return bus;
   }
   var rate = Math.max(8000, Number(context.sampleRate) || 48000);
@@ -353,6 +375,7 @@ function createAiryReverbBus(context) {
   bus.connect(convolver);
   convolver.connect(wet);
   wet.connect(context.destination);
+  scheduleAudioNodeDisconnect([bus, dry, convolver, wet], DUPLEX_CHIME_REVERB_CLEANUP_MS);
   return bus;
 }
 
@@ -409,10 +432,10 @@ function classifyChunkVoiced(detector, samples, speaking, isAecRouted) {
   return isFrameVoiced(measureFrameEnergy(samples), speaking);
 }
 
-function advanceIdleVadState(st, pcm16, voiced, durationMs, speaking, now, startUtterance) {
+function advanceIdleVadState(st, samples, voiced, durationMs, speaking, now, startUtterance) {
   if (now < st.cooldownUntil) { st.speechMs = 0; st.preroll = []; return; }
-  if (st.pendingRecognitionId) { updateHoldingPreroll(st, pcm16, voiced, durationMs); return; }
-  st.preroll.push(pcm16);
+  if (st.pendingRecognitionId) { updateHoldingPreroll(st, samples, voiced, durationMs); return; }
+  st.preroll.push(samples);
   if (st.preroll.length > DUPLEX_PREROLL_CHUNKS) st.preroll.shift();
   st.speechMs = voiced ? (st.speechMs + durationMs) : Math.max(0, st.speechMs - durationMs);
   var thresholdMs = speaking ? DUPLEX_VAD_MIN_SPEECH_MS_SPEAKING : DUPLEX_VAD_MIN_SPEECH_MS;
@@ -461,7 +484,9 @@ function createUplinkVadProcessor({
     }
     if (typeof onUtteranceState === "function") onUtteranceState({ phase: "listening", requestId: st.activeRequestId });
     sendJson({ type: "client.input_activity", state: "active", modality: "vad" });
-    st.preroll.forEach(function (chunk) { sendPcm(chunk, st.activeUtteranceHash); });
+    st.preroll.forEach(function (chunk) {
+      sendPcm(resampleFloatToPcm16(chunk, sourceRate, DUPLEX_TARGET_SAMPLE_RATE), st.activeUtteranceHash);
+    });
     st.preroll = [];
   }
 
@@ -488,19 +513,21 @@ function createUplinkVadProcessor({
 
   function onAudioChunk(samples) {
     var now = getNow();
-    if (now - st.lastMeterAt >= 45) { st.lastMeterAt = now; publishMicLevels(computeAudioWaveformBars(samples, 5)); }
+    if (now - st.lastMeterAt >= DUPLEX_METER_INTERVAL_MS) {
+      st.lastMeterAt = now;
+      if (!shouldPauseMicMeter()) publishMicLevels(computeAudioWaveformBars(samples, 5));
+    }
     if (st.pendingRecognitionId && now >= st.pendingRecognitionUntil) onRecognitionSettled(st.pendingRecognitionId);
-    var pcm16 = resampleFloatToPcm16(samples, sourceRate, DUPLEX_TARGET_SAMPLE_RATE);
     var durationMs = (samples.length * 1000) / Math.max(8000, sourceRate);
     var speaking = isSpeaking();
     var voiced = classifyChunkVoiced(detector, samples, speaking, isAecRouted);
 
     if (!st.activeSpeech) {
-      advanceIdleVadState(st, pcm16, voiced, durationMs, speaking, now, startUtterance);
+      advanceIdleVadState(st, samples, voiced, durationMs, speaking, now, startUtterance);
       return;
     }
 
-    sendPcm(pcm16, st.activeUtteranceHash);
+    sendPcm(resampleFloatToPcm16(samples, sourceRate, DUPLEX_TARGET_SAMPLE_RATE), st.activeUtteranceHash);
     st.utteranceMs += durationMs;
     st.silenceMs = voiced ? 0 : (st.silenceMs + durationMs);
     if (st.silenceMs >= DUPLEX_VAD_PAUSE_MS || st.utteranceMs >= DUPLEX_MAX_UTTERANCE_MS) finishUtterance(now);

@@ -21,7 +21,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-USER_STANDALONE_PLUGIN_NAMES = frozenset({"Glob", "Grep", "Edit", "ask_user"})
+USER_STANDALONE_PLUGIN_NAMES = frozenset({"Glob", "Grep", "Edit", "Trash", "ask_user"})
 CORE_PLUGIN_NAMES = frozenset({"Bash", "Read", "Write"})
 
 _CANONICAL_PACKAGE = "cyrene.plugins.builtin"
@@ -209,7 +209,7 @@ def _read_canonical_tree() -> tuple[Mapping[str, bytes], Mapping[str, str]]:
     if not files:
         raise RuntimeError("canonical Plugin directory contains no seedable files")
     missing_standalone = sorted(
-        {"edit.py", "glob.py", "grep.py", "ask_user.py"} - files.keys()
+        {"edit.py", "glob.py", "grep.py", "trash.py", "ask_user.py"} - files.keys()
     )
     if missing_standalone:
         raise RuntimeError(

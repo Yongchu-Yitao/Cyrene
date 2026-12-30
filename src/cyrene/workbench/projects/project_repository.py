@@ -8,6 +8,7 @@ import threading
 from typing import Any
 
 from cyrene.config import DB_PATH, WORKSPACE_DIR
+from cyrene.platform.paths import cleanup_workspace_ephemeral, ensure_git_excludes_cyrene
 from cyrene.workbench.persistence.document_merge import (
     plain as _clone_json,
     tracked as _tracked,
@@ -22,6 +23,7 @@ _db_path = str(DB_PATH)
 _DEFAULT_READ_DOCUMENT = read_document
 _STORE_CACHE_KEY: tuple[str, str, str, int] | None = None
 _STORE_CACHE_VALUE: dict[str, Any] | None = None
+_GIT_EXCLUDED_WORKSPACES: set[str] = set()
 
 
 def _invalidate_store_cache() -> None:
@@ -116,7 +118,41 @@ def resolve_project_workspace_dir(project: dict[str, Any] | None) -> str:
             str((project or {}).get("workspacePath") or ""),
         )
         return ""
-    return str(root)
+    root_key = str(root)
+    if root_key not in _GIT_EXCLUDED_WORKSPACES:
+        ensure_git_excludes_cyrene(root)
+        _GIT_EXCLUDED_WORKSPACES.add(root_key)
+    return root_key
+
+
+def cleanup_registered_project_workspaces() -> list[str]:
+    """Reclaim expired scratch/trash entries and ensure git excludes across all registered projects."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    candidates = [WORKSPACE_DIR]
+    try:
+        store = _read_workbench_store_lightweight()
+        for project in store.get("projects") or ():
+            if not isinstance(project, dict):
+                continue
+            root = project_runtime._workbench_workspace_root(project)
+            if root is not None:
+                candidates.append(root)
+    except Exception:
+        logger.debug("Unable to enumerate project workspaces for scratch cleanup", exc_info=True)
+    for root in candidates:
+        try:
+            key = str(root.expanduser().resolve())
+        except OSError:
+            continue
+        if key in seen or not root.is_dir():
+            continue
+        seen.add(key)
+        ensure_git_excludes_cyrene(root)
+        _GIT_EXCLUDED_WORKSPACES.add(key)
+        for path in cleanup_workspace_ephemeral(root):
+            cleaned.append(str(path))
+    return cleaned
 
 
 async def resolve_project_workspace_dir_async(project: dict[str, Any] | None) -> str:
@@ -230,6 +266,7 @@ __all__ = [
     "find_workbench_project",
     "find_workbench_project_lightweight",
     "read_workbench_store",
+    "cleanup_registered_project_workspaces",
     "resolve_project_workspace_dir",
     "resolve_project_workspace_dir_async",
 ]

@@ -49,8 +49,8 @@ def test_default_prompt_requires_plugin_discovery_for_external_information():
     assert "each part has been satisfied" in prompt
     assert "first call concerning that file must be Read, Edit, or Write" in prompt
     assert "Do not inspect it first with Bash" in prompt
-    assert "Edit, Glob, Grep" in prompt
-    assert "prefer Read, Edit, Glob, and Grep over Bash" in prompt
+    assert "Edit, Trash, Glob, Grep" in prompt
+    assert "prefer Read, Edit, Trash, Glob, and Grep over Bash" in prompt
     assert "Batch independent read-only tool calls" in prompt
     assert "treat the edit as a successful idempotent no-op" in prompt
     assert "Still complete the display obligation" in prompt

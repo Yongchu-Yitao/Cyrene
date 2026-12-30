@@ -3,6 +3,7 @@
 
 import { workbenchServices } from "../runtime/services.jsx"
 import { wbSetBrowserOverlayObscured } from "../browser/overlays.jsx"
+import { WbcPluginMenuItems } from "../../features/chat/plugin-chat-extensions.jsx"
 import { FileMenuIcon } from "./icons.jsx"
 import {
   RESOURCE_CONTEXT_MENU_EVENT,
@@ -258,6 +259,7 @@ function FileMenuBody({ menu, resolved, appsState, submenuOpen, openWithRef, onO
       <MenuActionRow icon="folder" label={meta.revealLabel} onHover={onScheduleClose} onClick={function () { onClose(); revealFileAction(file, resolved, t); }} />
       {!meta.isDir ? <MenuActionRow icon="download" label={t("fileMenu.download", "Download")} onHover={onScheduleClose} onClick={function () { onClose(); downloadFileAction(file, resolved, t); }} /> : null}
       <MenuActionRow icon="copy" label={t("fileMenu.copyPath", "Copy Path")} onHover={onScheduleClose} onClick={function () { onClose(); copyFilePathAction(file, resolved, t); }} />
+      <WbcPluginMenuItems location="file_context_menu" context={file} onClose={onClose} className="wb-file-context-plugin-row" />
       <CustomMenuGroup items={menu.trailingItems} position="trailing" onClose={onClose} />
     </>
   );
@@ -306,6 +308,7 @@ function UrlMenuBody({ menu, appsState, submenuOpen, openWithRef, onOpenSubmenu,
       <div className="wb-item-context-separator" role="separator" />
       <MenuActionRow icon="link" label={t("urlMenu.copyLink", "Copy Link")} onHover={onScheduleClose} onClick={function () { onClose(); copyUrlTextAction(target.url, "urlMenu.linkCopied", "Link copied", t); }} />
       {target.text ? <MenuActionRow icon="text" label={t("urlMenu.copyText", "Copy Link Text")} onHover={onScheduleClose} onClick={function () { onClose(); copyUrlTextAction(target.text, "urlMenu.textCopied", "Link text copied", t); }} /> : null}
+      <WbcPluginMenuItems location="url_context_menu" context={target} onClose={onClose} className="wb-file-context-plugin-row" />
       <CustomMenuGroup items={menu.trailingItems} position="trailing" onClose={onClose} />
     </>
   );

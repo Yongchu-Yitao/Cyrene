@@ -1032,14 +1032,21 @@ async def remove_chat(chat_id: str, project_id: str = "") -> dict[str, Any] | No
     if not project_id:
         return None
     snapshot = await asyncio.to_thread(get_project_groups, project_id)
+    found = False
     groups: list[dict[str, Any]] = []
     for group in snapshot.get("groups", []):
         if not isinstance(group, dict):
             continue
+        raw_chat_ids = group.get("chatIds", [])
+        filtered_ids = [item for item in raw_chat_ids if str(item) != chat_id]
+        if len(filtered_ids) != len(raw_chat_ids):
+            found = True
         candidate = dict(group)
-        candidate["chatIds"] = [item for item in candidate.get("chatIds", []) if str(item) != chat_id]
+        candidate["chatIds"] = filtered_ids
         if len(candidate["chatIds"]) >= 2:
             groups.append(candidate)
+    if not found:
+        return snapshot
     return await replace_project_groups(project_id, groups)
 
 

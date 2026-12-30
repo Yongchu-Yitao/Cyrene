@@ -2353,6 +2353,16 @@
         "description": "创建绑定到当前对话的 Cyrene 终端会话。"
       }
     },
+    "Trash": {
+      "en": {
+        "name": "Trash",
+        "description": "Safely remove files or directories strictly inside the workspace without Bash rm. Items under .cyrene/scratch/ are removed directly; ordinary workspace files and directories are moved reversibly to .cyrene/trash/ (recoverable for 7 days). Refuses paths outside the workspace, .git, and protected .cyrene metadata."
+      },
+      "zh": {
+        "name": "安全删除",
+        "description": "安全移除工作区内的文件或目录：.cyrene/scratch/ 内直接清理，普通工作区文件移入 .cyrene/trash/（7 天内可恢复）。"
+      }
+    },
     "UninstallSkill": {
       "en": {
         "name": "Uninstall skill",

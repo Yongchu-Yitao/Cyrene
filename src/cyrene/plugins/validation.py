@@ -218,6 +218,28 @@ def validate_pack_directory(root: Path) -> dict[str, Any]:
             errors.append(f"frontend view entry does not exist inside the pack: {entry}")
         if not isinstance(raw.get("i18n", {}), dict):
             errors.append(f"frontend view {view_id} i18n must be an object")
+        net_origins = raw.get("network_origins")
+        if net_origins is not None:
+            if not isinstance(net_origins, (list, tuple)):
+                errors.append(f"frontend view {view_id} network_origins must be an array")
+            else:
+                from cyrene.plugins.ui_contributions import validate_network_origin
+
+                for origin in net_origins:
+                    try:
+                        validate_network_origin(origin)
+                    except ValueError as exc:
+                        errors.append(f"frontend view {view_id}: {exc}")
+        host_caps = raw.get("host_capabilities")
+        if host_caps is not None:
+            if not isinstance(host_caps, (list, tuple)):
+                errors.append(f"frontend view {view_id} host_capabilities must be an array")
+            else:
+                from cyrene.plugins.contributions import _PLUGIN_HOST_CAPABILITIES
+
+                for cap in host_caps:
+                    if str(cap or "").strip() not in _PLUGIN_HOST_CAPABILITIES:
+                        errors.append(f"frontend view {view_id} unsupported host capability: {cap}")
     if not isinstance(tools, (list, tuple)):
         errors.append("metadata.project_tools must be an array")
         tools = ()

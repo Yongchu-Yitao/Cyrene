@@ -248,6 +248,63 @@ parent.postMessage({source:'cyrene-plugin',type:'call',requestId,method,args}, '
 
 宿主返回 `source: "cyrene-host"` 的 `init` 和 `response` 消息。iframe 默认使用 sandbox，不能直接访问宿主 React 或 DOM。
 
+## 深度 UI 扩展与统一通知体系
+
+除基础 `frontend_views`、`project_tools`、`topbar_islands` 与 `WORKBENCH_SURFACE` 外，`PluginPack` 可在 `contributions=(...)` 中声明以下类型化扩展点：
+
+| Extension Point | 能力说明 |
+|---|---|
+| `WORKBENCH_THEME` | 声明式深浅色 CSS token 主题包、自定义字体、背景图与预览色卡（可选高级 `stylesheet` 需授权 `theme_stylesheet`） |
+| `WORKBENCH_SETTINGS_PAGE` | 设置侧栏中的插件专属设置页，可结合 `PluginSettingsContribution` 自动生成原生表单，或挂载 `PluginView` / `slot_id` |
+| `WORKBENCH_PAGE` | 左侧模块栏一级入口及独立全屏页面 |
+| `WORKBENCH_MENU_ITEM` | 注入 `file_context_menu`、`url_context_menu`、`selection_menu`、`message_actions`、`chat_menu` 五处上下文菜单 |
+| `WORKBENCH_COMPOSER_ITEM` | 聊天输入框工具栏开关/按钮/补全项 |
+| `WORKBENCH_SHORTCUT` | 全局或对话快捷键，自动联动“设置 → 快捷键”支持自定义改键 |
+| `WORKBENCH_SEARCH_PRESENTER` | 全局搜索自定义结果分类与跳转行为 |
+| `MARKDOWN_RENDERER` | 针对指定代码围栏语言的富媒体块渲染器 |
+| `TOOL_RESULT_RENDERER` | 针对指定工具名的自定义结果展示视图 |
+| `MESSAGE_DECORATOR` | 在消息头/底渲染状态徽章与快捷动作 |
+| `WORKBENCH_SLASH_COMMAND` | 支持 `execution="client"` 与 `client_action`（`open_page:*` / `open_view:*` / `open_settings:*` / `rpc:*`）的客户端斜杠命令 |
+| `NOTIFICATION_CATEGORY` / `NOTIFICATION_CHANNEL` / `NOTIFICATION_INTERCEPTOR` | 自定义通知分类 Tab、外部投递渠道、以及通知路由/免打扰拦截器（拦截器需授权 `notification_interceptor`，不可静默 `system_critical`） |
+| `WORKBENCH_UI_SLOT` | 高级运行时原生 React ESM 槽位（需授权 `ui_slots`） |
+
+`mention_provider` 声明的前端方法会收到 `{query, chat_id, item_id}`，其中 `query` 仅包含草稿末尾 `trigger_prefix` 后的查询词。返回数组或 `{"items": [...]}`，元素可为字符串或 `{"label": "工单 42", "insert_text": "#42"}`。选中后，插入文本会替换前缀和查询词。
+
+### 统一通知 SDK（`context.notifications`）
+
+`update(id_or_dedupe_key, ...)` 保留通知 ID 和原过期时间。传入 `ttl_seconds=0` 可取消过期。拦截器可返回 `{"decision": "defer", "deliver_at": unix_seconds}`，按 Unix 秒级时间戳延迟投递一次，届时跳过重复拦截。待投递通知仅存于内存，过期或宿主关闭时丢弃。
+
+在 `application_setup` 中可通过 `context.notifications` 发送、按 `dedupe_key` 原地更新进度或移除通知：
+
+```python
+await context.notifications.send(
+    title="Build #42 Ready",
+    body="All checks passed.",
+    category=f"{PACK_ID}/deployments",
+    severity="success",
+    dedupe_key="build-42",
+    progress=1.0,
+    target={"type": "plugin_page", "packId": PACK_ID, "pageId": "hub"},
+    actions=[
+        {"id": "ack", "label": "确认", "kind": "rpc", "method": "acknowledge_alert", "tone": "primary"},
+    ],
+    delivery={"persist": True, "toast": True, "desktop": False, "channels": [f"{PACK_ID}/demo_sink"]},
+)
+```
+
+### PluginView v2 与 `/static/app/plugin-bridge.js`
+
+`metadata["frontend_views"]` 每项支持：
+- `network_origins`：显式 `https://` 或本机回环 origin 白名单，用于生成动态 CSP `connect-src`。
+- `host_capabilities`：按需声明 8 项宿主桥接能力（`clipboard_text`、`theme_tokens`、`ui_feedback`、`notifications`、`navigation`、`context_read`、`composer_draft`、`events_subscribe`）。
+- 引入 `<script src="/static/app/plugin-bridge.js"></script>` 后，通过 `window.CyrenePluginBridge.connect()` 自动同步深浅色主题 token、上报自适应高度 `resize`，并调用 `bridge.call(...)`、`bridge.hostCall(...)`、`bridge.notify(...)`。
+
+### 高级权限与运行时 ESM `<PluginSlot>`
+
+声明 `ui_slots`、`theme_stylesheet` 或 `notification_interceptor` 的第三方插件包默认**未授权**，需用户在“设置 → 插件”中手动开启对应高权限开关（`PUT /api/plugins/packs/{pack_id}/trust`）。
+
+ESM 槽位模块（例如 `ui/slots.mjs`）导出 `register(sdk)`，接收冻结的 `CyrenePluginSDK v1` 并返回 `{ slots, dispose }`。每个槽位由独立 `ErrorBoundary` 隔离，禁用或撤回信任时自动执行 `dispose()`，打开 `?safe_mode=1` 可一键暂停全部高级 UI 槽位。
+
 ## 创建流程
 
 Agent 使用 `PluginAuthoringGuide → PluginScaffold → Read/Write → PluginValidate → PluginInstall → toolbox 实际调用` 创建并验收工具插件。工作区草稿使用 Read/Write；PluginSourceManager 只编辑已安装源码。静态验证或 FakeContext 测试不等于宿主调用成功；加载失败和需要重启必须如实报告。`PluginScaffold.plugin_type` 支持：
@@ -262,4 +319,4 @@ Agent 使用 `PluginAuthoringGuide → PluginScaffold → Read/Write → PluginV
 
 生成结果均带英文、中文元数据。`PluginReload` 重新扫描唯一的插件目录。新增或修改 `application_setup` 需要重启应用；纯前端资源由宿主直接读取。
 
-完整示例见 `examples/plugins/model-usage`。
+完整示例见 `examples/plugins/model-usage`（基础视图与 RPC）以及 `examples/plugins/deep_ui_notifications`（完整深度 UI、主题、设置页、统一通知与 ESM 槽位参考包）。

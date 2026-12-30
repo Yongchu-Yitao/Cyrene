@@ -366,7 +366,7 @@ def test_terminal_frontend_exposes_recovery_controls_and_input_cursor() -> None:
         encoding="utf-8"
     )
     chat_source = workbench_chat_source()
-    feedback = (frontend / "shared/feedback/service.jsx").read_text(encoding="utf-8")
+    feedback = "\n".join((frontend / "shared/feedback" / name).read_text(encoding="utf-8") for name in ("service.jsx", "toast-parts.jsx"))
     styles = (frontend / "workbench.css").read_text(encoding="utf-8")
     terminal_styles = (frontend / "terminal/terminal.css").read_text(encoding="utf-8")
     workspace_styles = (frontend / "features/chat/workspace.css").read_text(encoding="utf-8")

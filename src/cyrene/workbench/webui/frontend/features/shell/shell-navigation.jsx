@@ -10,9 +10,88 @@ function wbNormalizeNavigationPayload(payload) {
   };
 }
 
+function wbOpenExternalTarget(url) {
+  var href = String(url || "").trim();
+  if (!/^https?:\/\//i.test(href)) return false;
+  if (window.cyrene && typeof window.cyrene.openExternal === "function") {
+    window.cyrene.openExternal(href);
+  } else {
+    window.open(href, "_blank", "noopener,noreferrer");
+  }
+  return true;
+}
+
+function wbDispatchPluginSettings(context, payload) {
+  var tabId = String(payload.tab || payload.tabId || "");
+  if (!tabId && payload.packId && payload.pageId) {
+    tabId = "plugin:" + payload.packId + "/" + payload.pageId;
+  }
+  context.setSettingsTab(tabId);
+  context.setSettingsScrollTo(payload.scrollTo ? String(payload.scrollTo) : null);
+  context.setFullPage("settings");
+  return true;
+}
+
+function wbDispatchPluginPage(context, payload) {
+  var rawPage = String(payload.pageId || "");
+  if (!rawPage) return false;
+  var pageKey = rawPage.indexOf("plugin:") === 0
+    ? rawPage
+    : (payload.packId ? "plugin:" + payload.packId + "/" + rawPage : "");
+  if (!pageKey) return false;
+  context.setFullPage(pageKey);
+  return true;
+}
+
+function wbBuildPluginViewDockDetail(packId, viewId, payload) {
+  return {
+    type: "open-plugin",
+    targetPage: "chat",
+    tool: {
+      pack_id: packId,
+      id: viewId,
+      view: viewId,
+      title: payload.title || viewId,
+      state: payload.state == null ? null : payload.state,
+      instance_id: payload.instanceId || payload.instance_id || "default",
+    },
+    openOptions: { replaceWorkspace: false, restore: false, side: "right", ownerScope: "chat" },
+  };
+}
+
+function wbDispatchPluginView(context, payload) {
+  var packId = String(payload.packId || payload.pack_id || "");
+  var viewId = String(payload.viewId || payload.view_id || "");
+  if (!packId || !viewId) return false;
+  if (payload.mode === "modal") {
+    window.dispatchEvent(new CustomEvent("cyrene:open-plugin-view-modal", { detail: payload }));
+    return true;
+  }
+  var project = payload.projectId
+    ? context.store.projects.find(function (item) { return item.id === payload.projectId; })
+    : context.store.activeProject;
+  if (project && project.id !== context.store.activeProjectId) context.getSelectProject()(project.id);
+  context.setFullPage("chat");
+  var detail = wbBuildPluginViewDockDetail(packId, viewId, payload);
+  var evt = new CustomEvent("workbench:runtime-dock-action", { detail: detail, cancelable: true });
+  window.dispatchEvent(evt);
+  if (!evt.defaultPrevented) window.__cyrenePendingRuntimeAction = detail;
+  return true;
+}
+
+function wbDispatchPluginTarget(context, payload) {
+  var type = payload.type;
+  if (type === "external_url") return wbOpenExternalTarget(payload.url);
+  if (type === "settings" || type === "plugin_settings") return wbDispatchPluginSettings(context, payload);
+  if (type === "plugin_page") return wbDispatchPluginPage(context, payload);
+  if (type === "plugin_view") return wbDispatchPluginView(context, payload);
+  return false;
+}
+
 function wbNavigateFromSearch(context, requestedPayload) {
   var payload = wbNormalizeNavigationPayload(requestedPayload);
   if (!payload) return;
+  if (wbDispatchPluginTarget(context, payload)) return;
   var type = payload.type;
   var projectId = payload.projectId;
   var project = projectId

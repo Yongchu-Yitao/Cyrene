@@ -31,6 +31,7 @@ class DuplexStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._generation_cache: dict[str, int] = {}
         self._init_schema()
 
     @contextmanager
@@ -125,16 +126,26 @@ class DuplexStore:
                     "ALTER TABLE duplex_side_exchanges ADD COLUMN synced_to_main INTEGER NOT NULL DEFAULT 1"
                 )
 
+    def get_generation(self, session_id: str) -> int:
+        cached = self._generation_cache.get(session_id)
+        if cached is not None:
+            return cached
+        return int(self.get_or_create_session(session_id)["session_generation"])
+
     def get_or_create_session(self, session_id: str) -> dict[str, Any]:
-        now = _utc_now()
         with self.connect() as db:
-            db.execute(
-                "INSERT OR IGNORE INTO duplex_sessions(session_id, session_generation, floor_state, active_utterance_id, updated_at) "
-                "VALUES (?, 1, 'idle', '', ?)",
-                (session_id, now),
-            )
             row = db.execute("SELECT * FROM duplex_sessions WHERE session_id=?", (session_id,)).fetchone()
-            return dict(row)
+            if row is None:
+                now = _utc_now()
+                db.execute(
+                    "INSERT OR IGNORE INTO duplex_sessions(session_id, session_generation, floor_state, active_utterance_id, updated_at) "
+                    "VALUES (?, 1, 'idle', '', ?)",
+                    (session_id, now),
+                )
+                row = db.execute("SELECT * FROM duplex_sessions WHERE session_id=?", (session_id,)).fetchone()
+            data = dict(row)
+            self._generation_cache[session_id] = int(data["session_generation"])
+            return data
 
     def bump_generation(self, session_id: str) -> int:
         now = _utc_now()
@@ -149,26 +160,37 @@ class DuplexStore:
                 (now, session_id),
             )
             row = db.execute("SELECT session_generation FROM duplex_sessions WHERE session_id=?", (session_id,)).fetchone()
-            return int(row[0])
+            gen = int(row[0])
+            self._generation_cache[session_id] = gen
+            return gen
 
     def set_floor_state(self, session_id: str, floor_state: str, *, active_utterance_id: str | None = None) -> None:
         now = _utc_now()
         with self.connect() as db:
-            db.execute(
-                "INSERT OR IGNORE INTO duplex_sessions(session_id, session_generation, floor_state, active_utterance_id, updated_at) "
-                "VALUES (?, 1, 'idle', '', ?)",
-                (session_id, now),
-            )
             if active_utterance_id is None:
-                db.execute(
+                cur = db.execute(
                     "UPDATE duplex_sessions SET floor_state=?, updated_at=? WHERE session_id=?",
                     (floor_state, now, session_id),
                 )
+                if cur.rowcount == 0:
+                    db.execute(
+                        "INSERT OR IGNORE INTO duplex_sessions(session_id, session_generation, floor_state, active_utterance_id, updated_at) "
+                        "VALUES (?, 1, ?, '', ?)",
+                        (session_id, floor_state, now),
+                    )
+                    self._generation_cache.setdefault(session_id, 1)
             else:
-                db.execute(
+                cur = db.execute(
                     "UPDATE duplex_sessions SET floor_state=?, active_utterance_id=?, updated_at=? WHERE session_id=?",
                     (floor_state, active_utterance_id, now, session_id),
                 )
+                if cur.rowcount == 0:
+                    db.execute(
+                        "INSERT OR IGNORE INTO duplex_sessions(session_id, session_generation, floor_state, active_utterance_id, updated_at) "
+                        "VALUES (?, 1, ?, ?, ?)",
+                        (session_id, floor_state, active_utterance_id, now),
+                    )
+                    self._generation_cache.setdefault(session_id, 1)
 
     def upsert_task(
         self,

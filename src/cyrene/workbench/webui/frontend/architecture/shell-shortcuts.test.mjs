@@ -53,3 +53,21 @@ test("shell shortcuts respect overlays and editable fields", () => {
   editableEvent.metaKey = false
   assert.equal(dispatchWorkbenchGlobalShortcut(editableEvent, target.shortcuts, target.state, target.actions), false)
 })
+
+test("chat plugin shortcuts take precedence over global plugins only on the chat page", () => {
+  const { shortcuts, state, actions, calls } = harness({ fullPage: "chat", activeChatId: "c", projectId: "p" })
+  shortcuts.dispatchPluginShortcut = (event, scope, ctx) => {
+    calls.push([scope, ctx])
+    return event.action === scope
+  }
+  const send = (key, extra) => dispatchWorkbenchGlobalShortcut({ ...eventFor(key), ...extra }, shortcuts, state, actions)
+  assert.equal(send("chat"), true)
+  assert.equal(send("chat", { isComposing: true }), false)
+  assert.equal(send("chat", { defaultPrevented: true }), false)
+  assert.equal(send("search"), true)
+  assert.equal(send("global"), true)
+  state.fullPage = "settings"
+  assert.equal(send("chat"), false)
+  const chat = { projectId: "p", chatId: "c" }
+  assert.deepEqual(calls, [["chat", chat], "search", ["chat", chat], ["global", chat], ["global", { projectId: "p", chatId: "" }]])
+})

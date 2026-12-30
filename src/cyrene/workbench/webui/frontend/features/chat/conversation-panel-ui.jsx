@@ -304,7 +304,7 @@ function wbcGripMenuSurfaceProps(menuOpen, menuDisabled, closing, menuContributi
 }
 
 function wbcOrderContextLayers(layers) {
-  var order = ["system_prefix", "ephemeral", "messages"];
+  var order = ["system_prefix", "messages", "tools", "ephemeral", "turn_context"];
   var ordered = order.map(function (id) {
     return layers.find(function (layer) { return layer.id === id; });
   }).filter(Boolean);
@@ -312,6 +312,50 @@ function wbcOrderContextLayers(layers) {
     if (order.indexOf(layer.id) === -1) ordered.push(layer);
   });
   return ordered;
+}
+
+function wbcContextToolBlockLabel(block) {
+  if (block && block.type === "tool_other") {
+    var count = Number(block.otherToolCount || 0);
+    return wbcT("workbenchChat.ctxTools.other", "Other tools ({count})", { count: count });
+  }
+  var raw = String((block && (block.toolName || block.reason)) || "").trim();
+  if (!raw) return wbcT("workbenchChat.ctx.seg.tool", "Tools");
+  return wbcT("toolName." + raw, raw);
+}
+
+function wbcContextToolBlockTitle(block, label, formatTokens) {
+  var calls = Number((block && block.callCount) || 0);
+  var args = formatTokens(Number((block && block.argTokens) || 0));
+  var results = formatTokens(Number((block && block.resultTokens) || 0));
+  if (calls <= 0) return label + " · " + formatTokens(Number((block && block.tokens_est) || 0));
+  if (calls === 1) {
+    return wbcT(
+      "workbenchChat.ctxTools.summarySingle",
+      "{label} · 1 call · Args {args} / Results {results}",
+      { label: label, args: args, results: results }
+    );
+  }
+  return wbcT(
+    "workbenchChat.ctxTools.summary",
+    "{label} · {calls} calls · Args {args} / Results {results}",
+    { label: label, calls: calls, args: args, results: results }
+  );
+}
+
+function wbcContextToolDotClass(block, index) {
+  if (block && block.type === "tool_other") return "sub tool-sub-other";
+  var slot = Number(index) >= 0 ? (Number(index) % 6) : 0;
+  return "sub tool-sub-" + slot;
+}
+
+function wbcContextLayerExplodeMin(itemCount) {
+  var count = Math.max(1, Number(itemCount) || 1);
+  return Math.min(96, Math.max(26, count * 10 + (count - 1) * 2));
+}
+
+function wbcContextLayerExploded(layerId, hoverTarget) {
+  return Boolean(hoverTarget && hoverTarget.layerId === layerId);
 }
 
 function wbcContextSegHighlighted(seg, hoverTarget) {
@@ -328,29 +372,249 @@ function wbcContextRowHighlighted(kind, id, hoverTarget) {
 }
 
 function wbcContextHoverProps(kind, id, layerId, hoverTarget, onHover) {
-  var props = wbcContextRowHighlighted(kind, id, hoverTarget) ? { "data-highlighted": "true" } : {};
+  var hoverType = kind === "row" ? "layer" : kind;
+  var props = {
+    "data-ctx-hover-type": hoverType,
+    "data-ctx-hover-id": id,
+    "data-ctx-layer-id": layerId,
+  };
+  if (wbcContextRowHighlighted(kind, id, hoverTarget)) props["data-highlighted"] = "true";
   if (onHover) {
-    var hoverType = kind === "row" ? "layer" : kind;
     props.onMouseEnter = function () { onHover({ type: hoverType, id: id, layerId: layerId }); };
-    props.onMouseLeave = function () { onHover(null); };
   }
   return props;
 }
 
+function wbcContextLayerSectionHoverProps(layerId, onHover) {
+  var props = {
+    "data-ctx-hover-type": "layer",
+    "data-ctx-hover-id": layerId,
+    "data-ctx-layer-id": layerId,
+  };
+  if (!onHover) return props;
+  props.onMouseEnter = function () {
+    onHover(function (current) {
+      return current && current.layerId === layerId
+        ? current
+        : { type: "layer", id: layerId, layerId: layerId };
+    });
+  };
+  return props;
+}
+
+function wbcContextGroupProps(group, hoverTarget, onHover) {
+  var exploded = wbcContextLayerExploded(group.layerId, hoverTarget);
+  var layerLit = Boolean(hoverTarget && hoverTarget.type === "layer" && hoverTarget.id === group.layerId);
+  var cls = "wbc-ctx-seg-group seg-" + group.layerId
+    + (exploded ? " is-exploded" : "")
+    + (layerLit ? " is-layer-lit" : "");
+  var props = {
+    key: group.id,
+    className: cls,
+    style: {
+      flex: Math.max(1, Number(group.tokens) || 1) + " 1 0px",
+      "--wbc-explode-min": wbcContextLayerExplodeMin(group.items.length) + "px",
+    },
+  };
+  if (exploded) props["data-exploded"] = "true";
+  return Object.assign(props, wbcContextLayerSectionHoverProps(group.layerId, onHover));
+}
+
+function wbcContextSegIsLit(item, hoverTarget) {
+  if (item.single) return wbcContextSegHighlighted(item, hoverTarget);
+  return Boolean(hoverTarget && hoverTarget.type === "seg" && hoverTarget.id === item.id);
+}
+
+function wbcContextSegHoverTarget(item) {
+  if (item.single) return { type: "layer", id: item.layerId, layerId: item.layerId };
+  return { type: "seg", id: item.id, layerId: item.layerId };
+}
+
 function wbcContextSegProps(item, title, hoverTarget, onHover) {
-  var highlighted = wbcContextSegHighlighted(item, hoverTarget);
+  var lit = wbcContextSegIsLit(item, hoverTarget);
+  var kindCls = item.single ? "wbc-ctx-seg-single " : "wbc-ctx-seg-sub ";
+  var dotCls = item.dotClass || "";
+  var target = wbcContextSegHoverTarget(item);
   var props = {
     key: item.id,
-    className: "wbc-ctx-seg " + (item.dotClass || "") + (highlighted ? " is-highlighted" : ""),
-    style: { width: Math.max(1.5, item.pct) + "%" },
+    className: "wbc-ctx-seg " + kindCls + dotCls + (lit ? " is-highlighted" : ""),
+    style: { flex: Math.max(1, Number(item.tokens) || 1) + " 1 0px" },
     title: title,
+    "data-ctx-hover-type": target.type,
+    "data-ctx-hover-id": target.id,
+    "data-ctx-layer-id": target.layerId,
   };
-  if (highlighted) props["data-highlighted"] = "true";
+  if (lit) props["data-highlighted"] = "true";
   if (onHover) {
-    props.onMouseEnter = function () { onHover({ type: "seg", id: item.id, layerId: item.layerId }); };
-    props.onMouseLeave = function () { onHover(null); };
+    props.onMouseEnter = function () { onHover(target); };
   }
   return props;
+}
+
+function wbcSameContextHover(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.type === b.type && a.id === b.id && a.layerId === b.layerId;
+}
+
+function wbcResolveContextHoverFromElement(el, root) {
+  if (!el || !root || typeof root.contains !== "function" || !root.contains(el)) return null;
+  var node = typeof el.closest === "function" ? el.closest("[data-ctx-hover-type]") : null;
+  if (!node || !root.contains(node)) return null;
+  var type = node.getAttribute("data-ctx-hover-type");
+  var id = node.getAttribute("data-ctx-hover-id");
+  var layerId = node.getAttribute("data-ctx-layer-id");
+  return type && id && layerId ? { type: type, id: id, layerId: layerId } : null;
+}
+
+function wbcScrollAncestorContains(event, root) {
+  var src = event && event.target;
+  return Boolean(root && src && typeof src.contains === "function" && src.contains(root));
+}
+
+function wbcResolveHoverScroller(root) {
+  if (!root || typeof root.closest !== "function") return root;
+  return root.closest(".wbc-side-body") || root;
+}
+
+function wbcSyncContextHoverAtPoint(pos, root, setHoverTarget) {
+  if (!pos || !root || typeof document.elementFromPoint !== "function") return;
+  var next = wbcResolveContextHoverFromElement(document.elementFromPoint(pos.x, pos.y), root);
+  setHoverTarget(function (current) {
+    return wbcSameContextHover(current, next) ? current : next;
+  });
+}
+
+function useWbcContextHoverSync(rootRef, setHoverTarget, active) {
+  var enabled = active !== false;
+  var pointerRef = useWbcRef(null);
+  var rafRef = useWbcRef(0);
+
+  useWbcEffect(function () {
+    var root = enabled && rootRef ? rootRef.current : null;
+    if (!root || typeof window === "undefined" || typeof document === "undefined") return undefined;
+    var scroller = wbcResolveHoverScroller(root);
+
+    function flush() {
+      rafRef.current = 0;
+      wbcSyncContextHoverAtPoint(pointerRef.current, rootRef.current, setHoverTarget);
+    }
+
+    function schedule() {
+      if (!pointerRef.current || rafRef.current) return;
+      if (typeof window.requestAnimationFrame === "function") {
+        rafRef.current = -1;
+        var id = window.requestAnimationFrame(flush);
+        if (rafRef.current === -1) rafRef.current = id;
+      } else {
+        flush();
+      }
+    }
+
+    function recordPointer(event) {
+      if (event && typeof event.clientX === "number") {
+        pointerRef.current = { x: event.clientX, y: event.clientY };
+      }
+    }
+
+    function clearPointer() {
+      pointerRef.current = null;
+      setHoverTarget(null);
+    }
+
+    function onAnyScroll(event) {
+      if (wbcScrollAncestorContains(event, rootRef.current)) schedule();
+    }
+
+    scroller.addEventListener("pointermove", recordPointer, { passive: true });
+    scroller.addEventListener("wheel", recordPointer, { passive: true });
+    scroller.addEventListener("pointerleave", clearPointer, { passive: true });
+    window.addEventListener("scroll", onAnyScroll, { capture: true, passive: true });
+    return function () {
+      if (rafRef.current && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafRef.current);
+      }
+      rafRef.current = 0;
+      scroller.removeEventListener("pointermove", recordPointer);
+      scroller.removeEventListener("wheel", recordPointer);
+      scroller.removeEventListener("pointerleave", clearPointer);
+      window.removeEventListener("scroll", onAnyScroll, true);
+    };
+  }, [rootRef, setHoverTarget, enabled]);
+}
+
+function wbcContextBlockEntry(layerId, block, index, helpers) {
+  var tokens = Number((block && block.tokens_est) || 0);
+  if (tokens <= 0) return null;
+  var fmt = helpers.formatTokens;
+  if (layerId === "tools") {
+    var toolKey = String(block.id || block.toolName || index);
+    var toolLabel = wbcContextToolBlockLabel(block);
+    return {
+      key: toolKey,
+      id: layerId + "-" + toolKey,
+      layerId: layerId,
+      tokens: tokens,
+      label: toolLabel,
+      dotClass: wbcContextToolDotClass(block, index),
+      title: wbcContextToolBlockTitle(block, toolLabel, fmt),
+      count: Number(block.callCount || 0),
+      isOther: block.type === "tool_other",
+    };
+  }
+  if (layerId === "messages") {
+    var msgKey = String(block.type || "");
+    var msgLabel = helpers.messageLabel(msgKey);
+    return {
+      key: msgKey,
+      id: layerId + "-" + msgKey,
+      layerId: layerId,
+      tokens: tokens,
+      label: msgLabel,
+      dotClass: "sub msg-sub seg-" + msgKey,
+      title: msgLabel + " · " + fmt(tokens),
+      count: 0,
+      isOther: false,
+    };
+  }
+  var sysKey = String(block.id || index);
+  var sysLabel = helpers.systemLabel(block);
+  return {
+    key: sysKey,
+    id: layerId + "-" + sysKey,
+    layerId: layerId,
+    tokens: tokens,
+    label: sysLabel,
+    dotClass: "sub sys-sub sys-sub-" + helpers.systemColorIndex(block),
+    title: sysLabel + " · " + fmt(tokens),
+    count: 0,
+    isOther: false,
+  };
+}
+
+function wbcBuildContextLayerEntries(layers, helpers) {
+  var expandable = { system_prefix: true, messages: true, tools: true };
+  return wbcOrderContextLayers(layers).map(function (layer) {
+    var tokens = Number((layer && layer.totalTokens) || 0);
+    if (tokens <= 0) return null;
+    var label = wbcT("workbenchChat.ctxBlocks.layer." + layer.id, layer.label);
+    var blocks = Array.isArray(layer.blocks) ? layer.blocks : [];
+    var items = expandable[layer.id]
+      ? blocks.map(function (block, idx) {
+          return wbcContextBlockEntry(layer.id, block, idx, helpers);
+        }).filter(Boolean)
+      : [];
+    return {
+      id: layer.id,
+      layerId: layer.id,
+      label: label,
+      tokens: tokens,
+      multi: items.length > 0,
+      items: items,
+      dotClass: "seg-" + layer.id,
+      title: label + " · " + helpers.formatTokens(tokens),
+    };
+  }).filter(Boolean);
 }
 
 function wbcSideFileVisual(file) {
@@ -372,15 +636,26 @@ export {
   WbcCopyableId,
   WbcSideSplitDock,
   useWbcAnimatedPresence,
+  useWbcContextHoverSync,
   wbcAccordionSectionClasses,
+  wbcBuildContextLayerEntries,
   wbcCacheBarColor,
+  wbcContextGroupProps,
   wbcContextHoverProps,
+  wbcContextLayerExplodeMin,
+  wbcContextLayerExploded,
+  wbcContextLayerSectionHoverProps,
   wbcContextRowHighlighted,
   wbcContextSegHighlighted,
   wbcContextSegProps,
+  wbcContextToolBlockLabel,
+  wbcContextToolBlockTitle,
+  wbcContextToolDotClass,
   wbcContextUsageState,
   wbcGripMenuSurfaceProps,
   wbcOrderContextLayers,
+  wbcResolveContextHoverFromElement,
+  wbcSameContextHover,
   wbcSideChangesMeta,
   wbcSideContextMeta,
   wbcSideFileVisual,

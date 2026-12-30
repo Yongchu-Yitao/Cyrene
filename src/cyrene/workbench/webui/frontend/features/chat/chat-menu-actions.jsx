@@ -1,4 +1,5 @@
 import { WBC_ICONS, wbcT } from "../../workbench-chat.jsx"
+import { WbcPluginMenuItems } from "./plugin-chat-extensions.jsx"
 
 export function WbcChatMenuActions({ chat, isPinned, onClose, onTogglePinned, onRename, onDelete }) {
   return <React.Fragment>
@@ -28,5 +29,6 @@ export function WbcChatMenuActions({ chat, isPinned, onClose, onTogglePinned, on
                     <span className="wbc-chat-menu-icon" aria-hidden="true">{WBC_ICONS.trash}</span>
                     <span>{wbcT("workbenchChat.delete", "Delete chat")}</span>
                   </button>
+                  <WbcPluginMenuItems location="chat_menu" context={{ chatId: chat.id, projectId: chat.projectId, title: chat.title }} onClose={onClose} className="wbc-chat-menu-action" />
   </React.Fragment>;
 }

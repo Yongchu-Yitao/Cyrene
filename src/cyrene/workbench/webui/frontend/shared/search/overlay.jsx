@@ -4,6 +4,7 @@ import {
   SEARCH_TYPE_ORDER,
   SEARCH_GROUP_KEYS,
   SearchIcon,
+  getPluginSearchMeta,
   getQuickActionEntries,
   getIdleCommandEntries,
   matchCommands,
@@ -44,6 +45,13 @@ function navigateSearchEntry(entry, callbacks) {
     if (callbacks.onClose) callbacks.onClose();
     return;
   }
+  try {
+    var contrib = workbenchServices.pluginContributions();
+    if (contrib && contrib.openSearchResult(entry)) {
+      if (callbacks.onClose) callbacks.onClose();
+      return;
+    }
+  } catch (error) {}
   workbenchServices.navigation().navigate({
     type: entry.type || "conversation",
     id: entry.id,
@@ -237,7 +245,7 @@ function SearchOverlayFilters({ searchTypes, activeType, archiveMode, onSelectTy
           key: item.id,
           className: "search-type-chip" + (activeType === item.id ? " active" : ""),
           onClick: function () { onSelectType(item.id); },
-        }, t(item.labelKey));
+        }, item.title || t(item.labelKey));
       })
     ),
     React.createElement("button", {
@@ -430,8 +438,9 @@ function SearchOverlay({ onClose, onCommand, onOpenSettings, projects, recentCha
   dataStore.useVersion();
   var pluginModules = Array.isArray(dataStore.state.pluginModules) ? dataStore.state.pluginModules : [];
   var isEnabled = function (id) { return ["knowledge", "memory", "schedule"].indexOf(id) < 0 || pluginModules.indexOf(id) >= 0; };
-  var searchTypes = SEARCH_TYPES.filter(function (item) { return isEnabled(item.id); });
-  var searchTypeOrder = SEARCH_TYPE_ORDER.filter(isEnabled);
+  var pluginSearch = getPluginSearchMeta();
+  var searchTypes = SEARCH_TYPES.filter(function (item) { return isEnabled(item.id); }).concat(pluginSearch.extraTypes);
+  var searchTypeOrder = SEARCH_TYPE_ORDER.filter(isEnabled).concat(pluginSearch.extraOrder);
 
   var inputRef = useRefSr(null);
   var resultsRef = useRefSr(null);

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import math
+from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from cyrene.platform import config_store
@@ -72,6 +74,7 @@ class SettingSpec:
     enum: tuple[Any, ...] = ()
     minimum: float | None = None
     maximum: float | None = None
+    ui: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,10 +124,12 @@ def _spec(
     maximum: float | None = None,
     readable: bool = True,
     secret: bool = False,
+    ui: Mapping[str, Any] | None = None,
 ) -> SettingSpec:
     return SettingSpec(
         key, namespace, tab, value_type, default, readable, agent, secret, risk,
         apply_mode, enum, minimum, maximum,
+        dict(ui) if isinstance(ui, Mapping) else {},
     )
 
 
@@ -156,6 +161,7 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
     _spec("enabled_plugin_packs", "boolean_map", {}, tab="plugin-registry"),
     _spec("workbench_entry_visibility", "boolean_map", {}, tab="plugin-registry"),
     _spec("theme", "string", "system", namespace="appearance", tab="appearance", agent=True, risk="R1", enum=("system", "light", "dark")),
+    _spec("plugin_theme_id", "string", "", namespace="appearance", tab="appearance", agent=True, risk="R1"),
     _spec("accent", "string", "", namespace="appearance", tab="appearance", agent=True, risk="R1"),
     _spec("text_scale", "number", 1.0, namespace="appearance", tab="appearance", agent=True, risk="R1", minimum=0.8, maximum=1.4),
     _spec("background_light", "string", "", namespace="appearance", tab="appearance", agent=True, risk="R1"),
@@ -247,6 +253,42 @@ def _active_plugin_setting_contributions(
     return tuple(contributions)
 
 
+def _active_plugin_workbench_contributions() -> dict[str, Any]:
+    try:
+        from cyrene.core.plugin import application_plugin_scope
+
+        host = application_plugin_scope()
+        provider = getattr(host, "workbench_contributions", None) if host is not None else None
+        if callable(provider):
+            data = provider()
+            if isinstance(data, Mapping):
+                return dict(data)
+    except Exception:
+        pass
+    return {}
+
+
+def _allowed_settings_tabs() -> tuple[str, ...]:
+    plugin_tabs = [
+        str(page.get("id") or "")
+        for page in _active_plugin_workbench_contributions().get("settings_pages", ())
+        if isinstance(page, Mapping) and str(page.get("id") or "").strip()
+    ]
+    return AGENT_VISIBLE_SETTINGS_TABS + tuple(dict.fromkeys(plugin_tabs))
+
+
+def _all_shortcut_defaults() -> dict[str, tuple[str, ...]]:
+    defaults = dict(SHORTCUT_DEFAULTS)
+    for item in _active_plugin_workbench_contributions().get("shortcuts", ()):
+        if not isinstance(item, Mapping):
+            continue
+        action_id = str(item.get("id") or "").strip()
+        raw_keys = item.get("keys")
+        if action_id and action_id not in defaults and isinstance(raw_keys, (list, tuple)) and raw_keys:
+            defaults[action_id] = tuple(str(k) for k in raw_keys if str(k))
+    return defaults
+
+
 def setting_specs() -> tuple[SettingSpec, ...]:
     specs = SETTING_SPECS + _active_plugin_setting_contributions(
         "setting_specs", SettingSpec
@@ -254,7 +296,8 @@ def setting_specs() -> tuple[SettingSpec, ...]:
     keys = [item.key for item in specs]
     if len(keys) != len(set(keys)):
         raise RuntimeError("settings registry keys must be unique")
-    if any(item.tab not in AGENT_VISIBLE_SETTINGS_TABS for item in specs):
+    allowed_tabs = set(_allowed_settings_tabs())
+    if any(item.tab not in allowed_tabs for item in specs):
         raise RuntimeError("settings registry contains an unknown settings tab")
     return specs
 
@@ -266,7 +309,8 @@ def setting_control_specs() -> tuple[SettingControlSpec, ...]:
     identities = [item.setting_id for item in controls]
     if len(identities) != len(set(identities)):
         raise RuntimeError("settings control identifiers must be unique")
-    if any(item.tab not in AGENT_VISIBLE_SETTINGS_TABS for item in controls):
+    allowed_tabs = set(_allowed_settings_tabs())
+    if any(item.tab not in allowed_tabs for item in controls):
         raise RuntimeError("settings registry contains an unknown settings tab")
     return controls
 
@@ -280,9 +324,10 @@ def _normalize_shortcuts(spec: SettingSpec, value: Any) -> dict[str, Any]:
         raise SettingsValidationError(f"{spec.key} must be a shortcut map")
     normalized = {}
     modifiers = {"mod", "ctrl", "shift", "alt"}
+    all_defaults = _all_shortcut_defaults()
     for action_id, raw_keys in value.items():
         action = str(action_id or "")
-        if action not in SHORTCUT_DEFAULTS:
+        if action not in all_defaults:
             raise SettingsValidationError(f"unknown shortcut action: {action}")
         if raw_keys is None:
             normalized[action] = None
@@ -358,6 +403,14 @@ def _normalize(spec: SettingSpec, value: Any) -> Any:
         normalized = dict(value)
     elif spec.value_type == "shortcut_map":
         normalized = _normalize_shortcuts(spec, value)
+    elif spec.value_type == "json":
+        try:
+            encoded = json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise SettingsValidationError(f"{spec.key} must be valid JSON") from exc
+        if len(encoded) > 32_768:
+            raise SettingsValidationError(f"{spec.key} JSON payload is too large")
+        normalized = deepcopy(value)
     else:
         raise SettingsValidationError(f"unsupported setting type for {spec.key}")
 
@@ -394,7 +447,7 @@ def _validate_shortcut_bindings(bindings: dict[str, Any]) -> None:
     modifiers = {"mod", "ctrl", "shift", "alt"}
     effective = {
         action: list(bindings.get(action, default_keys))
-        for action, default_keys in SHORTCUT_DEFAULTS.items()
+        for action, default_keys in _all_shortcut_defaults().items()
     }
     seen: dict[tuple[str, ...], str] = {}
     for action, keys in effective.items():
@@ -420,6 +473,8 @@ def describe(namespace: Namespace | None = None) -> dict[str, Any]:
     for item in specs:
         row = asdict(item)
         row["enum"] = list(item.enum)
+        if not row.get("ui"):
+            row.pop("ui", None)
         if item.value_type == "shortcut_map":
             row["patch_semantics"] = {
                 "preserves_unspecified_actions": True,
@@ -429,14 +484,15 @@ def describe(namespace: Namespace | None = None) -> dict[str, Any]:
             row["default"] = None
         rows.append(row)
     controls = [asdict(item) for item in all_controls] if namespace is None else []
+    allowed_tabs = _allowed_settings_tabs()
     visible_tabs = {item.tab for item in all_specs + all_controls}
     covered_tabs = (
-        tuple(tab for tab in AGENT_VISIBLE_SETTINGS_TABS if tab in visible_tabs)
+        tuple(tab for tab in allowed_tabs if tab in visible_tabs)
         if namespace is None
         else tuple(sorted({item.tab for item in specs}))
     )
     excluded_tabs = (
-        [tab for tab in AGENT_VISIBLE_SETTINGS_TABS if tab not in visible_tabs]
+        [tab for tab in allowed_tabs if tab not in visible_tabs]
         if namespace is None
         else []
     )
@@ -448,7 +504,7 @@ def describe(namespace: Namespace | None = None) -> dict[str, Any]:
         "covered_tabs": list(covered_tabs),
         "excluded_tabs": excluded_tabs,
         "shortcut_defaults": {
-            action: list(keys) for action, keys in SHORTCUT_DEFAULTS.items()
+            action: list(keys) for action, keys in _all_shortcut_defaults().items()
         } if namespace in {None, "shortcuts"} else {},
     }
 

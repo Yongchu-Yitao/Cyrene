@@ -153,22 +153,23 @@ class DocumentRepository:
         return {name: _plain(current.get(name)) for name in updates}
 
     def delete_document(self, db_path: str | Path, key: str) -> None:
-        conn = _connect(db_path)
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            if key == 'chats':
-                conn.execute('DELETE FROM workbench_chat_messages')
-                conn.execute('DELETE FROM workbench_chats')
-            elif key == 'chat_changes':
-                conn.execute('DELETE FROM workbench_chat_change_files')
-                conn.execute('DELETE FROM workbench_chat_change_sets')
-            conn.execute('DELETE FROM workbench_state WHERE key = ?', (key,))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        with self.ports.document_write_lock, sqlite_write_lock(db_path):
+            conn = _connect(db_path)
+            try:
+                conn.execute('BEGIN IMMEDIATE')
+                if key == 'chats':
+                    conn.execute('DELETE FROM workbench_chat_messages')
+                    conn.execute('DELETE FROM workbench_chats')
+                elif key == 'chat_changes':
+                    conn.execute('DELETE FROM workbench_chat_change_files')
+                    conn.execute('DELETE FROM workbench_chat_change_sets')
+                conn.execute('DELETE FROM workbench_state WHERE key = ?', (key,))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     def list_document_keys(self, db_path: str | Path, *, prefix: str='') -> list[str]:
         conn = _connect(db_path)

@@ -29,6 +29,7 @@ function loadMessageActions(lang = "zh") {
       return String(tpl).replace(/\{(\w+)\}/g, (_m, k) => (params && params[k] != null ? String(params[k]) : ""));
     },
     WbcMessageAttachment: () => null,
+    WbcPluginMenuItems: () => null,
     clampMenuPosition,
     detectContextMenuResourceTarget,
   };

@@ -1,6 +1,7 @@
 import { WBC_ICONS, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcFormatTime, wbcT } from "../../workbench-chat.jsx"
 import { clampMenuPosition, detectContextMenuResourceTarget } from "../../shared/file-context-menu/model.mjs"
 import { WbcMessageAttachment } from "./message-attachments.jsx"
+import { WbcPluginMenuItems } from "./plugin-chat-extensions.jsx"
 
 var WbcMessageActionsContext = React.createContext({ enabled: false });
 
@@ -89,6 +90,7 @@ function buildDeleteConfirmPayload(mode, targetMsg, selectedIds, order) {
 function buildMessageActionsContext(opts) {
   var order = opts.order;
   return {
+    chatId: opts.chatId, projectId: opts.projectId,
     enabled: Boolean(opts.canDelete || opts.forkEnabled || opts.quoteEnabled),
     running: Boolean(opts.running),
     canDelete: opts.canDelete,
@@ -125,7 +127,7 @@ function buildMessageActionsContext(opts) {
 }
 
 function useWbcMessageActionsController({
-  chatId, displayMessages, running, canFork, onDeleteMessages, onForkFromMessage, onAskSelection,
+  chatId, projectId, displayMessages, running, canFork, onDeleteMessages, onForkFromMessage, onAskSelection,
 }) {
   var [selecting, setSelecting] = useWbcState(false);
   var [selectedList, setSelectedList] = useWbcState([]);
@@ -183,13 +185,13 @@ function useWbcMessageActionsController({
 
   var ctxValue = useWbcMemo(function () {
     return buildMessageActionsContext({
-      canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenu, openMenuId, setOpenMenuId, openContextMenu,
+      chatId, projectId, canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenu, openMenuId, setOpenMenuId, openContextMenu,
       toggleSelect, enterSelectMode, requestDelete, order, onForkFromMessage, onAskSelection,
       selectAll: function () { setSelectedList(order.ids.slice()); },
       clearSelection: function () { setSelectedList([]); },
       exitSelectMode: function () { setSelecting(false); setSelectedList([]); },
     });
-  }, [canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenu, openMenuId, order, onDeleteMessages, onForkFromMessage, onAskSelection]);
+  }, [chatId, projectId, canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenu, openMenuId, order, onDeleteMessages, onForkFromMessage, onAskSelection]);
 
   return {
     value: ctxValue,
@@ -343,6 +345,7 @@ function WbcMessageMenuItems({ msg, isUser, onCopy, onStartEdit, canEdit, action
       <WbcMenuRow icon={WBC_ICONS.copy} label={copyLabel} onClick={function () { actions.setOpenMenuId(""); onCopy(); }} />
       {showEdit ? <WbcMenuRow icon={WBC_ICONS.edit} label={wbcT("workbenchChat.msg.edit", "Edit message")} onClick={function (e) { actions.setOpenMenuId(""); onStartEdit(e); }} /> : null}
       <WbcMessageMenuSecondaryItems msg={msg} actions={actions} />
+      <WbcPluginMenuItems location="message_actions" context={{ messageId: msg.id, role: msg.role, content: msg.content }} onClose={function () { actions.setOpenMenuId(""); }} />
       <WbcMessageMenuDeleteSection msg={msg} actions={actions} />
     </>
   );

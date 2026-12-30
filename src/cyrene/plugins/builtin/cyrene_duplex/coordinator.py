@@ -33,6 +33,9 @@ from .runtime_state import (
     NON_WORK_DIRECT_TOOLS,
     SessionRuntime,
     TalkPrefixSnapshot,
+    host_live_pending_question,
+    host_read_only_context_snapshot,
+    host_session_status,
 )
 from .side_responder import SideResponder, build_frozen_talk_snapshot
 from .store import DuplexStore
@@ -254,7 +257,7 @@ class DuplexCoordinator:
         return rt
 
     def current_generation(self, session_id: str) -> int:
-        return int(self.store.get_or_create_session(session_id)["session_generation"])
+        return self.store.get_generation(session_id)
 
     def active_turn_generation(self, session_id: str) -> int:
         rt = self._runtime(session_id)
@@ -356,7 +359,7 @@ class DuplexCoordinator:
             "capabilities": {
                 "text_duplex": True,
                 "pseudo_full_duplex": True,
-                **self.voice_capabilities().as_dict(),
+                **self.audio_floor.voice_capabilities(force_refresh=True).as_dict(),
             },
         }
 
@@ -519,7 +522,7 @@ class DuplexCoordinator:
                         "generation": int(existing.get("session_generation") or gen),
                     }
 
-            status = self.host.session_status(session_id)
+            status = await host_session_status(self.host, session_id)
             active_tasks = self.store.list_tasks(session_id, active_only=True)
             assistant_speaking = self.audio_floor.is_assistant_speaking(rt)
             if (
@@ -594,7 +597,15 @@ class DuplexCoordinator:
 
         rt.coalesce_timer = asyncio.create_task(_wait_and_flush())
 
-    def _build_arbitration_context(self, rt: SessionRuntime, status: str, active_tasks: tuple[TaskLedgerEntry, ...], snap: Mapping[str, Any]) -> tuple[ArbitrationContext, dict[str, Any]]:
+    def _build_arbitration_context(
+        self,
+        rt: SessionRuntime,
+        status: str,
+        active_tasks: tuple[TaskLedgerEntry, ...],
+        snap: Mapping[str, Any],
+        *,
+        pending_question: dict[str, Any] | None = None,
+    ) -> tuple[ArbitrationContext, dict[str, Any]]:
         utterance = rt.active_utterance
         spoken_tail = (
             " ".join(seg.spoken_text for seg in utterance.spoken_segments[-3:])
@@ -613,7 +624,7 @@ class DuplexCoordinator:
             active_utterance_spoken=spoken_tail,
             assistant_speaking_audio=self.audio_floor.is_assistant_speaking(rt),
             speech_stopped_on_barge_in=recently_interrupted and not rt.client_speaking,
-            pending_question=self.host.live_pending_question(rt.session_id),
+            pending_question=pending_question,
             pending_tool_summary=rt.pending_tool_summary,
             active_tasks=active_tasks,
             active_context_id=str(snap.get("active_context_id") or ""),
@@ -643,10 +654,19 @@ class DuplexCoordinator:
         primary_req_id = unit.client_request_ids[0]
 
         try:
-            status = self.host.session_status(session_id)
+            status = await host_session_status(self.host, session_id)
             active_tasks = tuple(self.store.list_tasks(session_id, active_only=True))
-            snap = self.host.read_only_context_snapshot(session_id)
-            context, ongoing_work = self._build_arbitration_context(rt, status, active_tasks, snap)
+            snap, pending_question = await asyncio.gather(
+                host_read_only_context_snapshot(self.host, session_id),
+                host_live_pending_question(self.host, session_id),
+            )
+            context, ongoing_work = self._build_arbitration_context(
+                rt,
+                status,
+                active_tasks,
+                snap,
+                pending_question=pending_question,
+            )
             side_history = self.store.list_unsynced_side_exchanges(session_id, limit=12)
             prefix_snapshot = _ensure_frozen_talk_prefix(
                 rt,
@@ -676,7 +696,13 @@ class DuplexCoordinator:
                     generation=effective_gen,
                 )
                 if decision.decision == SteeringDecision.SIDE_REPLY:
-                    active_relay = self._open_side_reply_slot(rt, unit=unit, generation=effective_gen)
+                    current_status = await host_session_status(self.host, session_id)
+                    active_relay = self._open_side_reply_slot(
+                        rt,
+                        unit=unit,
+                        generation=effective_gen,
+                        session_status=current_status,
+                    )
                     side_slot_opened = True
 
             result = await self.talk_engine.process_unit(
@@ -720,9 +746,17 @@ class DuplexCoordinator:
             if side_slot_opened and active_relay is not None:
                 self._close_side_reply_slot(rt, active_relay.side_id)
 
-    def _open_side_reply_slot(self, rt: SessionRuntime, *, unit: ArbitrationUnit, generation: int) -> _SideStreamRelay:
+    def _open_side_reply_slot(
+        self,
+        rt: SessionRuntime,
+        *,
+        unit: ArbitrationUnit,
+        generation: int,
+        session_status: str | None = None,
+    ) -> _SideStreamRelay:
         side_id = f"side_{uuid4().hex[:10]}"
-        if self.host.session_status(rt.session_id) == "running":
+        current_status = session_status if session_status is not None else self.host.session_status(rt.session_id)
+        if current_status == "running":
             rt.side_conversation_active = True
             rt.mute_current_turn_tts = True
             rt.muted_turn_run_id = rt.active_run_id or (rt.active_utterance.run_id if rt.active_utterance is not None else "")

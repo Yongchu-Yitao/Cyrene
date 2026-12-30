@@ -2,6 +2,9 @@ import { openDoctor, preloadDoctor } from "../doctor/doctor.jsx"
 import { CyreneIcon } from "./cyrene-icon.jsx"
 import { useCyreneActivity } from "./use-cyrene-activity.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { isMacPlatform } from "../../shared/runtime/platform.mjs"
+import { buildPluginDockItems, useWorkbenchPluginPages } from "./plugin-page.jsx"
+import { PluginSlot } from "../../platform/plugin-slots.jsx"
 import { wbErrorText } from "../../shared/errors.jsx"
 import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
 import { WbModalHeader } from "../../shared/feedback/modal-parts.jsx"
@@ -21,26 +24,11 @@ var { useEffect: useWorkbenchEffect, useMemo: useWorkbenchMemo, useRef: useWorkb
 var WB_HELP_DOCS_URL = "https://github.com/ikerrrrrrrrrrr/Cyrene#readme";
 var WB_HELP_FEEDBACK_URL = "https://github.com/ikerrrrrrrrrrr/Cyrene/issues/new";
 
-// Platform-aware keyboard shortcut rendering. Mac shows ⌘/⇧/⌥/⌃ glyphs; other
-// platforms fall back to Ctrl/Shift/Alt text so the help center mirrors whatever
-// modifier the user's OS actually uses.
-function wbIsMacPlatform() {
-  try {
-    var nav = window.navigator || {};
-    var uaData = nav.userAgentData;
-    if (uaData && uaData.platform) return /mac/i.test(uaData.platform);
-    if (nav.platform) return /mac|iphone|ipad|ipod/i.test(nav.platform);
-    return /mac|iphone|ipad|ipod/i.test(nav.userAgent || "");
-  } catch (e) {
-    return false;
-  }
-}
-
 function wbShortcutKey(token, isMac) {
-  if (token === "mod") return isMac ? "⌘" : "Ctrl";
-  if (token === "shift") return isMac ? "⇧" : "Shift";
-  if (token === "alt") return isMac ? "⌥" : "Alt";
-  if (token === "ctrl") return isMac ? "⌃" : "Ctrl";
+  try {
+    var sc = workbenchServices.shortcuts();
+    if (sc && typeof sc.shortcutGlyph === "function") return sc.shortcutGlyph(token, isMac);
+  } catch (error) {}
   return token;
 }
 
@@ -59,7 +47,7 @@ function WorkbenchHelpCenter({ onNewProject, onOpenPage, onSettings, controlledO
   var dataState = workbenchServices.data().state;
   var [open, setOpen] = useWorkbenchHelpOpen(controlledOpen, onControlledClose);
   var rootRef = useWorkbenchRef(null);
-  var isMac = useWorkbenchMemo(wbIsMacPlatform, []);
+  var isMac = useWorkbenchMemo(isMacPlatform, []);
   // Refresh the shortcut list every time the popover opens so it reflects any
   // rebinding done in Settings → Shortcuts. Mirror the module's glyph renderer
   // so the help center and the settings panel stay visually consistent.
@@ -134,7 +122,7 @@ function WorkbenchHelpCenter({ onNewProject, onOpenPage, onSettings, controlledO
   var shortcuts = shortcutList.map(function (item) {
     return {
       id: item.id,
-      label: t(item.labelKey),
+      label: item.title || t(item.labelKey),
       keys: item.keys,
     };
   });
@@ -604,9 +592,10 @@ function WorkbenchSidebarCollapseControl({ collapsed, onToggle }) {
 function WorkbenchSidebarDock({ activePage, activeDestination, onOpenPage, onSettings, collapsed, persistent, enabledModules, assistantSessionId = "" }) {
   var { t } = workbenchServices.i18n().use();
   var cyreneState = useCyreneActivity(assistantSessionId);
+  var pluginPages = useWorkbenchPluginPages();
   var cyreneLabel = "Cyrene · " + t("workbench.cyreneStatus." + cyreneState);
   var isBoard = !activePage;
-  var items = [
+  var baseItems = [
     { id: "schedule", label: t("workbench.page.schedule"), icon: (
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4.5" width="18" height="17" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></svg>
     ) },
@@ -627,8 +616,10 @@ function WorkbenchSidebarDock({ activePage, activeDestination, onOpenPage, onSet
   ].filter(function (item) {
     return !Array.isArray(enabledModules) || enabledModules.indexOf(item.id) >= 0;
   });
+  var items = baseItems.concat(buildPluginDockItems(pluginPages));
   return (
     <div className={"workbench-sidebar-dock" + (persistent ? " is-persistent" : "") + (collapsed ? " is-collapsed" : "")}>
+      <PluginSlot name="sidebar.rail.top" context={{ collapsed: collapsed, activePage: activePage }} />
       <nav className="workbench-sidebar-dock-nav" data-tour="sidebar_dock" aria-label={t("workbench.navigation", "Workbench navigation")}>
         {items.map(function (item) {
           var active = String(activeDestination || "") === item.id;
@@ -651,6 +642,7 @@ function WorkbenchSidebarDock({ activePage, activeDestination, onOpenPage, onSet
           );
         })}
       </nav>
+      <PluginSlot name="sidebar.rail.bottom" context={{ collapsed: collapsed, activePage: activePage }} />
     </div>
   );
 }

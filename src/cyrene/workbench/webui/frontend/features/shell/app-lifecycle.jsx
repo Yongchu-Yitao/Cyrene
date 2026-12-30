@@ -184,9 +184,10 @@ function useWorkbenchNotificationLifecycle(
       timer = setTimeout(function () { timer = null; reloadNotifications(); }, 80);
     }
     function handleEvent(data) {
-      if (!data || ["notification", "notification_changed"].indexOf(data.type) < 0) return;
+      if (!data || ["notification", "notification_changed", "notification_toast"].indexOf(data.type) < 0) return;
       scheduleReload();
     }
+    try { workbenchServices.notifications().startBridge(); } catch (error) {}
     function onVisibility() { if (!document.hidden) scheduleReload(); }
     var unsubscribe = workbenchServices.events().subscribe(handleEvent);
     document.addEventListener("visibilitychange", onVisibility);
@@ -223,7 +224,9 @@ function useWorkbenchGlobalShortcuts(
   setSettingsScrollTo,
   setFullPage,
   toggleWorkspaceSidebar,
-  selectProject
+  selectProject,
+  fullPage,
+  activeChatId
 ) {
   useEffect(function () {
     function onKey(event) {
@@ -231,6 +234,8 @@ function useWorkbenchGlobalShortcuts(
       dispatchWorkbenchGlobalShortcut(event, sc, {
         searchOpen: searchOpen,
         newProjectOpen: newProjectOpen,
+        fullPage, activeChatId,
+        projectId: store && store.activeProject && store.activeProject.id,
         hasActiveProject: !!(store && store.activeProject),
         projects: (store && store.projects) || [],
       }, {
@@ -253,7 +258,7 @@ function useWorkbenchGlobalShortcuts(
     }
     window.addEventListener("keydown", onKey);
     return function () { window.removeEventListener("keydown", onKey); };
-  }, [searchOpen, newProjectOpen, store && store.activeProject, store && store.projects]);
+  }, [searchOpen, newProjectOpen, fullPage, activeChatId, store && store.activeProject, store && store.projects]);
 }
 
 export {

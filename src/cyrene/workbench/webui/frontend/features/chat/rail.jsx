@@ -16,9 +16,10 @@ import { wbcSubscribeTerminalRefresh } from "./terminal-controller.jsx"
 
 import { moveChatOrderBlock } from "./behavior.mjs"
 import { WbcRenameDialog } from "./rename-dialog.jsx"
-import { WBC_CHAT_GROUPS_PREFIX, WbcConversationStatusPreview, WbcHoverMarquee, wbcBuildChatRailItems, wbcConversationTrackIsCompleted, wbcConversationTrackIsRunning, wbcConversationTrackPositions, wbcConversationTrackState, wbcConversationTrackRuntimeText, wbcCreateChatGroup, wbcFindChatGroup, wbcLoadChatGroups, wbcLoadChatOrder, wbcMoveChatOrder, wbcMoveChatOrderBlock, wbcNormalizeChatGroups, wbcNormalizeChatOrder, wbcOrderChatsByPinned, wbcProjectFileResource, wbcProjectFileVisual, wbcRemoveChatFromGroups, wbcViewportChatIds } from "./rail-model.jsx"
+import { WBC_CHAT_GROUPS_PREFIX, WbcConversationStatusPreview, WbcHoverMarquee, wbcBuildChatRailItems, wbcConversationTrackIsCompleted, wbcConversationTrackIsRunning, wbcConversationTrackPositions, wbcConversationTrackState, wbcConversationTrackRuntimeText, wbcCreateChatGroup, wbcFindChatGroup, wbcLoadChatGroups, wbcLoadChatOrder, wbcMoveChatOrder, wbcMoveChatOrderBlock, wbcNormalizeChatGroups, wbcNormalizeChatOrder, wbcOrderChatsByPinned, wbcProjectFileResource, wbcProjectFileVisual, wbcRemoveChatFromGroups, wbcTrackStateSummary, wbcViewportChatIds } from "./rail-model.jsx"
 import { useWbcRailOrdering, wbcDefaultRailOrder } from "./rail-ordering.jsx"
 import { useWbcRailDropController } from "./rail-drop-controller.jsx"
+import { useWbcRailViewport } from "./rail-viewport.jsx"
 import { wbcChatRailVisualState } from "./rail-status.mjs"
 import { WbcTopbarRailBridge } from "./rail-topbar-bridge.jsx"
 
@@ -227,7 +228,6 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
   var [trackGeometryByChatId, setTrackGeometryByChatId] = useWbcState({});
   var [agentFlowByChatId, setAgentFlowByChatId] = useWbcState({});
   var [railMotionPhase, setRailMotionPhase] = useWbcState("");
-  var [uiViewportRevision, setUiViewportRevision] = useWbcState(0);
   var projectFiles = useWbcProjectFiles({
     enabled: fileEntryAvailable && fileToolsExpanded,
     path: filePath,
@@ -249,6 +249,7 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
     setGlobalFilesLoading(false);
     setGlobalFilesError("");
     setFileDirection("forward");
+    setShowAllRecent(false);
   }, [projectId]);
   useWbcEffect(function () {
     setTerminalOrder(terminalDefaultOrder);
@@ -1488,50 +1489,53 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
     );
   }
 
-  var recentOverviewLimit = 10;
+  /* Group-drop previews temporarily replace one flat row with a taller group
+     frame. Suspend the floating status layer while that preview is visible;
+     the cards keep showing their own status icons, and the dependency below
+     remeasures the overlay as soon as the real list is restored. */
+  var railDragActive = !!dragState;
   var visiblePinnedRailItems = pinnedRailItems;
+  var visibleGroupRailItems = groupRailItems;
+  var groupLayoutKey = visibleGroupRailItems.map(function (item) {
+    return String(item.group && item.group.id || "") + ":" + (collapsedGroups[item.group && item.group.id] ? "closed" : "open");
+  }).join(",");
+  var railViewport = useWbcRailViewport({
+    listRef: chatListRef,
+    projectId: projectId,
+    query: query,
+    loading: loading,
+    collapsed: collapsed,
+    paused: anyProjectToolExpanded || railDragActive || normalizedQuery.length > 0,
+    showAllRecent: showAllRecent,
+    pinnedCount: visiblePinnedRailItems.length,
+    recentCount: recentRailItems.length,
+    groupCount: visibleGroupRailItems.length,
+    groupLayoutKey: groupLayoutKey,
+  });
+  var uiViewportRevision = railViewport.revision;
+  var setUiViewportRevision = railViewport.setRevision;
+  var recentOverviewLimit = railViewport.recentOverviewLimit;
   var visibleRecentRailItems = showAllRecent
     ? recentRailItems
     : recentRailItems.slice(0, recentOverviewLimit);
-  var visibleGroupRailItems = groupRailItems;
-  var recentOverflowCount = Math.max(0, recentRailItems.length - visibleRecentRailItems.length);
+  var recentOverflowCount = railViewport.recentOverflowCount;
   var visibleRailItemCount = visiblePinnedRailItems.length + visibleRecentRailItems.length + visibleGroupRailItems.length;
+  var activeTrackEntries = orderedChats.map(function (chat, index) {
+    return {
+      chat: chat,
+      index: index,
+      state: wbcConversationTrackState(chat, runningChatIds, newResultChatIds),
+    };
+  }).filter(function (item) { return !!item.state; });
+  var activeTrackSummary = wbcTrackStateSummary(activeTrackEntries);
   var visibleTrackLayoutKey = [
     visiblePinnedRailItems.map(function (item) { return String(item.chat && item.chat.id || ""); }).join(","),
     visibleRecentRailItems.map(function (item) { return String(item.chat && item.chat.id || ""); }).join(","),
     visibleGroupRailItems.map(function (item) {
       return String(item.group && item.group.id || "") + ":" + (collapsedGroups[item.group && item.group.id] ? "closed" : "open");
     }).join(","),
+    activeTrackSummary.key,
   ].join("|");
-  /* Group-drop previews temporarily replace one flat row with a taller group
-     frame. Suspend the floating status layer while that preview is visible;
-     the cards keep showing their own status icons, and the dependency below
-     remeasures the overlay as soon as the real list is restored. */
-  var railDragActive = !!dragState;
-
-  useWbcLayoutEffect(function () {
-    var list = chatListRef.current;
-    if (!list) return undefined;
-    var frame = 0;
-    function refreshViewport() {
-      if (frame) return;
-      frame = window.requestAnimationFrame(function () {
-        frame = 0;
-        setUiViewportRevision(function (value) { return value + 1; });
-      });
-    }
-    list.addEventListener("scroll", refreshViewport, { passive: true });
-    window.addEventListener("resize", refreshViewport);
-    var observer = typeof ResizeObserver === "function" ? new ResizeObserver(refreshViewport) : null;
-    if (observer) observer.observe(list);
-    refreshViewport();
-    return function () {
-      if (frame) window.cancelAnimationFrame(frame);
-      list.removeEventListener("scroll", refreshViewport);
-      window.removeEventListener("resize", refreshViewport);
-      if (observer) observer.disconnect();
-    };
-  }, [projectId, query, showAllRecent, visibleTrackLayoutKey, collapsed]);
 
   useWbcLayoutEffect(function () {
     if (railDragActive) {
@@ -1564,6 +1568,8 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
     if (renderedRailMotionPhase || railDragActive) return undefined;
     if (collapsed && trackMeasuredExpandedRef.current) return undefined;
     if (!collapsed) trackMeasuredExpandedRef.current = true;
+    var activeTrackIdSet = activeTrackSummary.idSet;
+    if (!activeTrackIdSet.size) return undefined;
     var rail = railRef.current;
     var track = trackRef.current;
     if (!rail || !track) return undefined;
@@ -1576,10 +1582,11 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
         if (trackRect.height <= 0) return;
         var measured = {};
         rail.querySelectorAll(".wbc-chat-card[data-chat-id]").forEach(function (card) {
+          var chatId = String(card.getAttribute("data-chat-id") || "");
+          if (!chatId || !activeTrackIdSet.has(chatId)) return;
           var rect = card.getBoundingClientRect();
           var iconRect = card.querySelector(".wbc-chat-row-icon")?.getBoundingClientRect();
-          var chatId = String(card.getAttribute("data-chat-id") || "");
-          if (!chatId || rect.height <= 0) return;
+          if (rect.height <= 0) return;
           measured[chatId] = {
             position: ((rect.top + (rect.height / 2) - trackRect.top) / trackRect.height) * 100,
             trackHeight: trackRect.height,
@@ -1622,7 +1629,9 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
       observer.observe(rail);
       observer.observe(track);
       rail.querySelectorAll(".wbc-chat-list, .wbc-chat-list-primary, .wbc-chat-card[data-chat-id]").forEach(function (element) {
-        observer.observe(element);
+        if (!element.hasAttribute("data-chat-id") || activeTrackIdSet.has(String(element.getAttribute("data-chat-id") || ""))) {
+          observer.observe(element);
+        }
       });
     }
     return function () {
@@ -1633,13 +1642,7 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
     };
   }, [collapsed, projectId, visibleTrackLayoutKey, renderedRailMotionPhase, railDragActive]);
 
-  var statusTrackItems = wbcConversationTrackPositions(orderedChats.map(function (chat, index) {
-    return {
-      chat: chat,
-      index: index,
-      state: wbcConversationTrackState(chat, runningChatIds, newResultChatIds),
-    };
-  }).filter(function (item) { return !!item.state; }), orderedChats.length, trackGeometryByChatId);
+  var statusTrackItems = wbcConversationTrackPositions(activeTrackEntries, orderedChats.length, trackGeometryByChatId);
 
   function renderRailItem(item) {
     if (item.kind === "group") return renderGroupFrame(item.group, item.chats);
@@ -2318,24 +2321,40 @@ function WbcRail({ codeAvailable, projectId, projectName, chats, terminals, term
           setDragState(null);
         }}
       >
-        <div className="wbc-chat-list-primary">
-          {loading && (
-            <div className="workbench-muted wbc-rail-loading" role="status">
-              {wbcT("workbenchChat.loading", "Loading chats...")}
-            </div>
-          )}
-          {!loading && visibleRailItemCount === 0 && (
-            <div className="workbench-muted wbc-rail-empty">{query
-              ? wbcT("workbenchChat.noMatches", "No matching chats.")
-              : wbcT("workbenchChat.emptyFilter", "No chats in this section.")}</div>
-          )}
-          {!loading && renderRailSection("pinned", wbcT("workbenchChat.pinnedSection", "Pinned"), WBC_ICONS.pin, visiblePinnedRailItems)}
-          {!loading && renderRailSection("recent", wbcT("workbenchChat.recent", "Recent"), null, visibleRecentRailItems)}
+        <div className="wbc-chat-list-primary" data-recent-clipped={railViewport.recentClippedAttr}>
+          <div className="wbc-chat-list-primary-scroll">
+            {loading && (
+              <div className="workbench-muted wbc-rail-loading" role="status">
+                {wbcT("workbenchChat.loading", "Loading chats...")}
+              </div>
+            )}
+            {!loading && visibleRailItemCount === 0 && (
+              <div className="workbench-muted wbc-rail-empty">{query
+                ? wbcT("workbenchChat.noMatches", "No matching chats.")
+                : wbcT("workbenchChat.emptyFilter", "No chats in this section.")}</div>
+            )}
+            {!loading && renderRailSection("pinned", wbcT("workbenchChat.pinnedSection", "Pinned"), WBC_ICONS.pin, visiblePinnedRailItems)}
+            {!loading && renderRailSection("recent", wbcT("workbenchChat.recent", "Recent"), null, visibleRecentRailItems)}
+          </div>
           {!loading && recentOverflowCount > 0 && (
-            <button type="button" className="wbc-rail-show-all" onClick={function () { setShowAllRecent(true); }}>
-              {wbcT("workbenchChat.showAllRecent", "Show all {count}", { count: recentRailItems.length })}
-              {WBC_ICONS.chevronRight}
-            </button>
+            <div className="wbc-rail-show-all-dock">
+              <button
+                type="button"
+                className="wbc-rail-show-all"
+                onClick={function () {
+                  if (typeof React !== "undefined" && typeof React.startTransition === "function") {
+                    React.startTransition(function () { setShowAllRecent(true); });
+                  } else {
+                    setShowAllRecent(true);
+                  }
+                }}
+              >
+                <span className="wbc-rail-show-all-label">
+                  {wbcT("workbenchChat.showAllRecent", "Show all {count}", { count: recentRailItems.length })}
+                </span>
+                <span className="wbc-rail-show-all-icon" aria-hidden="true">{WBC_ICONS.chevronDown}</span>
+              </button>
+            </div>
           )}
         </div>
         {!loading && visibleGroupRailItems.length > 0 && (<>

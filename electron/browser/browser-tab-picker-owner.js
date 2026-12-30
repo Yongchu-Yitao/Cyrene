@@ -86,8 +86,10 @@ class BrowserTabPicker {
 
   recoverTabPickerLoad(view, primaryUrl) {
     if (this.tabPickerView !== view || !view || view.webContents.isDestroyed()) return;
+    // did-fail-load and loadURL rejection can report the same navigation.
+    if (this._tabPickerFallbackTried) return;
     this.tabPickerReady = false;
-    const fallbackUrl = !this._tabPickerFallbackTried && typeof this.fallbackPickerUrl === 'function'
+    const fallbackUrl = typeof this.fallbackPickerUrl === 'function'
       ? this.fallbackPickerUrl()
       : '';
     if (fallbackUrl && fallbackUrl !== primaryUrl) {
@@ -131,8 +133,8 @@ class BrowserTabPicker {
         try { view.webContents.focus(); } catch (_) {}
       }
     });
-    view.webContents.on('did-fail-load', (_event, code, description) => {
-      if (Number(code) === -3) return;
+    view.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+      if (isMainFrame === false || Number(code) === -3) return;
       console.warn(`[electron] Browser tab picker failed to load (${code}): ${description}`);
       this.recoverTabPickerLoad(view, pickerUrl);
     });

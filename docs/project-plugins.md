@@ -286,6 +286,63 @@ parent.postMessage({
 The host replies with `init` and `response` messages whose source is
 `cyrene-host`. A plugin view cannot directly access the host React tree or DOM.
 
+## Deep UI and unified notifications
+
+Beyond `frontend_views`, `project_tools`, `topbar_islands`, and `WORKBENCH_SURFACE`, a `PluginPack` can declare typed extensions in `contributions=(...)`:
+
+| Extension point | Purpose |
+|---|---|
+| `WORKBENCH_THEME` | Declarative light/dark CSS token theme pack, custom fonts, background overlay, and swatches (optional elevated `stylesheet` requires `theme_stylesheet` trust) |
+| `WORKBENCH_SETTINGS_PAGE` | Plugin-owned Settings sidebar tab with native schema-driven forms (`PluginSettingsContribution`), or embedded `PluginView` / `slot_id` |
+| `WORKBENCH_PAGE` | Top-level dock module and full-page Workbench surface |
+| `WORKBENCH_MENU_ITEM` | Actions in `file_context_menu`, `url_context_menu`, `selection_menu`, `message_actions`, and `chat_menu` |
+| `WORKBENCH_COMPOSER_ITEM` | Composer toolbar toggle, action button, or mention provider |
+| `WORKBENCH_SHORTCUT` | Global or chat keyboard shortcut integrated with Settings → Shortcuts |
+| `WORKBENCH_SEARCH_PRESENTER` | Custom global search category tab and navigation target |
+| `MARKDOWN_RENDERER` | Rich fenced code block renderer mounted on matching languages |
+| `TOOL_RESULT_RENDERER` | Custom result view bound to matching tool names |
+| `MESSAGE_DECORATOR` | Header/footer badge and quick action on chat messages |
+| `WORKBENCH_SLASH_COMMAND` | Supports `execution="client"` with `client_action` (`open_page:*`, `open_view:*`, `open_settings:*`, `rpc:*`) |
+| `NOTIFICATION_CATEGORY` / `NOTIFICATION_CHANNEL` / `NOTIFICATION_INTERCEPTOR` | Custom notification tabs, external delivery adapters, and routing/DND interceptors (`notification_interceptor` trust required; `system_critical` notifications cannot be suppressed) |
+| `WORKBENCH_UI_SLOT` | Elevated runtime native React ESM slot module (`ui_slots` trust required) |
+
+A `mention_provider` receives `{query, chat_id, item_id}` through its declared frontend method. Only the trailing query after `trigger_prefix` is sent. Return an array or `{"items": [...]}` containing strings or objects such as `{"label": "Issue 42", "insert_text": "#42"}`. Selection replaces the prefix and query with the insertion text.
+
+### Unified notifications (`context.notifications`)
+
+`update(id_or_dedupe_key, ...)` preserves the original ID and expiration. Pass `ttl_seconds=0` to remove expiration. An interceptor can return `{"decision": "defer", "deliver_at": unix_seconds}`. Delivery runs once without repeating interception. Pending deliveries are held in memory and are discarded on expiration or host shutdown.
+
+Inside `application_setup`, use `context.notifications` to send, upsert in place by `dedupe_key`, or dismiss rich notifications:
+
+```python
+await context.notifications.send(
+    title="Build #42 Ready",
+    body="All checks passed.",
+    category=f"{PACK_ID}/deployments",
+    severity="success",
+    dedupe_key="build-42",
+    progress=1.0,
+    target={"type": "plugin_page", "packId": PACK_ID, "pageId": "hub"},
+    actions=[
+        {"id": "ack", "label": "Acknowledge", "kind": "rpc", "method": "acknowledge_alert", "tone": "primary"},
+    ],
+    delivery={"persist": True, "toast": True, "desktop": False, "channels": [f"{PACK_ID}/demo_sink"]},
+)
+```
+
+### PluginView v2 and `/static/app/plugin-bridge.js`
+
+Each entry in `metadata["frontend_views"]` supports:
+- `network_origins`: explicit `https://` or loopback origins added to the iframe's dynamic CSP `connect-src`.
+- `host_capabilities`: opt-in capability gates (`clipboard_text`, `theme_tokens`, `ui_feedback`, `notifications`, `navigation`, `context_read`, `composer_draft`, `events_subscribe`).
+- Including `<script src="/static/app/plugin-bridge.js"></script>` and calling `window.CyrenePluginBridge.connect()` provides automatic theme token sync, auto-height `resize`, `bridge.call(...)`, `bridge.hostCall(...)`, and `bridge.notify(...)`.
+
+### Elevated capabilities and runtime ESM `<PluginSlot>`
+
+Third-party packs declaring `ui_slots`, `theme_stylesheet`, or `notification_interceptor` are **untrusted by default** until explicitly granted in Settings → Plugins (`PUT /api/plugins/packs/{pack_id}/trust`).
+
+An ESM slot module (e.g. `ui/slots.mjs`) exports `register(sdk)` receiving the frozen `CyrenePluginSDK v1` and returning `{ slots, dispose }`. Every slot renders inside an isolated `ErrorBoundary`, automatically invokes `dispose()` on disable/untrust/reload, and pauses when Safe Mode (`?safe_mode=1`) is active.
+
 ## Authoring flow
 
 The Agent uses
@@ -306,4 +363,4 @@ Generated sources include English and Chinese metadata. `PluginReload` rescans
 the single plugin directory. Adding or changing `application_setup` requires an
 application restart; frontend-only resources are read directly by the host.
 
-See `examples/plugins/model-usage` for a complete example.
+See `examples/plugins/model-usage` for a basic view + RPC example, and `examples/plugins/deep_ui_notifications` for a complete Deep UI, theme, settings page, unified notifications, and ESM slot reference pack.

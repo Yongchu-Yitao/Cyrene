@@ -71,6 +71,20 @@ def register_config_read_routes(
     async def api_get_storage():
         return await service.storage()
 
+    @router.get("/api/settings/describe")
+    async def api_describe_settings(namespace: str | None = None):
+        from cyrene.platform import settings_service
+
+        try:
+            return settings_service.describe(namespace or None)
+        except settings_service.SettingsServiceError as exc:
+            return localized_error_response(
+                str(exc),
+                str(exc),
+                400,
+                "invalid_settings",
+            )
+
 
 
 def register_namespace_routes(

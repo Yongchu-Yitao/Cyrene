@@ -2343,7 +2343,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
         </div>
       )}
       {error && <WbcErrorNotice message={error} kind={errorKind} onRetry={onRetry} retryBlockedReason={errorKind === "message" && running ? wbcT("workbenchChat.error.retryWaiting", "Waiting for the run to end") : ""} onDiagnose={() => openDoctor(failureScope(project, chat, error))} />}
-      <WbcMessageActionsProvider chatId={composerChat && composerChat.id} displayMessages={projection.displayMessages} running={running}
+      <WbcMessageActionsProvider projectId={project && project.id} chatId={composerChat && composerChat.id} displayMessages={projection.displayMessages} running={running}
         canFork={wbcChatSupportsFork(chat)} onDeleteMessages={onDeleteMessages} onForkFromMessage={onForkFromMessage} onAskSelection={onAskSelection}>
       <div
         className={surfaceCfg.stageClass + (browserWindowMode === "maximized" ? " browser-window-maximized" : "")}

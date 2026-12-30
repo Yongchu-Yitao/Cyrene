@@ -2,11 +2,9 @@
 // Pills are always host-rendered from structured state; iframes only mount
 // lazily inside the popover when popover.mode === "view".
 
-import { workbenchServices } from "../../shared/runtime/services.jsx"
-import { wbSetBrowserOverlayObscured } from "../../shared/browser/overlays.jsx"
+import { AnchoredPopoverPortal, computeAnchoredBounds } from "../../shared/overlay/anchored-popover.jsx"
 import { PluginFrontendService, PluginView, pluginLocalizedField } from "../../platform/plugins.jsx"
 import { wbcSetPluginViewDrag } from "../../workbench-chat.jsx"
-import { readTopbarMenuTop, readTopbarPortalTheme } from "./topbar-presentation.jsx"
 import { pluginIslandGlyph } from "./plugin-icons.jsx"
 
 var useIslandEffect = React.useEffect;
@@ -429,50 +427,42 @@ function WorkbenchPiPopoverHeader({ meta, onOpenSplitView, onStartDrag, onEndDra
   );
 }
 
-function WorkbenchPluginIslandPopover({ popover, projectId, onClose, onOpenSplitView, onStartDrag, onEndDrag, t }) {
-  useIslandEffect(function () {
-    if (!popover) return undefined;
-    wbSetBrowserOverlayObscured(1);
-    function onKey(event) { if (event.key === "Escape") onClose(); }
-    window.addEventListener("resize", onClose);
-    document.addEventListener("keydown", onKey);
-    return function () {
-      wbSetBrowserOverlayObscured(-1);
-      window.removeEventListener("resize", onClose);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [!!popover]);
+function WorkbenchPiPopoverContent({ meta, projectId, onOpenSplitView, onStartDrag, onEndDrag, t }) {
+  if (!meta) return null;
+  return (
+    <>
+      <WorkbenchPiPopoverHeader meta={meta} onOpenSplitView={onOpenSplitView} onStartDrag={onStartDrag} onEndDrag={onEndDrag} t={t} />
+      {meta.isViewMode ? (
+        <div className="workbench-pi-view-frame-wrap" style={{ height: meta.viewHeightPx + "px" }}>
+          <PluginView payload={meta.dragPayload} projectId={projectId} />
+        </div>
+      ) : (
+        <WorkbenchPluginIslandNativeBody decl={meta.decl} state={meta.state} projectId={projectId} t={t} />
+      )}
+    </>
+  );
+}
 
-  if (!popover || typeof ReactDOM === "undefined") return null;
-  var meta = buildIslandPopoverMeta(popover, projectId);
-  return ReactDOM.createPortal((
-    <div className={meta.portalCls} style={popover.portalTheme}>
-      <div className="workbench-session-menu-scrim" onPointerDown={onClose} />
-      <div className={"workbench-pi-popover tone-" + meta.tone} role="dialog" aria-label={meta.copy.title} style={meta.boxStyle}>
-        <WorkbenchPiPopoverHeader meta={meta} onOpenSplitView={onOpenSplitView} onStartDrag={onStartDrag} onEndDrag={onEndDrag} t={t} />
-        {meta.isViewMode ? (
-          <div className="workbench-pi-view-frame-wrap" style={{ height: meta.viewHeightPx + "px" }}>
-            <PluginView payload={meta.dragPayload} projectId={projectId} />
-          </div>
-        ) : (
-          <WorkbenchPluginIslandNativeBody decl={meta.decl} state={meta.state} projectId={projectId} t={t} />
-        )}
-      </div>
-    </div>
-  ), document.body);
+function WorkbenchPluginIslandPopover({ popover, projectId, onClose, onOpenSplitView, onStartDrag, onEndDrag, t }) {
+  var meta = popover ? buildIslandPopoverMeta(popover, projectId) : null;
+  var widthPx = meta && meta.boxStyle ? meta.boxStyle.width : "";
+  var portalCls = "workbench-pi-popover-portal" + (popover && popover.dragging ? " is-dragging" : "");
+  return (
+    <AnchoredPopoverPortal
+      menu={popover}
+      onClose={onClose}
+      portalClassName={portalCls}
+      dialogClassName={"workbench-pi-popover tone-" + (meta ? meta.tone : "accent")}
+      ariaLabel={meta ? meta.copy.title : ""}
+      dialogStyle={widthPx ? { width: widthPx } : undefined}
+    >
+      <WorkbenchPiPopoverContent meta={meta} projectId={projectId} onOpenSplitView={onOpenSplitView} onStartDrag={onStartDrag} onEndDrag={onEndDrag} t={t} />
+    </AnchoredPopoverPortal>
+  );
 }
 
 function computePluginIslandPopoverAnchor(anchorEl, widthPx) {
-  var rect = anchorEl.getBoundingClientRect();
-  var clampedW = Math.min(widthPx || 320, window.innerWidth - 16);
-  var left = Math.max(8, Math.min(rect.left + rect.width / 2 - clampedW / 2, window.innerWidth - clampedW - 8));
-  var originX = Math.max(24, Math.min(clampedW - 24, Math.round(rect.left + rect.width / 2 - left)));
-  return {
-    left: Math.round(left),
-    top: Math.min(window.innerHeight - 16, readTopbarMenuTop(rect)),
-    originX: originX,
-    portalTheme: readTopbarPortalTheme(),
-  };
+  return computeAnchoredBounds(anchorEl, { width: widthPx || 320, align: "center", originPad: 24 });
 }
 
 export {

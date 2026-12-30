@@ -14,7 +14,7 @@ from .barrier import SideEffectBarrier
 from .deliver import DeliverArbiter, DeliveryBatch
 from .intake import reconcile_spoken_prefix
 from .models import ArbitrationDecision, ArbitrationUnit, FloorState, SteeringDecision, TaskLedgerEntry
-from .runtime_state import DuplexHostPort, NON_WORK_DIRECT_TOOLS, SessionRuntime
+from .runtime_state import DuplexHostPort, NON_WORK_DIRECT_TOOLS, SessionRuntime, host_session_status
 from .store import DuplexStore
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,7 @@ class WorkChannelBridge:
         self._schedule_fn = schedule_fn
 
     def on_turn_started(self, rt: SessionRuntime) -> int:
-        gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+        gen = self.store.get_generation(rt.session_id)
         rt.active_turn_generation = gen
         self.barrier.acknowledge_generation(rt.session_id, gen)
         return gen
@@ -56,7 +56,7 @@ class WorkChannelBridge:
     def on_guidance_applied(self, rt: SessionRuntime, *, run_id: str = "") -> int:
         if run_id:
             rt.active_run_id = run_id
-        gen = int(self.store.get_or_create_session(rt.session_id)["session_generation"])
+        gen = self.store.get_generation(rt.session_id)
         rt.active_turn_generation = gen
         self.barrier.acknowledge_generation(rt.session_id, gen)
         return gen
@@ -181,7 +181,7 @@ class WorkChannelBridge:
         primary_req_id: str,
         effective_gen: int,
     ) -> None:
-        if self.host.session_status(rt.session_id) == "running":
+        if await host_session_status(self.host, rt.session_id) == "running":
             res = await self.host.admit_boundary_followup(
                 rt.session_id,
                 unit.merged_text,
@@ -240,7 +240,7 @@ class WorkChannelBridge:
                 await self.host.stop_task(rt.session_id, task_id)
 
         if decision.decision == SteeringDecision.PREEMPT_STOP:
-            if decision.interrupt_main_turn and self.host.session_status(rt.session_id) == "running":
+            if decision.interrupt_main_turn and await host_session_status(self.host, rt.session_id) == "running":
                 await self.host.interrupt_main_turn(rt.session_id, reason=decision.reason_code or "user_stop")
             await self.record_user_interruption(rt, unit, primary_req_id, effective_gen)
             rt.active_utterance = None
@@ -257,7 +257,7 @@ class WorkChannelBridge:
             "generation": effective_gen,
             "preserve_partial_prefix": True,
         }
-        if self.host.session_status(rt.session_id) == "running":
+        if await host_session_status(self.host, rt.session_id) == "running":
             res = await self.host.admit_preempt_pivot(
                 rt.session_id,
                 unit.merged_text,
@@ -400,7 +400,7 @@ class WorkChannelBridge:
         rt.deliver_timer = asyncio.create_task(_wait_and_deliver())
 
     async def try_release_deliveries(self, rt: SessionRuntime, *, force_flush: bool = False) -> DeliveryBatch | None:
-        status = self.host.session_status(rt.session_id)
+        status = await host_session_status(self.host, rt.session_id)
         effective_floor: FloorState = (
             "main_streaming" if status == "running" and rt.floor_state == "idle" else rt.floor_state
         )

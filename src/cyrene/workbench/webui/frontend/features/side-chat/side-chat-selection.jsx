@@ -1,4 +1,5 @@
 import { WBC_ICONS, useWbcEffect, useWbcRef, useWbcState, wbcT } from "../../workbench-chat.jsx"
+import { WbcPluginMenuItems } from "../chat/plugin-chat-extensions.jsx"
 
 var SELECTION_MENU_ESTIMATED_HEIGHT = 44;
 var SELECTION_MENU_MARGIN = 10;
@@ -172,6 +173,7 @@ function WbcSideChatSelectionMenu({ menu, menuRef, onAsk }) {
         <span aria-hidden="true">{WBC_ICONS.chat}</span>
         <span>{wbcT("workbenchChat.selection.askInSidebar", "Ask in sidebar")}</span>
       </button>
+      <WbcPluginMenuItems location="selection_menu" context={menu} className="wbc-selection-plugin-btn" />
     </div>
   ), document.body);
 }

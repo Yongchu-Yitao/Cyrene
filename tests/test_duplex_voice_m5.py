@@ -1210,3 +1210,148 @@ def test_deepseek_ws_utterance_stream_single_session_cancel_and_http_fallback(mo
 
     asyncio.run(scenario())
 
+
+def test_duplex_store_generation_cache_and_voice_capabilities_ttl(tmp_path: Path, monkeypatch) -> None:
+    import cyrene.plugins.builtin.cyrene_duplex.audio_floor as audio_floor_mod
+    from cyrene.plugins.builtin.cyrene_duplex.audio_floor import AudioFloorManager
+
+    store = DuplexStore(tmp_path / "duplex.sqlite3")
+    assert store.get_generation(ASSISTANT_ID) == 1
+
+    # Subsequent get_generation calls use the in-memory cache without re-opening SQLite.
+    connect_calls = 0
+    orig_connect = store.connect
+
+    def counting_connect():
+        nonlocal connect_calls
+        connect_calls += 1
+        return orig_connect()
+
+    monkeypatch.setattr(store, "connect", counting_connect)
+    assert store.get_generation(ASSISTANT_ID) == 1
+    assert connect_calls == 0
+
+    bumped = store.bump_generation(ASSISTANT_ID)
+    assert bumped == 2
+    assert connect_calls == 1
+    assert store.get_generation(ASSISTANT_ID) == 2
+    assert connect_calls == 1
+
+    # AudioFloorManager caches default voice_capabilities() within the TTL window
+    # and forces a fresh lookup on force_refresh=True.
+    resolve_calls = 0
+    caps = ApiVoiceCapabilities(
+        voice_duplex=True,
+        voice_policy="api_only",
+        asr_ready=True,
+        tts_ready=True,
+        asr_provider="deepseek",
+        tts_provider="deepseek",
+    )
+
+    def fake_resolve():
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return caps
+
+    monkeypatch.setattr(audio_floor_mod, "resolve_api_voice_capabilities", fake_resolve)
+    clock = VirtualClock(1000)
+    host = SimDuplexHostPort(clock, SimAuditLog())
+    floor = AudioFloorManager(
+        store,
+        host,
+        emit_frame=lambda *_a, **_kw: {},
+        emit_binary=lambda *_a, **_kw: None,
+        now_ms_fn=lambda: clock.now_ms,
+        voice_ingress=CyreneApiVoiceIngress(transcribe_fn=lambda _: {"text": ""}),
+        voice_egress=CyreneApiVoiceEgress(synthesize_fn=lambda _: _fake_wav(400)),
+    )
+    assert floor.voice_capabilities().voice_duplex is True
+    assert floor.voice_capabilities().voice_duplex is True
+    assert resolve_calls == 1
+    assert floor.voice_capabilities(force_refresh=True).voice_duplex is True
+    assert resolve_calls == 2
+
+
+def test_workbench_duplex_host_uses_metadata_and_offloads_async_reads() -> None:
+    import threading
+    from types import SimpleNamespace
+    from cyrene.plugins.builtin.cyrene_duplex.workbench_host import WorkbenchDuplexHostPort
+
+    call_threads: dict[str, int] = {}
+    main_thread_id = threading.get_ident()
+
+    class FakeRepo:
+        def get(self, _cid: str):
+            raise AssertionError("live_pending_question must not hydrate full chat messages via repository.get")
+
+        def get_metadata(self, cid: str):
+            call_threads["get_metadata"] = threading.get_ident()
+            return {"id": cid, "pendingQuestion": {"id": "q1", "text": "确认吗？"}}
+
+    class FakeRuntime:
+        def context_checkpoint(self, _cid: str):
+            call_threads["context_checkpoint"] = threading.get_ident()
+            return {"status": "idle"}
+
+        def read_only_context_snapshot(self, cid: str, *, max_messages: int = 10):
+            call_threads["snapshot"] = threading.get_ident()
+            return {"chat_id": cid, "active_context_id": "ctx_1", "max_messages": max_messages}
+
+    fake_port = SimpleNamespace(
+        service=SimpleNamespace(repository=FakeRepo()),
+        run_manager=SimpleNamespace(get=lambda _cid: None, conversation_runtime=FakeRuntime()),
+    )
+    host = WorkbenchDuplexHostPort(lambda: fake_port, lambda: None)
+
+    async def scenario() -> None:
+        status = await host.session_status_async(ASSISTANT_ID)
+        pending = await host.live_pending_question_async(ASSISTANT_ID)
+        snap = await host.read_only_context_snapshot_async(ASSISTANT_ID)
+        assert status == "awaiting_user"
+        assert pending == {"id": "q1", "text": "确认吗？"}
+        assert snap["active_context_id"] == "ctx_1"
+        assert call_threads["get_metadata"] != main_thread_id
+        assert call_threads["snapshot"] != main_thread_id
+
+    asyncio.run(scenario())
+
+
+
+def test_disable_supersedes_in_flight_voice_enable(tmp_path):
+    from types import SimpleNamespace
+
+    from cyrene.plugins.builtin.cyrene_duplex.audio_floor import AudioFloorManager
+    from cyrene.plugins.builtin.cyrene_duplex.runtime_state import SessionRuntime
+
+    async def scenario():
+        entered = asyncio.Event()
+        resume = asyncio.Event()
+        frames = []
+
+        async def status(session_id):
+            entered.set()
+            await resume.wait()
+            return "idle"
+
+        def emit(session_id, kind, payload, **kwargs):
+            if kind == "voice.mode.changed":
+                frames.append(payload["enabled"])
+
+        rt = SessionRuntime("test", SimpleNamespace(input_active=False, has_pending=False))
+        mgr = AudioFloorManager(
+            DuplexStore(tmp_path / "voice.db"), SimpleNamespace(session_status_async=status),
+            emit_frame=emit, emit_binary=lambda *args: None, now_ms_fn=lambda: 0,
+            voice_capabilities_fn=lambda: ApiVoiceCapabilities(voice_duplex=True),
+        )
+        start = asyncio.create_task(mgr.set_voice_mode(rt, enabled=True))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        stopped = await mgr.set_voice_mode(rt, enabled=False)
+        resume.set()
+        response = await start
+        assert response["enabled"] is rt.voice_mode is False
+        assert response["generation"] == stopped["generation"]
+        assert frames == [False]
+        assert rt.voice_wake_timer is None
+
+    asyncio.run(scenario())

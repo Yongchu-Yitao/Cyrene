@@ -13,6 +13,7 @@ import {
   showSettingsToast,
   Toggle,
 } from "./shared.jsx"
+import { PackElevatedTrustSection, createPackTrustUpdater } from "./plugin-trust-section.jsx"
 import { PluginCenterAddButton, PluginCenterPage } from "./plugin-center-add.jsx"
 
 function configuredEnabled(item) {
@@ -470,7 +471,7 @@ function usePluginRegistryMutations(model) {
       tell(error && error.message || String(error), "error")
     }).finally(function () { model.setBusy("") })
   }
-  return { removeContribution, tell: tell, reloadRegistry: reloadRegistry, installFromFile: installFromFile, updateEnabled: updateEnabled, updateTool: updateTool, deleteTool: deleteTool, updateWorkbenchEntry: updateWorkbenchEntry }
+  return { removeContribution, tell: tell, reloadRegistry: reloadRegistry, installFromFile: installFromFile, updateEnabled: updateEnabled, updateTool: updateTool, deleteTool: deleteTool, updateWorkbenchEntry: updateWorkbenchEntry, updatePackTrust: createPackTrustUpdater(model, tell) }
 }
 
 function usePluginRegistryController(props) {
@@ -571,6 +572,7 @@ function RegistryTile({controller:c,item,isPack=false}) {
       <div className="tile-metadata"><RegistryBadges item={item} t={c.t}/>{isPack&&members.length>0&&<span>{c.t("settings.pluginMemberCount",{n:members.length})}{sharedKind && " · "+c.t("settings.pluginKind."+sharedKind,sharedKind)}</span>}
       {!isPack&&item.kind==='tool'&&<ToolActions item={item} t={c.t} disabled={c.disabled} onUpdate={c.updateTool} onDelete={c.deleteTool}/>}</div>
       <SourcePath path={item.source_path}/>
+      <PackElevatedTrustSection isPack={isPack} pack={item} disabled={c.disabled} onUpdateTrust={c.updatePackTrust} t={c.t}/>
       {isPack&&(item.workbench_entries||[]).map(x=><WorkbenchEntryMember key={x.id} item={x} t={c.t} disabled={c.disabled} parentEnabled={effectiveEnabled(item)} onToggle={c.updateWorkbenchEntry}/>)}
       {isPack&&(item.plugins||[]).map(x=><RegistryMember key={x.id} pack={item} item={x} t={c.t} disabled={c.disabled} parentEnabled={effectiveEnabled(item)} onToggle={c.updateEnabled} onUpdate={c.updateTool} onDelete={c.deleteTool}/>)}
       {open&&item.user_created===true&&<RemoveUserContribution item={item} isPack={isPack} title={title} controller={c}/>}

@@ -1,5 +1,10 @@
 import { WorkbenchFileContextMenuHost } from "../shared/file-context-menu/index.jsx"
-import { pickReadableTextColor } from "../shared/theme/contrast.mjs"
+import {
+  ThemeService,
+  applyAccentTokens,
+  applyBackgroundTokens,
+  readThemeTweak,
+} from "../platform/theme.jsx"
 
 // Workbench-only browser bootstrap. Quick Chat remains an independent surface
 // backed by the same platform data, event, and API services.
@@ -11,12 +16,7 @@ function bootstrapT(key, fallback) {
 }
 
 function readWorkbenchTweak(key, fallback) {
-  try {
-    var value = localStorage.getItem("cyrene-tweak-" + key);
-    return value !== null ? JSON.parse(value) : fallback;
-  } catch (error) {
-    return fallback;
-  }
+  return readThemeTweak(key, fallback);
 }
 
 var workbenchThemeSaveQueue = Promise.resolve();
@@ -80,35 +80,11 @@ function readWorkbenchSurface() {
 }
 
 function applyWorkbenchAccent(accent) {
-  var rootStyle = document.documentElement.style;
-  var value = typeof accent === "string" ? accent.trim() : "";
-  var match = value.match(/^#([0-9a-f]{6})$/i);
-  if (!match) {
-    rootStyle.removeProperty("--accent");
-    rootStyle.removeProperty("--accent-faint");
-    rootStyle.removeProperty("--accent-dim");
-    rootStyle.removeProperty("--accent-text");
-    return;
-  }
-  var red = parseInt(match[1].slice(0, 2), 16);
-  var green = parseInt(match[1].slice(2, 4), 16);
-  var blue = parseInt(match[1].slice(4, 6), 16);
-  rootStyle.setProperty("--accent", value);
-  rootStyle.setProperty("--accent-faint", "rgba(" + red + "," + green + "," + blue + ",0.08)");
-  rootStyle.setProperty("--accent-dim", "rgba(" + red + "," + green + "," + blue + ",0.35)");
-  rootStyle.setProperty("--accent-text", pickReadableTextColor({ r: red, g: green, b: blue }));
+  applyAccentTokens(accent);
 }
 
 function applyWorkbenchBackgrounds(lightBackground, darkBackground) {
-  var rootStyle = document.documentElement.style;
-  [
-    ["--wb-user-bg-light", lightBackground],
-    ["--wb-user-bg-dark", darkBackground],
-  ].forEach(function (entry) {
-    var value = typeof entry[1] === "string" ? entry[1].trim() : "";
-    if (/^#[0-9a-f]{6}$/i.test(value)) rootStyle.setProperty(entry[0], value);
-    else rootStyle.removeProperty(entry[0]);
-  });
+  applyBackgroundTokens(lightBackground, darkBackground);
 }
 
 function WorkbenchRoot() {
@@ -190,6 +166,7 @@ function WorkbenchRoot() {
     writeWorkbenchThemeLocal(themeMode);
     document.documentElement.dataset.theme = actualTheme;
     delete document.documentElement.dataset.booting;
+    ThemeService.sync();
   }, [themeMode, actualTheme]);
 
   useEffectBootstrap(function () {

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, BackgroundTasks
 
 from cyrene.workbench.chat import chat_groups
 from cyrene.workbench.chat.chat_events import publish_chat_changed
@@ -61,6 +62,23 @@ async def _cleanup_deleted_chat(
             )
 
 
+async def _cleanup_deleted_chats(
+    service,
+    removed_chat_ids: set[str],
+    memory_service=None,
+) -> None:
+    started = time.perf_counter()
+    for removed_chat_id in removed_chat_ids:
+        await _cleanup_deleted_chat(service, removed_chat_id, memory_service)
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    if elapsed_ms >= 500.0:
+        logger.warning(
+            "Slow Workbench deleted-chat background cleanup [chats=%d duration_ms=%.1f]",
+            len(removed_chat_ids),
+            elapsed_ms,
+        )
+
+
 def _removed_chat_identity(removed_root: dict[str, Any]) -> tuple[str, str, str]:
     return (
         str(removed_root.get("projectId") or ""),
@@ -77,12 +95,14 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
     terminate_chat_agents = service.terminate_chat_agents
 
     @router.delete("/api/workbench/chats/{chat_id}")
-    async def api_workbench_delete_chat(chat_id: str):
+    async def api_workbench_delete_chat(chat_id: str, background_tasks: BackgroundTasks):
+        t0 = time.perf_counter()
         use_fast_delete = isinstance(service.repository, ChatRepository)
         if use_fast_delete:
             payload = await asyncio.to_thread(service.repository.read_summaries)
         else:
             payload = await asyncio.to_thread(_read_chats_store)
+        t_read = time.perf_counter()
         chats = payload.get("chats", [])
         removed_root = next(
             (chat for chat in chats if str(chat.get("id") or "") == chat_id),
@@ -107,6 +127,7 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
                 503,
                 "chat_agents_termination_failed",
             )
+        t_term = time.perf_counter()
         try:
             # Revoke group authority before deleting the chat record. If this
             # fails, leave the chat intact rather than persisting a stale group.
@@ -119,6 +140,7 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
                 503,
                 "chat_group_membership_revoke_failed",
             )
+        t_groups = time.perf_counter()
         if use_fast_delete:
             await asyncio.to_thread(
                 service.repository.delete_many,
@@ -132,6 +154,7 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
                     _clear_fork_metadata(chat)
             payload["chats"] = next_chats
             await asyncio.to_thread(_write_chats_store, payload)
+        t_delete = time.perf_counter()
         await publish_chat_changed(
             chat_id,
             removed_project_id,
@@ -139,8 +162,25 @@ def register_delete_routes(router: APIRouter, context: ChatRouteContext) -> dict
             chat_kind=removed_kind,
             parent_chat_id=removed_parent_id,
         )
-        for removed_chat_id in removed_chat_ids:
-            await _cleanup_deleted_chat(service, removed_chat_id, context.memory)
+        t_pub = time.perf_counter()
+        background_tasks.add_task(
+            _cleanup_deleted_chats,
+            service,
+            set(removed_chat_ids),
+            context.memory,
+        )
+        total_ms = (t_pub - t0) * 1000.0
+        if total_ms >= 300.0:
+            logger.warning(
+                "Slow Workbench chat delete [chat_id=%s total_ms=%.1f read_ms=%.1f terminate_ms=%.1f groups_ms=%.1f delete_ms=%.1f publish_ms=%.1f]",
+                chat_id,
+                total_ms,
+                (t_read - t0) * 1000.0,
+                (t_term - t_read) * 1000.0,
+                (t_groups - t_term) * 1000.0,
+                (t_delete - t_groups) * 1000.0,
+                (t_pub - t_delete) * 1000.0,
+            )
         return {"ok": True}
 
     return {"delete_chat": api_workbench_delete_chat}

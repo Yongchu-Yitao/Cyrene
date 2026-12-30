@@ -3654,6 +3654,7 @@ export const WORKBENCH_TRANSLATIONS_ZH = {
     "toolName.Edit": "编辑文件",
     "toolName.Glob": "查找文件",
     "toolName.Grep": "搜索内容",
+    "toolName.Trash": "安全删除",
     "toolName.WebFetch": "获取网页",
     "toolName.WebSearch": "网络搜索",
     "workbenchChat.imageModelRequired": "当前模型不支持图片识别，请切换到支持视觉的模型后再发送。",

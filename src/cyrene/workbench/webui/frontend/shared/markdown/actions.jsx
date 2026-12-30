@@ -1,4 +1,5 @@
 import { workbenchServices } from "../runtime/services.jsx"
+import { mountPluginMarkdownBlock } from "./plugin-renderers.jsx"
 
 // Inject action buttons (copy, edit) into Workbench Markdown code blocks.
 // Uses MutationObserver to handle dynamically loaded messages.
@@ -164,7 +165,7 @@ import { workbenchServices } from "../runtime/services.jsx"
       })
     );
 
-    pre.prepend(bar);
+    pre.prepend(bar); if (lang) mountPluginMarkdownBlock(pre, lang, code);
   }
 
   function scanMessages(root) {

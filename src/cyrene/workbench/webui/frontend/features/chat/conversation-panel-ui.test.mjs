@@ -293,3 +293,152 @@ test('WbcCopyableId uses Electron desktop clipboard bridge and falls back cleanl
   assert.equal(execCopied, 'wbchat_fallback');
   h.unmount();
 });
+
+test('context bar keeps every multi-item layer unified at rest and explodes only the hovered layer with localized tool labels', () => {
+  const dict = {
+    'workbenchChat.ctxBlocks.layer.tools': '工具调用',
+    'workbenchChat.ctxTools.other': '其他工具 ({count})',
+    'workbenchChat.ctxTools.summary': '{label} · {calls} 次调用 · 参数 {args} / 结果 {results}',
+    'workbenchChat.ctxTools.summarySingle': '{label} · 1 次调用 · 参数 {args} / 结果 {results}',
+    'toolName.Read': '读取文件',
+    'toolName.browser_snapshot': '检查页面',
+  };
+  const h = harness('./conversation-panel-ui.jsx', {
+    React,
+    wbcT: (key, fallback, params) => {
+      let text = dict[key] || fallback || key;
+      if (params) {
+        Object.keys(params).forEach((name) => {
+          text = text.split('{' + name + '}').join(String(params[name]));
+        });
+      }
+      return text;
+    },
+  });
+  const mod = h.run((m) => m);
+
+  const layers = [
+    { id: 'turn_context', label: '每轮上下文', totalTokens: 1400, blocks: [] },
+    {
+      id: 'tools',
+      label: '工具调用',
+      totalTokens: 77960,
+      blocks: [
+        { id: 'tool.Read', type: 'tool', toolName: 'Read', tokens_est: 62400, callCount: 11, argTokens: 900, resultTokens: 61500 },
+        { id: 'tool.browser_snapshot', type: 'tool', toolName: 'browser_snapshot', tokens_est: 14800, callCount: 1, argTokens: 300, resultTokens: 14500 },
+        { id: 'tool.other', type: 'tool_other', toolName: 'other', tokens_est: 760, callCount: 3, otherToolCount: 2, argTokens: 200, resultTokens: 560 },
+      ],
+    },
+    {
+      id: 'messages',
+      label: '对话消息',
+      totalTokens: 4260,
+      blocks: [
+        { id: 'segment.user', type: 'user', tokens_est: 2280 },
+        { id: 'segment.assistant', type: 'assistant', tokens_est: 1980 },
+      ],
+    },
+    {
+      id: 'system_prefix',
+      label: '系统前缀',
+      totalTokens: 15300,
+      blocks: [{ id: 'system.behavior', type: 'instructions', tokens_est: 15300 }],
+    },
+  ];
+
+  const entries = mod.wbcBuildContextLayerEntries(layers, {
+    formatTokens: (n) => String(n),
+    systemLabel: (b) => b.id,
+    systemColorIndex: () => 2,
+    messageLabel: (k) => k,
+  });
+
+  // Order must be system_prefix -> messages -> tools -> turn_context.
+  assert.deepEqual(Array.from(entries, (e) => e.id), ['system_prefix', 'messages', 'tools', 'turn_context']);
+  assert.equal(entries[2].label, '工具调用');
+  assert.deepEqual(Array.from(entries[2].items, (i) => i.label), ['读取文件', '检查页面', '其他工具 (2)']);
+  assert.equal(entries[2].items[0].title, '读取文件 · 11 次调用 · 参数 900 / 结果 61500');
+  assert.equal(entries[2].items[1].title, '检查页面 · 1 次调用 · 参数 300 / 结果 14500');
+  assert.equal(entries[2].items[0].dotClass, 'sub tool-sub-0');
+  assert.equal(entries[2].items[2].dotClass, 'sub tool-sub-other');
+
+  // At rest (no hoverTarget), no layer is exploded.
+  assert.equal(mod.wbcContextGroupProps(entries[0], null, null).className.includes('is-exploded'), false);
+  assert.equal(mod.wbcContextGroupProps(entries[1], null, null).className.includes('is-exploded'), false);
+  assert.equal(mod.wbcContextGroupProps(entries[2], null, null).className.includes('is-exploded'), false);
+
+  // Hovering the tools layer header explodes ONLY tools and lights all its sub-segments.
+  const toolsLayerHover = { type: 'layer', id: 'tools', layerId: 'tools' };
+  const toolsGroupLit = mod.wbcContextGroupProps(entries[2], toolsLayerHover, null);
+  assert.match(toolsGroupLit.className, /is-exploded/);
+  assert.match(toolsGroupLit.className, /is-layer-lit/);
+  assert.equal(mod.wbcContextGroupProps(entries[0], toolsLayerHover, null).className.includes('is-exploded'), false);
+  assert.equal(mod.wbcContextGroupProps(entries[1], toolsLayerHover, null).className.includes('is-exploded'), false);
+
+  // Hovering a specific tool explodes tools, clears is-layer-lit, and highlights only that tool segment.
+  const readHover = { type: 'seg', id: 'tools-tool.Read', layerId: 'tools' };
+  const toolsGroupItem = mod.wbcContextGroupProps(entries[2], readHover, null);
+  assert.match(toolsGroupItem.className, /is-exploded/);
+  assert.equal(toolsGroupItem.className.includes('is-layer-lit'), false);
+  assert.match(mod.wbcContextSegProps(entries[2].items[0], '', readHover, null).className, /is-highlighted/);
+  assert.equal(mod.wbcContextSegProps(entries[2].items[1], '', readHover, null).className.includes('is-highlighted'), false);
+
+  // Moving hover to messages explodes messages and collapses tools back.
+  const msgHover = { type: 'seg', id: 'messages-user', layerId: 'messages' };
+  assert.match(mod.wbcContextGroupProps(entries[1], msgHover, null).className, /is-exploded/);
+  assert.equal(mod.wbcContextGroupProps(entries[2], msgHover, null).className.includes('is-exploded'), false);
+  h.unmount();
+});
+
+test('useWbcContextHoverSync updates hovered context target in real time during scroll', () => {
+  const scrollerListeners = new Map();
+  const windowListeners = new Map();
+  const readRow = {
+    getAttribute: (name) => ({
+      'data-ctx-hover-type': 'seg',
+      'data-ctx-hover-id': 'tools-tool.Read',
+      'data-ctx-layer-id': 'tools',
+    })[name] || null,
+    closest: (sel) => (sel === '[data-ctx-hover-type]' ? readRow : null),
+  };
+  const outsideNode = { closest: () => null };
+  const root = {
+    contains: (node) => node === root || node === readRow,
+    closest: (sel) => (sel === '.wbc-side-body' ? scroller : null),
+  };
+  const scroller = {
+    contains: (node) => node === scroller || node === root || node === readRow,
+    addEventListener: (type, fn) => scrollerListeners.set(type, fn),
+    removeEventListener: (type) => scrollerListeners.delete(type),
+  };
+
+  let hitElement = readRow;
+  let hover = { type: 'layer', id: 'system_prefix', layerId: 'system_prefix' };
+  const setHover = (updater) => {
+    hover = typeof updater === 'function' ? updater(hover) : updater;
+  };
+
+  const h = harness('./conversation-panel-ui.jsx', { React });
+  h.context.window.addEventListener = (type, fn) => windowListeners.set(type, fn);
+  h.context.window.removeEventListener = (type) => windowListeners.delete(type);
+  h.context.window.requestAnimationFrame = (fn) => { fn(); return 1; };
+  h.context.window.cancelAnimationFrame = () => {};
+  h.context.document.elementFromPoint = () => hitElement;
+
+  const rootRef = { current: root };
+  h.run((mod) => {
+    mod.useWbcContextHoverSync(rootRef, setHover);
+    return null;
+  });
+
+  // Record pointer position and scroll the list under the stationary pointer.
+  scrollerListeners.get('pointermove')({ clientX: 120, clientY: 260 });
+  windowListeners.get('scroll')({ target: scroller });
+  assert.deepEqual({ ...hover }, { type: 'seg', id: 'tools-tool.Read', layerId: 'tools' });
+
+  // Scrolling past the context breakdown clears hover smoothly.
+  hitElement = outsideNode;
+  windowListeners.get('scroll')({ target: scroller });
+  assert.equal(hover, null);
+  h.unmount();
+});

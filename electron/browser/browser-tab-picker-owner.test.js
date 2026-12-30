@@ -86,7 +86,10 @@ test('picker recovers from HTTP load failure using fallback URL and ignores chro
  const views=[];
  class View {
   constructor(options){this.options=options;this.visible=false;const wc=this.webContents=new EventEmitter();wc.dead=false;wc.urls=[];wc.currentUrl='';wc.messages=[];
-   wc.isDestroyed=()=>wc.dead;wc.getURL=()=>wc.currentUrl;wc.loadURL=async url=>{wc.urls.push(url);wc.currentUrl=url;};wc.insertCSS=async()=>{};wc.send=(...args)=>wc.messages.push(args);wc.focus=()=>{};wc.isFocused=()=>false;wc.close=()=>{wc.dead=true;};views.push(this);
+   wc.isDestroyed=()=>wc.dead;wc.getURL=()=>wc.currentUrl;wc.loadURL=url=>{
+    wc.urls.push(url);wc.currentUrl=url;
+    return url.startsWith('http') ? new Promise((_,reject)=>{wc.rejectPrimary=reject;}) : Promise.resolve();
+   };wc.insertCSS=async()=>{};wc.send=(...args)=>wc.messages.push(args);wc.focus=()=>{};wc.isFocused=()=>false;wc.close=()=>{wc.dead=true;};views.push(this);
   }
   setVisible(value){this.visible=value;} setBounds(bounds){this.bounds=bounds;} setBackgroundColor(){}
  }
@@ -98,7 +101,13 @@ test('picker recovers from HTTP load failure using fallback URL and ignores chro
  view.webContents.emit('did-finish-load');
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(picker.tabPickerReady,false);
+ view.webContents.emit('did-fail-load',{},-102,'ERR_CONNECTION_REFUSED','',false);
+ assert.equal(view.webContents.urls.length,1);
  view.webContents.emit('did-fail-load',{},-102,'ERR_CONNECTION_REFUSED');
+ view.webContents.rejectPrimary(new Error('ERR_CONNECTION_REFUSED'));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(view.webContents.dead,false);
+ assert.equal(view.webContents.urls.length,2);
  assert.equal(view.webContents.urls.at(-1),'data:text/html,fallback');
  view.webContents.emit('did-finish-load');
  await new Promise(resolve=>setImmediate(resolve));

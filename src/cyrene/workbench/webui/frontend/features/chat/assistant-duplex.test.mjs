@@ -1001,3 +1001,119 @@ test("downlink player preserves strict FIFO decode order and schedules same-utte
   assert.equal(createdSources[1].stopped, true);
   assert.equal(player.isPlaying(), false);
 });
+
+test("mic meter pauses while modal scrim is open and topbar sizer uses static equalizer", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const { fileURLToPath } = await import("node:url");
+  const { transformSync } = await import("esbuild");
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const topbarStatus = fs.readFileSync(path.join(dir, "../shell/topbar-status.jsx"), "utf8");
+  const css = fs.readFileSync(path.join(dir, "../../workbench.css"), "utf8");
+
+  assert.match(topbarStatus, /<WorkbenchStatusDropletIcons[^>]*isSizer=\{true\}/);
+  assert.match(topbarStatus, /WorkbenchMicEqualizerPlaceholder/);
+  assert.match(css, /\.workbench-status-mic-eq\.is-sizer i\s*\{[^}]*animation:\s*none;/);
+  assert.match(css, /html\[data-wb-modal-open="true"\]\s+\.workbench-voice-command-btn\.is-active \.wbc-duplex-bar/);
+
+  const dispatched = [];
+  const doc = { hidden: false, documentElement: { dataset: {} } };
+  const win = {
+    __cyreneMicLevels: null,
+    dispatchEvent: (ev) => dispatched.push(ev),
+  };
+  const vadCtx = { module: { exports: {} }, window: win, document: doc };
+  vm.runInNewContext(
+    transformSync(fs.readFileSync(path.join(dir, "./assistant-duplex-vad.mjs"), "utf8"), { loader: "js", format: "cjs" }).code,
+    vadCtx
+  );
+  const deps = {
+    wbLiveStatus: { acquire: () => () => {} },
+    wbcT: (_k, fallback) => fallback,
+    BINARY_FRAME_AUDIO_DOWN,
+    BINARY_FRAME_AUDIO_UP,
+    hashUtteranceId,
+    packDuplexBinaryFrame,
+    unpackDuplexBinaryFrame,
+    ...vadCtx.module.exports,
+  };
+  const voiceCtx = {
+    module: { exports: {} },
+    require: () => deps,
+    window: win,
+    document: doc,
+    CustomEvent: function CustomEvent(type, init) { this.type = type; this.detail = init && init.detail; },
+  };
+  vm.runInNewContext(
+    transformSync(fs.readFileSync(path.join(dir, "./assistant-duplex-voice.jsx"), "utf8"), { loader: "jsx", format: "cjs" }).code,
+    voiceCtx
+  );
+  const voiceMod = voiceCtx.module.exports;
+
+  let now = 1000;
+  const vad = voiceMod.createUplinkVadProcessor({
+    sourceRate: 16000,
+    getGeneration: () => 1,
+    isSpeaking: () => false,
+    sendBinary: () => {},
+    sendJson: () => {},
+    setDucked: () => {},
+    getLatestWatermark: () => null,
+    nowFn: () => now,
+  });
+
+  const chunk = new Float32Array(1600);
+  chunk.fill(0.001);
+  vad.onAudioChunk(chunk);
+  assert.equal(dispatched.length, 1);
+
+  // When a full-screen confirm modal is open, mic meter events are paused.
+  doc.documentElement.dataset.wbModalOpen = "true";
+  now += 120;
+  vad.onAudioChunk(chunk);
+  assert.equal(dispatched.length, 1);
+
+  delete doc.documentElement.dataset.wbModalOpen;
+  now += 120;
+  vad.onAudioChunk(chunk);
+  assert.equal(dispatched.length, 2);
+});
+
+test("WbcVoice.stop skips subscriber notifications when idle", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const { fileURLToPath } = await import("node:url");
+  const { transformSync } = await import("esbuild");
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const deps = {
+    workbenchServices: {},
+    wbcT: (_k, fallback) => fallback || "",
+  };
+  const ctx = {
+    module: { exports: {} },
+    require: () => deps,
+    window: { addEventListener: () => {} },
+    fetch: () => new Promise(() => {}),
+    URL: { revokeObjectURL: () => {} },
+    Date,
+    Set,
+    Map,
+    Promise,
+  };
+  vm.runInNewContext(
+    transformSync(fs.readFileSync(path.join(dir, "./voice-playback.jsx"), "utf8"), { loader: "jsx", format: "cjs" }).code,
+    ctx
+  );
+  const voiceMod = ctx.module.exports;
+
+  let notifications = 0;
+  const unsub = voiceMod.WbcVoice.subscribe(() => { notifications += 1; });
+  assert.equal(notifications, 1); // initial subscribe emit
+
+  // Stopping while idle must not broadcast redundant updates to all messages.
+  voiceMod.WbcVoice.stop();
+  assert.equal(notifications, 1);
+  unsub();
+});

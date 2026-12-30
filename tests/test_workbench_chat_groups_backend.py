@@ -225,3 +225,85 @@ def test_legacy_json_is_imported_once_and_browser_migration_is_explicit(group_en
 
     missing = chat_groups.get_project_groups("project_new")
     assert missing["migrationRequired"] is True
+
+
+@pytest.mark.asyncio
+async def test_remove_chat_skips_write_when_chat_is_not_in_any_group(group_env, monkeypatch):
+    writes: list[tuple[str, list[Any]]] = []
+
+    async def spy_replace(project_id: str, raw_groups: list[Any], **kwargs):
+        writes.append((project_id, list(raw_groups)))
+        return await orig_replace(project_id, raw_groups, **kwargs)
+
+    orig_replace = chat_groups.replace_project_groups
+    monkeypatch.setattr(chat_groups, "replace_project_groups", spy_replace)
+
+    # No groups exist yet -> remove_chat must short-circuit with zero writes.
+    snap = await chat_groups.remove_chat("chat_a", "project_1")
+    assert snap is not None
+    assert snap["groups"] == []
+    assert writes == []
+
+    # Create a group containing chat_a & chat_b; removing non-member chat_c still skips writes.
+    await orig_replace("project_1", [{
+        "id": "group_one",
+        "title": "Research",
+        "chatIds": ["chat_a", "chat_b"],
+    }])
+    snap_non_member = await chat_groups.remove_chat("chat_c", "project_1")
+    assert snap_non_member is not None
+    assert len(snap_non_member["groups"]) == 1
+    assert writes == []
+
+    # Removing an actual member invokes replace_project_groups and dissolves the 1-member group.
+    snap_member = await chat_groups.remove_chat("chat_a", "project_1")
+    assert snap_member is not None
+    assert snap_member["groups"] == []
+    assert len(writes) == 1
+
+
+def test_delete_chat_route_schedules_cleanup_in_background_and_deletes_chat(group_env, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from cyrene.workbench.http.workbench.chat_routes import delete_routes
+
+    cleaned: list[str] = []
+    published: list[tuple[str, str, str]] = []
+    terminated: list[set[str]] = []
+
+    async def fake_publish(chat_id: str, project_id: str, action: str, **_kw):
+        published.append((chat_id, project_id, action))
+
+    async def fake_terminate(chat_ids: set[str]):
+        terminated.append(set(chat_ids))
+
+    async def fake_memory_delete(chat_id: str):
+        cleaned.append(chat_id)
+
+    monkeypatch.setattr(delete_routes, "publish_chat_changed", fake_publish)
+    repo = ChatRepository(str(group_env["db_path"]))
+    service = SimpleNamespace(
+        db_path=str(group_env["db_path"]),
+        repository=repo,
+        clear_fork_metadata=lambda _chat: None,
+        terminate_chat_agents=fake_terminate,
+    )
+    context = SimpleNamespace(
+        service=service,
+        memory=SimpleNamespace(delete_chat=fake_memory_delete),
+    )
+    app = FastAPI()
+    router = APIRouter()
+    delete_routes.register_delete_routes(router, context)
+    app.include_router(router)
+
+    client = TestClient(app)
+    resp = client.delete("/api/workbench/chats/chat_a")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+    assert terminated == [{"chat_a"}]
+    assert published == [("chat_a", "project_1", "deleted")]
+    assert cleaned == ["chat_a"]
+    assert repo.get("chat_a") is None

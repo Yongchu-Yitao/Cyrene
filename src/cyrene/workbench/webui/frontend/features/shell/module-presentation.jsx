@@ -117,6 +117,16 @@ function wbResolveActiveKeys(isChat, isCyrene, activeChatId, assistantContext, s
   return { activeSessionKey: activeSessionKey, activeTabKey: activeTabKey };
 }
 
+function wbResolveActiveDestination(fullPage, flags) {
+  if (flags.isSettings) return null;
+  if (flags.isPluginPage) return fullPage;
+  if (flags.isSchedule) return "schedule";
+  if (flags.isKnowledge) return "knowledge";
+  if (flags.isMemory) return "memory";
+  if (flags.isCyrene) return "cyrene";
+  return "work";
+}
+
 function useIdleSettingsPageUnmount(isSettings, mountedPages, setMountedPages) {
   useEffect(function () {
     if (isSettings || !mountedPages.settings) return undefined;
@@ -164,8 +174,9 @@ function useWorkbenchModulePresentation(
   var isChat = fullPage === "chat";
   var isCyrene = fullPage === "cyrene";
   var isSettings = fullPage === "settings";
+  var isPluginPage = typeof fullPage === "string" && fullPage.indexOf("plugin:") === 0;
   var isBoard = boardEnabled && !fullPage;
-  var isModulePage = isKnowledge || isSchedule || isMemory || isChat || isBoard || isSettings || isCyrene;
+  var isModulePage = isKnowledge || isSchedule || isMemory || isChat || isBoard || isSettings || isCyrene || isPluginPage;
   var fullPageConfig = fullPage && !isModulePage ? workbenchFullPageConfig(fullPage, setFullPage, store) : null;
 
   useEffect(function () {
@@ -177,10 +188,10 @@ function useWorkbenchModulePresentation(
   }, [fullPage, isModulePage]);
   useIdleSettingsPageUnmount(isSettings, mountedPages, setMountedPages);
 
-  var activeDestination = isSettings ? null : isSchedule ? "schedule"
-    : isKnowledge ? "knowledge"
-      : isMemory ? "memory"
-        : isCyrene ? "cyrene" : "work";
+  var activeDestination = wbResolveActiveDestination(fullPage, {
+    isSettings: isSettings, isPluginPage: isPluginPage, isSchedule: isSchedule,
+    isKnowledge: isKnowledge, isMemory: isMemory, isCyrene: isCyrene,
+  });
   var initialKeys = wbResolveActiveKeys(isChat, isCyrene, activeChatId, assistantContext, "");
   var sessions = workbenchSessionTabsPresentation(
     store, recentChatsByProject, sessionKeys, chatRuntimes,
@@ -195,6 +206,7 @@ function useWorkbenchModulePresentation(
     isChat: isChat,
     isCyrene: isCyrene,
     isSettings: isSettings,
+    isPluginPage: isPluginPage,
     isBoard: isBoard,
     isModulePage: isModulePage,
     fullPageConfig: fullPageConfig,

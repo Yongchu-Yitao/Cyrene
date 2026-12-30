@@ -2,6 +2,44 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.4.7] - 2026-12-30
+
+### Features and interface updates
+
+#### 1. Plugin interfaces and personalization
+
+- Plugins can add dedicated workbench pages, settings pages, and actions in file, URL, text selection, message, and conversation menus, putting enabled plugin features closer to everyday workflows.
+- Plugins can contribute composer buttons, toggles, completions and slash commands, extend search results and message badges, and customize code-block and tool-result displays. Plugin shortcuts can be viewed and remapped in settings.
+- Appearance settings now offer plugin theme packs with light/dark palettes, fonts and background presets. Embedded plugin views follow the host theme and adapt their height for a more consistent interface.
+- Plugin settings provide separate grants for custom styles, deeper interface extensions and notification interception. A plugin UI safe mode can pause advanced extensions, and failed interface sections can be retried individually.
+
+#### 2. Notifications and task feedback
+
+- Workbench and plugin notifications share a consistent presentation with plugin categories, icons, severity levels and task progress. Progress can update an existing notification instead of creating repeated entries.
+- Notifications can offer direct action buttons and open related plugin pages, settings or work content. Dismiss supported notifications, with improved card controls, focus handling and layout.
+- Plugins can add delivery channels and, with permission, routing, do-not-disturb and deferred-delivery rules to direct task alerts to an appropriate destination.
+
+#### 3. Context usage and conversation lists
+
+- The context panel now shows tool-call usage separately, grouping calls, argument usage and result usage by tool and combining overflow tools into an Other entry to make major context costs easier to identify.
+- Refined context ordering, colors, grouping and spacing. Usage totals and the proportion bar remain visible while scrolling, and hovering a legend or segment highlights its matching content with more reliable highlight cleanup.
+- Recent conversations adapt to window height and group-panel space. Resizing or dragging the divider reveals rows continuously, with a faded overflow edge and a bottom-docked Show all button to reduce gaps and abrupt layout changes.
+- Reduced unnecessary conversation-list measurements and refreshes for smoother large lists, running-state indicators and window resizing.
+- Improved automatic text color on custom accents and theme consistency across topbar controls, popovers and panels for better readability across palettes.
+
+#### 4. Voice responsiveness and everyday performance
+
+- Reduced repeated state reads, audio processing and unrelated interface refreshes during continuous voice and parallel conversations. Microphone animations pause while the page is hidden or a modal is open while voice input continues to be processed.
+- Improved rapid voice-mode changes and transitions while awaiting an answer to prevent stale wakeups or requests from affecting the current mode. Audio resources are released more consistently during extended use.
+- Optimized conversation deletion cleanup and group handling to reduce waiting and storage contention while still cleaning up associated content.
+- Improved browser tab-picker recovery so one load error does not repeatedly trigger the fallback interface and unrelated subframe errors do not interrupt the list.
+
+#### 5. File cleanup and workspace protection
+
+- Added a workspace trash tool for assistants to move batches of ordinary files and directories into recoverable storage, retaining original paths for recovery within seven days. Task scratch files can be removed directly; protected content and paths outside the workspace are refused.
+- Automatically reclaim expired task scratch files and trash entries. Internal work state is excluded from local Git change listings to reduce unrelated file noise.
+- Improved permission handling for file reads, deletion, overwrites and temporary-file cleanup across common command combinations and workspace paths, reducing unnecessary blocks on routine work. Broad scans, sensitive locations and unbounded deletion remain distinguished, and batch deletion in Boost respects files assigned to other tasks.
+
 ## [0.9.4.6] - 2026-12-30
 
 ### Features and interface updates

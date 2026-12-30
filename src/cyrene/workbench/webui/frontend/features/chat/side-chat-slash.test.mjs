@@ -7,7 +7,7 @@ import { transformSync } from 'esbuild'
 import { acceptsAssistantScope } from './assistant-scope.mjs'
 
 const root = new URL('./', import.meta.url)
-function loadSubmission() {
+function loadSubmission(workbenchServices) {
   const source = fs.readFileSync(new URL('composer-submission.jsx', root), 'utf8')
   const sideChatApi = {
     getSideChatClientCommand: () => ({
@@ -20,6 +20,8 @@ function loadSubmission() {
     }),
   }
   const deps = {
+    '../../shared/runtime/services.jsx': { workbenchServices },
+    '../../platform/plugins.jsx': { pluginLocalizedField: () => '' },
     './composer-settings.jsx': { wbcNormalizeContextActivations: value => value || {} },
     '../side-chat/side-chat-api.jsx': sideChatApi,
   }
@@ -177,4 +179,31 @@ test('acceptsAssistantScope excludes side-chat from both main and isolated conve
   assert.equal(acceptsAssistantScope({ kind: 'side-chat' }, true), false)
   assert.equal(acceptsAssistantScope({ kind: 'chat' }, false), true)
   assert.equal(acceptsAssistantScope({ kind: 'assistant-task' }, true), true)
+})
+
+test('plugin command id dispatches once from either catalog, with or without a side chat handler', () => {
+  const cmd = { id: 'aurora', execution: 'client', pack_id: 'demo', client_action: 'open_page:hub' }
+  const calls = []
+  let cleared = 0
+  const clear = () => { cleared++ }
+  const context = { projectId: 'p', chatId: 'c' }
+  const api = loadSubmission({
+    plugins: () => ({ snapshot: () => ({ workbenchSlashCommands: [cmd] }) }),
+    pluginContributions: () => ({ runClientSlashCommand(item, args, ctx) {
+      calls.push([item.id, args, ctx])
+      return item.client_action === 'open_page:hub'
+    } }),
+  })
+  const catalog = api.wbcBuildClientCommands([cmd], false, [])
+  assert.equal(catalog.length, 1)
+  assert.equal(api.wbcBuildClientCommands([cmd], false, ['aurora']).length, 0)
+  assert.ok(api.wbcTryClientCommand('/aurora build', '', catalog, [], () => assert.fail(), clear, context))
+  const fallback = api.wbcBuildClientCommands([], false, [])[0]
+  const handlers = { context, clearAll: clear, setToolsOpen() {}, setSlashDismissedDraft() {}, setDraft() {}, draftRef: {}, taRef: {} }
+  assert.ok(api.wbcApplyClientSlashChoice(fallback, 'tab', [], handlers))
+  assert.equal(handlers.draftRef.current, '/aurora ')
+  assert.ok(api.wbcApplyClientSlashChoice(fallback, 'enter', [], handlers))
+  assert.deepEqual(calls, [['aurora', 'build', context], ['aurora', '', context]])
+  assert.ok(api.wbcTryClientCommand('/aurora', '', [{ ...cmd, client_action: 'unknown' }], [], null, clear, context))
+  assert.equal(cleared, 2)
 })
