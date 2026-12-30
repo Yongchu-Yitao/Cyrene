@@ -5082,7 +5082,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "var hasRuntimeGuidance = running && (!!draft.trim() || attachments.length > 0 || uploading);" in composer
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
-    assert "输入内容以引导正在运行的助手" in workbench_i18n_source()
+    assert "输入内容以引导正在进行的任务" in workbench_i18n_source()
     assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
 
 
