@@ -149,5 +149,11 @@ test("one card starts a stable group and visible messages or a new run start ano
   }
   assert.deepEqual(Array.from(group([first, guidance, second, other]), row => row.id),
     ["activity-group:" + first.id, "guide", "activity-group:" + second.id, "activity-group:" + other.id])
+
+  const prePause = { ...first, runId: "run_1", turnUserMessageId: "user_turn_1" }
+  const postDeny = { ...other, id: "run_2:activity:1", runId: "run_2", turnUserMessageId: "user_turn_1" }
+  const merged = group([prePause, postDeny])
+  assert.equal(merged.length, 1)
+  assert.deepEqual(Array.from(merged[0].activities, activity => activity.id), [prePause.id, postDeny.id])
   h.unmount()
 })

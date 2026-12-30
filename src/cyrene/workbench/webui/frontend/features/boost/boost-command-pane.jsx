@@ -514,7 +514,7 @@ function BoostApprovalCard({ msg, task, groupId, onRefresh }) {
   var [errText, setErrText] = useState("");
   var active = isApprovalStillActive(task, pq);
   var options = resolveApprovalOptions(pq);
-  var bodyText = String(pq.text || msg.content || "");
+  var bodyText = String(pq.text || msg.content || "").replace(/^(?:⚠️|⚠|📂|💡|🔐|🔒|🛡️|🛡)\s*/gm, "").replace(/`{3,}[^\n`]*\n([\s\S]*?)\n`{3,}/g, "$1").trim();
 
   function submitChoice(optionId) {
     if (busy) return;

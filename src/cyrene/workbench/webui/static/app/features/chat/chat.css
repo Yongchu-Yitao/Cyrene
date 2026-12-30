@@ -2445,18 +2445,17 @@ html[data-theme="dark"] .wbc-rail-show-all:hover {
 }
 
 /* The pane frame's 34px grip band already provides the complete gap above
-   resource headers. Remove the header's generic 12px top margin for viewer
-   cards so the 4px handle sits optically centred between the frame edge and
-   the header card (15px of clear space on either side). */
-.wbc-pane-card > .wbc-artifact-split > .wbc-side-agent-split-head {
+   resource headers. Remove the header's generic 12px top margin for every
+   docked split card (whether direct or inside the tab/picker wrapper) so the
+   4px handle sits optically centred between the frame edge and the header
+   card (15px of clear space on either side). */
+.wbc-pane-card > .wbc-side-agent-split > .wbc-side-agent-split-head,
+.wbc-pane-card > .wbc-side-agent-split > .wbc-resource-split-picker-wrap > .wbc-side-agent-split-head {
   margin-top: 0;
 }
 
-/* Browser splits wrap their header in the tab-picker host, so the direct
-   resource-header rule above does not reach them. Remove the same generic
-   12px top margin here; the shared 34px grip band already owns that space. */
-.wbc-pane-card > .wbc-browser-split > .wbc-resource-split-picker-wrap > .wbc-side-agent-split-head {
-  margin-top: 0;
+.wbc-pane-card > .wbc-subagents-split > .wbc-subagents-split-body {
+  padding-top: 0;
 }
 
 .wbc-pane-card > .wbc-side-agent-split.wbc-conversation-split {

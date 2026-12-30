@@ -3,7 +3,7 @@ const test = require('node:test');
 const { dispatchBrowserCommand } = require('./browser-rpc');
 
 test('argument-object browser commands preserve identity, defaults and manager receiver', () => {
-  for (const name of ['setBounds', 'setChatOverlay', 'setTabPicker', 'inspect', 'visibleLinkMatches', 'navigationGuard',
+  for (const name of ['setBounds', 'setTabPicker', 'inspect', 'visibleLinkMatches', 'navigationGuard',
     'click', 'clickRef', 'clickText', 'clickAt', 'type', 'typeRef', 'keyPress', 'keyDown', 'keyUp', 'keyType',
     'waitFor', 'networkLog', 'screenshot', 'prepareUpload', 'setInputFiles', 'reload', 'setMuted', 'scroll']) {
     let received;
@@ -49,7 +49,7 @@ test('scalar, snapshot, no-argument and obscured commands retain protocol shapes
 
 test('unknown methods including prototype properties cannot invoke manager capabilities', () => {
   const manager = new Proxy({}, { get() { throw Error('must not access manager'); } });
-  for (const name of ['constructor', '__proto__', 'toString', 'closeAll', 123]) {
+  for (const name of ['constructor', '__proto__', 'toString', 'closeAll', 'setChatOverlay', 123]) {
     assert.deepEqual(dispatchBrowserCommand(manager, name), { ok: false, error: `Unknown browser RPC method: ${name}` });
   }
 });

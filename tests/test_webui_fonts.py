@@ -41,9 +41,9 @@ def test_font_assets_are_preloaded_hashed_and_copied_to_static_output():
     build_script = (ROOT / "src/cyrene/workbench/webui/build-jsx.mjs").read_text(encoding="utf-8")
     base_css = (FRONTEND / "shared/theme/base.css").read_text(encoding="utf-8")
 
-    assert 'href="assets/fonts/manrope-variable.woff2?v=0.9.4.7" as="font"' in index
+    assert 'href="assets/fonts/manrope-variable.woff2?v=0.9.4.8" as="font"' in index
     assert 'assets/fonts/noto-sans-sc-variable.woff2' not in index
-    assert 'href="fonts.css?v=0.9.4.7"' in index
+    assert 'href="fonts.css?v=0.9.4.8"' in index
     assert "document.fonts.load('560 16px \"Manrope\"'" in index
     assert "document.fonts.load('560 16px \"Noto Sans SC\"'" not in index
     assert "font-size: 34px" in index
@@ -61,8 +61,8 @@ def test_font_assets_are_preloaded_hashed_and_copied_to_static_output():
 def test_electron_browser_overlays_load_the_same_origin_bundled_fonts():
     main = (ROOT / "electron/main.js").read_text(encoding="utf-8")
 
-    assert main.count('font-family: Manrope, "Noto Sans SC", system-ui') == 2
-    assert "static/app/electron/browser-chat-overlay.html" in main
+    assert main.count('font-family: Manrope, "Noto Sans SC", system-ui') == 1
+    assert "static/app/electron/browser-chat-overlay.html" not in main
     assert "static/app/electron/browser-tab-picker.html" in main
     assert "font-synthesis-weight: none;" in main
 
@@ -89,7 +89,7 @@ def test_low_dpi_windows_uses_native_hinted_fonts_and_quantized_weights():
     assert "font-weight: 700 !important;" in low_dpi
     assert "font-size:" not in low_dpi
 
-    assert main.count("@media (max-resolution: 1.5dppx)") == 2
-    assert main.count('"Segoe UI Variable", "Microsoft YaHei UI"') == 2
-    assert main.count("new URLSearchParams(location.search).get('platform')") == 2
-    assert main.count("?platform=${encodeURIComponent(process.platform)}") == 2
+    assert main.count("@media (max-resolution: 1.5dppx)") == 1
+    assert main.count('"Segoe UI Variable", "Microsoft YaHei UI"') == 1
+    assert main.count("new URLSearchParams(location.search).get('platform')") == 1
+    assert main.count("?platform=${encodeURIComponent(process.platform)}") == 1

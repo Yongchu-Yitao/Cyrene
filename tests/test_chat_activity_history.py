@@ -359,3 +359,131 @@ def test_schedule_creation_receipt_survives_live_and_history_projection(wrapped)
     assert not tool_completed_payload({**result, "success": False}, value, "failed")["presentation"]
     task["project_id"] = "ordinary-project"
     assert not tool_completed_payload(result, value, "completed")["presentation"]
+
+
+def test_split_pause_and_denied_permission_review_reconciles_without_duplicates():
+    before_pause = RunTimeline("run-before")
+    before_pause.apply({
+        "type": "tool.started",
+        "timestamp": "2030-01-01T00:00:01+00:00",
+        "sourceId": "assistant-0",
+        "toolCallId": "call-0",
+        "name": "Bash",
+        "assistantNodeId": "assistant-0",
+        "input": {"command": "rm -rf .cyrene/scratch/demo"},
+    })
+    before_pause.apply({
+        "type": "tool.completed",
+        "timestamp": "2030-01-01T00:00:02+00:00",
+        "sourceId": "assistant-0",
+        "toolCallId": "call-0",
+        "name": "Bash",
+        "assistantNodeId": "assistant-0",
+        "status": "awaiting_user",
+        "outputSummary": "",
+    })
+
+    after_deny = RunTimeline("run-after")
+    review = {
+        "id": "permission_review_deny_0",
+        "approved": False,
+        "approved_count": 0,
+        "denied_count": 1,
+        "decisions": [{
+            "index": 0,
+            "tool": "Bash",
+            "tool_call_id": "call-0",
+            "approved": False,
+            "rationale": "文件删除操作 · 命令：rm -rf .cyrene/scratch/demo",
+        }],
+    }
+    after_deny.apply({
+        "type": "permission.reviewed",
+        "timestamp": "2030-01-01T00:00:05+00:00",
+        "sourceId": "assistant-0",
+        **review,
+    })
+
+    canonical = [*before_pause.messages(), *after_deny.messages()]
+    nodes = [
+        {
+            "id": "assistant-0",
+            "created_at": "2030-01-01T00:00:00+00:00",
+            "value": {
+                "role": "assistant",
+                "run_id": "run-before",
+                "tool_calls": [{"id": "call-0", "name": "Bash", "arguments": {"command": "rm -rf .cyrene/scratch/demo"}}],
+                "permission_reviews": [review],
+            },
+        },
+        {
+            "id": "result-0",
+            "parent_id": "assistant-0",
+            "created_at": "2030-01-01T00:00:05+00:00",
+            "value": {
+                "role": "tool_results",
+                "run_id": "run-before",
+                "results": [{"call_id": "call-0", "success": True, "value": {"status": "answered", "answer": "deny"}}],
+            },
+        },
+    ]
+    reconstructed = list(project_tool_activity_messages({"nodes": nodes}, "run-before"))
+    merged = _merge_context_activity_messages(
+        {"id": "chat", "messages": canonical, "messageCount": len(canonical)},
+        reconstructed,
+    )
+
+    assert len(merged["messages"]) == 2
+    perm_entries = [
+        entry
+        for message in merged["messages"]
+        for entry in message.get("trace", [])
+        if entry.get("kind") == "permission"
+    ]
+    assert len(perm_entries) == 1
+    assert perm_entries[0]["failed"] is True
+    assert "Bash" in perm_entries[0]["preview"]
+
+
+def test_resumed_approved_bash_call_merges_awaiting_and_completed_cards():
+    before_pause = RunTimeline("run-before")
+    before_pause.apply({
+        "type": "tool.started",
+        "timestamp": "2030-01-01T00:00:01+00:00",
+        "sourceId": "assistant-0",
+        "toolCallId": "call-0",
+        "name": "Bash",
+        "assistantNodeId": "assistant-0",
+        "input": {"command": "rm -rf .cyrene/scratch/demo"},
+    })
+    before_pause.apply({
+        "type": "tool.completed",
+        "timestamp": "2030-01-01T00:00:02+00:00",
+        "sourceId": "assistant-0",
+        "toolCallId": "call-0",
+        "name": "Bash",
+        "assistantNodeId": "assistant-0",
+        "status": "awaiting_user",
+        "outputSummary": "",
+    })
+
+    after_approve = RunTimeline("run-after")
+    after_approve.apply({
+        "type": "tool.completed",
+        "timestamp": "2030-01-01T00:00:06+00:00",
+        "sourceId": "assistant-0",
+        "toolCallId": "call-0",
+        "name": "Bash",
+        "assistantNodeId": "assistant-0",
+        "status": "completed",
+        "exitCode": 0,
+        "outputSummary": "removed",
+    })
+
+    deduped = deduplicate_projected_messages([*before_pause.messages(), *after_approve.messages()])
+    assert len(deduped) == 1
+    entry = deduped[0]["trace"][0]
+    assert entry["status"] == "completed"
+    assert entry["exitCode"] == 0
+    assert entry["input"] == {"command": "rm -rf .cyrene/scratch/demo"}
+    assert entry["preview"] == "removed"

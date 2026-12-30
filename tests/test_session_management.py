@@ -513,6 +513,9 @@ async def test_context_inspection_and_load_into_active_assistant_task(tmp_path):
     host = Host(tmp_path)
     service = await service_at(tmp_path, host)
     session = make_session(tmp_path)
+    # This test manually projects mounted context; prevent the automatic model
+    # worker from consuming the same branch while assertions inspect it.
+    session._transitions.pause_run("r")
     try:
         target = (await create(service))["session_id"]
         active = session.task_contexts.ensure("assistant-task")

@@ -307,7 +307,3 @@ html[data-theme="dark"] .wbc-side-chat-header-actions .wbc-side-chat-action:not(
   color: var(--wb-text);
   font-size: calc(13px * var(--wb-ui-font-scale, 1));
 }
-
-.wbc-selection-menu.above {
-  box-shadow: 0 -6px 22px rgba(15, 23, 42, 0.14), 0 2px 7px rgba(15, 23, 42, 0.1);
-}

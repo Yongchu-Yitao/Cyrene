@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
-from cyrene.core.plugin.permission_grants import permission_choice
+from cyrene.core.plugin.permission_grants import is_permission_question, permission_choice
 from cyrene.localization import app_language, localized
 from cyrene.workbench.chat.chat_events import publish_chat_changed
 from cyrene.workbench.chat.chat_runs import ChatRun
@@ -84,6 +84,8 @@ class _AnswerOperation:
         self.wants_stream = bool(body.get("stream"))
         self.processing_started_at = time.monotonic()
         self.language = app_language()
+        self.is_permission_question = False
+        self.answer_entry: dict[str, Any] | None = None
         self._answer_persisted = False
         self._answer_persisted_event = asyncio.Event()
 
@@ -113,9 +115,12 @@ class _AnswerOperation:
         async def runner(run: ChatRun) -> None:
             await self._run(run)
 
+        ack: dict[str, Any] = {"type": "ack", "chatId": self.chat_id}
+        if self.is_permission_question and self.turn_id:
+            ack["turnUserMessageId"] = self.turn_id
         run, is_new = self.service.run_manager.start_or_get(
             self.chat_id,
-            {"type": "ack", "chatId": self.chat_id},
+            ack,
             runner,
             stream=self.wants_stream,
             settler=self._publish_settled,
@@ -236,6 +241,7 @@ class _AnswerOperation:
                 return localized_error_response("Human authorization required.", "需要用户授权。", 403, "human_authorization_required")
             self.answer_text = "[Answer from assistant session " + str(self.body.get("sourceSessionId") or "") + "; not new human authorization]\n" + self.answer_text
         self.answer_label = self.answer_text
+        self.is_permission_question = is_permission_question(pending)
         options = pending.get("options") or ()
         if any(isinstance(option, dict) and "decision" in option for option in options):
             selected = permission_choice(options, self.answer_text)
@@ -246,6 +252,7 @@ class _AnswerOperation:
                     400, "invalid_permission_option", language=self.language,
                 )
             self.answer_label = selected["label"]
+            self.is_permission_question = True
         self._apply_pending_context(pending, checkpoint)
         self.routes = self.context.runtime()
         self.project_id = str(self.chat.get("projectId") or "")
@@ -282,18 +289,22 @@ class _AnswerOperation:
 
     async def _persist_answer(self, run: ChatRun) -> None:
         self.now = self.service.utc_now_iso()
-        self.answer_entry = _answer_message(
-            self.answer_label,
-            self.question_id,
-            self.now,
-            self.service.short_id,
-        )
-        if self.body.get("agentOriginated"):
-            self.answer_entry.update(agentOriginated=True, sourceSessionId=self.body.get("sourceSessionId"), clientRequestId=self.body.get("clientRequestId"))
-        self.service.merge_chat_messages_chronologically(
-            self.chat,
-            [self.answer_entry],
-        )
+        is_permission = bool(getattr(self, "is_permission_question", False))
+        if is_permission:
+            self.answer_entry = None
+        else:
+            self.answer_entry = _answer_message(
+                self.answer_label,
+                self.question_id,
+                self.now,
+                self.service.short_id,
+            )
+            if self.body.get("agentOriginated"):
+                self.answer_entry.update(agentOriginated=True, sourceSessionId=self.body.get("sourceSessionId"), clientRequestId=self.body.get("clientRequestId"))
+            self.service.merge_chat_messages_chronologically(
+                self.chat,
+                [self.answer_entry],
+            )
         self.chat["status"] = "running"
         self.chat.pop("pendingQuestion", None)
         self.service.mark_user_activity(self.chat, self.now)
@@ -309,19 +320,25 @@ class _AnswerOperation:
         running_summary = self.service.public_chat_light(self.chat)
         # The answer is durable; list/detail refreshes must not revive its card.
         running_summary["pendingQuestion"] = None
+        changed_kwargs: dict[str, Any] = {
+            "run_status": "running",
+            "chatSummary": running_summary,
+        }
+        if self.answer_entry is not None:
+            changed_kwargs["userMessage"] = self.service.public_message(self.answer_entry)
         await publish_chat_changed(
             self.chat_id,
             self.project_id,
             "answer_submitted",
-            run_status="running",
-            chatSummary=running_summary,
-            userMessage=self.service.public_message(self.answer_entry),
+            **changed_kwargs,
         )
         if self.wants_stream:
-            await run.publish({
-                "type": "ack", "chatId": self.chat_id,
-                "userMessage": self.service.public_message(self.answer_entry),
-            })
+            ack_event: dict[str, Any] = {"type": "ack", "chatId": self.chat_id}
+            if self.answer_entry is not None:
+                ack_event["userMessage"] = self.service.public_message(self.answer_entry)
+            elif getattr(self, "turn_id", ""):
+                ack_event["turnUserMessageId"] = self.turn_id
+            await run.publish(ack_event)
         self.changes_before = await self.service.capture_workspace_changes_baseline(
             self.workspace_dir,
             self.agent_run_id or run.run_id,
@@ -626,19 +643,20 @@ class _AnswerOperation:
             raise RuntimeError("pending ContextTree question changed turn identity")
         model = str(result.model or self.chat.get("model") or "")
         additions = self._runtime_timeline(result, model)
-        question = self.service.pending_question_message(
-            pending,
-            usage=dict(result.usage or {}),
-            latest_request_usage=dict(result.latest_request_usage or {}),
-            model=model,
-        )
-        question.update(
-            {
-                "runId": str(getattr(result, "run_id", "") or ""),
-                "contextNodeId": str(getattr(result, "node_id", "") or ""),
-            }
-        )
-        additions.append(question)
+        if not is_permission_question(pending):
+            question = self.service.pending_question_message(
+                pending,
+                usage=dict(result.usage or {}),
+                latest_request_usage=dict(result.latest_request_usage or {}),
+                model=model,
+            )
+            question.update(
+                {
+                    "runId": str(getattr(result, "run_id", "") or ""),
+                    "contextNodeId": str(getattr(result, "node_id", "") or ""),
+                }
+            )
+            additions.append(question)
         fresh_chat = await asyncio.to_thread(self.service.repository.get, self.chat_id)
         if not fresh_chat:
             raise RuntimeError("chat disappeared while saving pending question")
@@ -664,15 +682,17 @@ class _AnswerOperation:
         )
         self._kick_commit_outbox()
         public_additions = [self.service.public_message(item) for item in additions]
-        return {
+        response: dict[str, Any] = {
             "ok": True,
             "awaitingUser": True,
             "runId": result.run_id,
             "pendingQuestion": pending,
-            "userMessage": self.service.public_message(self.answer_entry),
             "assistantMessages": public_additions,
             "chatSummary": self.service.public_chat_light(fresh_chat),
         }
+        if self.answer_entry is not None:
+            response["userMessage"] = self.service.public_message(self.answer_entry)
+        return response
 
     async def _handle_reply(self, result: Any) -> dict[str, Any]:
         fresh_chat = await asyncio.to_thread(
@@ -710,15 +730,17 @@ class _AnswerOperation:
         # ChatRunManager records lastRun immediately after the runner returns.
         # Keep the terminal stream projection accurate during that tiny gap.
         summary["runStatus"] = "completed"
-        return {
+        response: dict[str, Any] = {
             "ok": True,
             "awaitingUser": False,
             "runId": result.run_id,
-            "userMessage": self.service.public_message(self.answer_entry),
             "assistantMessage": self.service.public_message(assistant),
             "assistantMessages": [self.service.public_message(item) for item in saved_messages],
             "chatSummary": summary,
         }
+        if self.answer_entry is not None:
+            response["userMessage"] = self.service.public_message(self.answer_entry)
+        return response
 
     def _assistant_message(
         self,
@@ -837,7 +859,7 @@ class _AnswerOperation:
                 "awaitingUser": False,
                 "runId": run.run_id,
             }
-            if self.answer_persisted:
+            if self.answer_persisted and self.answer_entry is not None:
                 payload["userMessage"] = self.service.public_message(self.answer_entry)
             return payload
         payload = outcome.get("payload")

@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from cyrene.core.plugin.permission_grants import is_permission_question_kind
 from cyrene.localization import app_language, localized
 from cyrene.model.constants import NETWORK_RETRY_LIMIT
 from cyrene.workbench.chat.chat_usage import (
@@ -543,6 +544,14 @@ def _distinct_bash_activities(current: Mapping[str, Any], candidate: Mapping[str
     shared_calls = current_entries.keys() & candidate_entries.keys()
     if not shared_calls:
         return False
+    # A paused permission call resuming in the answer run shares its toolCallId
+    # across two ChatRuns; never treat the completion as a second Bash call.
+    if any(
+        (str((current_entries[cid] or {}).get("status") or "") == "awaiting_user")
+        != (str((candidate_entries[cid] or {}).get("status") or "") == "awaiting_user")
+        for cid in shared_calls
+    ):
+        return False
     current_source, candidate_source = current.get("sourceId"), candidate.get("sourceId")
     if current_source and candidate_source:
         return current_source != candidate_source
@@ -583,6 +592,47 @@ def restore_bash_trace_details(message: dict[str, Any], fallback: Mapping[str, A
     message["trace"] = merged
 
 
+def _merge_resumed_trace_entries(
+    merged: dict[str, Any],
+    secondary: Mapping[str, Any],
+) -> None:
+    """Upgrade paused ``awaiting_user`` trace entries with their resumed completion."""
+    primary_trace = merged.get("trace")
+    secondary_trace = secondary.get("trace")
+    if not isinstance(primary_trace, list) or not isinstance(secondary_trace, list):
+        return
+    secondary_by_id: dict[str, Mapping[str, Any]] = {}
+    for entry in secondary_trace:
+        if not isinstance(entry, Mapping):
+            continue
+        call_id = str(entry.get("toolCallId") or entry.get("tool_call_id") or "")
+        if call_id:
+            secondary_by_id[call_id] = entry
+    updated_any = False
+    next_trace = list(primary_trace)
+    for index, entry in enumerate(primary_trace):
+        if not isinstance(entry, Mapping) or str(entry.get("status") or "") != "awaiting_user":
+            continue
+        call_id = str(entry.get("toolCallId") or entry.get("tool_call_id") or "")
+        resumed = secondary_by_id.get(call_id)
+        if resumed is None or str(resumed.get("status") or "") == "awaiting_user":
+            continue
+        combined = dict(entry)
+        for key, value in resumed.items():
+            if key in {"startedAt", "input", "command"} and combined.get(key) not in (None, ""):
+                continue
+            if value not in (None, "") or key in {"status", "failed", "exitCode"}:
+                combined[key] = value
+        next_trace[index] = combined
+        updated_any = True
+    if updated_any:
+        merged["trace"] = next_trace
+        if secondary.get("endedAt"):
+            merged["endedAt"] = secondary["endedAt"]
+        if secondary.get("status") and str(secondary.get("status")) != "awaiting_user":
+            merged["status"] = secondary["status"]
+
+
 def _merge_equivalent_projection(
     current: Mapping[str, Any],
     candidate: Mapping[str, Any],
@@ -594,8 +644,60 @@ def _merge_equivalent_projection(
     else:
         secondary, primary = candidate, current
     merged = {**secondary, **primary}
+    _merge_resumed_trace_entries(merged, secondary)
     restore_bash_trace_details(merged, secondary)
     return merged
+
+
+def _drop_covered_legacy_activity_cards(messages: list[Any]) -> list[Any]:
+    """Drop legacy ContextTree activity cards fully covered by canonical cards in the same turn."""
+    # Partition into turns bounded by user messages so repeated tool calls in
+    # separate turns remain independent.
+    turns: list[list[Any]] = []
+    current_turn: list[Any] = []
+    for item in messages:
+        if isinstance(item, Mapping) and str(item.get("role") or "") == "user":
+            if current_turn:
+                turns.append(current_turn)
+                current_turn = []
+            turns.append([item])
+            continue
+        current_turn.append(item)
+    if current_turn:
+        turns.append(current_turn)
+
+    filtered: list[Any] = []
+    for turn in turns:
+        if len(turn) == 1 and isinstance(turn[0], Mapping) and str(turn[0].get("role") or "") == "user":
+            filtered.append(turn[0])
+            continue
+        canonical_cards: list[tuple[dict[str, Any], set[str]]] = []
+        for item in turn:
+            if isinstance(item, dict) and _canonical_timeline_rank(item) > 0:
+                key = _activity_tool_call_key(item)
+                if key:
+                    canonical_cards.append((item, set(key)))
+        if not canonical_cards:
+            filtered.extend(turn)
+            continue
+        for item in turn:
+            if isinstance(item, Mapping) and _canonical_timeline_rank(item) == 0:
+                key = _activity_tool_call_key(item)
+                if key:
+                    compatible = [
+                        (canonical, ids)
+                        for canonical, ids in canonical_cards
+                        if not _distinct_bash_activities(canonical, item)
+                    ]
+                    covered_ids: set[str] = set()
+                    for _canonical, ids in compatible:
+                        covered_ids.update(ids)
+                    if set(key).issubset(covered_ids):
+                        for canonical, _ids in compatible:
+                            restore_bash_trace_details(canonical, item)
+                        continue
+            filtered.append(item)
+    return filtered
 
 
 def deduplicate_projected_messages(messages: list[Any]) -> list[Any]:
@@ -686,7 +788,7 @@ def deduplicate_projected_messages(messages: list[Any]) -> list[Any]:
                     continue
             reply_indices[content] = len(result)
         result.append(message)
-    return result
+    return _drop_covered_legacy_activity_cards(result)
 
 
 def merge_chat_messages_chronologically(
@@ -744,12 +846,46 @@ def merge_chat_messages_chronologically(
     return messages
 
 
+def _permission_transcript_question_ids(messages: Any) -> set[str]:
+    ids: set[str] = set()
+    for item in messages or ():
+        if not isinstance(item, Mapping):
+            continue
+        if item.get("questionPrompt") and is_permission_question_kind(item.get("questionKind")):
+            qid = str(item.get("questionId") or "").strip()
+            if qid:
+                ids.add(qid)
+    return ids
+
+
+def _is_hidden_permission_transcript_record(
+    message: Mapping[str, Any],
+    permission_question_ids: set[str],
+) -> bool:
+    if message.get("questionPrompt") and is_permission_question_kind(message.get("questionKind")):
+        return True
+    if str(message.get("role") or "") == "user":
+        answer_qid = str(message.get("answerToQuestionId") or "").strip()
+        if answer_qid and (
+            answer_qid in permission_question_ids
+            or answer_qid.startswith("permission_")
+        ):
+            return True
+    return False
+
+
 def chat_preview(chat: Mapping[str, Any]) -> str:
     projection = chat.get("_messageProjection")
     if isinstance(projection, Mapping) and "preview" in projection:
         return str(projection.get("preview") or "")
-    for message in reversed(chat.get("messages") or ()):
-        if not isinstance(message, Mapping) or is_hidden_protocol_record(message):
+    messages = list(chat.get("messages") or ())
+    perm_ids = _permission_transcript_question_ids(messages)
+    for message in reversed(messages):
+        if (
+            not isinstance(message, Mapping)
+            or is_hidden_protocol_record(message)
+            or _is_hidden_permission_transcript_record(message, perm_ids)
+        ):
             continue
         text = str(message.get("content") or "").strip()
         if text:
@@ -761,10 +897,14 @@ def chat_first_message(chat: Mapping[str, Any]) -> str:
     projection = chat.get("_messageProjection")
     if isinstance(projection, Mapping) and "firstMessage" in projection:
         return str(projection.get("firstMessage") or "")
+    messages = list(chat.get("messages") or ())
+    perm_ids = _permission_transcript_question_ids(messages)
     visible = [
         item
-        for item in chat.get("messages") or ()
-        if isinstance(item, Mapping) and not is_hidden_protocol_record(item)
+        for item in messages
+        if isinstance(item, Mapping)
+        and not is_hidden_protocol_record(item)
+        and not _is_hidden_permission_transcript_record(item, perm_ids)
     ]
     for preferred_role in ("user", ""):
         for message in visible:

@@ -99,7 +99,6 @@ contextBridge.exposeInMainWorld('cyrene', {
     syncProxy: () => ipcRenderer.invoke('browser:sync-proxy'),
     controlDownload: (info) => ipcRenderer.invoke('browser:control-download', info || {}),
     setBounds: (info) => ipcRenderer.invoke('browser:set-bounds', info || {}),
-    setChatOverlay: (info) => ipcRenderer.invoke('browser:set-chat-overlay', info || {}),
     setTabPicker: (info) => ipcRenderer.invoke('browser:set-tab-picker', info || {}),
     setContext: (info) => ipcRenderer.invoke('browser:set-context', info || {}),
     setObscured: (info) => ipcRenderer.invoke(
@@ -131,12 +130,6 @@ contextBridge.exposeInMainWorld('cyrene', {
       const listener = (_event, state) => callback(state);
       ipcRenderer.on('browser:manager-state', listener);
       return () => ipcRenderer.removeListener('browser:manager-state', listener);
-    },
-    onChatOverlayAction: (callback) => {
-      if (typeof callback !== 'function') return () => {};
-      const listener = (_event, action) => callback(action);
-      ipcRenderer.on('browser:chat-overlay-action', listener);
-      return () => ipcRenderer.removeListener('browser:chat-overlay-action', listener);
     },
     onTabPickerAction: (callback) => {
       if (typeof callback !== 'function') return () => {};

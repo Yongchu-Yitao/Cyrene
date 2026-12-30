@@ -109,7 +109,7 @@ import { mountPluginMarkdownBlock } from "./plugin-renderers.jsx"
   }
 
   function addActions(pre) {
-    if (pre.dataset.actionsAdded === "1") return;
+    if (pre.dataset.actionsAdded === "1" || (pre.closest && pre.closest(".wbc-question"))) return;
     // Tool traces and other UI surfaces also use <pre> for structured text.
     // Only Markdown code blocks have a direct <code> child and should receive
     // the copy/edit toolbar.

@@ -1,4 +1,5 @@
 import { createGripLogoDrag } from "./grip-logo-drag.mjs"
+import { isPermissionQuestion } from "./behavior.mjs"
 import { paneRowGeometry, paneColumnBounds } from "./pane-resize-geometry.mjs"
 import { createResizeCollapseGuard } from "../layout/resize-collapse.mjs"
 import { startPointerResize } from "../layout/pointer-resize.mjs"
@@ -385,6 +386,7 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
     });
     return Promise.resolve(runtimeEngine.start(current, {
       message: String(answer), questionId: questionId,
+      suppressUserMessage: isPermissionQuestion(pending) || String(questionId || "").startsWith("permission_"),
       mode: wbcNormalizePermissionMode(resumeMode, chat && chat.permissionMode || "default"),
     }, WorkbenchChatModel)).finally(function () {
       if (!disposedRef.current && String(chatIdRef.current || "") === String(current)) return refresh(true);

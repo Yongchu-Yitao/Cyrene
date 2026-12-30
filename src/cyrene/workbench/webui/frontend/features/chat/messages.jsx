@@ -15,6 +15,8 @@ import { presentConversationMessages } from "./message-presentation.mjs"
 import { WbcBoostInlineCard, useBoostTimeline } from "../boost/boost-deck.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_QUESTION_CHEVRON, wbcQuestionHeaderMeta } from "./question-meta.jsx"
+import { buildPermissionCardModel } from "./permission-card.mjs"
+import { WbcPermissionPromptBody, WbcQuestionHead } from "./permission-card-body.jsx"
 import { WBC_ICONS, WbcVoice, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAgentErrorPresentation, wbcCompactNumber, wbcErrorText, wbcFileViewKind, wbcFormatProcessingDuration, wbcFormatTime, wbcRandomThinkingPhrase, wbcRenderMarkdown, wbcRuntimeTimelineMessages, wbcT, wbcToolPresentationKind, wbcToolPresentationText, wbcToolPreviewText } from "../../workbench-chat.jsx"
 import { WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionLabel, wbcQuestionOptionValue, wbcValidateElicitationForm } from "./conversation.jsx"
 import { wbcCanOpenExternally, wbcDownloadLink } from "./file-resources.jsx"
@@ -70,6 +72,12 @@ function wbcParenthesize(value) {
   return workbenchServices.i18n().getLang() === "zh"
     ? "（" + text + "）"
     : "(" + text + ")";
+}
+
+function wbcPermissionCardModel(pending) {
+  var i18n = workbenchServices.i18n();
+  var lang = typeof i18n.getLang === "function" ? i18n.getLang() : "en";
+  return buildPermissionCardModel(pending, { t: wbcT, toolName: wbcLocalizedToolName, lang: lang });
 }
 
 function WbcQuestionPrompt({ pending, onAnswer, busy, trace }) {
@@ -175,14 +183,12 @@ function WbcQuestionPrompt({ pending, onAnswer, busy, trace }) {
     onAnswer(pq.id, { __agentForm: true, values: validation.values });
   }
   var headerMeta = wbcQuestionHeaderMeta(isPermission, isPlanConfirmation, hasSchemaForm);
+  var permissionModel = isPermission ? wbcPermissionCardModel(pq) : null;
   return (<div className="wbc-question-group">
       {trace && trace.length > 0 && <WbcTraceCard trace={trace} />}
       <div className={"wbc-question " + headerMeta.tone}>
-        <div className="wbc-question-head">
-          <span className="wbc-question-ico" aria-hidden="true">{headerMeta.icon}</span>
-          <b>{headerMeta.title}</b>
-        </div>
-        <p className="wbc-question-text">{isPermission ? wbcPermissionQuestionText(pq) : (pq.text || wbcT("workbenchChat.questionFallback", "Agent needs your confirmation to continue."))}</p>
+        <WbcQuestionHead headerMeta={headerMeta} permissionModel={permissionModel} />
+        {isPermission ? <WbcPermissionPromptBody model={permissionModel} /> : <p className="wbc-question-text">{pq.text || wbcT("workbenchChat.questionFallback", "Agent needs your confirmation to continue.")}</p>}
         {isPermission ? (
           <div className="wbc-question-options is-list">
             {options.length ? options.map(function (opt, i) {
@@ -765,6 +771,14 @@ function wbcActivityGroupDurationMs(items, nextMessage, runtime) {
   return Math.max(0, Math.max.apply(Math, ends) - Math.min.apply(Math, starts));
 }
 
+function wbcCanShareActivityGroup(previous, next) {
+  if (!previous || !next) return true;
+  if (previous.turnUserMessageId && next.turnUserMessageId && previous.turnUserMessageId === next.turnUserMessageId) {
+    return true;
+  }
+  return !(previous.runId && next.runId && previous.runId !== next.runId);
+}
+
 function wbcGroupConsecutiveActivityMessages(messages, runtime) {
   var source = Array.isArray(messages) ? messages : [];
   var grouped = [];
@@ -798,8 +812,7 @@ function wbcGroupConsecutiveActivityMessages(messages, runtime) {
       // old renderer. Keep omitting them without breaking an otherwise
       // consecutive activity run.
       if (view.visible) {
-        var lastRunId = pending[pending.length - 1]?.runId;
-        if (lastRunId && message.runId && lastRunId !== message.runId) flush(message);
+        if (!wbcCanShareActivityGroup(pending[pending.length - 1], message)) flush(message);
         pending.push(message);
       }
       return;
@@ -1697,7 +1710,8 @@ function WbcTranscript({ messages, runtime, onOpenFile, onOpenBoost, chatId, pen
     projected = [...projected.slice(0, boundary), { id: "assistant-home:" + chatId, homeSurface: true }, ...projected.slice(boundary)];
   }
   var resolvedChatId = chatId || runtime?.chatId;
-  var timeline = (typeof useBoostTimeline === "function" ? useBoostTimeline : function (_, items) { return items; })(resolvedChatId, wbcGroupConsecutiveActivityMessages(presentConversationMessages(projected, resolvedChatId, runtime?.timeline), runtime));
+  var activePendingQuestionId = String(pendingQuestion && pendingQuestion.id || "");
+  var timeline = (typeof useBoostTimeline === "function" ? useBoostTimeline : function (_, items) { return items; })(resolvedChatId, wbcGroupConsecutiveActivityMessages(presentConversationMessages(projected, resolvedChatId, runtime?.timeline, activePendingQuestionId), runtime));
   var tail = wbcTranscriptTailIds(timeline);
   var renderOpts = { runtime, onOpenFile, onEditMessage, canEdit, onRetryMessage, resolvedChatId, tail };
   return <React.Fragment>{timeline.map(function (message) {

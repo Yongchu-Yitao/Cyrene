@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from cyrene.core.plugin.permission_grants import is_permission_question
 from cyrene.workbench.chat.chat_attachment_service import attachment_model_prompt, attachment_path_map, image_inputs, validate_attachment_model
 from cyrene.localization import localized
 from cyrene.workbench.chat import chat_groups
@@ -1123,14 +1124,17 @@ class _SendOperation:
             ) or str(chat.get("model") or "")
             for entry in timeline:
                 entry.setdefault("model", model)
-            question = self.service.pending_question_message(
-                pending,
-                usage=usage,
-                latest_request_usage=self.external.latest_request_usage,
-                files=files,
-                model=model,
-            )
-            saved_messages = [*timeline, question]
+            if is_permission_question(pending):
+                saved_messages = list(timeline)
+            else:
+                question = self.service.pending_question_message(
+                    pending,
+                    usage=usage,
+                    latest_request_usage=self.external.latest_request_usage,
+                    files=files,
+                    model=model,
+                )
+                saved_messages = [*timeline, question]
             chat["lastModel"] = model
             self.service.merge_chat_messages_chronologically(chat, saved_messages)
         else:
@@ -1345,22 +1349,25 @@ class _SendOperation:
             additions = timeline
             assistant: dict[str, Any] | None = None
             if pending is not None:
-                question = self.service.pending_question_message(
-                    pending,
-                    usage=dict(getattr(result, "usage", {}) or {}),
-                    latest_request_usage=dict(
-                        getattr(result, "latest_request_usage", {}) or {}
-                    ),
-                    model=model,
-                )
-                question.update(
-                    {
-                        "runId": run_id,
-                        "contextNodeId": node_id,
-                        "turnId": turn_id,
-                    }
-                )
-                additions = [*timeline, question]
+                if is_permission_question(pending):
+                    additions = list(timeline)
+                else:
+                    question = self.service.pending_question_message(
+                        pending,
+                        usage=dict(getattr(result, "usage", {}) or {}),
+                        latest_request_usage=dict(
+                            getattr(result, "latest_request_usage", {}) or {}
+                        ),
+                        model=model,
+                    )
+                    question.update(
+                        {
+                            "runId": run_id,
+                            "contextNodeId": node_id,
+                            "turnId": turn_id,
+                        }
+                    )
+                    additions = [*timeline, question]
                 chat["pendingQuestion"] = pending
                 chat["status"] = "idle"
             else:

@@ -310,28 +310,6 @@ function wbcRandomThinkingPhrase() {
   return phrases[Math.floor(Math.random() * phrases.length)] || wbcT("workbenchChat.stillWorking", "Still working…");
 }
 
-function wbcBrowserFullscreenStatusText(runtime) {
-  if (runtime && runtime.finalizing) {
-    return wbcT("workbenchChat.status.saving", "Saving");
-  }
-  if (runtime && String(runtime.text || "").trim()) {
-    return wbcT("workbenchChat.browserChatReplying", "Agent is replying…");
-  }
-  var activities = runtime && Array.isArray(runtime.activities) ? runtime.activities : [];
-  var activity = activities.length ? activities[activities.length - 1] : null;
-  var progress = activity && Array.isArray(activity.progress) && activity.progress.length
-    ? activity.progress
-    : (runtime && Array.isArray(runtime.progress) ? runtime.progress : []);
-  var entry = progress.length ? progress[progress.length - 1] : null;
-  if (entry) {
-    var key = entry.text || entry.tool || "";
-    if (entry.kind === "tool" || entry.tool) return wbcT("toolName." + key, key);
-    if (entry.detailKey) return wbcT(entry.detailKey, key, entry.detailParams);
-    if (key) return key;
-  }
-  return wbcT("workbenchChat.browserChatWorking", "Agent is working in the browser…");
-}
-
 function wbcBrowserPageTitle(browserState) {
   var browser = browserState || {};
   var activeTab = browser.activeTab || {};
@@ -676,4 +654,4 @@ function wbcSyncResourceShelfPointerDrag(interaction, overShelf) {
 // shared through the registered conversation service
 // so adding a new budget code only needs one update.
 
-export { wbcToolPresentationKind, wbcToolPresentationText, wbcTraceDedupeKey, wbcCurrentModel, WBC_CHAT_MODEL_CHANGED_EVENT, wbcModelContextLimit, wbcPublishChatModelChanged, wbcSubagentStatusText, wbcSubagentStatusClass, WBC_SUBAGENT_COLORS, wbcAgentColor, wbcAgentInitials, wbcHighlightMentions, wbcCompactNumber, wbcFormatToolParameter, wbcFlattenToolObjectLiterals, wbcToolPreviewText, wbcToolArgsPreview, wbcThinkingPhrases, wbcRandomThinkingPhrase, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserWindowTitle, WBC_BROWSER_TAB_PICKER_TOGGLE_DEBOUNCE_MS, wbcBrowserTabPickerToggleIsDebounced, wbcResetBrowserTabPickerDebounce, wbcSyncNativeTabPickerResult, wbcBrowserTabPickerPayload, wbcClampBrowserWindowFrame, wbcBrowserComposerDockFrame, wbcKeepBrowserWindowClearOfComposer, WBC_BROWSER_FRAME_STORAGE_PREFIX, wbcLoadBrowserWindowFrame, wbcSaveBrowserWindowFrame, wbcBrowserAvoidancePlan, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcRectsOverlap, wbcPageContextMenuPlacement, wbcCanOpenPageContextMenu, wbcPointInsideResourceShelf, wbcConversationTabAtPoint, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag }
+export { wbcToolPresentationKind, wbcToolPresentationText, wbcTraceDedupeKey, wbcCurrentModel, WBC_CHAT_MODEL_CHANGED_EVENT, wbcModelContextLimit, wbcPublishChatModelChanged, wbcSubagentStatusText, wbcSubagentStatusClass, WBC_SUBAGENT_COLORS, wbcAgentColor, wbcAgentInitials, wbcHighlightMentions, wbcCompactNumber, wbcFormatToolParameter, wbcFlattenToolObjectLiterals, wbcToolPreviewText, wbcToolArgsPreview, wbcThinkingPhrases, wbcRandomThinkingPhrase, wbcBrowserPageTitle, wbcBrowserWindowTitle, WBC_BROWSER_TAB_PICKER_TOGGLE_DEBOUNCE_MS, wbcBrowserTabPickerToggleIsDebounced, wbcResetBrowserTabPickerDebounce, wbcSyncNativeTabPickerResult, wbcBrowserTabPickerPayload, wbcClampBrowserWindowFrame, wbcBrowserComposerDockFrame, wbcKeepBrowserWindowClearOfComposer, WBC_BROWSER_FRAME_STORAGE_PREFIX, wbcLoadBrowserWindowFrame, wbcSaveBrowserWindowFrame, wbcBrowserAvoidancePlan, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcRectsOverlap, wbcPageContextMenuPlacement, wbcCanOpenPageContextMenu, wbcPointInsideResourceShelf, wbcConversationTabAtPoint, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag }

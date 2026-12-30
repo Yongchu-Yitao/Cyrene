@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from cyrene.core.plugin.permission_grants import is_permission_question
 from cyrene.localization import app_language, localized
 from cyrene.workbench.chat.chat_external_turn_service import ExternalTurnProjection
 from cyrene.workbench.chat.chat_application import (
@@ -183,14 +184,15 @@ class ChatReplyFinalizationApplicationService:
             and result.pending_question is not None
         ):
             pending = result.pending_question.as_dict()
-            additions.append(
-                pending_question_message(
-                    pending,
-                    usage=result.usage,
-                    latest_request_usage=result.latest_request_usage,
-                    model=model,
+            if not is_permission_question(pending):
+                additions.append(
+                    pending_question_message(
+                        pending,
+                        usage=result.usage,
+                        latest_request_usage=result.latest_request_usage,
+                        model=model,
+                    )
                 )
-            )
             fresh["pendingQuestion"] = pending
             fresh["status"] = "idle"
             run.outcome = {"kind": "awaiting", "pending": pending}

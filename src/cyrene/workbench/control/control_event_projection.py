@@ -53,6 +53,7 @@ def _pending_question(value: Any) -> dict[str, Any] | None:
             "choices",
             "allowCustom",
             "allow_custom",
+            "meta",
         )
         if key in value
     }

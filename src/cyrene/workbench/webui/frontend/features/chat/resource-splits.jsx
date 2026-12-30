@@ -677,6 +677,83 @@ function wbcApplyTabPickerVisibility(action, setPickerOpen, toggleAtRef) {
   if (!nextVisible) wbcResetBrowserTabPickerDebounce(toggleAtRef);
 }
 
+function wbcBrowserSplitLabels(active, maximized) {
+  var isMuted = !!(active && active.muted);
+  var restoreLabel = wbcT("workbenchChat.browserRestoreSize", "Restore");
+  var closeLabel = wbcT("workbenchChat.closeBrowser", "Close browser");
+  var closeTabLabel = wbcT("browser.context.closeTab", "Close tab");
+  return {
+    muteLabel: isMuted ? wbcT("browser.context.unmute", "Unmute") : wbcT("browser.context.mute", "Mute"),
+    restoreLabel: restoreLabel,
+    sizeLabel: maximized ? restoreLabel : wbcT("workbenchChat.browserMaximize", "Maximize"),
+    closeLabel: maximized ? closeTabLabel : closeLabel,
+    reloadLabel: wbcT("browser.context.reload", "Reload"),
+    title: (active && (active.title || active.url)) || wbcT("chat.side.browser", "Browser"),
+    regionLabel: wbcT("chat.side.browser", "Browser"),
+  };
+}
+
+function wbcResolveBrowserSplitTabs(liveState, tabs, browserState, tabId) {
+  var stateTabs = liveState && Array.isArray(liveState.tabs) ? liveState.tabs : [];
+  var propTabs = Array.isArray(tabs) ? tabs : [];
+  // setContext briefly reports an empty state while ownership moves from the
+  // floating window to the split. Preserve the last useful list during that
+  // handoff so an open picker cannot collapse into an empty strip by itself.
+  var liveTabs = stateTabs.length ? stateTabs : propTabs;
+  var active = liveTabs.find(function (tab) { return String(tab.id || "") === String(tabId || ""); })
+    || (liveState && liveState.activeTab)
+    || (browserState && browserState.activeTab)
+    || liveTabs[0]
+    || {};
+  return { liveTabs: liveTabs, active: active };
+}
+
+function wbcBrowserPickerRowLabels(tab) {
+  var isMuted = !!(tab && tab.muted);
+  return {
+    title: (tab && (tab.title || tab.url)) || wbcT("chat.side.browser", "Browser"),
+    reload: wbcT("browser.context.reload", "Reload"),
+    mute: isMuted ? wbcT("browser.context.unmute", "Unmute") : wbcT("browser.context.mute", "Mute"),
+    close: wbcT("browser.context.closeTab", "Close tab"),
+    isMuted: isMuted,
+  };
+}
+
+function WbcBrowserPickerRow({ tab, selected, BrowserIcon, onSelectTab, onRefreshTab, onToggleMute, onCloseTab }) {
+  var rowLabels = wbcBrowserPickerRowLabels(tab);
+  return (
+    <div className={"wbc-browser-picker-row" + (selected ? " active" : "")} role="option" aria-selected={selected}>
+      <button type="button" className="wbc-browser-picker-select" onClick={function () { onSelectTab(tab); }}>
+        <span className="wbc-browser-picker-favicon" aria-hidden="true">
+          <span className="wbc-browser-picker-favicon-fallback">{WBC_SIDE_TAB_ICONS.browser}</span>
+          {tab.favicon ? <img key={tab.favicon} src={tab.favicon} alt="" draggable="false" onLoad={function (event) { event.currentTarget.dataset.loaded = "true"; }} onError={function (event) { event.currentTarget.hidden = true; }} /> : null}
+        </span>
+        <b>{rowLabels.title}</b>
+      </button>
+      <span className="wbc-browser-picker-actions">
+        <button type="button" onClick={function (event) { onRefreshTab(tab, event); }} aria-label={rowLabels.reload} title={rowLabels.reload}>{BrowserIcon ? <BrowserIcon name="reload" size={14} /> : WBC_ICONS.retry}</button>
+        <button type="button" className={rowLabels.isMuted ? "active" : ""} onClick={function (event) { onToggleMute(tab, event); }} aria-label={rowLabels.mute} title={rowLabels.mute}>{BrowserIcon ? <BrowserIcon name={rowLabels.isMuted ? "muted" : "volume"} size={14} /> : null}</button>
+        <button type="button" onClick={function (event) { onCloseTab(tab, event); }} aria-label={rowLabels.close} title={rowLabels.close}>{WBC_ICONS.x}</button>
+      </span>
+    </div>
+  );
+}
+
+function wbcCloseBrowserSplitTab(bridge, sessionId, tab, activeTabId, handlers) {
+  bridge.closeTab({ sessionId: sessionId, tabId: tab.id }).then(function (next) {
+    handlers.updateFrom(next);
+    var remaining = next && Array.isArray(next.tabs) ? next.tabs : [];
+    if (!remaining.length) {
+      handlers.onEmpty();
+      return;
+    }
+    if (String(tab.id || "") === String(activeTabId || "")) {
+      var nextId = String(next.activeTabId || next.activeTab && next.activeTab.id || remaining[0].id || "");
+      if (nextId && handlers.onSelect) handlers.onSelect(nextId);
+    }
+  }).catch(function () {});
+}
+
 function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState, browserSessionId, onSelect, onClose, onTakeoverComplete }) {
   var [pickerOpen, setPickerOpen] = useWbcState(false);
   var [maximized, setMaximized] = useWbcState(false);
@@ -688,13 +765,7 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
   var hasNativeTabPicker = !!(bridge && typeof bridge.setTabPicker === "function");
   var resolvedSessionId = wbcBrowserSplitSessionId(browserSessionId, browserState);
   var BrowserIcon = workbenchServices.browser().Icon;
-  var stateTabs = liveState && Array.isArray(liveState.tabs) ? liveState.tabs : [];
-  var propTabs = Array.isArray(tabs) ? tabs : [];
-  // setContext briefly reports an empty state while ownership moves from the
-  // floating window to the split. Preserve the last useful list during that
-  // handoff so an open picker cannot collapse into an empty strip by itself.
-  var liveTabs = stateTabs.length ? stateTabs : propTabs;
-  var active = liveTabs.find(function (tab) { return String(tab.id || "") === String(tabId || ""); }) || liveState && liveState.activeTab || browserState && browserState.activeTab || liveTabs[0] || {};
+  var { liveTabs, active } = wbcResolveBrowserSplitTabs(liveState, tabs, browserState, tabId);
 
   useWbcEffect(function () {
     if (!bridge || !resolvedSessionId) return undefined;
@@ -799,33 +870,42 @@ function WbcBrowserSplit({ active: splitActive = true, tabId, tabs, browserState
   function closeTab(tab, event) {
     if (event) { event.preventDefault(); event.stopPropagation(); }
     if (!bridge || !tab || !tab.id || typeof bridge.closeTab !== "function") return;
-    bridge.closeTab({ sessionId: browserSessionId, tabId: tab.id }).then(function (next) {
-      updateFrom(next);
-      var remaining = next && Array.isArray(next.tabs) ? next.tabs : [];
-      if (!remaining.length) {
+    wbcCloseBrowserSplitTab(bridge, resolvedSessionId || browserSessionId, tab, active.id || tabId, {
+      updateFrom: updateFrom,
+      onSelect: onSelect,
+      onEmpty: function () {
         setBrowserPickerOpen(false);
+        setMaximized(false);
         if (onClose) onClose();
-        return;
-      }
-      if (String(tab.id || "") === String(active.id || tabId || "")) {
-        var nextId = String(next.activeTabId || next.activeTab && next.activeTab.id || remaining[0].id || "");
-        if (nextId && onSelect) onSelect(nextId);
-      }
-    }).catch(function () {});
+      },
+    });
   }
 
-  var muteLabel = active.muted ? wbcT("browser.context.unmute", "Unmute") : wbcT("browser.context.mute", "Mute"), restoreLabel = wbcT("workbenchChat.browserRestoreSize", "Restore"), sizeLabel = maximized ? restoreLabel : wbcT("workbenchChat.browserMaximize", "Maximize"), closeLabel = wbcT("workbenchChat.closeBrowser", "Close browser"), reloadLabel = wbcT("browser.context.reload", "Reload");
+  function closeCurrentTab(event) {
+    if (bridge && typeof bridge.closeTab === "function" && active && active.id) {
+      closeTab(active, event);
+      return;
+    }
+    if (event) { event.preventDefault(); event.stopPropagation(); }
+    setBrowserPickerOpen(false);
+    setMaximized(false);
+    if (onClose) onClose();
+  }
+
+  var labels = wbcBrowserSplitLabels(active, maximized);
+  var sizeButton = <button type="button" className="wbc-browser-split-action wbc-browser-size-toggle" onClick={toggleMaximized} aria-label={labels.sizeLabel} title={labels.sizeLabel}>{maximized ? WBC_ICONS.windowCollapse : WBC_ICONS.windowMaximize}<span className="wbc-browser-size-label" aria-hidden="true">{labels.restoreLabel}</span></button>;
+  var closeButton = <button type="button" className="wbc-side-agent-split-close wbc-browser-close-btn" onClick={maximized ? closeCurrentTab : onClose} aria-label={labels.closeLabel} title={labels.closeLabel}>{WBC_ICONS.x}</button>;
   var browserSplit = (
-    <aside className={"wbc-side-agent-split wbc-browser-split" + (maximized ? " maximized" : "")} aria-label={wbcT("chat.side.browser", "Browser")}>
+    <aside className={"wbc-side-agent-split wbc-browser-split" + (maximized ? " maximized" : "")} aria-label={labels.regionLabel}>
       <div ref={browserPickerRef} className="wbc-resource-split-picker-wrap">
         <header className="wbc-side-agent-split-head">
-          <WbcBrowserSplitPickerButton label={wbcT("chat.side.browser", "Browser")} title={active.title || active.url || wbcT("chat.side.browser", "Browser")} maximized={maximized} expanded={pickerOpen} onClick={function () { if (!wbcBrowserTabPickerToggleIsDebounced(browserPickerToggleAtRef)) setBrowserPickerOpen(!pickerOpen); }} />
+          <WbcBrowserSplitPickerButton label={labels.regionLabel} title={labels.title} maximized={maximized} expanded={pickerOpen} onClick={function () { if (!wbcBrowserTabPickerToggleIsDebounced(browserPickerToggleAtRef)) setBrowserPickerOpen(!pickerOpen); }} />
           <div className="wbc-browser-header-actions"><span className="wbc-browser-action-group">
-            <button type="button" className="wbc-browser-split-action" onClick={function (event) { refreshTab(active, event); }} aria-label={reloadLabel} title={reloadLabel}>{BrowserIcon ? <BrowserIcon name="reload" size={15} /> : WBC_ICONS.retry}</button>
-            <button type="button" className={"wbc-browser-split-action" + (active.muted ? " active" : "")} onClick={function (event) { toggleMute(active, event); }} aria-label={muteLabel} title={muteLabel}>{BrowserIcon ? <BrowserIcon name={active.muted ? "muted" : "volume"} size={15} /> : null}</button>
-          </span><button type="button" className="wbc-browser-split-action wbc-browser-size-toggle" onClick={toggleMaximized} aria-label={sizeLabel} title={sizeLabel}>{maximized ? WBC_ICONS.windowCollapse : WBC_ICONS.windowMaximize}<span className="wbc-browser-size-label" aria-hidden="true">{restoreLabel}</span></button><button type="button" className="wbc-side-agent-split-close wbc-browser-close-btn" onClick={onClose} aria-label={closeLabel} title={closeLabel}>{WBC_ICONS.x}</button></div>
+            <button type="button" className="wbc-browser-split-action" onClick={function (event) { refreshTab(active, event); }} aria-label={labels.reloadLabel} title={labels.reloadLabel}>{BrowserIcon ? <BrowserIcon name="reload" size={15} /> : WBC_ICONS.retry}</button>
+            <button type="button" className={"wbc-browser-split-action" + (active.muted ? " active" : "")} onClick={function (event) { toggleMute(active, event); }} aria-label={labels.muteLabel} title={labels.muteLabel}>{BrowserIcon ? <BrowserIcon name={active.muted ? "muted" : "volume"} size={15} /> : null}</button>
+          </span>{maximized ? closeButton : sizeButton}{maximized ? sizeButton : closeButton}</div>
         </header>
-        {!hasNativeTabPicker && pickerOpen && <div className="wbc-side-agent-split-menu wbc-resource-picker-menu wbc-browser-picker-menu open" role="listbox">{liveTabs.map(function (tab) { var selected = String(tab.id || "") === String(active.id || tabId || ""); return <div key={tab.id} className={"wbc-browser-picker-row" + (selected ? " active" : "")} role="option" aria-selected={selected}><button type="button" className="wbc-browser-picker-select" onClick={function () { selectTab(tab); }}><span className="wbc-browser-picker-favicon" aria-hidden="true"><span className="wbc-browser-picker-favicon-fallback">{WBC_SIDE_TAB_ICONS.browser}</span>{tab.favicon ? <img key={tab.favicon} src={tab.favicon} alt="" draggable="false" onLoad={function (event) { event.currentTarget.dataset.loaded = "true"; }} onError={function (event) { event.currentTarget.hidden = true; }} /> : null}</span><b>{tab.title || tab.url || wbcT("chat.side.browser", "Browser")}</b></button><span className="wbc-browser-picker-actions"><button type="button" onClick={function (event) { refreshTab(tab, event); }} aria-label={wbcT("browser.context.reload", "Reload")} title={wbcT("browser.context.reload", "Reload")}>{BrowserIcon ? <BrowserIcon name="reload" size={14} /> : WBC_ICONS.retry}</button><button type="button" className={tab.muted ? "active" : ""} onClick={function (event) { toggleMute(tab, event); }} aria-label={tab.muted ? wbcT("browser.context.unmute", "Unmute") : wbcT("browser.context.mute", "Mute")} title={tab.muted ? wbcT("browser.context.unmute", "Unmute") : wbcT("browser.context.mute", "Mute")}>{BrowserIcon ? <BrowserIcon name={tab.muted ? "muted" : "volume"} size={14} /> : null}</button><button type="button" onClick={function (event) { closeTab(tab, event); }} aria-label={wbcT("browser.context.closeTab", "Close tab")} title={wbcT("browser.context.closeTab", "Close tab")}>{WBC_ICONS.x}</button></span></div>; })}</div>}
+        {!hasNativeTabPicker && pickerOpen && <div className="wbc-side-agent-split-menu wbc-resource-picker-menu wbc-browser-picker-menu open" role="listbox">{liveTabs.map(function (tab) { return <WbcBrowserPickerRow key={tab.id} tab={tab} selected={String(tab.id || "") === String(active.id || tabId || "")} BrowserIcon={BrowserIcon} onSelectTab={selectTab} onRefreshTab={refreshTab} onToggleMute={toggleMute} onCloseTab={closeTab} />; })}</div>}
       </div>
       <div className="wbc-resource-split-body wbc-browser-split-body">
         {splitActive && workbenchServices.browser().ViewportPanel ? React.createElement(workbenchServices.browser().ViewportPanel, { browserState: liveState, browserSessionId: browserSessionId, desiredTabId: tabId, roundId: liveState && liveState.roundId || browserState && browserState.roundId || "", onClose: onClose, onTakeoverComplete: onTakeoverComplete, zoomEnabled: true, resizeEdgeHintEnabled: true, hideTabStrip: true, hideReload: true, hideMute: true, splitChrome: true }) : null}

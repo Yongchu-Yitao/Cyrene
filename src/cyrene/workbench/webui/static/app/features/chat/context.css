@@ -714,6 +714,7 @@ html[data-theme="dark"] .wbc-side-accordion > .wbc-side-accordion-item.expanded 
 
 .diff-viewer-panel,
 .diff-viewer-content,
+.diff-hunks,
 .diff-hunk,
 .diff-line {
   min-width: 0;
@@ -733,7 +734,7 @@ html[data-theme="light"] .diff-viewer-panel {
 .diff-viewer-content {
   flex: 1 1 auto;
   min-height: 0;
-  overflow-x: hidden;
+  overflow-x: auto;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -761,6 +762,10 @@ html[data-theme="light"] .diff-viewer-panel {
 }
 .diff-viewer-stats b { color: var(--wb-green); }
 .diff-viewer-stats i { color: var(--wb-red); font-style: normal; }
+.diff-hunks {
+  width: max-content;
+  min-width: 100%;
+}
 .diff-hunk {
   min-width: max-content;
   width: 100%;

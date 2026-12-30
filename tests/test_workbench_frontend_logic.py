@@ -1961,7 +1961,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.7">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.8">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx"
     ).read_text(encoding="utf-8")
@@ -2015,7 +2015,19 @@ def test_workbench_changes_panel_is_list_only_and_opens_shared_diff_split():
     assert "flex-direction: column;" in change_diff_styles
     assert "min-height: 0;" in change_diff_styles
     diff_content_styles = styles.split(".diff-viewer-content {", 1)[1].split("}", 1)[0]
+    assert "overflow-x: auto;" in diff_content_styles
     assert "overflow-y: auto;" in diff_content_styles
+    docked_split_head_rule = styles.split(
+        ".wbc-pane-card > .wbc-side-agent-split > .wbc-side-agent-split-head,\n"
+        ".wbc-pane-card > .wbc-side-agent-split > .wbc-resource-split-picker-wrap > .wbc-side-agent-split-head {",
+        1,
+    )[1].split("}", 1)[0]
+    assert "margin-top: 0;" in docked_split_head_rule
+    subagents_body_rule = styles.split(
+        ".wbc-pane-card > .wbc-subagents-split > .wbc-subagents-split-body {",
+        1,
+    )[1].split("}", 1)[0]
+    assert "padding-top: 0;" in subagents_body_rule
 
 
 def test_workbench_resource_tabs_use_lists_and_shared_splits_while_branches_expand_inline():
@@ -2616,11 +2628,10 @@ def test_workbench_chat_has_long_conversation_navigation_and_bottom_return():
     assert "transform-origin: right center;" in panel_css
 
 
-def test_maximized_browser_has_compact_agent_chat_with_transient_status():
+def test_maximized_browser_removes_fullscreen_agent_chat_bar():
     source = workbench_chat_source()
     styles = workbench_style_source()
 
-    assert 'effectiveMode === "maximized" && !hasNativeChatOverlay && (' in source
     assert 'browserWindowMode === "maximized" ? " browser-window-maximized" : ""' in source
     released_stage_css = styles.split(
         ".wbc-thread-stage.browser-window-maximized {", 1
@@ -2628,69 +2639,36 @@ def test_maximized_browser_has_compact_agent_chat_with_transient_status():
     assert "width: 100%;" in released_stage_css
     assert "transition: none;" in released_stage_css
     assert "will-change: auto;" in released_stage_css
-    assert 'className="wbc-browser-fullscreen-chat"' in source
-    fullscreen_chat = source.split(
-        "function useWbcFullscreenBrowserChat", 1
-    )[1].split("function useWbcConversationRuntime", 1)[0]
-    reply_effects = source.split(
-        "function useWbcFullscreenReplyEffects", 1
-    )[1].split("function wbcNativeChatOverlayColors", 1)[0]
-    native_overlay_effects = source.split(
-        "function useWbcNativeChatOverlayEffects", 1
-    )[1].split("function useWbcFullscreenBrowserChat", 1)[0]
-    assert "fullscreenStatusRequested" in fullscreen_chat
-    assert "fullscreenFinalReply" in fullscreen_chat
-    assert "latestAssistantReplyText" in fullscreen_chat
-    # The baseline now belongs to the fullscreen-chat hook. Verify the reply
-    # identity contract instead of freezing its former parent-local name.
-    assert 'var replyBaselineRef = useWbcRef("");' in fullscreen_chat
-    assert 'replyBaselineRef.current = String(latestAssistantReplyId || "");' in fullscreen_chat
-    assert "replyId !== options.replyBaselineRef.current" in reply_effects
-    assert "}, 5000);" in reply_effects
-    assert "wbcBrowserFullscreenStatusText(runtime)" in source
-    assert "setChatOverlay" in source
-    assert "onChatOverlayAction" in source
-    assert "hasNativeChatOverlay" in source
-    assert 'document.querySelector(".workbench-shell") || document.documentElement' in source
-    assert 'attributeFilter: ["data-theme", "style"]' in source
-    assert 'window.addEventListener("cyrene-tweak-accent-change", refreshTheme)' in native_overlay_effects
-    assert "var [themeRevision, setThemeRevision] = useWbcState(0);" in fullscreen_chat
-    assert "options.setThemeRevision(function (value) { return value + 1; });" in native_overlay_effects
-    assert "options.completedReply, options.themeRevision]" in native_overlay_effects
-    assert ".wbc-browser-fullscreen-composer" in styles
-    composer = styles.split(".wbc-browser-fullscreen-composer {", 1)[1].split("}", 1)[0]
-    focused_composer = styles.split(".wbc-browser-fullscreen-composer:focus-within {", 1)[1].split("}", 1)[0]
-    assert "box-shadow: 0 3px 12px rgba(9, 17, 30, 0.04);" in composer
-    assert "box-shadow: 0 0 0 2px color-mix(in srgb, var(--wb-accent) 7%, transparent);" in focused_composer
+    assert "wbc-browser-fullscreen-chat" not in source
+    assert "useWbcFullscreenBrowserChat" not in source
+    assert "useWbcNativeChatOverlayEffects" not in source
+    assert "wbcBrowserFullscreenStatusText" not in source
+    assert "setChatOverlay" not in source
+    assert "onChatOverlayAction" not in source
+    assert "hasNativeChatOverlay" not in source
+    assert ".wbc-browser-fullscreen-chat" not in styles
+    assert ".wbc-browser-fullscreen-composer" not in styles
     assert "padding-bottom: 58px" not in styles
 
 
-def test_electron_browser_chat_overlay_floats_above_native_page():
+def test_electron_browser_chat_overlay_is_removed():
     root = Path(__file__).resolve().parent.parent
     main = (root / "electron" / "main.js").read_text(encoding="utf-8")
     preload = (root / "electron" / "preload.js").read_text(encoding="utf-8")
-    overlay_preload = (root / "electron" / "browser/browser-chat-overlay-preload.js").read_text(
-        encoding="utf-8"
-    )
     package = (root / "electron" / "package.json").read_text(encoding="utf-8")
+    build_script = (root / "src/cyrene/workbench/webui/build-jsx.mjs").read_text(encoding="utf-8")
 
-    assert "ensureChatOverlayView()" in main
-    assert "parent.addChildView(view)" in main
-    assert "container && container.contentView ? container.contentView : container" in main
-    assert "const parent = this.ownerWindow()?.contentView || null" in main
-    assert "this.syncChatOverlay(parent, true);" in main
-    assert "this.syncChatOverlay(win.contentView, true);" in main
-    assert "Failed to attach browser chat overlay" in main
-    assert "const bottomOffset = 56" in main
-    assert "this.bounds.height - height - bottomOffset" in main
-    assert "browser:set-chat-overlay" in main
-    assert "browser-chat-overlay:action" in main
-    assert "form:focus-within { border-color: color-mix(in srgb, var(--accent, #6d5dfc) 36%, var(--line, #d8dce4)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #6d5dfc) 7%, transparent); }" in main
-    assert "statusComplete" in main
-    assert "setChatOverlay:" in preload
-    assert "onChatOverlayAction:" in preload
-    assert "contextBridge.exposeInMainWorld('browserChatOverlay'" in overlay_preload
-    assert '"browser/browser-chat-overlay-preload.js"' in package
+    assert not (root / "electron/browser/browser-chat-overlay-preload.js").exists()
+    assert not (root / "src/cyrene/workbench/webui/static/app/electron/browser-chat-overlay.html").exists()
+    assert "BROWSER_CHAT_OVERLAY_HTML" not in main
+    assert "ensureChatOverlayView" not in main
+    assert "syncChatOverlay" not in main
+    assert "browser:set-chat-overlay" not in main
+    assert "browser-chat-overlay:action" not in main
+    assert "setChatOverlay" not in preload
+    assert "onChatOverlayAction" not in preload
+    assert "browser-chat-overlay-preload.js" not in package
+    assert "browser-chat-overlay.html" not in build_script
 
 
 def _run_workbench_model_js(expression: str):
@@ -5105,7 +5083,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.7"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.8"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -8385,7 +8363,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.4.7" in index
+    assert "workbench.css?v=0.9.4.8" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8405,7 +8383,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.7"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.8"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8863,7 +8841,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.7"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.8"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8920,7 +8898,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.7"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.8"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -9016,6 +8994,8 @@ def test_workbench_chat_exposes_browser_live_view_and_takeover():
     assert 'className="wbc-browser-header-actions"' in browser_split
     assert 'className="wbc-browser-action-group"' in browser_split
     assert 'className={"wbc-side-agent-split wbc-browser-split" + (maximized ? " maximized" : "")}' in browser_split
+    assert "{maximized ? closeButton : sizeButton}{maximized ? sizeButton : closeButton}" in browser_split
+    assert "onClick={maximized ? closeCurrentTab : onClose}" in browser_split
     assert 'window.ReactDOM.createPortal(browserSplit, workbenchPortalRoot)' in browser_split
     assert "answerPendingQuestion(questionId, optionText, resumeMode)" in source
 
@@ -9713,6 +9693,7 @@ def test_shared_diff_viewer_uses_the_review_layout_for_every_consumer():
     diff = frontend_module_source("shared/diff/viewer.jsx")
     workspace = frontend_module_source("features/chat/workspace-surface.jsx")
     resource_splits = frontend_module_source("features/chat/resource-splits.jsx")
+    mobile_effects = frontend_module_source("features/layout/mobile-drawer-effects.jsx")
     styles = (
         root
         / "src"
@@ -9724,9 +9705,32 @@ def test_shared_diff_viewer_uses_the_review_layout_for_every_consumer():
         / "chat"
         / "context.css"
     ).read_text(encoding="utf-8")
+    workspace_styles = (
+        root
+        / "src"
+        / "cyrene"
+        / "workbench"
+        / "webui"
+        / "frontend"
+        / "features"
+        / "chat"
+        / "workspace.css"
+    ).read_text(encoding="utf-8")
+    mobile_styles = (
+        root
+        / "src"
+        / "cyrene"
+        / "workbench"
+        / "webui"
+        / "frontend"
+        / "features"
+        / "layout"
+        / "mobile-drawers.css"
+    ).read_text(encoding="utf-8")
 
     assert "function compactHunkLines" in diff
     assert 'className: "diff-context-fold"' in diff
+    assert 'className: "diff-hunks"' in diff
     assert 'className: "diff-viewer-stats"' in diff
     assert 'setDiffText(props.diff || "");' in diff
     assert 'line === "\\\\ No newline at end of file"' in diff
@@ -9741,8 +9745,16 @@ def test_shared_diff_viewer_uses_the_review_layout_for_every_consumer():
     assert "diff-ln-right" not in diff
     assert '"--diff-line-number-width": "calc(" + lineNumberDigits + "ch + 14px)"' in diff
     assert "grid-template-columns: 4px var(--diff-line-number-width, 26px) minmax(max-content, 1fr);" in styles
-    assert "overflow-x: hidden;" in styles
-    assert "overflow-y: auto;" in styles
+    diff_content_styles = styles.split(".diff-viewer-content {", 1)[1].split("}", 1)[0]
+    assert "overflow-x: auto;" in diff_content_styles
+    assert "overflow-y: auto;" in diff_content_styles
+    diff_hunks_styles = styles.split(".diff-hunks {", 1)[1].split("}", 1)[0]
+    assert "width: max-content;" in diff_hunks_styles
+    assert "min-width: 100%;" in diff_hunks_styles
+    workspace_diff_styles = workspace_styles.split(".wbc-workspace-diff {", 1)[1].split("}", 1)[0]
+    assert "grid-template-columns: minmax(0, 1fr);" in workspace_diff_styles
+    assert ".diff-viewer-content" in mobile_styles
+    assert ".diff-viewer-content" in mobile_effects
     assert "background: var(--wb-green);" in styles
     assert "background: repeating-linear-gradient(" in styles
     assert ".diff-line-add .diff-ln {" in styles
@@ -10798,7 +10810,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.7">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.4.8">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

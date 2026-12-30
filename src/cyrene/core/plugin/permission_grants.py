@@ -150,6 +150,56 @@ class PermissionGrants:
 
 
 
+PERMISSION_QUESTION_KINDS: frozenset[str] = frozenset({
+    "permission",
+    "permission.requested",
+    "scope_elevation",
+    "broad_read_confirmation",
+    "task_permission_request",
+    "extension_change",
+    "write_permission_request",
+    "read_elevation",
+    "subshell_elevation",
+    "external_delivery_request",
+    "external_upload_confirmation",
+    "delete_confirmation",
+    "destructive_confirmation",
+    "self_configuration_confirmation",
+    "host_lifecycle_confirmation",
+    "git_commit",
+})
+
+
+def is_permission_question_kind(kind: Any, options: Any = None) -> bool:
+    """Return whether a question kind or its typed options represent a permission prompt."""
+    normalized = str(kind or "").strip()
+    if normalized in PERMISSION_QUESTION_KINDS:
+        return True
+    if isinstance(options, (list, tuple)) and options:
+        return all(
+            isinstance(option, Mapping)
+            and bool(option.get("id"))
+            and (
+                (option.get("decision") == "allow" and option.get("scope") in {"once", "session"})
+                or (option.get("decision") == "deny" and option.get("scope") == "none")
+            )
+            for option in options
+        )
+    return False
+
+
+def is_permission_question(pending: Any) -> bool:
+    """Return whether a pending question payload is a permission approval request."""
+    if not isinstance(pending, Mapping):
+        return False
+    if isinstance(pending.get("permission"), Mapping) and pending.get("permission"):
+        return True
+    if bool(pending.get("hideAnswerInChat") or pending.get("hide_answer_in_chat")):
+        return True
+    kind = pending.get("kind") or pending.get("questionKind")
+    return is_permission_question_kind(kind, pending.get("options"))
+
+
 def permission_choice(options, answer: str) -> Mapping[str, Any] | None:
     """Resolve an issued option ID without interpreting its display label."""
     matches = [item for item in options or () if isinstance(item, Mapping) and item.get("id") == answer]
@@ -232,9 +282,9 @@ def permission_question(
     path_hint = str(request.get("path_hint") or "").strip()
     reason = str(request.get("reason") or "").strip()
     rendered_path = _markdown_inline_code(path_hint) if "$" in path_hint else path_hint
-    detail = f"\n📂 目标：{rendered_path}" if path_hint else ""
+    detail = f"\n目标：{rendered_path}" if path_hint else ""
     rendered_reason = _format_permission_reason(reason, tool_name=tool_name) if reason else ""
-    why = f"\n💡 原因：{rendered_reason}" if rendered_reason else ""
+    why = f"\n原因：{rendered_reason}" if rendered_reason else ""
     options = permission_options(allow_session=bool(session_fingerprint))
     authored_options = request.get("options")
     if isinstance(authored_options, list) and authored_options:
@@ -251,6 +301,9 @@ def permission_question(
     if request.get("single_use") or not session_fingerprint:
         options = [item for item in options if item["scope"] != "session"]
     scope_hint = str(request.get("scope_hint") or "").strip()
+    scope_prefix = f"{scope_hint} " if scope_hint and scope_hint[-1].isascii() else scope_hint
+    action_label = f"{scope_prefix}{operation}".strip()
+    lead_space = " " if action_label and action_label[0].isascii() else ""
     session_hint = (
         "\n选择本次会话允许后，同一工具的同类操作无需再次确认；远程授权仅适用于同一设备和项目。"
         if session_fingerprint else ""
@@ -261,7 +314,7 @@ def permission_question(
         "question_id": f"permission_{uuid4().hex}",
         "kind": kind,
         "text": (
-            f"⚠️ Agent 尝试执行 {scope_hint}{operation}\n\n"
+            f"Agent 尝试执行{lead_space}{action_label}\n\n"
             f"工具：{tool_name}{detail}{why}\n\n"
             f"请确认是否允许此精确操作。{session_hint}"
         ),

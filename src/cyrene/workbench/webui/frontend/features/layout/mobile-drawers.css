@@ -95,7 +95,7 @@
     background: transparent; border: 0; border-radius: 0; box-shadow: none;
     overflow: visible; padding-top: 0;
   }
-  .workbench-shell[data-mobile-drawer] [data-mobile-card] :is(pre, textarea, input, .wbc-table-wrap, .xterm, .cm-editor) { touch-action: auto; }
+  .workbench-shell[data-mobile-drawer] [data-mobile-card] :is(pre, textarea, input, .wbc-table-wrap, .diff-viewer-content, .xterm, .cm-editor) { touch-action: auto; }
   .wb-mobile-accessibility { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .wb-mobile-accessibility:focus-within { inset: var(--wb-mobile-top) 8px auto; width: auto; height: auto; clip-path: none; z-index: 260; background: var(--wb-surface); }
 }

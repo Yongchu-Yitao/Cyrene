@@ -14,6 +14,7 @@ from typing import Any
 from uuid import uuid4
 
 from cyrene.core.plugin import PluginContext, application_plugin_service
+from cyrene.core.plugin.permission_grants import is_permission_question
 from cyrene.localization import localized
 from cyrene.plugins.native_runtime import run_context_value
 from cyrene.workbench.application.notifications import append_notification
@@ -1030,12 +1031,13 @@ class ConversationGoalService:
         if result.pending_question is not None:
             pending = result.pending_question.as_dict()
             chat["pendingQuestion"] = pending
-            additions.append(self.chat.pending_question_message(
-                pending,
-                usage=dict(result.usage or {}),
-                latest_request_usage=dict(result.latest_request_usage or {}),
-                model=str(result.model or chat.get("model") or ""),
-            ))
+            if not is_permission_question(pending):
+                additions.append(self.chat.pending_question_message(
+                    pending,
+                    usage=dict(result.usage or {}),
+                    latest_request_usage=dict(result.latest_request_usage or {}),
+                    model=str(result.model or chat.get("model") or ""),
+                ))
         elif str(result.text or "").strip():
             additions.append({
                 "id": self.chat.short_id("msg"),

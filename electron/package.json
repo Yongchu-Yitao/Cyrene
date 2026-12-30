@@ -1,6 +1,6 @@
 {
   "name": "cyrene",
-  "version": "0.9.4.7",
+  "version": "0.9.4.8",
   "license": "Apache-2.0",
   "description": "Cyrene AI Agent — self-evolving AI companion",
   "desktopName": "cyrene.desktop",
@@ -215,7 +215,6 @@
       "remote-desktop/remote-desktop-credential.html",
       "remote-desktop/remote-desktop-credential.js",
       "preload.js",
-      "browser/browser-chat-overlay-preload.js",
       "browser/browser-tab-picker-preload.js",
       "browser/browser-tab-picker-owner.js",
       "automation/app-use.js",

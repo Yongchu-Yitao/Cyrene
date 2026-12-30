@@ -49,6 +49,44 @@ export function normalizePermissionMode(value, fallback, validModeIds) {
   return allowed.has(safeFallback) ? safeFallback : "default"
 }
 
+export const PERMISSION_QUESTION_KINDS = Object.freeze({
+  permission: true,
+  "permission.requested": true,
+  scope_elevation: true,
+  broad_read_confirmation: true,
+  task_permission_request: true,
+  extension_change: true,
+  write_permission_request: true,
+  read_elevation: true,
+  subshell_elevation: true,
+  external_delivery_request: true,
+  external_upload_confirmation: true,
+  delete_confirmation: true,
+  destructive_confirmation: true,
+  self_configuration_confirmation: true,
+  host_lifecycle_confirmation: true,
+  git_commit: true,
+})
+
+export function isPermissionQuestionKind(kind, options) {
+  const normalized = String(kind == null ? "" : kind).trim()
+  if (Object.prototype.hasOwnProperty.call(PERMISSION_QUESTION_KINDS, normalized)) {
+    return true
+  }
+  return Array.isArray(options) && options.length > 0 && options.every((option) => (
+    Boolean(option && option.id) && (
+      (option.decision === "allow" && (option.scope === "once" || option.scope === "session"))
+      || (option.decision === "deny" && option.scope === "none")
+    )
+  ))
+}
+
+export function isPermissionQuestion(pending) {
+  if (!pending || typeof pending !== "object") return false
+  if (pending.hideAnswerInChat === true || pending.hide_answer_in_chat === true) return true
+  return isPermissionQuestionKind(pending.kind || pending.questionKind, pending.options)
+}
+
 export function permissionOptionLabel(option, index, total, translate) {
   const t = typeof translate === "function" ? translate : (_key, fallback) => fallback
   const kind = option?.decision === "deny"

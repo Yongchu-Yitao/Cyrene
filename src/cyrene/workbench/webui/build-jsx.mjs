@@ -317,7 +317,6 @@ async function build() {
   const overlayDir = join(APP_DIR, 'electron')
   mkdirSync(overlayDir, { recursive: true })
   for (const [constantName, outputName] of [
-    ['BROWSER_CHAT_OVERLAY_HTML', 'browser-chat-overlay.html'],
     ['BROWSER_TAB_PICKER_HTML', 'browser-tab-picker.html'],
   ]) {
     const overlayHtml = electronOverlayTemplate(electronSource, constantName).replace(

@@ -311,6 +311,26 @@ function wbcExtractInterruptedMessages(event, runtime) {
 // page is mounted. The mounted page subscribes for re-renders and registers
 // transcript hooks; when it unmounts the hooks fall away and the run streams on,
 // with the transcript re-pulled from the server on remount.
+function wbcCreateStartMeta(rawInput) {
+  var input = rawInput || {};
+  var ac = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  var startedAt = Date.now();
+  var startedPerf = typeof performance !== "undefined" ? performance.now() : 0;
+  var clientRequestId = String(input.clientRequestId || ("send_" + startedAt + "_" + Math.random().toString(36).slice(2, 9)));
+  var generation = "stream_" + clientRequestId;
+  return {
+    ac: ac,
+    startedAt: startedAt,
+    startedPerf: startedPerf,
+    clientRequestId: clientRequestId,
+    generation: generation,
+    replyRenderKey: "reply_" + generation,
+    input: { ...input, clientRequestId: clientRequestId, clientSendEpochMs: startedAt },
+    retryTruncateAfterMessageId: input.retry ? String(input.retryTruncateAfterMessageId || "") : "",
+    suppressOptimistic: Boolean(input.retry || input.suppressUserMessage),
+  };
+}
+
 var WorkbenchChatRuntimes = (function () {
   var runtimes = {};            // chatId -> { chatId, text, progress, activities, startedAt, lastEventAt, replying }
   var aborts = {};              // chatId -> AbortController
@@ -1352,20 +1372,19 @@ var WorkbenchChatRuntimes = (function () {
     if (!chatId || runtimes[chatId]) return null;
     clearFailure(chatId);
     enforceStreamLimit(chatId);
-    input = input || {};
-    var ac = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    var meta = wbcCreateStartMeta(input);
+    var ac = meta.ac;
     if (ac) aborts[chatId] = ac;
-    var startedAt = Date.now();
-    var startedPerf = typeof performance !== "undefined" ? performance.now() : 0;
-    var clientRequestId = String(input.clientRequestId || ("send_" + startedAt + "_" + Math.random().toString(36).slice(2, 9)));
-    var generation = "stream_" + clientRequestId;
-    var replyRenderKey = "reply_" + generation;
+    var startedAt = meta.startedAt;
+    var startedPerf = meta.startedPerf;
+    var clientRequestId = meta.clientRequestId;
+    var generation = meta.generation;
+    var replyRenderKey = meta.replyRenderKey;
     streamGenerations[chatId] = generation;
-    input = { ...input, clientRequestId: clientRequestId, clientSendEpochMs: startedAt };
-    var retryTruncateAfterMessageId = input.retry
-      ? String(input.retryTruncateAfterMessageId || "") : "";
+    input = meta.input;
+    var retryTruncateAfterMessageId = meta.retryTruncateAfterMessageId;
     var optimisticUserMessage = null;
-    if (!input.retry) {
+    if (!meta.suppressOptimistic) {
       var optimisticId = "user_pending_" + startedAt + "_" + Math.random().toString(36).slice(2, 9);
       optimisticUserMessage = {
         id: optimisticId,

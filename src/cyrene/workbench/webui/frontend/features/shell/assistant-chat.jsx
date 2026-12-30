@@ -8,6 +8,7 @@ import { WbcContinuationIndicator, WbcErrorNotice } from "../chat/messages.jsx"
 import { WbcScrollToBottomButton, useWbcComposerReserveHeight, wbcScrollThreadToBottom, wbcShouldStickToConversationBottom } from "../chat/conversation.jsx"
 import { wbcMergeChatSummary } from "../chat/runtime-page-hooks.jsx"
 import { wbcClearModelOutputForRetry, wbcMergeSavedAssistantMessages, wbcReconcileLiveUserMessages, wbcRetryTurnSelection, wbcTruncateMessagesAfterUser } from "../chat/runtime-timeline.jsx"
+import { isPermissionQuestion } from "../chat/behavior.mjs"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { wbcT } from "../../workbench-chat.jsx"
 import { CyreneIcon } from "./cyrene-icon.jsx"
@@ -449,12 +450,14 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
     if (answerInFlight.current || answeredIds.current.has(questionId)) return;
     answerInFlight.current = true;
     answeredIds.current.add(questionId);
+    var suppressUserMessage = isPermissionQuestion(pending) || String(questionId || "").startsWith("permission_");
     history.followLatest();
     setShowScrollToBottom(false);
     setAnswering(true); setError("");
     setChat(function (current) { return current ? { ...current, pendingQuestion: null, status: "running" } : current; });
     try {
       await engine.start(sessionId, { message: value, questionId: questionId,
+        ...(suppressUserMessage ? { suppressUserMessage: true } : {}),
         mode: mode || chat && chat.permissionMode || "default" }, model);
       if (engine.getFailure && engine.getFailure(sessionId)) answeredIds.current.delete(questionId);
     }
@@ -518,7 +521,11 @@ function AssistantTaskPermission({ task }) {
     inFlight.current = true;
     setState("submitting"); setError("");
     try {
-      await service.Runtimes.start(task.session_id, {questionId: questionId, message: value, mode: mode}, service.Model);
+      var suppressUserMessage = isPermissionQuestion(task.pending_question) || String(questionId || "").startsWith("permission_");
+      await service.Runtimes.start(task.session_id, {
+        questionId: questionId, message: value, mode: mode,
+        ...(suppressUserMessage ? { suppressUserMessage: true } : {}),
+      }, service.Model);
       var failure = service.Runtimes.getFailure && service.Runtimes.getFailure(task.session_id);
       if (failure) throw new Error(failure.message || "授权提交失败，请重试。");
       if (live.current) setState("answered");

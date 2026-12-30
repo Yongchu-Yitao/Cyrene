@@ -57,8 +57,9 @@ def test_pluginized_side_chat_opens_instant_draft_and_aligns_with_main_ui():
 
     assert "WbcSideAgentTab" not in workbench_chat_source()
     assert "WbcSideAgentsPanel" not in workbench_chat_source()
+    assert ".wbc-selection-menu-layer" in styles
     assert ".wbc-selection-menu" in styles
-    assert ".wbc-selection-menu.above" in styles
+    assert ".wbc-selection-menu.above" not in styles
     assert ".wbc-side-chat-head" in styles
     assert ".wbc-side-chat-quote" in styles
     assert ".wbc-side-chat-list" in styles
@@ -105,8 +106,24 @@ process.stdout.write(JSON.stringify(wbcSelectionTextRect(range)));
     assert "top: rect.bottom + SELECTION_MENU_MARGIN" in source
     assert "ReactDOM.createPortal" in source
     assert "), document.body)" in source
-    assert 'className={"wbc-selection-menu " + menu.placement}' in source
+    assert "readPortalTheme" in source
+    assert 'className="wb-item-context-layer wbc-selection-menu-layer"' in source
+    assert 'className={"wb-item-context-menu wbc-selection-menu " + menu.placement}' in source
+    assert 'role="menu"' in source
+    assert 'role="menuitem"' in source
     assert 'document.addEventListener("selectionchange", handleSelectionChange)' in source
     assert "requestAnimationFrame(syncSelection)" in source
     menu_css = styles.split(".wbc-selection-menu {", 1)[1].split("}", 1)[0]
     assert "transform: translate(-50%, 0);" in menu_css
+    for legacy_prop in (
+        "backdrop-filter",
+        "background:",
+        "border:",
+        "border-radius:",
+        "box-shadow:",
+        "padding:",
+    ):
+        assert legacy_prop not in menu_css
+    assert ".wbc-selection-menu button" not in styles
+    assert ".wbc-selection-menu svg" not in styles
+    assert 'html[data-theme="dark"] .wbc-selection-menu' not in styles

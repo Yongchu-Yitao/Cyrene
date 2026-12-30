@@ -64,3 +64,32 @@ for (const order of ['update first', 'ack first']) {
     hooks.unmount();
   });
 }
+
+test('suppressed permission answers never emit an optimistic user bubble', () => {
+  const timeline = harness('./runtime-timeline.jsx').context.module.exports;
+  const runtimeModule = harness('./file-resources.jsx', {
+    ...timeline,
+    workbenchServices: {events: () => ({subscribe() {}})},
+  });
+  runtimeModule.context.performance = performance;
+  const runtimeEngine = runtimeModule.context.module.exports.WorkbenchChatRuntimes;
+  const hooks = harness('./runtime-page-hooks.jsx', timeline);
+  let chat = {
+    id: 'chat',
+    pendingQuestion: {id: 'permission_1', kind: 'delete_confirmation'},
+    messages: [{id: 'u1', role: 'user', content: 'Delete scratch'}],
+  };
+  hooks.run(api => api.useWbcRuntimePageHooks({
+    runtimeEngine, setActiveChat: update => { chat = update(chat); },
+  }));
+  runtimeEngine.start(chat.id, {
+    questionId: 'permission_1',
+    message: 'allow_session',
+    suppressUserMessage: true,
+  }, {
+    sendMessage() { return new Promise(() => {}); },
+  });
+  assert.deepEqual(Array.from(chat.messages, item => item.id), ['u1']);
+  assert.deepEqual(Array.from(runtimeEngine.get(chat.id).userMessages), []);
+  hooks.unmount();
+});

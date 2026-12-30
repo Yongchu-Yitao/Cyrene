@@ -5,6 +5,7 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
 // Legacy permission prompts can have untyped options. New tool-defined
 // boundaries also identify their choices with explicit decisions and scopes.
 var WB_PERMISSION_QUESTION_KINDS = {
+  permission: true,
   scope_elevation: true,
   broad_read_confirmation: true,
   task_permission_request: true,

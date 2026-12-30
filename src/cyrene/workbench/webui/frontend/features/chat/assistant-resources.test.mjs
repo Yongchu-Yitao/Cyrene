@@ -314,6 +314,105 @@ test('browser split passes the selected task and tab to the native viewport', ()
   assert.equal(view.props.desiredTabId, 'tab_1');
 });
 
+test('browser split swaps restore and close buttons when maximized and closes current tab', async () => {
+  const React = {
+    Fragment: Symbol('Fragment'),
+    createElement(type, props, ...children) { return {type, props: {...props, children}}; },
+  };
+  let closeCalls = [];
+  let closedPane = 0;
+  let selectedTab = '';
+  let maximized = false;
+  let nextTabs = [{id: 'tab_1', title: 'One'}, {id: 'tab_2', title: 'Two'}];
+  const bridge = {
+    closeTab(payload) {
+      closeCalls.push(payload);
+      const remaining = nextTabs.filter(t => t.id !== payload.tabId);
+      nextTabs = remaining;
+      return Promise.resolve({ok: true, sessionId: 'task', activeTabId: remaining[0]?.id || '', tabs: remaining});
+    },
+  };
+  function makeHarness(initialMax) {
+    maximized = initialMax;
+    const states = [false, maximized, {sessionId: 'task', activeTabId: 'tab_1', tabs: nextTabs}];
+    let idx = 0;
+    const h = harness('./resource-splits.jsx', {
+      React,
+      WBC_ICONS: {x: 'X', windowMaximize: 'MAX', windowCollapse: 'MIN', chevronRight: '>', retry: 'R'},
+      WBC_SIDE_TAB_ICONS: {browser: 'B'},
+      wbcT: (k, d) => k === 'browser.context.closeTab' ? 'Close tab' : (k === 'workbenchChat.closeBrowser' ? 'Close browser' : d),
+      useWbcState: init => {
+        const slot = idx++;
+        const value = slot < states.length ? states[slot] : (typeof init === 'function' ? init() : init);
+        return [value, next => {
+          const resolved = typeof next === 'function' ? next(states[slot]) : next;
+          states[slot] = resolved;
+          if (slot === 1) maximized = resolved;
+        }];
+      },
+      useWbcRef: init => ({current: init}),
+      useWbcEffect: () => {},
+      useWbcLayoutEffect: () => {},
+      workbenchServices: {browser: () => ({ViewportPanel: () => null, Icon: () => null})},
+    });
+    h.context.window.cyrene = {browser: bridge};
+    h.context.window.ReactDOM = null;
+    h.run(mod => mod.WbcBrowserSplit({
+      browserSessionId: 'task', tabId: 'tab_1', tabs: nextTabs,
+      browserState: {sessionId: 'task', activeTabId: 'tab_1', tabs: nextTabs},
+      onSelect: id => { selectedTab = id; },
+      onClose: () => { closedPane += 1; },
+    }));
+    return h;
+  }
+
+  function findByClass(element, cls) {
+    if (!element) return [];
+    if (Array.isArray(element)) return element.flatMap(e => findByClass(e, cls));
+    const hit = typeof element.props?.className === 'string' && element.props.className.split(/\s+/).includes(cls);
+    return (hit ? [element] : []).concat(findByClass(element.props?.children, cls));
+  }
+
+  // Split mode: [size-toggle, close-btn] and close closes the pane without closing tabs.
+  const splitTree = makeHarness(false).value;
+  const splitActions = findByClass(splitTree, 'wbc-browser-header-actions')[0];
+  const splitBtns = splitActions.props.children.slice(1);
+  assert.ok(splitBtns[0].props.className.includes('wbc-browser-size-toggle'));
+  assert.ok(splitBtns[1].props.className.includes('wbc-browser-close-btn'));
+  assert.equal(splitBtns[1].props.title, 'Close browser');
+  splitBtns[1].props.onClick();
+  assert.equal(closeCalls.length, 0);
+  assert.equal(closedPane, 1);
+
+  // Maximized mode: [close-btn, size-toggle] and close closes the current tab.
+  closedPane = 0;
+  const maxTree = makeHarness(true).value;
+  const maxActions = findByClass(maxTree, 'wbc-browser-header-actions')[0];
+  const maxBtns = maxActions.props.children.slice(1);
+  assert.ok(maxBtns[0].props.className.includes('wbc-browser-close-btn'));
+  assert.ok(maxBtns[1].props.className.includes('wbc-browser-size-toggle'));
+  assert.equal(maxBtns[0].props.title, 'Close tab');
+  maxBtns[0].props.onClick({preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setImmediate(r));
+  assert.equal(closeCalls.length, 1);
+  assert.equal(closeCalls[0].sessionId, 'task');
+  assert.equal(closeCalls[0].tabId, 'tab_1');
+  assert.equal(selectedTab, 'tab_2');
+  assert.equal(closedPane, 0);
+  assert.equal(maximized, true);
+
+  // Closing the last remaining tab exits maximized mode and closes the split pane.
+  const lastTree = makeHarness(true).value;
+  const lastActions = findByClass(lastTree, 'wbc-browser-header-actions')[0];
+  const lastCloseBtn = lastActions.props.children[1];
+  lastCloseBtn.props.onClick({preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setImmediate(r));
+  assert.equal(closeCalls.length, 2);
+  assert.equal(closeCalls[1].tabId, 'tab_2');
+  assert.equal(closedPane, 1);
+  assert.equal(maximized, false);
+});
+
 test('native tab picker result sync reconciles rejected opens and ignores stale responses', async () => {
   const h = harness('./presentation.jsx', {
     workbenchServices: {},

@@ -2503,6 +2503,9 @@ class AgentSession:
                 "answered_at": datetime.now(timezone.utc).isoformat(),
             }
             value["trigger_model"] = resume
+            denied_review: dict[str, Any] | None = None
+            denied_assistant_id = ""
+            denied_reviewed_at: datetime | None = None
             if approved and resume:
                 # Persist the continuation with the answer so recovery does not depend
                 # on the model requesting the same operation or on an in-memory grant.
@@ -2513,6 +2516,63 @@ class AgentSession:
             elif resume and isinstance(permission, Mapping):
                 value.pop("replay_grants", None)
                 self._select_remaining_question(node, value)
+                parent_id = str(node.parent_id or "")
+                if parent_id:
+                    try:
+                        parent = self.store.get_node(self.tree.id, parent_id)
+                    except NodeNotFoundError:
+                        parent = None
+                    parent_value = (
+                        dict(parent.value)
+                        if parent is not None and isinstance(parent.value, Mapping)
+                        else {}
+                    )
+                    if parent is not None and parent_value.get("role") == "assistant":
+                        denied_reviewed_at = datetime.now(timezone.utc)
+                        review_id = self._stable_id(
+                            "permission_review",
+                            f"{parent.id}:{normalized_question_id}",
+                        )
+                        stored_reviews = parent_value.get("permission_reviews")
+                        reviews = list(stored_reviews) if isinstance(stored_reviews, list) else []
+                        if not any(
+                            isinstance(item, Mapping) and str(item.get("id") or "") == review_id
+                            for item in reviews
+                        ):
+                            tool_name = str(
+                                permission.get("tool_name")
+                                or pending.get("tool_name")
+                                or ""
+                            ).strip()
+                            call_id = str(pending.get("call_id") or "").strip()
+                            rationale_parts = [
+                                " ".join(str(permission.get(field) or "").split())
+                                for field in ("operation", "path_hint", "reason")
+                                if str(permission.get(field) or "").strip()
+                            ]
+                            rationale = (
+                                " · ".join(rationale_parts)
+                                if rationale_parts
+                                else _l("Denied by user.", "用户已拒绝。")
+                            )
+                            denied_review = {
+                                "id": review_id,
+                                "approved": False,
+                                "approved_count": 0,
+                                "denied_count": 1,
+                                "decisions": [{
+                                    "index": 0,
+                                    "tool": tool_name,
+                                    "tool_call_id": call_id,
+                                    "approved": False,
+                                    "rationale": rationale,
+                                }],
+                                "created_at": denied_reviewed_at.isoformat(),
+                            }
+                            reviews.append(denied_review)
+                            parent_value["permission_reviews"] = reviews
+                            self.store.update_node(self.tree.id, parent.id, parent_value)
+                            denied_assistant_id = parent.id
             node = self.store.update_node(self.tree.id, node.id, value)
             if resume and pending.get("kind") == "hook" and pending.get("hook_resume_key"):
                 self.hook_actions.record([(pending["hook_resume_key"] + normalized_question_id, pending["hook_resume_key"],
@@ -2533,6 +2593,14 @@ class AgentSession:
                 "answer": normalized_answer,
             },
         )
+        if denied_review is not None and denied_assistant_id and denied_reviewed_at is not None:
+            self._emit_event(
+                "permission.reviewed",
+                run_id=run_id,
+                node_id=denied_assistant_id,
+                time=denied_reviewed_at,
+                data=denied_review,
+            )
         self._emit_state_snapshot(answered_state)
         return node
 

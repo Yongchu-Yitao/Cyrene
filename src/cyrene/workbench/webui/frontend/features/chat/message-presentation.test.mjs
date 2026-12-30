@@ -88,3 +88,58 @@ test("place each completed plugin view after its owner, including live and repla
   const failed = { trace: [{ ...tool, failed: true }, { ...tool, status: "running" }] };
   assert.deepEqual(presentConversationMessages([failed]), [failed]);
 });
+
+test("hide resolved permission prompts and answers while keeping clarification Q&A visible", () => {
+  const userTurn = { id: "u1", role: "user", content: "Clean scratch folder" };
+  const permPrompt = {
+    id: "msg_question_permission_abc",
+    role: "assistant",
+    content: "⚠️ Agent 尝试执行 文件删除操作",
+    questionPrompt: true,
+    questionId: "permission_abc",
+    questionKind: "delete_confirmation",
+  };
+  const permAnswer = {
+    id: "u_ans_perm",
+    role: "user",
+    content: "本次会话内总是允许",
+    answerToQuestionId: "permission_abc",
+  };
+  const orphanedPermAnswer = {
+    id: "u_ans_orphan",
+    role: "user",
+    content: "拒绝",
+    answerToQuestionId: "permission_older",
+  };
+  const clarPrompt = {
+    id: "msg_question_clar_1",
+    role: "assistant",
+    content: "Which format?",
+    questionPrompt: true,
+    questionId: "clar_1",
+    questionKind: "clarification",
+  };
+  const clarAnswer = {
+    id: "u_ans_clar",
+    role: "user",
+    content: "Markdown",
+    answerToQuestionId: "clar_1",
+  };
+  const reply = { id: "a1", role: "assistant", content: "Done" };
+
+  // While active, a legacy permission prompt remains in place for WbcQuestionPrompt.
+  assert.deepEqual(
+    presentConversationMessages([userTurn, permPrompt], "chat", null, "permission_abc"),
+    [userTurn, permPrompt],
+  );
+  // Once resolved (pending cleared), both prompt and answer vanish immediately with zero flash.
+  assert.deepEqual(
+    presentConversationMessages(
+      [userTurn, permPrompt, permAnswer, orphanedPermAnswer, clarPrompt, clarAnswer, reply],
+      "chat",
+      null,
+      "",
+    ),
+    [userTurn, clarPrompt, clarAnswer, reply],
+  );
+});

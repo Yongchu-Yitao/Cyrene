@@ -6,6 +6,8 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
+from cyrene.core.plugin.permission_grants import is_permission_question_kind
+
 
 def build_pending_question(raw_pending: Any) -> dict[str, Any] | None:
     if not isinstance(raw_pending, dict):
@@ -49,7 +51,10 @@ def build_pending_question(raw_pending: Any) -> dict[str, Any] | None:
             else "decision"
         ),
         "allowCustom": bool(raw_pending.get("allow_custom", True)),
-        "hideAnswerInChat": bool(raw_pending.get("hide_answer_in_chat")),
+        "hideAnswerInChat": (
+            bool(raw_pending.get("hide_answer_in_chat"))
+            or is_permission_question_kind(str(meta.get("kind", "")).strip(), options_out)
+        ),
         "kind": str(meta.get("kind", "")).strip(),
         "options": options_out,
     }
@@ -69,7 +74,8 @@ def build_pending_question(raw_pending: Any) -> dict[str, Any] | None:
     }:
         result["meta"] = {
             key: str(meta.get(key) or "")
-            for key in ("kind", "tool_name", "operation", "path_hint", "reason")
+            for key in ("kind", "tool_name", "operation", "scope_hint", "path_hint", "reason")
+            if key != "scope_hint" or str(meta.get(key) or "")
         }
     return result
 

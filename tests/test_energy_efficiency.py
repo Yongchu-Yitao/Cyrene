@@ -16,9 +16,9 @@ def test_electron_background_renderers_are_throttled():
 
     source += (Path(__file__).resolve().parents[1] / "electron/browser/browser-tab-picker-owner.js").read_text(encoding="utf-8")
     assert "backgroundThrottling: false" not in source
-    # Main renderer, browser page, native tab picker, and browser chat overlay
-    # all retain Chromium's background throttling.
-    assert source.count("backgroundThrottling: true") == 4
+    # Main renderer, browser page, and native tab picker all retain
+    # Chromium's background throttling.
+    assert source.count("backgroundThrottling: true") == 3
     assert "browser-tab-picker-preload.js" in source
 
 

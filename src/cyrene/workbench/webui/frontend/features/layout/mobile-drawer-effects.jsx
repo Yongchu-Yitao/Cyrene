@@ -92,7 +92,7 @@ export function useDrawerGestures(state, root, available) {
     const shell = root.current.closest('.workbench-shell');
     let pointer = null, mouseActive = false, wheelTotal = 0, wheelAt = 0;
     const scrollOwns = target => {
-      if (target.closest('input, textarea, select, [contenteditable="true"], pre, .wbc-table-wrap, .xterm, .cm-editor')) return true;
+      if (target.closest('input, textarea, select, [contenteditable="true"], pre, .wbc-table-wrap, .diff-viewer-content, .xterm, .cm-editor')) return true;
       for (let n = target; n && n !== shell; n = n.parentElement) {
         if (n.scrollWidth > n.clientWidth + 2 && /auto|scroll/.test(getComputedStyle(n).overflowX)) return true;
       }

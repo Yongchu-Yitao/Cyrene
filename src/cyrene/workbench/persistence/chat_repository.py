@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from cyrene.core.plugin.permission_grants import is_permission_question_kind
 from cyrene.workbench.persistence.document_merge import (
     MISSING as _MISSING,
     TrackedDict,
@@ -45,8 +46,27 @@ class ChatRepository:
         payload['id'] = self._chat_id(chat)
         return (payload, messages)
 
+    @staticmethod
+    def _is_hidden_summary_message(message: dict[str, Any], permission_question_ids: set[str]) -> bool:
+        if message.get('hidden_from_ui') or str(message.get('record_kind') or '') in {'execution_handoff', 'execution_outcome'}:
+            return True
+        if message.get('questionPrompt') and is_permission_question_kind(message.get('questionKind')):
+            return True
+        if str(message.get('role') or '') == 'user':
+            answer_qid = str(message.get('answerToQuestionId') or '').strip()
+            if answer_qid and (answer_qid in permission_question_ids or answer_qid.startswith('permission_')):
+                return True
+        return False
+
     def _chat_message_summary(self, chat: dict[str, Any]) -> dict[str, Any]:
         messages = [item for item in chat.get('messages') or [] if isinstance(item, dict)]
+        permission_question_ids = {
+            str(item.get('questionId') or '').strip()
+            for item in messages
+            if item.get('questionPrompt')
+            and is_permission_question_kind(item.get('questionKind'))
+            and str(item.get('questionId') or '').strip()
+        }
         usage = {key: 0 for key in _CHAT_USAGE_KEYS}
         latest_usage = latest_request_usage(messages)
         preview = ''
@@ -54,7 +74,8 @@ class ChatRepository:
         first_fallback = ''
         completed_turn_count = 0
         for message in messages:
-            content = str(message.get('content') or '').strip()
+            hidden = self._is_hidden_summary_message(message, permission_question_ids)
+            content = '' if hidden else str(message.get('content') or '').strip()
             if content and (not first_fallback):
                 first_fallback = content.replace('\n', ' ')[:80]
             if content and (not first_message) and (str(message.get('role') or '') == 'user'):
@@ -69,6 +90,8 @@ class ChatRepository:
                     except (TypeError, ValueError):
                         pass
         for message in reversed(messages):
+            if self._is_hidden_summary_message(message, permission_question_ids):
+                continue
             content = str(message.get('content') or '').strip()
             if content:
                 preview = content.replace('\n', ' ')[:80]

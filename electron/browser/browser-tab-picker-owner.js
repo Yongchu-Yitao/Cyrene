@@ -1,3 +1,16 @@
+function isUsablePickerSurface(rawSurface, anchor, winBounds) {
+  if (!rawSurface || rawSurface.width < 120 || rawSurface.height < 48) return false;
+  if (winBounds && winBounds.width >= 120 && winBounds.height >= 48) {
+    const visibleWidth = Math.min(rawSurface.x + rawSurface.width, winBounds.width) - Math.max(rawSurface.x, 0);
+    const visibleHeight = Math.min(rawSurface.y + rawSurface.height, winBounds.height) - Math.max(rawSurface.y, 0);
+    if (visibleWidth < 120 || visibleHeight < 48) return false;
+    if (anchor && (anchor.x + anchor.width <= rawSurface.x - 24 || anchor.x >= rawSurface.x + rawSurface.width + 24)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Owns the picker view, parent, window subscription and hide timer.
 // Browser actions and tab storage stay with BrowserTabManager.
 class BrowserTabPicker {
@@ -156,7 +169,7 @@ class BrowserTabPicker {
   resolvedSurfaceBounds(anchor) {
     const rawSurface = this.surfaceBounds();
     const winBounds = this.ownerWindow()?.getContentBounds?.();
-    const hasSurface = rawSurface && rawSurface.width >= 120 && rawSurface.height >= 48;
+    const hasSurface = isUsablePickerSurface(rawSurface, anchor, winBounds);
     const surface = (!hasSurface && anchor && winBounds && winBounds.width >= 120 && winBounds.height >= 48)
       ? { x: 0, y: 0, width: Math.round(winBounds.width), height: Math.round(winBounds.height) }
       : rawSurface;

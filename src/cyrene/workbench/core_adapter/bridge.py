@@ -14,6 +14,7 @@ from typing import Any, TypeAlias
 from uuid import uuid4
 
 from cyrene.core.plugin import ApplicationPluginScope, PluginRegistry
+from cyrene.core.plugin.permission_grants import is_permission_question_kind
 from cyrene.core.plugin.result_codec import question_options
 from cyrene.core.session import AgentSession, AgentSessionEvent
 from cyrene.model.protocol_trace import create_model_protocol_trace
@@ -60,6 +61,7 @@ class WorkbenchPendingQuestion:
     boost_active: bool = False
     turn_id: str = ""
     original_user_message: str = ""
+    meta: Mapping[str, str] | None = None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> WorkbenchPendingQuestion:
@@ -68,28 +70,45 @@ class WorkbenchPendingQuestion:
             option if "decision" in option else option["label"]
             for option in question_options(raw.get("options"))
         )
+        kind = str(raw.get("kind") or "clarification")
+        raw_meta = raw.get("meta") if isinstance(raw.get("meta"), Mapping) else None
+        if raw_meta is None and isinstance(raw.get("permission"), Mapping):
+            raw_meta = raw.get("permission")
+        meta: dict[str, str] | None = None
+        if isinstance(raw_meta, Mapping):
+            extracted = {
+                key: str(raw_meta.get(key) or "").strip()
+                for key in ("kind", "tool_name", "operation", "scope_hint", "path_hint", "reason")
+                if str(raw_meta.get(key) or "").strip()
+            }
+            if extracted:
+                if is_permission_question_kind(kind, options) and "kind" not in extracted and kind:
+                    extracted["kind"] = kind
+                meta = extracted
         return cls(
             id=str(raw.get("id") or raw.get("question_id") or ""),
             text=str(raw.get("text") or ""),
             options=options,
             allow_custom=bool(raw.get("allow_custom", True)),
-            kind=str(raw.get("kind") or "clarification"),
+            kind=kind,
             round_id=str(raw.get("round_id") or ""),
             client_request_id=str(raw.get("client_request_id") or ""),
             asked_at=str(raw.get("asked_at") or ""),
-            tool_name=str(raw.get("tool_name") or ""),
+            tool_name=str(raw.get("tool_name") or (meta.get("tool_name", "") if meta else "")),
             plan=raw.get("plan"),
             retry=raw.get("retry") is True,
             boost_active=raw.get("boost_active") is True,
             turn_id=str(raw.get("turn_id") or ""),
             original_user_message=str(raw.get("original_user_message") or ""),
+            meta=meta,
         )
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        options = [dict(item) if isinstance(item, dict) else item for item in self.options]
+        payload: dict[str, Any] = {
             "id": self.id,
             "text": self.text,
-            "options": [dict(item) if isinstance(item, dict) else item for item in self.options],
+            "options": options,
             "allowCustom": self.allow_custom,
             "kind": self.kind,
             "roundId": self.round_id,
@@ -100,6 +119,11 @@ class WorkbenchPendingQuestion:
             "turnId": self.turn_id,
             "originalUserMessage": self.original_user_message,
         }
+        if self.meta:
+            payload["meta"] = dict(self.meta)
+        if is_permission_question_kind(self.kind, options):
+            payload["hideAnswerInChat"] = True
+        return payload
 
 
 _UNSET_ACTIVITY_MESSAGES: Any = object()
@@ -574,6 +598,8 @@ def workbench_events(
         )
         status = "awaiting_user" if awaiting else "completed" if success else "failed"
         payload = tool_completed_payload(data, decoded_value, status)
+        if payload.get("name") == "Bash" and event.node_id:
+            payload["assistantNodeId"] = str(event.node_id)
         return (_envelope(event, "tool.completed", completed_id, payload),)
     if event.type == "tools.completed":
         projected = []

@@ -1565,3 +1565,95 @@ def test_persisted_answer_clears_card_and_acknowledges_stream(monkeypatch, agent
         assert saved[0]["messages"][0]["agentOriginated"] is True
         assert saved[0]["messages"][0]["sourceSessionId"] == "assistant"
         assert saved[0]["messages"][0]["clientRequestId"] == "answer-1"
+
+
+def test_persisted_permission_answer_omits_chat_bubble_and_events(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from cyrene.workbench.http.workbench.chat_routes import run_answer_routes
+
+    operation = object.__new__(run_answer_routes._AnswerOperation)
+    operation.chat_id = "chat"
+    operation.project_id = "project"
+    operation.question_id = "permission_1"
+    operation.turn_id = "msg_user_1"
+    operation.is_permission_question = True
+    operation.answer_entry = None
+    operation.body = {}
+    operation.answer_text = "allow_session"
+    operation.answer_label = "本次会话内总是允许"
+    operation.chat = {
+        "id": "chat",
+        "pendingQuestion": {"id": "permission_1", "kind": "delete_confirmation"},
+        "messages": [{"id": "msg_user_1", "role": "user", "content": "Clean scratch"}],
+    }
+    operation.base_chat = dict(operation.chat)
+    operation.wants_stream = True
+    operation.workspace_dir = "/tmp"
+    operation.agent_run_id = "run"
+    saved, events, changed_calls = [], [], []
+
+    async def publish(event):
+        events.append(event)
+
+    async def changed(*args, **kwargs):
+        changed_calls.append(kwargs)
+        assert kwargs["chatSummary"]["pendingQuestion"] is None
+        assert "userMessage" not in kwargs
+
+    async def baseline(*args):
+        raise RuntimeError("checkpoint")
+
+    operation.service = SimpleNamespace(
+        utc_now_iso=lambda: "2026-11-06T00:00:00Z",
+        short_id=lambda prefix: "answer",
+        merge_chat_messages_chronologically=lambda chat, entries: chat["messages"].extend(entries),
+        mark_user_activity=lambda *args: None,
+        repository=SimpleNamespace(write_one=lambda chat, **kwargs: saved.append(dict(chat))),
+        public_chat_light=lambda chat: dict(chat),
+        public_message=lambda entry: entry,
+        capture_workspace_changes_baseline=baseline,
+    )
+    monkeypatch.setattr(run_answer_routes, "publish_chat_changed", changed)
+    try:
+        asyncio.run(operation._persist_answer(SimpleNamespace(run_id="run", publish=publish)))
+    except RuntimeError as exc:
+        assert str(exc) == "checkpoint"
+
+    assert "pendingQuestion" not in saved[0]
+    assert [m["id"] for m in saved[0]["messages"]] == ["msg_user_1"]
+    assert operation.answer_entry is None
+    assert operation.answer_persisted is True
+    assert len(changed_calls) == 1
+    assert events[0] == {"type": "ack", "chatId": "chat", "turnUserMessageId": "msg_user_1"}
+
+
+def test_chat_summary_and_preview_skip_legacy_permission_messages():
+    from cyrene.workbench.chat.chat_application import chat_first_message, chat_preview
+    from cyrene.workbench.persistence.chat_repository import ChatPorts, ChatRepository
+
+    chat = {
+        "messages": [
+            {"id": "u1", "role": "user", "content": "帮我清理临时目录"},
+            {
+                "id": "msg_question_permission_1",
+                "role": "assistant",
+                "content": "⚠️ Agent 尝试执行 文件删除操作",
+                "questionPrompt": True,
+                "questionId": "permission_1",
+                "questionKind": "delete_confirmation",
+            },
+            {
+                "id": "u_ans",
+                "role": "user",
+                "content": "本次会话内总是允许",
+                "answerToQuestionId": "permission_1",
+            },
+        ]
+    }
+    assert chat_preview(chat) == "帮我清理临时目录"
+    assert chat_first_message(chat) == "帮我清理临时目录"
+    repo = ChatRepository(ChatPorts(None, None, None))
+    summary = repo._chat_message_summary(chat)
+    assert summary["preview"] == "帮我清理临时目录"
+    assert summary["firstMessage"] == "帮我清理临时目录"

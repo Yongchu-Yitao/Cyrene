@@ -137,8 +137,12 @@ def bash_exit_code(name: str, value: Any) -> int | None:
 
 def tool_completed_payload(data, value, status):
     name = str(data.get("name") or "")
-    raw_summary = data.get("value")
-    image_obs = public_image_observation(value) or public_image_observation(raw_summary)
+    raw_summary = "" if status == "awaiting_user" else data.get("value")
+    image_obs = (
+        None
+        if status == "awaiting_user"
+        else (public_image_observation(value) or public_image_observation(raw_summary))
+    )
     if image_obs is not None:
         raw_summary = strip_tool_image_observation(raw_summary)
     payload = {
@@ -148,7 +152,7 @@ def tool_completed_payload(data, value, status):
         "failed": not bool(data.get("success")),
         "outputSummary": raw_summary,
         "error": str(data.get("error") or ""),
-        "presentation": result_presentation(data, value),
+        "presentation": {} if status == "awaiting_user" else result_presentation(data, value),
     }
     if image_obs is not None:
         payload["imageObservation"] = image_obs

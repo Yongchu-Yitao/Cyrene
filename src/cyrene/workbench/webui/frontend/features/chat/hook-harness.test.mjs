@@ -42,6 +42,14 @@ export function harness(file, extras = {}) {
   dependencies.useWbcLayoutEffect ||= dependencies.useWbcEffect;
   const context = {module:{exports:{}}, require: () => dependencies, window:eventTarget, React:extras.React,
     document:{...eventTarget, visibilityState:'visible'}, AbortController, localStorage:extras.localStorage};
+  if (!dependencies.isPermissionQuestion) {
+    const behaviorContext = {...context, module:{exports:{}}};
+    const behaviorSrc = readFileSync(new URL("./behavior.mjs", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(behaviorSrc, {loader:"js", format:"cjs"}).code, behaviorContext);
+    dependencies.PERMISSION_QUESTION_KINDS = behaviorContext.module.exports.PERMISSION_QUESTION_KINDS;
+    dependencies.isPermissionQuestionKind = behaviorContext.module.exports.isPermissionQuestionKind;
+    dependencies.isPermissionQuestion = behaviorContext.module.exports.isPermissionQuestion;
+  }
   if (file.endsWith("assistant-chat.jsx") && !dependencies.useHistoryWindow) {
     const historyContext = {...context, module:{exports:{}}};
     const source = readFileSync(new URL("./history-window.jsx", import.meta.url), "utf8");

@@ -778,75 +778,6 @@ const guardedBrowserPartitions = new Set();
 let browserProxySignature = '';
 const pendingPointerLockPrompts = new Map();
 const allowedPointerLockOrigins = new Set();
-const BROWSER_CHAT_OVERLAY_HTML = `<!doctype html>
-<html><head><meta charset="utf-8"><style>
-  :root { color-scheme: light dark; }
-  * { box-sizing: border-box; }
-  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
-  body { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 6px; padding: 8px 12px 10px; font-family: Manrope, "Noto Sans SC", system-ui, "Segoe UI", sans-serif; font-synthesis-weight: none; }
-  #status { display: none; max-width: min(420px, 100%); min-height: 28px; align-items: center; gap: 8px; padding: 5px 11px; border: 1px solid var(--line, #d8dce4); border-radius: 999px; background: var(--panel, rgba(255,255,255,.96)); color: var(--muted, #6f737b); box-shadow: 0 5px 16px rgba(10,18,32,.12); font-size: 11.5px; font-weight: 650; line-height: 1.2; }
-  body.has-status #status { display: flex; }
-  #status-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--green, #1f9d57); animation: pulse 1.45s ease-out infinite; }
-  #status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  form { width: 100%; height: 44px; display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 14px; border: 1px solid var(--line, #d8dce4); border-radius: 16px; background: var(--panel, #fff); box-shadow: 0 3px 12px rgba(9,17,30,.04); }
-  form:focus-within { border-color: color-mix(in srgb, var(--accent, #6d5dfc) 36%, var(--line, #d8dce4)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #6d5dfc) 7%, transparent); }
-  input { flex: 1 1 auto; min-width: 0; height: 30px; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text, #17191d); font: inherit; font-size: 13px; }
-  input::placeholder { color: var(--faint, #9297a1); }
-  button { width: 30px; height: 30px; flex: 0 0 30px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 999px; background: var(--accent, #6d5dfc); color: var(--accent-text, #fff); box-shadow: none; cursor: pointer; transition: filter 140ms ease, background-color 140ms ease; }
-  button:hover:not(:disabled) { filter: brightness(1.08); }
-  button.stop { border: 0; background: color-mix(in srgb, var(--red, #d84848) 14%, var(--panel, #fff)); color: var(--red, #d84848); box-shadow: none; }
-  button:disabled { opacity: .42; cursor: default; }
-  button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  @media (max-resolution: 1.5dppx) {
-    html[data-platform="win32"] body { font-family: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI", sans-serif; font-weight: 400; }
-    html[data-platform="win32"] #status, html[data-platform="win32"] button { font-weight: 600; }
-  }
-  @keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--green, #1f9d57) 34%, transparent); } 70%, 100% { box-shadow: 0 0 0 5px transparent; } }
-  body.status-complete #status-dot { animation: none; box-shadow: none; }
-  @media (prefers-reduced-motion: reduce) { #status-dot { animation: none; } }
-</style></head><body>
-  <div id="status" role="status" aria-live="polite"><span id="status-dot"></span><span id="status-text"></span></div>
-  <form><input type="text"><button type="submit" aria-label="Send"></button></form>
-  <script>
-    document.documentElement.dataset.platform = new URLSearchParams(location.search).get('platform') || '';
-    const input = document.querySelector('input');
-    const button = document.querySelector('button');
-    const statusText = document.getElementById('status-text');
-    const sendIcon = '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
-    const stopIcon = '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1"/></svg>';
-    let state = { running: false, sessionId: '' };
-    function syncButton() {
-      const stopping = state.running && !input.value.trim();
-      button.classList.toggle('stop', stopping);
-      button.disabled = !state.running && !input.value.trim();
-      button.innerHTML = stopping ? stopIcon : sendIcon;
-      button.title = stopping ? (state.stopLabel || 'Stop') : (state.running ? (state.guideLabel || 'Send guidance') : (state.sendLabel || 'Send'));
-      button.setAttribute('aria-label', button.title);
-    }
-    input.addEventListener('input', syncButton);
-    document.querySelector('form').addEventListener('submit', (event) => {
-      event.preventDefault();
-      const text = input.value.trim();
-      if (!text) {
-        if (state.running) window.browserChatOverlay.stop();
-        return;
-      }
-      window.browserChatOverlay.submit(text);
-      input.value = '';
-      syncButton();
-    });
-    window.browserChatOverlay.onState((next) => {
-      state = next || {};
-      document.body.classList.toggle('has-status', !!state.showStatus);
-      document.body.classList.toggle('status-complete', !!state.statusComplete);
-      statusText.textContent = state.statusText || '';
-      input.placeholder = state.running ? (state.placeholderRunning || '') : (state.placeholder || '');
-      const colors = state.colors || {};
-      Object.keys(colors).forEach((key) => document.documentElement.style.setProperty('--' + key, String(colors[key] || '')));
-      syncButton();
-    });
-  </script>
-</body></html>`;
 
 const BROWSER_TAB_PICKER_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><style>
@@ -1503,9 +1434,6 @@ class BrowserTabManager {
     this.bounds = { x: 0, y: 0, width: 0, height: 0 };
     this.borderRadius = 0;
     this.pageCornerRadius = 0;
-    this.chatOverlayView = null;
-    this.chatOverlayParent = null;
-    this.chatOverlayState = { visible: false, running: false, showStatus: false };
     this.tabPicker = new BrowserTabPicker({
       sessionId: this.sessionId, View: WebContentsView,
       preloadPath: path.join(__dirname, 'browser/browser-tab-picker-preload.js'),
@@ -2804,136 +2732,6 @@ class BrowserTabManager {
     }).catch(() => {});
   }
 
-  ensureChatOverlayView() {
-    if (this.chatOverlayView && !this.chatOverlayView.webContents.isDestroyed()) return this.chatOverlayView;
-    const view = new WebContentsView({
-      webPreferences: {
-        preload: path.join(__dirname, 'browser/browser-chat-overlay-preload.js'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        backgroundThrottling: true,
-      },
-    });
-    try { view.setBackgroundColor('#00000000'); } catch (_) {}
-    view.webContents.on('did-finish-load', () => this.pushChatOverlayState());
-    const overlayUrl = backend.port
-      ? `http://127.0.0.1:${backend.port}/static/app/electron/browser-chat-overlay.html?platform=${encodeURIComponent(process.platform)}`
-      : `data:text/html;charset=utf-8,${encodeURIComponent(BROWSER_CHAT_OVERLAY_HTML)}`;
-    view.webContents.loadURL(overlayUrl).catch(() => {});
-    this.chatOverlayView = view;
-    return view;
-  }
-
-  pushChatOverlayState() {
-    const view = this.chatOverlayView;
-    if (!view || view.webContents.isDestroyed()) return;
-    try { view.webContents.send('browser-chat-overlay:state', this.chatOverlayState); } catch (_) {}
-  }
-
-  hideChatOverlay() {
-    if (!this.chatOverlayView) return;
-    if (!this.visible || this.sessionId !== browserSessions.activeBrowserSessionId) {
-      if (this.chatOverlayParent) {
-        try { this.chatOverlayParent.removeChildView(this.chatOverlayView); } catch (_) {}
-      }
-      if (!this.chatOverlayView.webContents.isDestroyed()) {
-        try { this.chatOverlayView.webContents.close(); } catch (_) {}
-      }
-      this.chatOverlayView = null;
-      this.chatOverlayParent = null;
-      return;
-    }
-    try { this.chatOverlayView.setVisible(false); } catch (_) {}
-  }
-
-  syncChatOverlay(container, raise = false) {
-    // BrowserWindow owns native child views through its root contentView. Accept
-    // either shape here so callers cannot accidentally attach to BrowserWindow.
-    const parent = container && container.contentView ? container.contentView : container;
-    const state = this.chatOverlayState || {};
-    const shouldShow = !!(
-      state.visible
-      && this.visible
-      && !this.obscured
-      && !this.videoPresentation.videoFullscreen.active
-      && parent
-      && this.bounds.width > 24
-      && this.bounds.height > 24
-    );
-    if (!shouldShow) {
-      this.hideChatOverlay();
-      return;
-    }
-    const view = this.ensureChatOverlayView();
-    if (this.chatOverlayParent && this.chatOverlayParent !== parent) {
-      try {
-        this.chatOverlayParent.removeChildView(view);
-      } catch (err) {
-        console.warn('[electron] Failed to detach browser chat overlay:', err);
-      }
-      this.chatOverlayParent = null;
-    }
-    const width = Math.max(244, Math.min(544, this.bounds.width));
-    const height = state.showStatus ? 92 : 58;
-    const bottomOffset = 56;
-    try {
-      view.setBounds({
-        x: this.bounds.x + Math.round((this.bounds.width - width) / 2),
-        y: this.bounds.y + Math.max(0, this.bounds.height - height - bottomOffset),
-        width,
-        height,
-      });
-    } catch (_) {}
-    if (raise && this.chatOverlayParent === parent) {
-      try {
-        parent.removeChildView(view);
-      } catch (err) {
-        console.warn('[electron] Failed to raise browser chat overlay:', err);
-      }
-      this.chatOverlayParent = null;
-    }
-    if (this.chatOverlayParent !== parent) {
-      try {
-        parent.addChildView(view);
-        this.chatOverlayParent = parent;
-      } catch (err) {
-        console.error('[electron] Failed to attach browser chat overlay:', err);
-        this.hideChatOverlay();
-        return;
-      }
-    }
-    try { view.setVisible(true); } catch (_) {}
-    this.pushChatOverlayState();
-  }
-
-  setChatOverlay(info = {}) {
-    const colors = info.colors && typeof info.colors === 'object' ? info.colors : {};
-    this.chatOverlayState = {
-      visible: info.visible === true,
-      running: info.running === true,
-      showStatus: info.showStatus === true,
-      statusComplete: info.statusComplete === true,
-      statusText: String(info.statusText || '').slice(0, 160),
-      placeholder: String(info.placeholder || '').slice(0, 120),
-      placeholderRunning: String(info.placeholderRunning || '').slice(0, 120),
-      sendLabel: String(info.sendLabel || '').slice(0, 80),
-      guideLabel: String(info.guideLabel || '').slice(0, 80),
-      stopLabel: String(info.stopLabel || '').slice(0, 80),
-      sessionId: this.sessionId,
-      colors,
-    };
-    // The page WebContentsView can be reattached or promoted while entering
-    // maximized mode. Re-add the Agent overlay after it so the composer stays
-    // above the live page instead of silently ending up behind it.
-    const parent = this.ownerWindow()?.contentView || null;
-    this.syncChatOverlay(parent, true);
-    if (this.tabPicker.tabPickerState.visible || this.tabPicker.tabPickerState.closing) {
-      this.tabPicker.syncTabPicker(parent, true);
-    }
-    return { ok: true, visible: this.chatOverlayState.visible };
-  }
-
   setTabPicker(info = {}) { return this.tabPicker.setTabPicker(info); }
 
   handleTabPickerAction(action = {}) {
@@ -2996,7 +2794,6 @@ class BrowserTabManager {
     const fullscreenActive = !!fullscreenTab;
     const win = this.surfaceWindow();
     if (!win) {
-      this.hideChatOverlay();
       this.tabPicker.dismissTabPicker(false);
       return;
     }
@@ -3005,7 +2802,6 @@ class BrowserTabManager {
       if (!active || tab.id !== active.id) this.detachView(tab);
     }
     if (!active) {
-      this.hideChatOverlay();
       this.tabPicker.dismissTabPicker(false);
       return;
     }
@@ -3028,7 +2824,6 @@ class BrowserTabManager {
       if (this.attachedTabId === active.id) {
         try { active.view.setVisible(false); } catch (_) {}
       }
-      this.hideChatOverlay();
       this.tabPicker.syncForHiddenSurface(win.contentView, ownsVisibleSurface, fullscreenActive);
       return;
     }
@@ -3054,10 +2849,6 @@ class BrowserTabManager {
     this.applyPageZoom(active.view, targetBounds, this.zoomEnabled !== false).catch(() => {});
     this.applyPageFrameStyle(active.view, targetCornerRadius);
     try { active.view.setVisible(true); } catch (_) {}
-    // Always keep the native Agent composer as the last child view. Electron
-    // may change the page view's native stacking order during a resize even
-    // when the JS-side attachment did not change.
-    this.syncChatOverlay(win.contentView, true);
     // The picker is another native child view. Raise it after the live page so
     // it can float over that page without hiding, snapshotting, or reattaching
     // the page's compositor surface.
@@ -4939,15 +4730,6 @@ class BrowserTabManager {
     this.activeTabId = '';
     this.attachedTabId = '';
     this.attachedWindow = null;
-    if (this.chatOverlayView && this.chatOverlayParent) {
-      try { this.chatOverlayParent.removeChildView(this.chatOverlayView); } catch (_) {}
-    }
-    if (this.chatOverlayView && !this.chatOverlayView.webContents.isDestroyed()) {
-      try { this.chatOverlayView.webContents.close(); } catch (_) {}
-    }
-    this.chatOverlayView = null;
-    this.chatOverlayParent = null;
-    this.chatOverlayState = { visible: false, running: false, showStatus: false };
     this.tabPicker.dispose();
     this.visible = false;
   }
@@ -6813,7 +6595,6 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('browser:sync-proxy', () => syncBrowserProxyFromBackend());
     ipcMain.handle('browser:control-download', (_event, info) => controlBrowserDownload(info && info.downloadId, info && info.action));
     ipcMain.handle('browser:set-bounds', (_event, info) => handleBrowserRpc('setBounds', info || {}, info || {}));
-    ipcMain.handle('browser:set-chat-overlay', (_event, info) => handleBrowserRpc('setChatOverlay', info || {}, info || {}));
     ipcMain.handle('browser:set-tab-picker', (_event, info) => handleBrowserRpc('setTabPicker', info || {}, info || {}));
     ipcMain.handle('browser:set-context', (_event, info) => handleBrowserRpc('setContext', info || {}));
     ipcMain.handle('browser:set-obscured', (_event, info) => handleBrowserRpc('setObscured', info || {}, info || {}));
@@ -6854,18 +6635,6 @@ if (!gotSingleInstanceLock) {
     });
     ipcMain.handle('browser:set-muted', (_event, info) => handleBrowserRpc('setMuted', info || {}, info || {}));
     ipcMain.handle('browser:screenshot', (_event, info) => handleBrowserRpc('screenshot', info || {}, info || {}));
-    ipcMain.on('browser-chat-overlay:action', (event, action) => {
-      const sessionId = normalizeBrowserSessionId(action && action.sessionId);
-      const manager = browserSessions.browserTabManagers.get(sessionId);
-      if (!manager || !manager.chatOverlayView || manager.chatOverlayView.webContents !== event.sender) return;
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('browser:chat-overlay-action', {
-          sessionId,
-          type: action && action.type === 'stop' ? 'stop' : 'submit',
-          text: String(action && action.text || '').slice(0, 20000),
-        });
-      }
-    });
     ipcMain.on('browser-tab-picker:ready', (event, info) => {
       const manager = findTabPickerManager(browserSessions.browserTabManagers, event.sender, info && info.sessionId, normalizeBrowserSessionId);
       if (!manager) return;

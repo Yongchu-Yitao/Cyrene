@@ -5,7 +5,7 @@ import { openDoctor } from "../doctor/doctor.jsx"
 import { failureScope } from '../doctor/failure-scope.mjs'
 import { presentConversationMessages } from './message-presentation.mjs'
 import { workbenchServices } from "../../shared/runtime/services.jsx"
-import { WBC_ICONS, WBC_SIDE_TAB_ICONS, useWbcCallback, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserAvoidancePlan, wbcBrowserFullscreenStatusText, wbcBrowserPageTitle, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcResetBrowserTabPickerDebounce, wbcSyncNativeTabPickerResult, wbcBrowserWindowTitle, wbcCapabilityEnabled, wbcCapabilityStatus, wbcChatAgent, wbcClampBrowserWindowFrame, wbcConversationTabAtPoint, wbcHasAgentCapabilitySnapshot, wbcHasChatDrag, wbcIsBuiltinAgent, wbcKeepBrowserWindowClearOfComposer, wbcLoadBrowserWindowFrame, wbcMergeChronologicalMessages, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag, wbcPointInsideResourceShelf, wbcReadChatDrag, wbcReconcileLiveUserMessages, wbcRuntimeSegmentMessages, wbcRuntimeTimelineMessages, wbcSaveBrowserWindowFrame, wbcT, wbcTraceDedupeKey } from "../../workbench-chat.jsx"
+import { WBC_ICONS, WBC_SIDE_TAB_ICONS, useWbcCallback, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserAvoidancePlan, wbcBrowserPageTitle, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcResetBrowserTabPickerDebounce, wbcSyncNativeTabPickerResult, wbcBrowserWindowTitle, wbcCapabilityEnabled, wbcCapabilityStatus, wbcChatAgent, wbcClampBrowserWindowFrame, wbcConversationTabAtPoint, wbcHasAgentCapabilitySnapshot, wbcHasChatDrag, wbcIsBuiltinAgent, wbcKeepBrowserWindowClearOfComposer, wbcLoadBrowserWindowFrame, wbcMergeChronologicalMessages, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag, wbcPointInsideResourceShelf, wbcReadChatDrag, wbcReconcileLiveUserMessages, wbcRuntimeSegmentMessages, wbcRuntimeTimelineMessages, wbcSaveBrowserWindowFrame, wbcT, wbcTraceDedupeKey } from "../../workbench-chat.jsx"
 import { WbcActivityGroup, WbcActivityGroupBoundary, WbcAgentNotification, WbcAssistantMessage, WbcContinuationIndicator, WbcErrorNotice, WbcLiveActivityCard, WbcLiveMessage, WbcModelStatusMessage, WbcQuestionPrompt, WbcUserMessage, wbcGroupConsecutiveActivityMessages, wbcIsActivityMessage } from "./messages.jsx"
 import { WbcMessageActionsProvider } from "./message-actions.jsx"
 var WbcHistoryActivityGroup = WbcActivityGroupBoundary || WbcActivityGroup;
@@ -20,203 +20,6 @@ import { WbcSideChatSelectionMenu, useSideChatSelection, wbcSelectionTextRect } 
 import { permissionOptionLabel } from "./behavior.mjs"
 
 export { wbcBrowserPictureInPictureAvailable, wbcBrowserPresentationMode };
-
-function useWbcFullscreenReplyEffects(options) {
-  useWbcEffect(function () {
-    options.clearFinalReplyTimer();
-    options.setDraft("");
-    options.setStatusRequested(false);
-    options.setSubmitting(false);
-    options.setFinalReply("");
-    options.replyBaselineRef.current = String(options.latestAssistantReplyId || "");
-    return options.clearFinalReplyTimer;
-  }, [options.effectiveMode, options.browserSessionId]);
-
-  useWbcEffect(function () {
-    if (options.effectiveMode !== "maximized" || !options.statusRequested) return undefined;
-    if (options.running || options.submitting || options.finalReply) return undefined;
-    var replyId = String(options.latestAssistantReplyId || "");
-    var replyText = String(options.latestAssistantReplyText || "").replace(/\s+/g, " ").trim();
-    if (replyText && replyId && replyId !== options.replyBaselineRef.current) {
-      options.setFinalReply(replyText);
-      options.clearFinalReplyTimer();
-      options.finalReplyTimerRef.current = setTimeout(function () {
-        options.finalReplyTimerRef.current = null;
-        options.setFinalReply("");
-        options.setStatusRequested(false);
-      }, 5000);
-      return undefined;
-    }
-    var settleTimer = setTimeout(function () { options.setStatusRequested(false); }, 1200);
-    return function () { clearTimeout(settleTimer); };
-  }, [options.effectiveMode, options.running, options.submitting, options.statusRequested, options.finalReply, options.latestAssistantReplyId, options.latestAssistantReplyText]);
-}
-
-function wbcNativeChatOverlayColors() {
-  var paletteNode = document.querySelector(".workbench-shell") || document.documentElement;
-  var rootStyles = getComputedStyle(paletteNode);
-  function color(name, fallback) {
-    return String(rootStyles.getPropertyValue(name) || "").trim() || fallback;
-  }
-  return {
-    line: color("--wb-line-2", "#d8dce4"),
-    panel: color("--wb-card-bg-strong", "#ffffff"),
-    text: color("--wb-text", "#17191d"),
-    muted: color("--wb-muted", "#6f737b"),
-    faint: color("--wb-faint", "#9297a1"),
-    accent: color("--wb-accent", "#6d5dfc"),
-    "accent-text": color("--wb-accent-text", "#ffffff"),
-    green: color("--wb-green", "#1f9d57"),
-    red: color("--wb-red", "#d84848"),
-  };
-}
-
-function useWbcNativeChatOverlayEffects(options) {
-  useWbcEffect(function () {
-    if (!options.hasNative || typeof options.bridge.onChatOverlayAction !== "function") return undefined;
-    return options.bridge.onChatOverlayAction(function (action) {
-      if (!action || String(action.sessionId || "") !== String(options.sessionId || "")) return;
-      if (options.mode !== "maximized") return;
-      if (action.type === "stop") {
-        if (options.running && options.onInterrupt) options.onInterrupt();
-        return;
-      }
-      options.sendText(action.text || "");
-    });
-  }, [options.hasNative, options.sessionId, options.mode, options.running, options.onSend, options.onGuidance, options.onInterrupt]);
-
-  useWbcEffect(function () {
-    if (!options.hasNative) return undefined;
-    var frameId = 0;
-    function refreshTheme() {
-      if (frameId) return;
-      frameId = requestAnimationFrame(function () {
-        frameId = 0;
-        options.setThemeRevision(function (value) { return value + 1; });
-      });
-    }
-    var observer = typeof MutationObserver === "function" ? new MutationObserver(refreshTheme) : null;
-    if (observer) observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
-    window.addEventListener("cyrene-tweak-theme-change", refreshTheme);
-    window.addEventListener("cyrene-tweak-accent-change", refreshTheme);
-    return function () {
-      if (frameId) cancelAnimationFrame(frameId);
-      if (observer) observer.disconnect();
-      window.removeEventListener("cyrene-tweak-theme-change", refreshTheme);
-      window.removeEventListener("cyrene-tweak-accent-change", refreshTheme);
-    };
-  }, [options.hasNative]);
-
-  useWbcEffect(function () {
-    if (!options.hasNative) return;
-    options.bridge.setChatOverlay({
-      sessionId: options.sessionId || "", visible: options.visible && options.mode === "maximized",
-      running: !!options.running, showStatus: options.statusVisible, statusText: options.statusText,
-      statusComplete: !!options.completedReply,
-      placeholder: wbcT("workbenchChat.browserChatPlaceholder", "Tell Agent what to do in the browser…"),
-      placeholderRunning: wbcT("workbenchChat.browserChatPlaceholderRunning", "Add an instruction…"),
-      sendLabel: wbcT("workbenchChat.send", "Send"), guideLabel: wbcT("workbenchChat.sendGuidance", "Send guidance"),
-      stopLabel: wbcT("workbenchChat.stop", "Stop"), colors: wbcNativeChatOverlayColors(),
-    }).catch(function () {});
-  }, [options.hasNative, options.sessionId, options.visible, options.mode, options.running, options.statusVisible, options.statusText, options.completedReply, options.themeRevision]);
-
-  useWbcEffect(function () {
-    if (!options.hasNative) return undefined;
-    return function () { options.bridge.setChatOverlay({ sessionId: options.sessionId || "", visible: false }).catch(function () {}); };
-  }, [options.hasNative, options.sessionId]);
-}
-
-function useWbcFullscreenBrowserChat({ browserBridge, browserSessionId, effectiveMode, hasNativeChatOverlay, latestAssistantReplyId, latestAssistantReplyText, onGuidance, onInterrupt, onSend, running, runtime, visible }) {
-  var [draft, setDraft] = useWbcState("");
-  var [fullscreenStatusRequested, setFullscreenStatusRequested] = useWbcState(false);
-  var [fullscreenSubmitting, setFullscreenSubmitting] = useWbcState(false);
-  var [fullscreenFinalReply, setFullscreenFinalReply] = useWbcState("");
-  var [themeRevision, setThemeRevision] = useWbcState(0);
-  var finalReplyTimerRef = useWbcRef(null);
-  var replyBaselineRef = useWbcRef("");
-  var savedReply = !running && !fullscreenSubmitting
-    && String(latestAssistantReplyId || "")
-    && String(latestAssistantReplyId || "") !== replyBaselineRef.current
-    ? String(latestAssistantReplyText || "").replace(/\s+/g, " ").trim()
-    : "";
-  var completedReply = fullscreenFinalReply || savedReply;
-  var statusVisible = effectiveMode === "maximized"
-    && fullscreenStatusRequested
-    && (!!running || fullscreenSubmitting || !!completedReply);
-  var statusText = completedReply || wbcBrowserFullscreenStatusText(runtime);
-
-  function clearFinalReplyTimer() {
-    if (!finalReplyTimerRef.current) return;
-    clearTimeout(finalReplyTimerRef.current);
-    finalReplyTimerRef.current = null;
-  }
-
-  function sendText(value) {
-    var text = String(value || "").trim();
-    if (!text) return;
-    var wasRunning = !!running;
-    clearFinalReplyTimer();
-    replyBaselineRef.current = String(latestAssistantReplyId || "");
-    setFullscreenFinalReply("");
-    setFullscreenStatusRequested(true);
-    setFullscreenSubmitting(true);
-    var request;
-    try {
-      request = wasRunning && onGuidance
-        ? onGuidance(text)
-        : (onSend ? onSend({ message: text, attachments: [], command: "" }) : null);
-    } catch (error) {
-      if (!hasNativeChatOverlay) setDraft(text);
-      setFullscreenStatusRequested(false);
-      setFullscreenSubmitting(false);
-      return;
-    }
-    Promise.resolve(request).catch(function () {
-      if (!hasNativeChatOverlay) setDraft(text);
-      setFullscreenStatusRequested(false);
-    }).finally(function () {
-      setFullscreenSubmitting(false);
-    });
-  }
-
-  function submit(event) {
-    if (event) event.preventDefault();
-    var text = String(draft || "").trim();
-    if (!text) {
-      if (running && onInterrupt) onInterrupt();
-      return;
-    }
-    setDraft("");
-    sendText(text);
-  }
-
-  useWbcFullscreenReplyEffects({
-    browserSessionId: browserSessionId, clearFinalReplyTimer: clearFinalReplyTimer,
-    effectiveMode: effectiveMode, finalReply: fullscreenFinalReply, finalReplyTimerRef: finalReplyTimerRef,
-    latestAssistantReplyId: latestAssistantReplyId, latestAssistantReplyText: latestAssistantReplyText,
-    replyBaselineRef: replyBaselineRef, running: running, setDraft: setDraft,
-    setFinalReply: setFullscreenFinalReply, setStatusRequested: setFullscreenStatusRequested,
-    setSubmitting: setFullscreenSubmitting, statusRequested: fullscreenStatusRequested,
-    submitting: fullscreenSubmitting,
-  });
-
-  useWbcNativeChatOverlayEffects({
-    bridge: browserBridge, completedReply: completedReply, hasNative: hasNativeChatOverlay,
-    mode: effectiveMode, onGuidance: onGuidance, onInterrupt: onInterrupt, onSend: onSend,
-    running: running, sendText: sendText, sessionId: browserSessionId,
-    setThemeRevision: setThemeRevision, statusText: statusText, statusVisible: statusVisible,
-    themeRevision: themeRevision, visible: visible,
-  });
-
-  return {
-    completedReply: completedReply,
-    draft: draft,
-    setDraft: setDraft,
-    statusText: statusText,
-    statusVisible: statusVisible,
-    submit: submit,
-  };
-}
 
 function useWbcFloatingBrowserTabEffects(options) {
   useWbcEffect(function () {
@@ -521,7 +324,7 @@ function WbcBrowserMaximizedPickerButton({ label, title, fullTitle, expanded, on
   );
 }
 
-function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mode, composerDocked, runtime, running, latestAssistantReplyId, latestAssistantReplyText, onSend, onGuidance, onInterrupt, onMaximize, onRestore, onTakeoverComplete }) {
+function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mode, composerDocked, onMaximize, onRestore, onTakeoverComplete }) {
   var shellRef = useWbcRef(null);
   var minimizedRef = useWbcRef(null);
   var frameRef = useWbcRef(null);
@@ -548,7 +351,6 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
   // effect below releases it only after the composer has finished shrinking.
   if (composerDocked) composerDockedRef.current = true;
   var FloatingBrowserIcon = workbenchServices.browser().Icon;
-  var hasNativeChatOverlay = !!(browserBridge && typeof browserBridge.setChatOverlay === "function");
   var hasNativeTabPicker = !!(browserBridge && typeof browserBridge.setTabPicker === "function");
   var modeTransition = useWbcBrowserModeTransition(shellRef, effectiveMode, browserBridge, browserSessionId);
 
@@ -1096,21 +898,6 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
     };
   }, [composerDocked, visible, effectiveMode]);
 
-  var fullscreenChat = useWbcFullscreenBrowserChat({
-    browserBridge: browserBridge,
-    browserSessionId: browserSessionId,
-    effectiveMode: effectiveMode,
-    hasNativeChatOverlay: hasNativeChatOverlay,
-    latestAssistantReplyId: latestAssistantReplyId,
-    latestAssistantReplyText: latestAssistantReplyText,
-    onGuidance: onGuidance,
-    onInterrupt: onInterrupt,
-    onSend: onSend,
-    running: running,
-    runtime: runtime,
-    visible: visible,
-  });
-
   var browserTabs = useWbcFloatingBrowserTabs({
     browserBridge: browserBridge,
     browserSessionId: browserSessionId,
@@ -1284,39 +1071,6 @@ function WbcBrowserFloatingSurface({ browserState, browserSessionId, visible, mo
               hideMute: effectiveMode === "maximized",
             })
           : <p className="workbench-muted">{wbcT("chat.side.browserUnavailable", "Browser view is unavailable.")}</p>}
-        {effectiveMode === "maximized" && !hasNativeChatOverlay && (
-          <div className="wbc-browser-fullscreen-chat">
-            {fullscreenChat.statusVisible && (
-              <div className={"wbc-browser-fullscreen-status" + (fullscreenChat.completedReply ? " completed" : "")} role="status" aria-live="polite">
-                <span className="wbc-browser-fullscreen-status-dot" aria-hidden="true" />
-                <span>{fullscreenChat.statusText}</span>
-              </div>
-            )}
-            <form className="wbc-browser-fullscreen-composer" onSubmit={fullscreenChat.submit}>
-              <input
-                type="text"
-                value={fullscreenChat.draft}
-                onChange={function (event) { fullscreenChat.setDraft(event.target.value); }}
-                placeholder={running
-                  ? wbcT("workbenchChat.browserChatPlaceholderRunning", "Add an instruction…")
-                  : wbcT("workbenchChat.browserChatPlaceholder", "Tell Agent what to do in the browser…")}
-                aria-label={wbcT("workbenchChat.browserChatInput", "Browser Agent instruction")}
-              />
-              <button
-                type="submit"
-                className={running && !fullscreenChat.draft.trim() ? "stop" : ""}
-                disabled={!running && !fullscreenChat.draft.trim()}
-                title={running && !fullscreenChat.draft.trim()
-                  ? wbcT("workbenchChat.stop", "Stop")
-                  : (running
-                    ? wbcT("workbenchChat.sendGuidance", "Send guidance")
-                    : wbcT("workbenchChat.send", "Send"))}
-              >
-                {running && !fullscreenChat.draft.trim() ? WBC_ICONS.stop : WBC_ICONS.send}
-              </button>
-            </form>
-          </div>
-        )}
       </div>
       {effectiveMode === "pip" && React.createElement(
         workbenchServices.shell().ColResizer,
@@ -1480,13 +1234,14 @@ function useWbcConversationProjection(chat, runtime, retryClearingMessageIds) {
   var retryClearingIds = useWbcMemo(function () {
     return new Set(retryClearingKey ? retryClearingKey.split("\u0000") : []);
   }, [retryClearingKey]);
+  var activePendingQuestionId = chat?.pendingQuestion?.id;
   var messages = useWbcMemo(function () {
     var transcript = runtime && runtime.timeline
       ? wbcProjectTranscript(chatMessages, runtime)
       : wbcProjectRuntimeTranscript(durableMessages, runtimeTimeline);
     if (cardReplyText) transcript = [...transcript, legacyCardReply(runtime)];
-    return presentConversationMessages(transcript, chat?.id, runtime?.timeline);
-  }, [durableMessages, runtimeTimeline, cardReplyText, chat?.id, runtime?.streamDone, runtime && runtime.timeline, runtime && runtime.pendingQuestion, runtime && runtime.reconnecting]);
+    return presentConversationMessages(transcript, chat?.id, runtime?.timeline, activePendingQuestionId);
+  }, [durableMessages, runtimeTimeline, cardReplyText, chat?.id, activePendingQuestionId, runtime?.streamDone, runtime && runtime.timeline, runtime && runtime.pendingQuestion, runtime && runtime.reconnecting]);
   var activityTraceKeys = useWbcMemo(function () {
     var keys = new Set();
     messages.forEach(function (message) {
@@ -1497,18 +1252,6 @@ function useWbcConversationProjection(chat, runtime, retryClearingMessageIds) {
     });
     return keys;
   }, [messages]);
-  var latestAssistantReply = useWbcMemo(function () {
-    for (var index = durableMessages.length - 1; index >= 0; index -= 1) {
-      var durableMessage = durableMessages[index] || {};
-      var durableContent = String(durableMessage.content || "").trim();
-      if (durableMessage.role !== "assistant" || !durableContent) continue;
-      return {
-        id: String(durableMessage.id || durableMessage.createdAt || ("assistant-" + index)),
-        text: durableContent,
-      };
-    }
-    return { id: "", text: "" };
-  }, [durableMessages]);
   var lastMessageIds = useWbcMemo(function () {
     var assistant = "";
     var user = "";
@@ -1532,8 +1275,6 @@ function useWbcConversationProjection(chat, runtime, retryClearingMessageIds) {
     durableMessages: durableMessages,
     lastAssistantId: lastMessageIds.assistant,
     lastUserId: lastMessageIds.user,
-    latestAssistantReplyId: latestAssistantReply.id,
-    latestAssistantReplyText: latestAssistantReply.text,
     messages: messages,
     retryClearingIds: retryClearingIds,
     runtimeFinalizing: runtimeFinalizing,
@@ -1950,8 +1691,6 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
     ? {...chat, messages:history.messages} : chat, [chat, history.messages]);
   var projection = useWbcConversationProjection(visibleChat, runtime, retryClearingMessageIds);
   var messages = projection.messages;
-  var latestAssistantReplyId = projection.latestAssistantReplyId;
-  var latestAssistantReplyText = projection.latestAssistantReplyText;
 
   var resizeAvoidanceRef = useMainTranscriptResize(scrollRef, mainRef, stickRef, chat && chat.id);
 
@@ -2263,7 +2002,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
     scheduleBrowserAvoidance();
   }, [messages.length, runtime && runtime.progress && runtime.progress.length, runtime && runtime.activities && runtime.activities.length, browserVisible, browserWindowMode, sideVisible]);
 
-  var { selectionMenu, selectionMenuRef, askAboutSelection } = useSideChatSelection({
+  var { selectionMenu, selectionMenuRef, askAboutSelection, closeSelectionMenu } = useSideChatSelection({
     enabled: !!onAskSelection,
     threadRef: scrollRef,
     chatId: chat && chat.id,
@@ -2319,7 +2058,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   }
 
   var selectionMenuPortal = (
-    <WbcSideChatSelectionMenu menu={selectionMenu} menuRef={selectionMenuRef} onAsk={askAboutSelection} />
+    <WbcSideChatSelectionMenu menu={selectionMenu} menuRef={selectionMenuRef} onAsk={askAboutSelection} onClose={closeSelectionMenu} />
   );
 
   if (!project && !isSecondary) {
@@ -2398,13 +2137,6 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
             visible={floatingBrowserVisible}
             mode={browserWindowMode}
             composerDocked={!sideVisible}
-            runtime={runtime}
-            running={running}
-            latestAssistantReplyId={latestAssistantReplyId}
-            latestAssistantReplyText={latestAssistantReplyText}
-            onSend={sendFromThread}
-            onGuidance={guideFromThread}
-            onInterrupt={onInterrupt}
             onMaximize={onBrowserMaximize}
             onRestore={onBrowserRestore}
             onTakeoverComplete={onBrowserTakeoverComplete}

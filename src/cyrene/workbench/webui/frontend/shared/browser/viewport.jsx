@@ -1,5 +1,6 @@
 import { workbenchServices } from "../runtime/services.jsx"
 import { BrowserTabUrlMenuItems } from "../file-context-menu/surface-helpers.jsx"
+import { hasLiveBrowserReplacement, shouldHideBrowserSurface, subscribeBrowserContainerMotion } from "./surface-geometry.mjs"
 
 // Cyrene UI — live browser viewport (M2 screencast + S3 user control)
 // Renders the agent's browser screencast (via the /ws/browser WebSocket) plus a
@@ -165,7 +166,8 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
   function sendBounds(visible) {
     if (!bridge || typeof bridge.setBounds !== "function") return Promise.resolve(false);
     const node = surfaceRef.current;
-    if (!visible || overlayObscuredRef.current || windowInteractionRef.current || !node) {
+    const rect = node ? node.getBoundingClientRect() : null;
+    if (shouldHideBrowserSurface(visible, overlayObscuredRef.current, windowInteractionRef.current, node, rect, window)) {
       if (lastBoundsRef.current === "hidden") return Promise.resolve(true);
       lastBoundsRef.current = "hidden";
       return bridge.setBounds({ sessionId: electronSessionId, visible: false }).then(function () {
@@ -175,7 +177,6 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
         return false;
       });
     }
-    const rect = node.getBoundingClientRect();
     const browserWindow = node.closest(".wbc-browser-window");
     const borderRadius = 0;
     const pageCornerRadius = browserWindow && browserWindow.classList.contains("pip")
@@ -591,6 +592,7 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
       splitEntranceActive = false;
       scheduleBounds();
     }
+    const unbindMotion = subscribeBrowserContainerMotion(node, function () { lastBoundsRef.current = ""; scheduleBounds(); });
     window.addEventListener("resize", scheduleBounds);
     return function () {
       if (boundsRafRef.current) cancelAnimationFrame(boundsRafRef.current);
@@ -599,16 +601,13 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
       if (splitEntranceTokenRef.current === splitEntranceToken) splitEntranceTokenRef.current += 1;
       windowInteractionRef.current = false;
       if (ro) ro.disconnect();
+      unbindMotion();
       window.removeEventListener("resize", scheduleBounds);
       // PiP and split view hand the same native WebContentsView to each other.
       // Delay hiding by one frame and skip it when the replacement surface is
       // already mounted, otherwise the old owner can blank the new view.
       requestAnimationFrame(function () {
-        var replacement = Array.prototype.slice.call(document.querySelectorAll(".browser-view.native[data-browser-session-id]")).some(function (candidate) {
-          return candidate !== rootNode
-            && String(candidate.getAttribute("data-browser-session-id") || "") === electronSessionId;
-        });
-        if (!replacement) sendBounds(false);
+        if (!hasLiveBrowserReplacement(document, rootNode, electronSessionId)) sendBounds(false);
       });
     };
   }, [electronSessionId]);
@@ -731,7 +730,7 @@ function ElectronBrowserViewportPanel({ roundId, browserSessionId, onClose, brow
   // dimensions. ResizeObserver cannot see that translation, so the workbench
   // publishes an explicit layout event while a window is dragged or resized.
   React.useEffect(function () {
-    function onBrowserLayout() { scheduleBounds(); }
+    function onBrowserLayout(event) { if (event && event.detail && event.detail.force) lastBoundsRef.current = ""; scheduleBounds(); }
     function onSplitResizeEnd() {
       // Re-send the final rectangle even when it rounds to the last live
       // sample, so Chromium gets a deterministic post-drag settle pass.

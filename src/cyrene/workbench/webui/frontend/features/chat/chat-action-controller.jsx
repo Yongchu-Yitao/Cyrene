@@ -1,4 +1,5 @@
 import { beginAnswerProjection, guidanceProjection, hydrateAnswerProjection } from "./answer-projection.mjs"
+import { isPermissionQuestion } from "./behavior.mjs"
 import { WbcVoice, wbcClearModelOutputForRetry, wbcErrorText, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcRetryTurnSelection } from "../../workbench-chat.jsx"
 import { wbcIsLiveAgentRequest } from "./conversation.jsx"
 
@@ -73,15 +74,17 @@ function wbcHydrateAnsweredChat(context, chatId) {
   });
 }
 
-function wbcAnswerRegularQuestion(context, chatId, questionId, optionText, resumeMode, summary) {
+function wbcAnswerRegularQuestion(context, chatId, questionId, optionText, resumeMode, summary, request) {
   var permissionMode = context.activeChatIdRef.current === chatId
     && context.activeChat && context.activeChat.permissionMode
     ? context.activeChat.permissionMode : summary.permissionMode;
+  var suppressUserMessage = isPermissionQuestion(request) || String(questionId || "").startsWith("permission_");
   beginAnswerProjection({ setChats: context.setChats, setActiveChat: context.setActiveChat,
     cache: context.chatCache.details }, chatId);
   context.beginChatHydration(chatId);
   return Promise.resolve(context.runtimeEngine.start(chatId, {
     message: optionText, questionId: questionId,
+    suppressUserMessage: suppressUserMessage,
     mode: wbcNormalizePermissionMode(resumeMode, permissionMode || "default"),
   }, context.model)).finally(function () {
     return wbcHydrateAnsweredChat(context, chatId).then(function () { return context.refreshChats(); });
@@ -103,7 +106,7 @@ function wbcAnswerQuestionForChat(context, chatId, questionId, optionText, resum
   if (wbcIsLiveAgentRequest(request)) {
     return wbcAnswerLiveAgentRequest(context, chatId, questionId, optionText, formAnswer, request);
   }
-  return wbcAnswerRegularQuestion(context, chatId, questionId, optionText, resumeMode, summary);
+  return wbcAnswerRegularQuestion(context, chatId, questionId, optionText, resumeMode, summary, request);
 }
 
 function wbcHandleRetryMessage(context, messageId) {

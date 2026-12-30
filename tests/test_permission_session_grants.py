@@ -690,9 +690,23 @@ def test_permission_question_wraps_bash_commands_in_code_block_for_markdown():
         round_id="r1",
         client_request_id="c1",
     )
-    assert f"💡 原因：命令：\n```sh\n{raw_cmd}\n```" in question["text"]
+    assert "Agent 尝试执行文件删除操作" in question["text"]
+    assert f"原因：命令：\n```sh\n{raw_cmd}\n```" in question["text"]
+    for emoji in ("⚠️", "📂", "💡"):
+        assert emoji not in question["text"]
     # Raw plain-text reason is preserved for the non-Markdown live confirmation card.
     assert question["permission"]["reason"] == f"命令：{raw_cmd}"
+
+    from cyrene.workbench.core_adapter.bridge import WorkbenchPendingQuestion
+
+    projected = WorkbenchPendingQuestion.from_mapping(question).as_dict()
+    assert projected["meta"] == {
+        "kind": "destructive_confirmation",
+        "tool_name": "Bash",
+        "operation": "文件删除操作",
+        "reason": f"命令：{raw_cmd}",
+    }
+    assert "fingerprint" not in projected["meta"]
 
     tricky_cmd = "echo ``` && rm -f /tmp/a"
     tricky_q = permission_question(
@@ -911,5 +925,99 @@ def test_approved_toolbox_clicks_resume_individually_before_model(tmp_path, monk
         final = asyncio.run(bridge.answer_result(second.pending_question.id, "deny"))
         assert final.text == "finished"
         assert clicks == ["provider-a"] and model_calls == 2
+    finally:
+        bridge.close()
+
+
+def test_manual_permission_approval_omits_trace_while_denial_records_permission_review(tmp_path):
+    from cyrene.workbench.chat.run_timeline import RunTimeline
+    from cyrene.workbench.core_adapter.tool_activity_projection import project_tool_activity_messages
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    for name in ("first.txt", "second.txt"):
+        (workspace / name).write_text("temporary test file")
+    commands = iter(["rm first.txt", "rm second.txt"])
+    calls = 0
+
+    async def model(_arguments, _context):
+        nonlocal calls
+        command = next(commands, None)
+        calls += 1
+        if command is None:
+            return {"content": "done", "tool_calls": []}
+        return {
+            "content": "",
+            "tool_calls": [{"id": f"delete-{calls}", "name": "Bash", "arguments": {"command": command}}],
+        }
+
+    registry = PluginRegistry()
+    registry.register_pack(PluginPack("model", "model", (
+        Plugin("MiniMax", "fake", {"type": "object"}, model, kind="model"),
+    )), source="test")
+    plugin_directory = tmp_path / "plugins"
+    plugin_directory.mkdir()
+    session = AgentSession(
+        tmp_path / "data", workspace, plugin_directory, registry=registry, tree_id="perm-mixed",
+    )
+    bridge = WorkbenchSessionBridge(session)
+    try:
+        first = asyncio.run(bridge.submit_result("Delete temporary files", run_id="perm-mixed"))
+        assert first.pending_question is not None
+        assert first.pending_question.as_dict().get("hideAnswerInChat") is True
+
+        approve_events = []
+        second = asyncio.run(
+            bridge.answer_result(first.pending_question.id, "allow_once", publish=approve_events.append)
+        )
+        assert not (workspace / "first.txt").exists()
+        assert not any(ev.get("type") == "permission.reviewed" for ev in approve_events)
+        assistant_nodes_after_approve = [
+            node["value"] for node in session.snapshot()["nodes"]
+            if node["value"].get("role") == "assistant" and node["value"].get("tool_calls")
+        ]
+        assert all(not node.get("permission_reviews") for node in assistant_nodes_after_approve)
+
+        assert second.pending_question is not None
+        deny_events = []
+        deny_timeline = RunTimeline("run-deny")
+
+        def on_deny_event(ev):
+            deny_events.append(ev)
+            deny_timeline.apply(ev)
+
+        final = asyncio.run(
+            bridge.answer_result(second.pending_question.id, "deny", publish=on_deny_event)
+        )
+        assert final.text == "done"
+        assert (workspace / "second.txt").exists()
+        reviewed = [ev for ev in deny_events if ev.get("type") == "permission.reviewed"]
+        assert len(reviewed) == 1
+        assert reviewed[0]["payload"]["approved"] is False
+        assert reviewed[0]["payload"]["decisions"][0]["tool"] == "Bash"
+        assert reviewed[0]["payload"]["decisions"][0]["approved"] is False
+
+        perm_traces = [
+            entry
+            for msg in deny_timeline.messages()
+            for entry in msg.get("trace") or ()
+            if entry.get("kind") == "permission"
+        ]
+        assert len(perm_traces) == 1
+        assert perm_traces[0]["failed"] is True
+        assert perm_traces[0]["status"] == "failed"
+        assert "Bash" in perm_traces[0]["preview"]
+
+        projected = project_tool_activity_messages(session.snapshot(), "perm-mixed")
+        projected_perms = [
+            entry
+            for msg in projected
+            for entry in msg.get("trace") or ()
+            if entry.get("kind") == "permission"
+        ]
+        assert len(projected_perms) == 1
+        assert projected_perms[0]["failed"] is True
+        assert projected_perms[0]["status"] == "failed"
+        assert "Bash" in projected_perms[0]["preview"]
     finally:
         bridge.close()

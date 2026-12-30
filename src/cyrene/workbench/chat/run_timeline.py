@@ -145,7 +145,7 @@ def _bound_preview(value: Any, limit: int = _TRACE_PREVIEW_LIMIT) -> str:
 def _apply_bash_tool_details(record, entry, kind, payload):
     if entry["text"] != "Bash":
         return
-    if kind == "tool.started" and (assistant_id := payload.get("assistantNodeId")):
+    if kind in {"tool.started", "tool.completed"} and (assistant_id := payload.get("assistantNodeId")):
         record.setdefault("sourceId", assistant_id)
     if type(exit_code := payload.get("exitCode")) is int:
         entry["exitCode"] = exit_code
@@ -172,7 +172,11 @@ class RunTimeline:
 
     def bind_user_turn(self, ack: dict[str, Any]) -> None:
         user = ack.get("userMessage")
-        anchor = user.get("id") if isinstance(user, dict) else ack.get("truncateAfterMessageId")
+        anchor = (
+            user.get("id")
+            if isinstance(user, dict)
+            else (ack.get("turnUserMessageId") or ack.get("truncateAfterMessageId"))
+        )
         if anchor and not self.turn_user_message_id:
             self.turn_user_message_id = str(anchor)
 
@@ -277,9 +281,27 @@ class RunTimeline:
 
     def _apply_tool(self, kind: str, payload: dict[str, Any], at: str, source: str, event_id: str) -> list[dict[str, Any]]:
         if kind == "permission.reviewed":
-            payload = {**payload, "toolCallId": "permission:" + str(payload.get("id") or event_id),
-                       "name": "Permission review", "detailKey": "workbenchChat.permissionReview",
-                       "status": "completed" if payload.get("approved") else "failed"}
+            preview_summary = payload.get("outputSummary")
+            if not preview_summary:
+                decisions = payload.get("decisions")
+                preview_parts = []
+                for decision in decisions if isinstance(decisions, list) else ():
+                    if not isinstance(decision, dict):
+                        continue
+                    tool = str(decision.get("tool") or "").strip()
+                    rationale = str(decision.get("rationale") or "").strip()
+                    detail = " · ".join(part for part in (tool, rationale) if part)
+                    if detail:
+                        preview_parts.append(detail)
+                preview_summary = "; ".join(preview_parts)[:240]
+            payload = {
+                **payload,
+                "toolCallId": "permission:" + str(payload.get("id") or event_id),
+                "name": "Permission review",
+                "detailKey": "workbenchChat.permissionReview",
+                "status": "completed" if payload.get("approved") else "failed",
+                **({"outputSummary": preview_summary} if preview_summary else {}),
+            }
         call = str(payload.get("toolCallId") or payload.get("tool_call_id") or payload.get("call_id") or "")
         if call:
             owner = self.tools.get(call)

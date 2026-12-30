@@ -60,9 +60,9 @@ function wbcRelativeBox(element, stageRect, stage) {
 }
 
 function wbcStripSwapIdentities(root) {
-  var attrs = ["id", "data-pane-card-id", "data-pane-semantic-node-id", "data-pane-drop-key"];
+  var attrs = ["id", "data-pane-card-id", "data-pane-semantic-node-id", "data-pane-drop-key", "data-browser-session-id"];
   attrs.forEach(function (attr) { root.removeAttribute(attr); });
-  root.querySelectorAll("[id],[data-pane-card-id],[data-pane-semantic-node-id],[data-pane-drop-key]").forEach(function (el) {
+  root.querySelectorAll("[id],[data-pane-card-id],[data-pane-semantic-node-id],[data-pane-drop-key],[data-browser-session-id]").forEach(function (el) {
     attrs.forEach(function (attr) { el.removeAttribute(attr); });
   });
 }
@@ -278,6 +278,12 @@ function wbcApplySwapTime(plan, rawT) {
   }
 }
 
+function wbcNotifyBrowserSwapSettled() {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent("workbench:browser-layout", { detail: { force: true } }));
+  }
+}
+
 function wbcDriveSwapPlan(root, nextLayout, plan) {
   var frameId = 0;
   var startTime = 0;
@@ -289,6 +295,7 @@ function wbcDriveSwapPlan(root, nextLayout, plan) {
     for (var i = 0; i < plan.tracks.length; i += 1) {
       var tr = plan.tracks[i];
       if (tr.outgoing) continue;
+      if (tr.el && tr.el.removeAttribute) tr.el.removeAttribute("data-pane-swap-moving");
       tr.el.style.transform = "";
       if (tr.resize) {
         tr.el.style.width = "";
@@ -301,11 +308,18 @@ function wbcDriveSwapPlan(root, nextLayout, plan) {
     root.removeAttribute("data-pane-swapping");
     nextLayout.removeAttribute("data-pane-swapping");
     if (root.__wbcPaneSwapAbort === cleanup) delete root.__wbcPaneSwapAbort;
+    wbcNotifyBrowserSwapSettled();
   }
   root.__wbcPaneSwapAbort = cleanup;
   if (!plan.tracks.length) {
     cleanup();
     return;
+  }
+  for (var m = 0; m < plan.tracks.length; m += 1) {
+    var moving = plan.tracks[m];
+    if (!moving.outgoing && moving.el && moving.el.setAttribute) {
+      moving.el.setAttribute("data-pane-swap-moving", "");
+    }
   }
   wbcApplySwapTime(plan, 0);
   var commitTime = performance.now();
@@ -353,6 +367,7 @@ export function runPaneSwapTransition(root, commit) {
   var isSplit = !!(nextLayout && nextLayout.classList && nextLayout.classList.contains("split"));
   if (!nextLayout || (!wasSplit && !isSplit)) {
     root.removeAttribute("data-pane-swapping");
+    wbcNotifyBrowserSwapSettled();
     return result;
   }
   nextLayout.setAttribute("data-pane-swapping", "");

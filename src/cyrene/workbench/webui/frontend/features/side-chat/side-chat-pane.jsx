@@ -1,5 +1,6 @@
 import { WBC_ICONS, WbcSplitPickerMenu, WorkbenchChatModel, useWbcEffect, useWbcRef, useWbcState, wbcErrorText, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcPreserveLiveTimelineAnchors, wbcT } from "../../workbench-chat.jsx"
 import { WbcMain, wbcIsLiveAgentRequest } from "../chat/conversation.jsx"
+import { isPermissionQuestion } from "../chat/behavior.mjs"
 import { WorkbenchChatRuntimes } from "../chat/file-resources.jsx"
 import { isSideChatDraft, sideChatDisplayTitle } from "./side-chat-api.jsx"
 
@@ -272,7 +273,12 @@ function useSideChatActions(ctx) {
       ctx.runtimeEngine.update(current.id, function (rt) { return rt ? Object.assign({}, rt, { pendingQuestion: null }) : rt; });
       return WorkbenchChatModel.answerAgentRequest(current.id, questionId, response).catch(function (err) { ctx.setError(wbcErrorText(err)); });
     }
-    return ctx.runtimeEngine.start(current.id, { message: String(optionText || ""), questionId: questionId, mode: wbcNormalizePermissionMode(resumeMode, current.permissionMode || "default") }, WorkbenchChatModel);
+    return ctx.runtimeEngine.start(current.id, {
+      message: String(optionText || ""),
+      questionId: questionId,
+      suppressUserMessage: isPermissionQuestion(pending) || String(questionId || "").startsWith("permission_"),
+      mode: wbcNormalizePermissionMode(resumeMode, current.permissionMode || "default"),
+    }, WorkbenchChatModel);
   }
   function stop() {
     var current = ctx.chatRef.current;

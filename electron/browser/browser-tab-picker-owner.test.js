@@ -140,3 +140,25 @@ test('anchored picker falls back to window bounds when surface is temporarily hi
  assert.equal(picker.tabPickerState.visible,false);
  picker.dispose();
 });
+
+test('anchored picker ignores offscreen or mismatched surfaceBounds and opens onscreen below anchor',()=>{
+ const context={module:{exports:{}},console,setTimeout:()=>1,clearTimeout(){}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('./browser-tab-picker-owner'),'utf8'),context);
+ const views=[];
+ class View {
+  constructor(){this.visible=false;const wc=this.webContents=new EventEmitter();wc.isDestroyed=()=>false;wc.loadURL=async()=>{};wc.insertCSS=async()=>{};wc.send=()=>{};wc.focus=()=>{};wc.isFocused=()=>false;wc.close=()=>{};views.push(this);}
+  setVisible(v){this.visible=v;} setBounds(b){this.bounds=b;} setBackgroundColor(){}
+ }
+ const win=new EventEmitter();win.contentView={children:[],addChildView(v){this.children.push(v);},removeChildView(v){const i=this.children.indexOf(v);if(i>=0)this.children.splice(i,1);}};win.isDestroyed=()=>false;win.isFocused=()=>true;win.getContentBounds=()=>({width:1200,height:800});win.webContents={send(){},focus(){}};
+ const offscreenPicker=new context.module.exports.BrowserTabPicker({sessionId:'s',View,preloadPath:'p',flatChromeCSS:'',pickerUrl:()=>'data:text/html,ok',ownerWindow:()=>win,activeTabId:()=>'t1',tabSnapshots:()=>[{id:'t1'}],tabCount:()=>1,surfaceBounds:()=>({x:1400,y:120,width:500,height:680}),hostReady:()=>true});
+ const res=offscreenPicker.setTabPicker({visible:true,variant:'split',anchor:{x:620,y:40,width:180,height:46}});
+ assert.equal(res.visible,true);
+ assert.equal(views[0].visible,true);
+ assert.deepEqual({...views[0].bounds},{x:614,y:86,width:340,height:116});
+ offscreenPicker.dispose();
+ const mismatchedPicker=new context.module.exports.BrowserTabPicker({sessionId:'s',View,preloadPath:'p',flatChromeCSS:'',pickerUrl:()=>'data:text/html,ok',ownerWindow:()=>win,activeTabId:()=>'t1',tabSnapshots:()=>[{id:'t1'}],tabCount:()=>1,surfaceBounds:()=>({x:40,y:120,width:400,height:680}),hostReady:()=>true});
+ const res2=mismatchedPicker.setTabPicker({visible:true,variant:'split',anchor:{x:700,y:40,width:180,height:46}});
+ assert.equal(res2.visible,true);
+ assert.deepEqual({...views[1].bounds},{x:694,y:86,width:340,height:116});
+ mismatchedPicker.dispose();
+});

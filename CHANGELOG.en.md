@@ -2,6 +2,39 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.4.8] - 2026-12-30
+
+### Features and interface updates
+
+#### 1. Permission confirmations and task continuation
+
+- Redesigned permission cards with separate sections for the action, tool, target paths, reason, command and file checks, improving readability of long paths and commands in light and dark themes.
+- Simplified repeated wording, decorative symbols and internal identifiers, with clearer spacing, tool names and session-approval hints. Legacy permission prompts use the same presentation.
+- Approval and denial choices no longer appear as ordinary chat messages. Resolved permission prompts are also hidden from the transcript and conversation summaries; regular questions and answers retain their existing behavior.
+- Denied permissions retain a review result and reason in activity history. Approved operations continue within the original task, reducing duplicate activity cards, stale waiting states and disconnected completion records.
+- Improved merging of historical and live activity records while preserving commands, output, exit results and run ownership. Duplicate copies of one operation are removed while independent operations in separate turns stay distinct.
+- Retrying an answer anchors to the original user request rather than treating an older permission choice as a new question, reducing incorrect retry boundaries.
+
+#### 2. Browser splits, tabs and window transitions
+
+- Improved native browser positioning during pane swaps, expansion, dragging and resize transitions. Temporarily hide unsuitable surfaces while moving and restore their actual bounds afterward to reduce blank, misplaced or offscreen pages.
+- Improved browser handoff between floating and split views so temporary animation snapshots do not count as active pages or interfere with the replacement view.
+- Tab pickers check that the browser surface is still visible in the current window and near the clicked control, using visible window bounds when needed to avoid offscreen or misplaced lists.
+- The close button in a maximized browser now closes the current tab, selects a remaining tab when available and exits the browser panel after the final tab closes. The normal split-view close control retains its panel-closing purpose.
+- Removed the floating chat composer and status strip inside browser content to reduce webpage obstruction. Chat remains available through the workbench conversation area.
+
+#### 3. Message menus and conversation layout
+
+- The Ask in sidebar selection menu now shares the floating-menu appearance used for files and links, follows the current theme and preserves plugin actions. Plugin selections can close the menu correctly.
+- Refined spacing between activity records and assistant replies across collapsed, expanded and open-detail states, reducing excessive gaps before reply text.
+- Unified header and drag-handle spacing in docked split cards, reduced extra padding above subtask panels and refined alignment across chat, side-chat and resource panels.
+
+#### 4. File diffs and reading controls
+
+- File diffs now scroll horizontally so long code lines and multiple diff sections remain fully accessible instead of being clipped.
+- Horizontal scrolling inside a diff takes priority over mobile drawer gestures, reducing accidental drawer activation.
+- Commands in permission cards use a dedicated display area so ordinary Markdown code-action controls do not crowd confirmation content.
+
 ## [0.9.4.7] - 2026-12-30
 
 ### Features and interface updates

@@ -18,6 +18,7 @@ function loadSwapModule(env = {}) {
     Math,
     Number,
     performance: env.performance || { now: () => 100 },
+    CustomEvent: env.CustomEvent,
     getComputedStyle: env.getComputedStyle || (() => ({ visibility: "visible", opacity: "1", paddingLeft: "8px", paddingRight: "12px" })),
     window: env.window,
   })
@@ -82,6 +83,7 @@ test("runPaneSwapTransition slides outgoing, travelling, incoming cards and divi
   let now = 100
   const { runPaneSwapTransition } = loadSwapModule({
     performance: { now: () => now },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
     window: {
       requestAnimationFrame(cb) { frames.push(cb); return frames.length },
       cancelAnimationFrame() {},
@@ -156,6 +158,7 @@ test("closing Boost slides the conversation panel in from offscreen right instea
   let now = 100
   const { runPaneSwapTransition } = loadSwapModule({
     performance: { now: () => now },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
     window: {
       requestAnimationFrame(cb) { frames.push(cb); return frames.length },
       cancelAnimationFrame() {},
@@ -231,4 +234,89 @@ test("closing Boost slides the conversation panel in from offscreen right instea
   assert.equal(sideCard.style.transform, "")
   assert.equal(main.style.width, "")
   assert.equal(ghosts.length, 0)
+})
+
+test("swap marks moving cards, strips ghost browser session ids, and dispatches forced browser layout sync", () => {
+  const frames = []
+  const events = []
+  let now = 100
+  const movingAttrs = {}
+  const ghostRemoved = []
+  const { runPaneSwapTransition } = loadSwapModule({
+    performance: { now: () => now },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+    window: {
+      requestAnimationFrame(cb) { frames.push(cb); return frames.length },
+      cancelAnimationFrame() {},
+      matchMedia: () => ({ matches: false }),
+      ReactDOM: { flushSync: fn => fn() },
+      dispatchEvent: ev => { events.push(ev) },
+    },
+  })
+
+  function makeBrowserCard(id, side, box, sessionId) {
+    const base = makeCard(id, side, box)
+    const innerBrowser = {
+      attrs: { "data-browser-session-id": sessionId },
+      removeAttribute(k) { delete this.attrs[k]; ghostRemoved.push(k) },
+      getAttribute(k) { return this.attrs[k] || null },
+    }
+    const baseSet = base.setAttribute
+    const baseRem = base.removeAttribute
+    base.setAttribute = (k, v) => { if (k === "data-pane-swap-moving") movingAttrs[id] = v; baseSet(k, v) }
+    base.removeAttribute = k => { if (k === "data-pane-swap-moving") delete movingAttrs[id]; baseRem(k) }
+    base.querySelectorAll = sel => (sel.includes("data-browser-session-id") ? [innerBrowser] : [])
+    base.cloneNode = () => makeBrowserCard(id, side, box, sessionId)
+    base._innerBrowser = innerBrowser
+    return base
+  }
+
+  const main = makeCard("chat:main", "left", { left: 8, top: 58, width: 984, height: 930 })
+  const oldBrowser = makeBrowserCard("browser:1", "right", { left: 1004, top: 58, width: 520, height: 930 }, "chat_1")
+  const incomingBrowser = makeBrowserCard("browser:2", "right", { left: 1004, top: 58, width: 520, height: 930 }, "chat_1")
+  let liveCards = [main, oldBrowser]
+  const ghosts = []
+  const layout = {
+    clientLeft: 0,
+    clientTop: 0,
+    classList: { contains: c => c === "split" },
+    getBoundingClientRect: () => ({ left: 64, right: 1600, top: 0, width: 1536, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild(node) { node.parentNode = layout; ghosts.push(node) },
+    removeChild(node) { const idx = ghosts.indexOf(node); if (idx >= 0) ghosts.splice(idx, 1); node.parentNode = null },
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      if (sel.includes("wbc-pane-swap-ghost")) return ghosts.slice()
+      if (sel.includes("wbc-pane-card")) return liveCards.slice()
+      return []
+    },
+  }
+  const root = {
+    classList: { contains: () => false },
+    getBoundingClientRect: () => ({ left: 0, right: 1600, top: 0, width: 1600, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    querySelector: sel => (sel === ".wbc-pane-layout" ? layout : null),
+  }
+
+  runPaneSwapTransition(root, () => {
+    liveCards = [main, incomingBrowser]
+  })
+
+  assert.equal(movingAttrs["browser:2"], "")
+  assert.ok(ghostRemoved.includes("data-browser-session-id"))
+  assert.equal(events.length, 0)
+
+  now = 200
+  frames.shift()(now)
+  assert.equal(movingAttrs["browser:2"], "")
+  assert.equal(events.length, 0)
+
+  now = 650
+  frames.shift()(now)
+  assert.equal(movingAttrs["browser:2"], undefined)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].type, "workbench:browser-layout")
+  assert.equal(events[0].detail.force, true)
 })

@@ -244,17 +244,32 @@ function workbenchToolName(toolName, lang) {
   );
 }
 
+function workbenchCleanPermissionText(value) {
+  return String(value || "")
+    .replace(/^(?:⚠️|⚠|📂|💡|🔐|🔒|🛡️|🛡)\s*/gm, "")
+    .replace(/`{3,}[^\n`]*\n([\s\S]*?)\n`{3,}/g, "$1")
+    .trim();
+}
+
+function workbenchJoinScopeHint(scopeHint, operationName) {
+  var scope = String(scopeHint || "").trim();
+  if (!scope) return operationName;
+  return (/[A-Za-z0-9]$/.test(scope) && /^[A-Za-z0-9]/.test(operationName))
+    ? scope + " " + operationName
+    : scope + operationName;
+}
+
 function workbenchPermissionQuestionText(pending, lang) {
   var question = pending && typeof pending === "object" ? pending : {};
   var meta = question.meta && typeof question.meta === "object" ? { ...question.meta } : {};
-  var rawText = String(question.text || "").trim();
+  var rawText = workbenchCleanPermissionText(question.text);
   var operationId = String(meta.operation || meta.tool_name || "").trim();
   var toolId = String(meta.tool_name || operationId).trim();
   if (!operationId && !toolId) {
     return rawText;
   }
   var resolvedLang = lang || workbenchI18nLang || "en";
-  var operationName = workbenchToolName(operationId, resolvedLang);
+  var operationName = workbenchJoinScopeHint(meta.scope_hint, workbenchToolName(operationId, resolvedLang));
   var localizedToolName = workbenchToolName(toolId, resolvedLang);
   var lines = [
     workbenchTranslateForLang(

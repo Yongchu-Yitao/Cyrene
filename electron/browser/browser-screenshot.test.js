@@ -88,7 +88,7 @@ test('an inactive task page is hosted hidden once, without changing the visible 
   const m = {
     sessionId: 'task', activeTabId: 'a', tabs: new Map([['a', tab]]), attachedTabId: '', attachedWindow: null,
     fullscreenTab: () => null, surfaceWindow: () => win,
-    detachView() {}, hideChatOverlay() {}, tabPicker: { dismissTabPicker() {}, syncForHiddenSurface() {} },
+    detachView() {}, tabPicker: { dismissTabPicker() {}, syncForHiddenSurface() {} },
   };
   syncAttachedView.call(m);
   assert.equal(m.attachedTabId, 'a');

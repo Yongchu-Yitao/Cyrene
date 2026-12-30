@@ -1,8 +1,39 @@
 import { projectInlineCards } from "./assistant-card-model.mjs";
+import { isPermissionQuestionKind } from "./behavior.mjs";
+
+function hiddenPermissionQuestionIds(messages, activePendingQuestionId) {
+  const activeId = String(activePendingQuestionId || "");
+  const ids = new Set();
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (!message || !message.questionPrompt || !isPermissionQuestionKind(message.questionKind)) continue;
+    const questionId = String(message.questionId || "").trim();
+    if (questionId && questionId !== activeId) ids.add(questionId);
+  }
+  return ids;
+}
+
+function isHiddenPermissionMessage(message, activeId, hiddenIds) {
+  if (!message) return false;
+  if (message.questionPrompt && isPermissionQuestionKind(message.questionKind)) {
+    const questionId = String(message.questionId || "").trim();
+    return !activeId || questionId !== activeId;
+  }
+  if (message.role === "user") {
+    const answerId = String(message.answerToQuestionId || "").trim();
+    if (answerId && (hiddenIds.has(answerId) || answerId.startsWith("permission_"))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Presentation only: keep the original transcript and Agent provenance intact.
-export function presentConversationMessages(messages, chatId, liveTimeline) {
+export function presentConversationMessages(messages, chatId, liveTimeline, activePendingQuestionId = "") {
+  const activeId = String(activePendingQuestionId || "").trim();
+  const hiddenPermissionIds = hiddenPermissionQuestionIds(messages, activeId);
   const shownViews = new Set();
   return projectInlineCards(messages.flatMap(message => {
+    if (isHiddenPermissionMessage(message, activeId, hiddenPermissionIds)) return [];
     if (message.role !== "user") return [message];
     if (!message.agentOriginated) return [presentCardSubmission(message)];
     const content = String(message.content || "");

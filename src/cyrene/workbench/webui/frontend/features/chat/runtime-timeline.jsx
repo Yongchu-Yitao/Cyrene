@@ -155,35 +155,30 @@ function wbcReconcileLiveUserMessages(messages, liveUserMessages) {
   return merged;
 }
 
+function wbcIsPermAnswer(item) {
+  return String(item?.answerToQuestionId ?? "").startsWith("permission_");
+}
+
 function wbcRetryTurnSelection(chat, messageId) {
-  var messages = chat && Array.isArray(chat.messages) ? chat.messages : [];
-  var targetId = String(messageId || "");
-  var targetIndex = -1;
-  if (targetId) {
-    targetIndex = messages.findIndex(function (item) { return String(item && item.id || "") === targetId; });
-  }
+  var messages = Array.isArray(chat?.messages) ? chat.messages : [];
+  var targetId = String(messageId ?? "");
+  var targetIndex = targetId ? messages.findIndex(function (item) { return String(item?.id ?? "") === targetId; }) : -1;
   if (targetIndex < 0) targetIndex = messages.length - 1;
   var userIndex = -1;
   for (var i = targetIndex; i >= 0; i--) {
-    if (messages[i] && messages[i].role === "user") {
-      userIndex = i;
-      break;
-    }
+    if (messages[i] && messages[i].role === "user" && !wbcIsPermAnswer(messages[i])) { userIndex = i; break; }
   }
   if (userIndex < 0) return { userIndex: -1, endIndex: -1, truncateAfterMessageId: "", outputIds: [] };
   var endIndex = messages.length;
   for (var nextIndex = userIndex + 1; nextIndex < messages.length; nextIndex++) {
-    if (messages[nextIndex] && messages[nextIndex].role === "user") {
-      endIndex = nextIndex;
-      break;
-    }
+    if (messages[nextIndex] && messages[nextIndex].role === "user" && !wbcIsPermAnswer(messages[nextIndex])) { endIndex = nextIndex; break; }
   }
   return {
     userIndex: userIndex,
     endIndex: endIndex,
-    truncateAfterMessageId: String(messages[userIndex] && messages[userIndex].id || ""),
+    truncateAfterMessageId: String(messages[userIndex]?.id ?? ""),
     outputIds: messages.slice(userIndex + 1, endIndex).map(function (item) {
-      return String(item && item.id || "");
+      return String(item?.id ?? "");
     }).filter(Boolean),
   };
 }

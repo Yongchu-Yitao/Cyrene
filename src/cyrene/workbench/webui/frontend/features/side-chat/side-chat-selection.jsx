@@ -1,7 +1,8 @@
 import { WBC_ICONS, useWbcEffect, useWbcRef, useWbcState, wbcT } from "../../workbench-chat.jsx"
+import { readPortalTheme } from "../../shared/overlay/anchored-popover.jsx"
 import { WbcPluginMenuItems } from "../chat/plugin-chat-extensions.jsx"
 
-var SELECTION_MENU_ESTIMATED_HEIGHT = 44;
+var SELECTION_MENU_ESTIMATED_HEIGHT = 48;
 var SELECTION_MENU_MARGIN = 10;
 var SELECTION_MENU_EDGE_PAD = 92;
 
@@ -81,6 +82,7 @@ function readThreadSelection(thread) {
     left: Math.max(SELECTION_MENU_EDGE_PAD, Math.min(winWidth - SELECTION_MENU_EDGE_PAD, rect.left + rect.width / 2)),
     top: placed.top,
     placement: placed.placement,
+    portalTheme: readPortalTheme(),
   };
 }
 
@@ -152,28 +154,46 @@ function useSideChatSelection({ enabled, threadRef, chatId, onAskSelection }) {
     onAskSelection(payload.text, { sourceMessageId: payload.sourceMessageId });
   }
 
-  return { selectionMenu: selectionMenu, selectionMenuRef: selectionMenuRef, askAboutSelection: askAboutSelection };
+  function closeSelectionMenu() {
+    setSelectionMenu(null);
+  }
+
+  return {
+    selectionMenu: selectionMenu,
+    selectionMenuRef: selectionMenuRef,
+    askAboutSelection: askAboutSelection,
+    closeSelectionMenu: closeSelectionMenu,
+  };
 }
 
-function WbcSideChatSelectionMenu({ menu, menuRef, onAsk }) {
+function WbcSideChatSelectionMenu({ menu, menuRef, onAsk, onClose }) {
   if (!menu || typeof ReactDOM === "undefined" || !document.body) return null;
+  var portalTheme = menu.portalTheme || readPortalTheme();
   return ReactDOM.createPortal((
     <div
-      ref={menuRef}
-      className={"wbc-selection-menu " + menu.placement}
-      style={{ left: menu.left + "px", top: menu.top + "px" }}
-      role="toolbar"
-      aria-label={wbcT("workbenchChat.selection.actions", "Selection actions")}
+      className="wb-item-context-layer wbc-selection-menu-layer"
+      style={portalTheme}
+      data-cyrene-context-menu="true"
     >
-      <button
-        type="button"
-        onMouseDown={function (event) { event.preventDefault(); }}
-        onClick={onAsk}
+      <div
+        ref={menuRef}
+        className={"wb-item-context-menu wbc-selection-menu " + menu.placement}
+        style={Object.assign({}, portalTheme, { left: menu.left + "px", top: menu.top + "px" })}
+        role="menu"
+        aria-label={wbcT("workbenchChat.selection.actions", "Selection actions")}
+        onContextMenu={function (event) { event.preventDefault(); }}
       >
-        <span aria-hidden="true">{WBC_ICONS.chat}</span>
-        <span>{wbcT("workbenchChat.selection.askInSidebar", "Ask in sidebar")}</span>
-      </button>
-      <WbcPluginMenuItems location="selection_menu" context={menu} className="wbc-selection-plugin-btn" />
+        <button
+          type="button"
+          role="menuitem"
+          onMouseDown={function (event) { event.preventDefault(); }}
+          onClick={onAsk}
+        >
+          {WBC_ICONS.chat}
+          <span>{wbcT("workbenchChat.selection.askInSidebar", "Ask in sidebar")}</span>
+        </button>
+        <WbcPluginMenuItems location="selection_menu" context={menu} onClose={onClose} className="wbc-selection-plugin-btn" />
+      </div>
     </div>
   ), document.body);
 }

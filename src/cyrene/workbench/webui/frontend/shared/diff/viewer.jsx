@@ -138,9 +138,11 @@ function DiffViewerContent({ binary, diffText, expandedFolds, hideHunkHeaders, h
   if (!hunks.length) {
     return React.createElement("div", { className: "diff-viewer-empty" }, diffT("chat.diff.noDifferences", "No differences"));
   }
-  return hunks.map(function (hunk, index) {
-    return <DiffHunk key={"h" + index} expandedFolds={expandedFolds} hideHeader={hideHunkHeaders} hunk={hunk} index={index} onExpand={onExpand} />;
-  });
+  return React.createElement("div", { className: "diff-hunks" },
+    hunks.map(function (hunk, index) {
+      return <DiffHunk key={"h" + index} expandedFolds={expandedFolds} hideHeader={hideHunkHeaders} hunk={hunk} index={index} onExpand={onExpand} />;
+    })
+  );
 }
 
 (function () {
