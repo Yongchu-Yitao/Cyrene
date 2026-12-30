@@ -115,7 +115,7 @@ const ADDITIONAL_TRANSLATIONS = {
     "search.key.open": "打开",
     "search.key.scope": "切分类",
     "search.key.close": "关闭",
-    "search.noResults": "未找到匹配的项目。",
+    "search.noResults": "未找到匹配结果。",
     "search.noResultsArchive": "未找到匹配的对话。",
     "search.error": "搜索失败。",
     "search.resultsCount": "共 {n} 条结果",

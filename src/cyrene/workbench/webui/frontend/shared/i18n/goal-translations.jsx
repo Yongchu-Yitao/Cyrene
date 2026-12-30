@@ -46,7 +46,7 @@ export const WORKBENCH_GOAL_ZH = {
   "goal.confirmStart": "确认并开始",
   "goal.confirmTitle": "确认目标",
   "goal.constraints": "约束条件",
-  "goal.discussingHint": "请继续在对话中讨论。Agent 准备好明确提案后会显示在这里。",
+  "goal.discussingHint": "请继续在对话中讨论，Cyrene 准备好明确提案后会显示在这里。",
   "goal.loop": "目标循环",
   "goal.milestone": "目标关键节点",
   "goal.minutes": "分钟",

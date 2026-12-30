@@ -63,7 +63,7 @@ var TOUR_TRANSLATIONS = {
     "tour.project-basics.switcher.body": "左上角项目切换器可快速在不同项目间跳转，也支持通过数字快捷键切换前 9 个项目。",
     "tour.project-basics.new.title": "创建与绑定工作区",
     "tour.project-basics.new.body": "在项目菜单中点击「新建项目」，自定义图标、主题色并绑定本地工作区目录。",
-    "tour.project-basics.new.p1": "绑定目录后，Agent 可直接读取、检索与编辑项目文件",
+    "tour.project-basics.new.p1": "绑定目录后，Cyrene 可直接读取、检索与编辑项目文件",
     "tour.project-basics.new.p2": "支持从现有代码仓库或文档文件夹直接导入",
     "tour.project-basics.memory.title": "项目共享记忆",
     "tour.project-basics.memory.body": "进入记忆页后，这里可编辑当前项目的共享记忆——约定、架构规范与背景知识会持续注入该项目对话。",
@@ -92,10 +92,10 @@ var TOUR_TRANSLATIONS = {
 
     // 4. chat-basics
     "tour.chat-basics.title": "对话基础",
-    "tour.chat-basics.desc": "掌握与 Agent 协作的核心操作：输入、模型与权限模式、附件识图、上下文开关与语音。",
+    "tour.chat-basics.desc": "掌握与 Cyrene 协作的核心操作：输入、模型与权限模式、附件识图、上下文开关与语音。",
     "tour.chat-basics.composer.title": "对话输入框",
-    "tour.chat-basics.composer.body": "在底部悬浮输入框中直接输入需求并回车发送，即可开启一段由 Agent 驱动的对话。",
-    "tour.chat-basics.perm.title": "模型、Agent 与权限模式",
+    "tour.chat-basics.composer.body": "在底部悬浮输入框中直接输入需求并回车发送，即可开始与 Cyrene 对话协作。",
+    "tour.chat-basics.perm.title": "模型、助手与权限模式",
     "tour.chat-basics.perm.body": "这里可切换当前对话使用的模型或外部助手，并设置权限级别——按需选择每次确认或更高自主度。",
     "tour.chat-basics.attach.title": "附件与原生识图",
     "tour.chat-basics.attach.body": "点击添加文档、代码或图片，支持视觉的主模型会直接观察图片内容，无需手动转述。",
@@ -104,7 +104,7 @@ var TOUR_TRANSLATIONS = {
     "tour.chat-basics.voice.title": "语音输入",
     "tour.chat-basics.voice.body": "点击麦克风直接语音转文字输入；语音识别与朗读偏好可在「设置 → 语音」中配置。",
     "tour.chat-basics.send.title": "权限确认与开始协作",
-    "tour.chat-basics.send.body": "执行读写或终端命令前，Agent 会通过权限卡片向你确认授权范围。",
+    "tour.chat-basics.send.body": "执行读写或终端命令前，Cyrene 会通过权限卡片向你确认授权范围。",
     "tour.chat-basics.send.p1": "清晰区分「允许这次」「本次会话内总是允许」与「拒绝」",
     "tour.chat-basics.send.p2": "同一次执行中符合范围的读取授权会自动复用，减少重复打断",
 
@@ -137,13 +137,13 @@ var TOUR_TRANSLATIONS = {
     "tour.knowledge-basics.tags.title": "标签云筛选",
     "tour.knowledge-basics.tags.body": "通过多维度标签快速交叉过滤文档，轻松找到目标资料。",
     "tour.knowledge-basics.embedding.title": "向量索引与来源引用",
-    "tour.knowledge-basics.embedding.body": "导入后的内容会在本地构建检索索引，供 Agent 在对话中精准检索。",
+    "tour.knowledge-basics.embedding.body": "导入后的内容会在本地构建检索索引，供 Cyrene 在对话中精准检索。",
     "tour.knowledge-basics.embedding.p1": "回答旁仅展示实际被引用的来源卡片，点击正文引用即可直达原文位置",
     "tour.knowledge-basics.embedding.p2": "支持 Zotero 同步与按需重建本地索引",
 
     // 7. memory-basics
     "tour.memory-basics.title": "长期记忆与技能学习",
-    "tour.memory-basics.desc": "管理 Agent 对你的长期理解：手动记录、项目共享记忆、自动沉淀与可控的技能学习。",
+    "tour.memory-basics.desc": "管理 Cyrene 对你的长期理解：手动记录、项目共享记忆、自动沉淀与可控的技能学习。",
     "tour.memory-basics.new.title": "新建记忆",
     "tour.memory-basics.new.body": "手动记录偏好、关键决策或事实背景，可指定分类、重要度与生效范围。",
     "tour.memory-basics.project.title": "项目共享记忆",
@@ -159,13 +159,13 @@ var TOUR_TRANSLATIONS = {
 
     // 8. schedule-basics
     "tour.schedule-basics.title": "日程与定时任务",
-    "tour.schedule-basics.desc": "用日/周/月视图统筹安排，并配置周期重复或 Cron 驱动的 Agent 自动任务。",
+    "tour.schedule-basics.desc": "用日/周/月视图统筹安排，并配置周期重复或 Cron 驱动的自动任务。",
     "tour.schedule-basics.views.title": "日 / 周 / 月视图",
     "tour.schedule-basics.views.body": "顶部视图切换器可在日、周、月视图间无缝切换，快速把控近期日程与任务排期。",
     "tour.schedule-basics.new.title": "新建日程或定时任务",
     "tour.schedule-basics.new.body": "点击新建按钮创建提醒事项或自动化执行任务，设置时间、关联项目与执行说明。",
     "tour.schedule-basics.repeat.title": "重复规则与 Cron 调度",
-    "tour.schedule-basics.repeat.body": "支持按日、周、月循环，或直接使用标准 Cron 表达式触发周期性 Agent 任务。",
+    "tour.schedule-basics.repeat.body": "支持按日、周、月循环，或直接使用标准 Cron 表达式触发周期性自动任务。",
     "tour.schedule-basics.repeat.p1": "适合每日简报、定时巡检、数据汇总等自动化场景",
     "tour.schedule-basics.repeat.p2": "每次触发的执行状态与历史记录都会保留以便追踪",
 
@@ -188,7 +188,7 @@ var TOUR_TRANSLATIONS = {
     "tour.plugins-hooks.hooks.title": "自动触发（Hooks）",
     "tour.plugins-hooks.hooks.body": "在「自动触发」中配置生命周期 Hook：决定在工具调用前后、会话启停等节点自动执行什么脚本或动作。",
     "tour.plugins-hooks.tips.title": "自然语言生成规则",
-    "tour.plugins-hooks.tips.body": "新建自定义触发规则时，只需选定触发时机并用自然语言描述期望动作，后台 Agent 会帮你生成并校验配置。",
+    "tour.plugins-hooks.tips.body": "新建自定义触发规则时，只需选定触发时机并用自然语言描述期望动作，Cyrene 会在后台帮你生成并校验配置。",
     "tour.plugins-hooks.tips.p1": "支持随时一键测试、启停与查看历史触发记录",
     "tour.plugins-hooks.tips.p2": "系统内置 Hook 与用户自定义规则分区展示，修改系统规则前有明确确认保护",
 
@@ -222,11 +222,11 @@ var TOUR_TRANSLATIONS = {
 
     // 13. browser-live
     "tour.browser-live.title": "实时浏览器控制",
-    "tour.browser-live.desc": "实时观看并接管内置浏览器：与 Agent 协同浏览网页、登录验证与抓取信息。",
+    "tour.browser-live.desc": "实时观看并接管内置浏览器：与 Cyrene 协同浏览网页、登录验证与抓取信息。",
     "tour.browser-live.open.title": "内置实时浏览器视图",
-    "tour.browser-live.open.body": "当 Agent 访问网页时，对话右侧会直接展示实时浏览器视图，并按任务独立隔离标签页，互不串页。",
+    "tour.browser-live.open.body": "当 Cyrene 访问网页时，对话右侧会直接展示实时浏览器视图，并按任务独立隔离标签页，互不串页。",
     "tour.browser-live.control.title": "随时接管与固定",
-    "tour.browser-live.control.body": "遇到需要手动登录、验证码或精细操作时，直接点击画面即可接管控制，完成后交回 Agent 继续。",
+    "tour.browser-live.control.body": "遇到需要手动登录、验证码或精细操作时，直接点击画面即可接管控制，完成后交回 Cyrene 继续。",
     "tour.browser-live.control.p1": "支持拖拽调宽、全屏查看或把当前网页固定到顶部岛",
     "tour.browser-live.control.p2": "重新打开已有浏览器面板会自动恢复对应任务的页面状态",
 
@@ -238,7 +238,7 @@ var TOUR_TRANSLATIONS = {
     "tour.remote-control.channels.title": "外部消息频道",
     "tour.remote-control.channels.body": "在「消息频道」中连接外部即时通讯渠道，即使离开电脑也能直接与 Cyrene 保持协作。",
     "tour.remote-control.tips.title": "安全与网络配置",
-    "tour.remote-control.tips.body": "所有远程访问与代理规则均可按需开关，在设置 → 连接与集成中集中管控。",
+    "tour.remote-control.tips.body": "所有远程访问与网络代理规则均可按需开关，在设置 → 连接与集成中集中管控。",
     "tour.remote-control.tips.p1": "支持配置网络代理与地图/办公等第三方服务集成",
     "tour.remote-control.tips.p2": "可随时撤销设备授权或临时关闭远程入口",
 

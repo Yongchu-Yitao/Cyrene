@@ -38,6 +38,7 @@
 
 #### 5. Settings and interface refinements
 
+- Refined Chinese product and assistant terminology, including consistent subagent labels and clearer wording in side chats, remote settings, plugins, onboarding and task prompts.
 - Settings content uses a workbench-style card with refined spacing, backgrounds, corners and layout. Switching categories resets the page to the top instead of carrying over the previous page's scroll position.
 - Improved breadcrumb, back-navigation and model-service detail transitions to reduce whole-title and content jumps during navigation.
 - Unified typography and themes across file, message, knowledge-library and model-configuration menus, including menus rendered in separate floating layers.

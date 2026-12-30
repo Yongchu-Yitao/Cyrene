@@ -125,7 +125,7 @@ class SubagentManager:
     def pending_detail(self) -> str:
         from cyrene.localization import localized
 
-        return localized("Waiting for subagents", "正在等待子 Agent")
+        return localized("Waiting for subagents", "正在等待子代理")
 
     @property
     def waiting_metadata(self) -> Mapping[str, Any]:

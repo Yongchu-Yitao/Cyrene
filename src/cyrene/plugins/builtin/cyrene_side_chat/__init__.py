@@ -62,7 +62,7 @@ plugin_pack = PluginPack(
             },
             "zh": {
                 "name": "侧边对话",
-                "description": "基于当前对话上下文分叉出的独立侧边对话，可通过划词或 /side 调出。",
+                "description": "基于当前对话开启的独立侧边对话，可通过划词或 /side 调出。",
             },
         },
     },

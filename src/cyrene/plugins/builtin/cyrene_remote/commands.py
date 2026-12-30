@@ -72,7 +72,7 @@ _REMOTE_SETTING_SECTIONS = (
     {"id": "agent", "label": "Agent", "label_zh": "Agent"},
     {"id": "context", "label": "Context & permissions", "label_zh": "上下文与权限"},
     {"id": "models", "label": "Models", "label_zh": "模型"},
-    {"id": "execution", "label": "Sub-agent execution", "label_zh": "子 Agent 执行"},
+    {"id": "execution", "label": "Sub-agent execution", "label_zh": "子代理执行"},
     {"id": "discussion", "label": "Multi-agent discussion", "label_zh": "多 Agent 讨论"},
     {"id": "skills", "label": "Skills", "label_zh": "技能"},
     {"id": "channels", "label": "Channels", "label_zh": "频道"},
@@ -232,7 +232,7 @@ _REMOTE_SETTING_FIELDS = (
         description_zh="个人助理的主动跟进偏好。", default=True,
     ),
     _remote_setting_field(
-        "spawn_policy", "agent", "enum", "Sub-agent policy", "子 Agent 策略",
+        "spawn_policy", "agent", "enum", "Sub-agent policy", "子代理策略",
         default="conservative",
         options=[
             _option("off", "Off", "关闭"),
