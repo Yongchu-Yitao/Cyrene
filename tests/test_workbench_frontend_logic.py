@@ -5082,7 +5082,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "var hasRuntimeGuidance = running && (!!draft.trim() || attachments.length > 0 || uploading);" in composer
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
-    assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
+    assert "输入内容以引导正在运行的助手" in workbench_i18n_source()
     assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
 
 
@@ -5730,7 +5730,7 @@ def test_agent_chat_flow_glint_is_semantic_transient_and_reduced_motion_safe():
     assert "AGENT_CONTROL_FLOW_CYCLE_MS = 3200" in surface
     assert "prefers-reduced-motion:reduce" in surface
     assert "@media (prefers-reduced-motion: reduce)" in css
-    assert '"workbenchChat.agentFlow.typing": "Agent 正在输入消息"' in i18n
+    assert '"workbenchChat.agentFlow.typing": "助手正在输入消息"' in i18n
 
 
 def test_agent_terminal_control_reuses_surface_glint_and_visible_terminal_is_unambiguous():
@@ -7397,7 +7397,7 @@ def test_workbench_chat_errors_keep_i18n_metadata_and_localize_known_codes():
         '"workbenchChat.error.processRestarted": "Cyrene restarted',
         '"workbenchChat.error.processRestarted": "Cyrene 在消息完成前重启了',
         '"workbenchChat.error.driverFailed": "The agent run stopped unexpectedly.',
-        '"workbenchChat.error.driverFailed": "Agent 运行意外停止，',
+        '"workbenchChat.error.driverFailed": "助手运行意外停止，',
     ):
         assert expected in i18n
 
@@ -8994,8 +8994,8 @@ def test_workbench_chat_quick_actions_include_manual_context_compaction():
     assert result == [
         "压缩对话",
         "正在压缩…",
-        "Agent 正在工作，请等待当前运行完成后再压缩。",
-        "请先回答 Agent 的问题，再压缩对话。",
+        "助手正在处理，请等待当前运行完成后再压缩。",
+        "请先回答助手的问题，再压缩对话。",
         "当前对话没有工具调用，无需主动压缩。",
         "后台正在蒸馏上下文，请稍后再试。",
     ]
