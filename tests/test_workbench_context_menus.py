@@ -35,8 +35,11 @@ def test_browser_tab_picker_floats_in_a_native_view_without_obscuring_the_page()
     assert "bridge.setTabPicker" in split
     assert "workbench:browser-obscured" not in split
     assert "screenshot" not in split
-    assert 'effectiveMode === "maximized" && !hasNativeTabPicker && maximizedPickerOpen' in chat
-    assert "!hasNativeTabPicker && pickerOpen && <div" in split
+    assert "wbcShouldRenderMaximizedBrowserMenu(effectiveMode, hasNativeTabPicker, maximizedPickerOpen, displayBrowserTabs)" in chat
+    assert 'effectiveMode === "maximized" && !hasNativeTabPicker && open && Array.isArray(tabs) && tabs.length > 0' in chat
+    assert "canShowInlineBrowserPicker(hasNativeTabPicker, pickerOpen, liveTabs) && <div" in split
+    helpers = frontend_module_source("features/chat/split-picker-helpers.mjs")
+    assert "!hasNativeTabPicker && pickerOpen && Array.isArray(tabs) && tabs.length > 0" in helpers
     assert "const BROWSER_TAB_PICKER_HTML" in main
     native_view = (ROOT / "electron/browser/browser-tab-picker-owner.js").read_text(encoding="utf-8").split("  ensureTabPickerView() {", 1)[1].split(
         "  pushTabPickerState() {", 1

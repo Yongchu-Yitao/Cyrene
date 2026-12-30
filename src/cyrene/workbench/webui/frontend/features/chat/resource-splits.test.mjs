@@ -4,7 +4,9 @@ import test from "node:test"
 import vm from "node:vm"
 import { transformSync } from "esbuild"
 import React from "react"
-import * as splitPickerHelpers from "./split-picker-helpers.mjs"
+import { canShowInlineBrowserPicker, ensurePickerItems, splitPickerButtonProps } from "./split-picker-helpers.mjs"
+
+const splitPickerHelpers = { canShowInlineBrowserPicker, ensurePickerItems, splitPickerButtonProps }
 
 function loadModule(relativePath, overrides = {}) {
   const source = readFileSync(new URL(relativePath, import.meta.url), "utf8")

@@ -1835,7 +1835,8 @@ def test_workbench_artifacts_use_the_shared_resizable_split_preview():
     assert "<WbcSideAgentSplitResizer width={width} onResize={onResize} splitSide={splitSide} onClose={onClose} />" in source
     assert "<WbcSideSplitGrip" not in source
     assert 'className="wbc-side-agent-split wbc-artifact-split"' in artifact_split
-    assert 'className="wbc-side-agent-split-picker"' in artifact_split
+    assert "splitPickerButtonProps(files.length > 0, pickerOpen, setPickerOpen)" in artifact_split
+    assert 'className: "wbc-side-agent-split-picker"' in frontend_module_source("features/chat/split-picker-helpers.mjs")
     assert "files.map(function (item, index)" in artifact_split
     assert "<WbcViewerTab" in artifact_split
     assert "file={file}" in artifact_split
