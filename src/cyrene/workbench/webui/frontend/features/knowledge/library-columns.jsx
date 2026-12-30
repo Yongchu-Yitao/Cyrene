@@ -29,7 +29,8 @@ function libraryContextMenuTheme() {
   [
     "--wb-card-bg", "--wb-surface", "--wb-line", "--wb-line-2",
     "--wb-text", "--wb-muted", "--wb-faint", "--wb-accent",
-    "--wb-row-hover-bg", "--wb-red", "--wb-ui-font-scale",
+    "--wb-row-hover-bg", "--wb-red", "--wb-ui-font-scale", "--wb-font",
+    "--wb-flyout-bg", "--wb-flyout-border", "--wb-flyout-radius", "--wb-flyout-shadow",
   ].forEach(function (name) { portalTheme[name] = computedTheme.getPropertyValue(name); });
   portalTheme.fontFamily = computedTheme.fontFamily;
   portalTheme.colorScheme = computedTheme.colorScheme;

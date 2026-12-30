@@ -2,9 +2,10 @@ import { WORKBENCH_GOAL_EN } from "./goal-translations.jsx"
 import { WORKBENCH_GRAPH_EN } from "./graph-translations.jsx"
 import { WORKBENCH_DOCTOR_EN } from "./doctor-translations.jsx"
 import { WORKBENCH_PACKS_EN } from "./pack-translations.jsx"
+import { WORKBENCH_VIEWER_SELECT_EN } from "./viewer-select-translations.jsx"
 export const WORKBENCH_TRANSLATIONS_EN = {
   ...WORKBENCH_GOAL_EN,
-  ...WORKBENCH_GRAPH_EN, ...WORKBENCH_DOCTOR_EN, ...WORKBENCH_PACKS_EN,
+  ...WORKBENCH_GRAPH_EN, ...WORKBENCH_DOCTOR_EN, ...WORKBENCH_PACKS_EN, ...WORKBENCH_VIEWER_SELECT_EN,
     "settings.page.preferences": "Preferences",
     "settings.page.modelsGroup": "Models and assistant",
     "settings.page.connections": "Connections and services",
@@ -2749,7 +2750,7 @@ export const WORKBENCH_TRANSLATIONS_EN = {
     "workbenchChat.codeBlock.copied": "Copied!",
     "workbenchChat.codeBlock.copyFailed": "Failed",
     "workbenchChat.codeBlock.edit": "Edit",
-    "workbenchChat.codeBlock.editTitle": "Open in editor",
+    "workbenchChat.codeBlock.editTitle": "Edit inline",
     "workbenchChat.voicePlayback": "Read aloud",
     "workbenchChat.voicePlaybackStop": "Stop reading",
     "workbenchChat.voicePlaybackFailed": "Could not play speech: {error}",

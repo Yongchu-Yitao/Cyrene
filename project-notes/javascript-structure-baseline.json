@@ -300,8 +300,8 @@
     "decisions": 32
   },
   "src/cyrene/workbench/webui/build-jsx.mjs::build": {
-    "lines": 194,
-    "decisions": 25,
+    "lines": 205,
+    "decisions": 27,
     "nesting": 6
   },
   "src/cyrene/workbench/webui/frontend/code/editor.jsx::<anonymous>": {
@@ -1552,13 +1552,13 @@
     "decisions": 40
   },
   "src/cyrene/workbench/webui/frontend/shared/pdf/bridge.jsx::<anonymous>": {
-    "lines": 365
+    "lines": 696
   },
   "src/cyrene/workbench/webui/frontend/shared/pdf/bridge.jsx::<anonymous>.pdfjsInstallCopyFix.<anonymous>": {
     "decisions": 35
   },
   "src/cyrene/workbench/webui/frontend/shared/pdf/bridge.jsx::<anonymous>.pdfjsInstallSelectionSanitizer.sanitizePage": {
-    "decisions": 32
+    "decisions": 58
   },
   "src/cyrene/workbench/webui/frontend/shared/search/overlay.jsx::SearchOverlay": {
     "lines": 721,
@@ -1960,5 +1960,18 @@
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcMain.<anonymous>#10": {
     "lines": 100
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/transcript-resize.mjs::TranscriptResizeProtection": {
+    "fields": 27
+  },
+  "src/cyrene/workbench/webui/frontend/shared/pdf/bridge.jsx::<anonymous>.pdfjsSetupViewer": {
+    "lines": 219,
+    "subscriptions": 13
+  },
+  "src/cyrene/workbench/webui/frontend/shared/pdf/bridge.jsx::<anonymous>.pdfjsSetupViewer.syncOffscreenTextLayers": {
+    "decisions": 23
+  },
+  "src/cyrene/workbench/webui/frontend/shared/pdf/bridge.jsx::<anonymous>.pdfjsInstallSelectionSanitizer": {
+    "lines": 129
   }
 }

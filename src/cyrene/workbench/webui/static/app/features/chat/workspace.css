@@ -581,12 +581,47 @@ html[data-performance-mode="on"] .wbc-composer .wb-chip:first-child {
 }
 
 /* Settings is a first-class workbench module. Its left navigation uses the
-   same floating-card geometry as Profile while the forms keep their existing
-   controls and save behavior in a wider, independently scrolling canvas. */
+   same floating-card geometry as Profile while its content area reuses the
+   shared split-pane card (WbcPaneCardFrame / .wbc-pane-card). */
 
 .settings-overlay .settings-overlay-body {
   display: grid;
   grid-template-columns: var(--wb-rail-w) minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  transition: grid-template-columns var(--wb-sidebar-motion-duration) var(--wb-sidebar-motion-ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-overlay .settings-overlay-body {
+    transition: none;
+  }
+}
+
+.settings-overlay .settings-content-card-slot {
+  --wbc-panel-surface: var(--wb-floating-rail-bg);
+  --wbc-control-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.028),
+    0 5px 14px rgba(15, 23, 42, 0.02);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  padding: var(--wb-floating-card-top-gap) 12px var(--wb-floating-card-bottom-gap) 8px;
+}
+
+html[data-theme="dark"] .settings-overlay .settings-content-card-slot {
+  --wbc-panel-surface: #17181c;
+  --wbc-control-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.14),
+    0 5px 14px rgba(0, 0, 0, 0.09);
+}
+
+.settings-overlay .settings-content-card-slot > .wbc-pane-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
@@ -647,6 +682,9 @@ html[data-performance-mode="on"] .wbc-composer .wb-chip:first-child {
 }
 
 .settings-overlay .settings-overlay-content {
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
   padding: 30px clamp(28px, 4vw, 68px) 72px;
   background: transparent;
 }
@@ -737,6 +775,12 @@ html[data-performance-mode="on"] .wbc-composer .wb-chip:first-child {
     width: auto;
     min-width: max-content;
     padding: 0 12px;
+  }
+
+  .settings-overlay .settings-content-card-slot {
+    flex: 1 1 auto;
+    height: auto;
+    padding: 10px 12px var(--wb-floating-card-bottom-gap);
   }
 
   .settings-overlay .settings-overlay-content {

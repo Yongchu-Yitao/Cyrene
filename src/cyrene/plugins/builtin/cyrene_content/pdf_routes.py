@@ -447,6 +447,7 @@ def _PDF_VIEWER_HTML(pdf_url: str, pdf_name_raw: str, language: str = "en") -> s
 <link rel="stylesheet" href="/static/app/pdfjs/pdf_viewer.css">
 <style>
   * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+  :where(*:focus, *:focus-visible) {{ outline: none; }}
   html, body {{ width: 100%; height: 100%; overflow: hidden; background: #404040; }}
   #pdfContainer {{ position: relative; width: 100%; height: 100%; overflow: auto; }}
   #pdfContainer .pdfViewer .page {{

@@ -2073,7 +2073,7 @@ function useConnectionMenuLifecycle(v) {
     function createService(){addConnection();setPane("connection");setInDetail(true)}
     const local=selected&&isLocalConnection(selected),oauthConnection=selected&&isCodexConnection(selected);
     const breadcrumb = inDetail && selected
-      ? <SettingsBreadcrumb key={selected.id} direction="forward" parent={t("settings.modelServices")} current={connectionDisplayName(selected, props)}
+      ? <SettingsBreadcrumb direction="forward" parent={t("settings.modelServices")} current={connectionDisplayName(selected, props)}
           onBack={() => { setInDetail(false); setPane("models"); }}/>
       : visitedDetail.current && props.breadcrumb ? React.cloneElement(props.breadcrumb, { direction: "back" }) : props.breadcrumb;
     return <>{breadcrumb}<div id="setting-model-services" className="settings-panel settings-panel-wide wb-model-config-page svc">

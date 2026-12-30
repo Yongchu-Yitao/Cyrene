@@ -332,3 +332,26 @@ def test_general_settings_has_opt_in_external_agent_proxy():
     assert i18n.count('"settings.proxySearch"') == 2
     assert i18n.count('"settings.proxyBrowser"') == 2
     assert i18n.count('"settings.proxyExtensions"') == 2
+
+
+def test_settings_content_reuses_shared_split_pane_card_surface():
+    settings = workbench_settings_source()
+    styles = workbench_style_source()
+
+    assert 'import { WbcPaneCardFrame } from "./features/chat/split-pane.jsx"' in settings
+    assert '<div className="settings-content-card-slot"><WbcPaneCardFrame card={{ id: "settings-content", kind: "settings" }}>' in settings
+    assert '<main className="settings-overlay-content main-region" data-settings-active-tab={tab}' in settings
+    assert 'html[data-theme="light"] .settings-overlay-content {' not in styles
+
+    slot_css = styles.split(".settings-overlay .settings-content-card-slot {", 1)[1].split("}", 1)[0]
+    dark_slot_css = styles.split(
+        'html[data-theme="dark"] .settings-overlay .settings-content-card-slot {', 1
+    )[1].split("}", 1)[0]
+    card_css = styles.split(".settings-overlay .settings-content-card-slot > .wbc-pane-card {", 1)[1].split("}", 1)[0]
+
+    assert "--wbc-panel-surface: var(--wb-floating-rail-bg);" in slot_css
+    assert "padding: var(--wb-floating-card-top-gap) 12px var(--wb-floating-card-bottom-gap) 8px;" in slot_css
+    assert "--wbc-panel-surface: #17181c;" in dark_slot_css
+    assert "flex: 1;" in card_css
+    assert "display: flex;" in card_css
+    assert "flex-direction: column;" in card_css

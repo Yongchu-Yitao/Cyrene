@@ -1,5 +1,6 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
-import { useWbcState, wbcErrorText, wbcNormalizePaneLayout, wbcPaneCardLocation, wbcT } from "../../workbench-chat.jsx"
+import { useWbcEffect, useWbcRef, useWbcState, wbcErrorText, wbcNormalizePaneLayout, wbcPaneCardLocation, wbcT } from "../../workbench-chat.jsx"
+import { runPaneSwapTransition } from "./pane-swap-transition.jsx"
 
 function wbcSubscribeTerminalRefresh(projectId, refreshTerminals) {
   var frame = 0;
@@ -28,12 +29,140 @@ function wbcSubscribeTerminalRefresh(projectId, refreshTerminals) {
   };
 }
 
+function normalizeTerminalCommand(code, language) {
+  var text = String(code || "").replace(/\r\n/g, "\n").replace(/\n+$/, "");
+  if (!text.trim()) return "";
+  var lang = String(language || "").toLowerCase();
+  if (lang === "console" || lang === "terminal") {
+    var lines = text.split("\n");
+    var hasPrompt = lines.some(function (line) { return /^\s*\$\s+/.test(line); });
+    if (hasPrompt) {
+      text = lines
+        .filter(function (line) { return /^\s*\$\s+/.test(line); })
+        .map(function (line) { return line.replace(/^\s*\$\s+/, ""); })
+        .join("\n");
+    }
+  }
+  return text ? text + "\n" : "";
+}
+
+function sendTerminalCommandInput(terminalId, commandText) {
+  return fetch("/api/terminals/" + encodeURIComponent(terminalId) + "/input", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ data: commandText }),
+  }).then(function (response) {
+    if (response.ok) return response.json();
+    return response.json().catch(function () { return {}; }).then(function (payload) {
+      throw new Error(String(payload.detail || payload.error || response.statusText || wbcT("terminal.requestFailed", "Terminal request failed")));
+    });
+  });
+}
+
+function pickRunningTerminal(items, activeId) {
+  var list = Array.isArray(items) ? items : [];
+  if (activeId) {
+    var active = list.find(function (item) {
+      return String(item.id) === String(activeId) && String(item.status || "running") === "running";
+    });
+    if (active) return active;
+  }
+  return list.find(function (item) {
+    return String(item.status || "running") === "running";
+  }) || null;
+}
+
+function fetchTerminalScreen(terminalId) {
+  return fetch("/api/terminals/" + encodeURIComponent(terminalId) + "/screen", { cache: "no-store" })
+    .then(function (response) { return response.ok ? response.json() : null; })
+    .catch(function () { return null; });
+}
+
+function estimateSplitTerminalCols() {
+  var width = typeof window !== "undefined" ? window.innerWidth : 1200;
+  return Math.max(56, Math.min(140, Math.floor((width * 0.44) / 8.5)));
+}
+
+function waitForTerminalPromptReady(terminalId, createdFresh) {
+  var startAt = Date.now();
+  var minDelay = createdFresh ? 400 : 120;
+  var deadline = startAt + (createdFresh ? 3200 : 800);
+  var stableCols = 0;
+
+  return new Promise(function (resolve) {
+    function poll() {
+      var elapsed = Date.now() - startAt;
+      if (!createdFresh && elapsed >= minDelay) { resolve(); return; }
+      fetchTerminalScreen(terminalId).then(function (snapshot) {
+        var now = Date.now();
+        var text = String(snapshot && snapshot.screenText || "").trim();
+        var cols = Number(snapshot && snapshot.cols || 0);
+        if (now >= deadline) { resolve(); return; }
+        if (text && now - startAt >= minDelay) {
+          if (stableCols && cols === stableCols) { resolve(); return; }
+          stableCols = cols || 1;
+        }
+        window.setTimeout(poll, 110);
+      });
+    }
+    window.setTimeout(poll, minDelay);
+  });
+}
+
+function useWbcCodeBlockRunner(projectId, enabled, terminalsRef, activeIdRef, terminalClient, updateSummary) {
+  useWbcEffect(function () {
+    function onRunCodeBlock(event) {
+      var detail = event && event.detail;
+      if (!detail || typeof detail.code !== "string") return;
+      detail.handled = true;
+      var finishOk = typeof detail.onSuccess === "function" ? detail.onSuccess : function () {};
+      var finishErr = typeof detail.onError === "function" ? detail.onError : function () {};
+      var commandText = normalizeTerminalCommand(detail.code, detail.language);
+      if (!commandText) { finishErr(); return; }
+      if (!enabled || !projectId) {
+        workbenchServices.feedback().showToast(wbcT("workbenchChat.codeBlock.terminalUnavailable", "Terminal is unavailable in this project."), "error");
+        finishErr();
+        return;
+      }
+      var existing = pickRunningTerminal(terminalsRef.current, activeIdRef.current);
+      var createdFresh = !existing;
+      var terminalPromise = existing
+        ? Promise.resolve(existing)
+        : terminalClient.create(projectId, { cols: estimateSplitTerminalCols() }).then(function (terminal) {
+          updateSummary(terminal);
+          return terminal;
+        });
+
+      terminalPromise.then(function (terminal) {
+        if (!terminal || !terminal.id) throw new Error(wbcT("terminal.requestFailed", "Terminal request failed"));
+        window.dispatchEvent(new CustomEvent("cyrene:workbench-navigate", {
+          detail: { type: "terminal", terminalId: terminal.id, side: "right" },
+        }));
+        return waitForTerminalPromptReady(terminal.id, createdFresh).then(function () {
+          return sendTerminalCommandInput(terminal.id, commandText);
+        });
+      }).then(function () {
+        finishOk();
+      }).catch(function (err) {
+        workbenchServices.feedback().showToast(wbcErrorText(err), "error");
+        finishErr(err);
+      });
+    }
+    window.addEventListener("cyrene:run-code-block", onRunCodeBlock);
+    return function () { window.removeEventListener("cyrene:run-code-block", onRunCodeBlock); };
+  }, [projectId, enabled]);
+}
+
 function useWbcTerminalCatalog(projectId, enabled) {
   var terminalClient = workbenchServices.terminal().Client;
   var [terminals, setTerminals] = useWbcState([]);
   var [terminalsLoading, setTerminalsLoading] = useWbcState(false);
   var [activeTerminalId, setActiveTerminalId] = useWbcState("");
   var [loadedProjectId, setLoadedProjectId] = useWbcState("");
+  var terminalsRef = useWbcRef([]);
+  var activeIdRef = useWbcRef("");
+  terminalsRef.current = terminals;
+  activeIdRef.current = activeTerminalId;
 
   function refresh(options) {
     if (!enabled || !projectId) {
@@ -95,6 +224,8 @@ function useWbcTerminalCatalog(projectId, enabled) {
       return null;
     });
   }
+
+  useWbcCodeBlockRunner(projectId, enabled, terminalsRef, activeIdRef, terminalClient, updateSummary);
 
   return {
     client: terminalClient,
@@ -230,15 +361,24 @@ function pruneDeletedTerminalFromLayouts(current, terminalId, restoreMap) {
 
 function finalizeDeletedTerminalState(context, terminalId) {
   var id = String(terminalId || "");
-  context.setTerminals(function (current) {
-    return current.filter(function (item) { return String(item.id) !== id; });
-  });
-  context.setActiveTerminalId(function (current) {
-    return String(current) === id ? "" : current;
-  });
-  context.setPaneLayoutsByChat(function (current) {
-    return pruneDeletedTerminalFromLayouts(current, id, context.paneLayoutRestoreRef && context.paneLayoutRestoreRef.current);
-  });
+  function commit() {
+    window.dispatchEvent(new CustomEvent("workbench:pane-layout-change"));
+    context.setTerminals(function (current) {
+      return current.filter(function (item) { return String(item.id) !== id; });
+    });
+    context.setActiveTerminalId(function (current) {
+      return String(current) === id ? "" : current;
+    });
+    context.setPaneLayoutsByChat(function (current) {
+      return pruneDeletedTerminalFromLayouts(current, id, context.paneLayoutRestoreRef && context.paneLayoutRestoreRef.current);
+    });
+  }
+  var page = typeof document !== "undefined" ? document.querySelector(".wbc-page") : null;
+  if (page) {
+    runPaneSwapTransition(page, commit, { cloneOnlyIds: ["terminal:" + id] });
+  } else {
+    commit();
+  }
 }
 
 function wbcDeleteTerminal(context, terminalId) {

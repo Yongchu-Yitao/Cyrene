@@ -38,7 +38,8 @@ def test_pluginized_side_chat_opens_instant_draft_and_aligns_with_main_ui():
     assert "<WbcComposer" not in pane
     assert "composerExcludeClientCommands: SIDE_CHAT_EXCLUDE_COMMANDS" in pane
     assert 'SIDE_CHAT_EXCLUDE_COMMANDS = ["side"]' in pane
-    assert "composerAutoFocus: true" in pane
+    assert "composerAutoFocus: autoFocus !== false" in pane
+    assert "autoFocus: !initialSubmission" in pane
     assert 'composerDraftNamespace: "side-chat:"' in pane
     assert "WbcSideChatHeader" in pane
     assert "WbcSideChatQuote" in pane

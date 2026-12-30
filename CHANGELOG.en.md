@@ -2,6 +2,47 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.5.0] - 2026-12-30
+
+### Features and interface updates
+
+#### 1. Ask about and edit content directly from file previews
+
+- Select text or drag an area in the file viewer to request an edit, analyze the selection or quote it into the composer, reducing copying and repeated explanations of where a change belongs.
+- Selection handling covers PDF, Word, presentations, code, text, Markdown, HTML and image previews, retaining applicable page numbers, line ranges, nearby text and region locations. Supported previews identify selected page elements and attach a cropped image when capture is available.
+- Queue multiple selections, add an edit note to each and send them together. Remove individual references or locate them in the source file, with matching highlights in the preview.
+- Selection references work with regular conversations, the personal assistant and side-chat drafts and submissions. During an active task, submit selected content and edit notes as guidance without starting a separate turn.
+- Messages retain file and selection references for retries. Selection-only requests are supported, using file information to seed a new conversation title.
+- File changes refresh the corresponding preview and attempt to restore the reading position. Edits requested from exported attachments attempt to resolve the original work file instead of modifying only an exported copy.
+
+#### 2. Code-block editing and terminal execution
+
+- Code blocks gain a floating action bar for copying, inline editing, restoring original content and opening the side editor. Finish or cancel edits with visible editing state.
+- Shell, PowerShell and other command blocks can send commands to a project terminal, reusing a running terminal or opening a new one on the right. Commands wait for terminal readiness, with success or failure feedback.
+- Applicable terminal examples have prompt markers removed so sample output is less likely to be sent as commands. Projects without terminal support show a clear explanation.
+- Refined code typography, line numbers, backgrounds, borders, controls and edit transitions. Horizontal scrollbars appear as needed to leave more room for long code.
+
+#### 3. PDF and file reading
+
+- Reworked preview toolbars, selection menus, edit-note popovers and quoted-selection chips, with consistent light/dark themes, narrow-panel layouts and scrollbar presentation.
+- Improved PDF zooming, text selection and region navigation, reducing repeated loads and position jumps during zoom and split-view changes. Document selections connect to the new quote, analyze and edit workflow.
+- Reduced interface work when opening PDFs, resizing windows and dragging panels, avoiding unnecessary refreshes of offscreen pages and idle text layers for smoother simultaneous document reading and workbench use.
+- Delay disposal of preview content still needed by a pane transition so PDF and other file previews do not disappear abruptly during the animation.
+
+#### 4. Long conversations and split-view continuity
+
+- Preserve the reading position when opening, closing or swapping panes, anchoring historical reading to the same message or paragraph while retaining bottom-following behavior for current output.
+- Improved long-conversation layout during window resizing and divider dragging, reducing repeated reflow of offscreen content. Normal layout returns afterward while preserving selection and editing interactions.
+- Expanding or collapsing activity records is less likely to be mistaken for deliberate upward reading, avoiding unrelated history loads and scroll-state changes.
+- Pane animations retain scroll state across conversations, files, code editors and terminals, improving panel swaps, content reuse and size restoration with fewer jumps.
+
+#### 5. Settings and interface refinements
+
+- Settings content uses a workbench-style card with refined spacing, backgrounds, corners and layout. Switching categories resets the page to the top instead of carrying over the previous page's scroll position.
+- Improved breadcrumb, back-navigation and model-service detail transitions to reduce whole-title and content jumps during navigation.
+- Unified typography and themes across file, message, knowledge-library and model-configuration menus, including menus rendered in separate floating layers.
+- Refined mobile drawers, resource panels, memory and knowledge-library spacing and borders, with improved coordination between file scrolling and drawer gestures. Updated focus appearance in remote desktop, recovery and Office panels.
+
 ## [0.9.4.8] - 2026-12-30
 
 ### Features and interface updates

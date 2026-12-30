@@ -157,7 +157,21 @@ function WbcSideChatQuote({ quote, inComposer, onRemove }) {
   );
 }
 
+function payloadSelections(payload) {
+  return payload && Array.isArray(payload.viewerSelections) ? payload.viewerSelections : [];
+}
+
+function makeOptimisticSideUserMessage(question, attachments, viewerSelections) {
+  var msg = {
+    id: "side_pending_" + Date.now(), role: "user", content: question, attachments: attachments,
+    createdAt: new Date().toISOString(), optimistic: true,
+  };
+  if (viewerSelections.length) msg.viewerSelections = viewerSelections;
+  return msg;
+}
+
 function buildSideChatSendPayload(chat, payload) {
+  var selections = payloadSelections(payload);
   var base = {
     message: String(payload && payload.message || "").trim(),
     attachments: payload && Array.isArray(payload.attachments) ? payload.attachments : [],
@@ -165,6 +179,7 @@ function buildSideChatSendPayload(chat, payload) {
     model: String((payload && payload.model) || (chat && chat.modelSelectionId) || ""),
     reasoningEffort: String((payload && payload.reasoningEffort) || (chat && chat.reasoningEffort) || ""),
   };
+  if (selections.length) base.viewerSelections = selections;
   if (payload && typeof payload.boost === "boolean") base.boost = payload.boost;
   return base;
 }
@@ -236,16 +251,25 @@ function useSideChatActions(ctx) {
     var current = ctx.chatRef.current;
     var question = String(payload && payload.message || "").trim();
     var attachments = payload && Array.isArray(payload.attachments) ? payload.attachments : [];
-    if ((!question && !attachments.length) || !current || isCurrentRunning(current)) return;
+    var viewerSelections = payloadSelections(payload);
+    if ((!question && !attachments.length && !viewerSelections.length) || !current || isCurrentRunning(current)) return;
     ctx.setError("");
     var sendPayload = buildSideChatSendPayload(current, payload);
     if (isSideChatDraft(current)) {
-      var optimistic = { id: "side_pending_" + Date.now(), role: "user", content: question, attachments: attachments, createdAt: new Date().toISOString(), optimistic: true };
-      ctx.onUpdate(Object.assign({}, current, { status: "running", messages: (current.messages || []).concat([optimistic]) }));
+      var hasOptimistic = Array.isArray(current.messages) && current.messages.some(function (m) { return m && m.optimistic; });
+      if (!hasOptimistic) {
+        var optimistic = makeOptimisticSideUserMessage(question, attachments, viewerSelections);
+        ctx.onUpdate(Object.assign({}, current, { status: "running", messages: (current.messages || []).concat([optimistic]) }));
+      }
       ctx.onEnsurePersisted(current).then(function (persisted) {
         if (!persisted || !persisted.id) return;
-        ctx.chatRef.current = persisted;
-        return ctx.runtimeEngine.start(persisted.id, sendPayload, WorkbenchChatModel);
+        var clean = Object.assign({}, persisted, {
+          messages: (Array.isArray(persisted.messages) ? persisted.messages : []).filter(function (m) { return m && !m.optimistic; }),
+        });
+        ctx.chatRef.current = clean;
+        var started = ctx.runtimeEngine.start(persisted.id, sendPayload, WorkbenchChatModel);
+        ctx.onUpdate(clean);
+        return started;
       }).catch(function (err) {
         ctx.onUpdate(Object.assign({}, current, { status: "idle" }));
         ctx.setError(wbcErrorText(err));
@@ -254,11 +278,12 @@ function useSideChatActions(ctx) {
     }
     ctx.runtimeEngine.start(current.id, sendPayload, WorkbenchChatModel);
   }
-  function guide(message, attachments) {
+  function guide(message, attachments, viewerSelections) {
     var current = ctx.chatRef.current;
     var text = String(message || "").trim();
-    if (!current || !isCurrentRunning(current) || (!text && !(attachments || []).length)) return Promise.resolve(null);
-    return WorkbenchChatModel.sendGuidance(current.id, text, "guide_" + Date.now(), attachments || []).then(function (res) {
+    var selections = Array.isArray(viewerSelections) ? viewerSelections : [];
+    if (!current || !isCurrentRunning(current) || (!text && !(attachments || []).length && !selections.length)) return Promise.resolve(null);
+    return WorkbenchChatModel.sendGuidance(current.id, text, "guide_" + Date.now(), attachments || [], selections).then(function (res) {
       if (res && res.userMessage) ctx.onUpdate(Object.assign({}, current, { messages: wbcMergeChronologicalMessages(current.messages || [], [res.userMessage]) }));
       return res;
     }).catch(function (err) { ctx.setError(wbcErrorText(err)); throw err; });
@@ -293,7 +318,7 @@ function sideChatHasMessages(sideChat, draft, chatId, runtimeEngine) {
   return Boolean(!draft && chatId && runtimeEngine.isRunning && runtimeEngine.isRunning(chatId));
 }
 
-function buildSideChatSurface({ sideChat, sideChats, draft, chatId, composerKey, runtimeEngine, onSelect, onCreateNew, onDelete, onUpdate }) {
+function buildSideChatSurface({ sideChat, sideChats, draft, chatId, composerKey, runtimeEngine, autoFocus, onSelect, onCreateNew, onDelete, onUpdate }) {
   var hasMessages = sideChatHasMessages(sideChat, draft, chatId, runtimeEngine);
   var sourceQuote = sideChat ? sideChat.sourceQuote : "";
   var header = (
@@ -314,11 +339,38 @@ function buildSideChatSurface({ sideChat, sideChats, draft, chatId, composerKey,
     composerKey: "side-chat-composer:" + composerKey,
     composerDraftNamespace: "side-chat:",
     composerExcludeClientCommands: SIDE_CHAT_EXCLUDE_COMMANDS,
-    composerAutoFocus: true,
+    composerAutoFocus: autoFocus !== false,
     composerPlaceholder: sideChatComposerPlaceholder(sideChat),
     composerLeadingAttachment: !hasMessages && sourceQuote ? (
       <WbcSideChatQuote quote={sourceQuote} inComposer={true} onRemove={removeQuote} />
     ) : null,
+  };
+}
+
+function scheduleAfterPaneSwap(callback) {
+  var isSwapping = typeof document !== "undefined" && Boolean(document.querySelector(".wbc-page[data-pane-swapping]"));
+  if (!isSwapping) {
+    callback();
+    return function () {};
+  }
+  var done = false;
+  var timer = 0;
+  function run() {
+    if (done) return;
+    done = true;
+    window.clearTimeout(timer);
+    window.removeEventListener("workbench:browser-layout", onSwapEvent);
+    callback();
+  }
+  function onSwapEvent(event) {
+    if (event && event.detail && event.detail.force) run();
+  }
+  window.addEventListener("workbench:browser-layout", onSwapEvent);
+  timer = window.setTimeout(run, 420);
+  return function () {
+    done = true;
+    window.clearTimeout(timer);
+    window.removeEventListener("workbench:browser-layout", onSwapEvent);
   };
 }
 
@@ -335,15 +387,31 @@ function WbcSideChatPane({ sideChat, sideChats, project, runtimeEngine, initialS
   useSideChatCompletionSync(draft ? "" : chatId, runtimeEngine, function (id) { refreshRef.current(id, true); }, setError);
   var composerKey = sideChatComposerKey(sideChat);
   var actions = useSideChatActions({ chatRef: chatRef, runtimeEngine: runtimeEngine, setError: setError, onUpdate: onUpdate, onEnsurePersisted: onEnsurePersisted });
+  var actionsRef = useWbcRef(actions);
+  actionsRef.current = actions;
+  var pendingSubmitCancelRef = useWbcRef(null);
+
+  useWbcEffect(function () {
+    return function () {
+      if (pendingSubmitCancelRef.current) {
+        pendingSubmitCancelRef.current();
+        pendingSubmitCancelRef.current = null;
+      }
+    };
+  }, []);
 
   useWbcEffect(function () {
     if (!initialSubmission || consumedRef.current === chatId) return;
     consumedRef.current = chatId;
+    var payload = initialSubmission;
     if (onConsumeInitialSubmission) onConsumeInitialSubmission(composerKey);
-    actions.submit(initialSubmission);
+    pendingSubmitCancelRef.current = scheduleAfterPaneSwap(function () {
+      pendingSubmitCancelRef.current = null;
+      actionsRef.current.submit(payload);
+    });
   }, [chatId, initialSubmission]);
 
-  var surface = buildSideChatSurface({ sideChat, sideChats, draft, chatId, composerKey, runtimeEngine, onSelect, onCreateNew, onDelete, onUpdate });
+  var surface = buildSideChatSurface({ sideChat, sideChats, draft, chatId, composerKey, runtimeEngine, autoFocus: !initialSubmission, onSelect, onCreateNew, onDelete, onUpdate });
 
   return (
     <WbcMain

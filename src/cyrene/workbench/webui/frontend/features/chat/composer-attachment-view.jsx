@@ -1,14 +1,22 @@
 import { WBC_ICONS, wbcT, wbcAttachmentTypeLabel } from "../../workbench-chat.jsx"
 import { WbcFileVisual } from "./file-resources.jsx"
 import { openFileContextMenu } from "../../shared/file-context-menu/index.jsx"
+import { WbcComposerViewerSelectionChips } from "./viewer-selection-chips.jsx"
 
 export function WbcComposerTopOverlay({ children }) { return children ? <div className="wbc-composer-overlay">{children}</div> : null; }
 
-export function WbcComposerAttachmentView({ attachments, failedImagePreviews, setFailedImagePreviews, setAttachments, awaitingAnswer, leadingAttachment }) {
-  if (!attachments.length && !leadingAttachment) return null;
+export function WbcComposerAttachmentView({ attachments, failedImagePreviews, setFailedImagePreviews, setAttachments, awaitingAnswer, leadingAttachment, viewerSelections, onUpdateViewerSelectionNote, onRemoveViewerSelection }) {
+  var selections = Array.isArray(viewerSelections) ? viewerSelections : [];
+  if (!attachments.length && !leadingAttachment && !selections.length) return null;
   return (
           <div className="wbc-attach-row">
             {leadingAttachment}
+            <WbcComposerViewerSelectionChips
+              items={selections}
+              disabled={awaitingAnswer}
+              onUpdateNote={onUpdateViewerSelectionNote}
+              onRemove={onRemoveViewerSelection}
+            />
             {attachments.map(function (file, i) {
               var isImg = file.kind === "image" || String(file.content_type || "").indexOf("image") === 0;
               var attachmentKey = String(file.id || file.url || i);

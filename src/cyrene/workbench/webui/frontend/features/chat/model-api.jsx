@@ -369,6 +369,40 @@ function unpackChatWindow(chat) {
     return pump();
   }
 
+  function attachContextFlags(body, input) {
+    if (Object.prototype.hasOwnProperty.call(input, "soulActive")) {
+      body.soulActive = !!input.soulActive;
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "workspaceActive")) {
+      body.workspaceActive = !!input.workspaceActive;
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "shortTermMemoryActive")) {
+      body.shortTermMemoryActive = !!input.shortTermMemoryActive;
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "projectMemoryActive")) {
+      body.projectMemoryActive = !!input.projectMemoryActive;
+    }
+  }
+
+  function attachOptionalSendFields(body, input) {
+    if (Array.isArray(input.viewerSelections) && input.viewerSelections.length) {
+      body.viewerSelections = input.viewerSelections;
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "boost") && typeof input.boost === "boolean") {
+      body.boost = input.boost;
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "workspaceOverride")) {
+      body.workspaceOverride = input.workspaceOverride || "";
+    }
+    attachContextFlags(body, input);
+    if (Object.prototype.hasOwnProperty.call(input, "remoteDeviceIds")) {
+      body.remoteDeviceIds = Array.isArray(input.remoteDeviceIds) ? input.remoteDeviceIds : [];
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "contextActivations")) {
+      body.contextActivations = input.contextActivations || {};
+    }
+  }
+
   // Streaming send. handlers: { onAck, onReplyStart, onReplyDelta, onReplyDone, onFinalizing, onSaved, onError }
   function sendMessage(chatId, input, handlers, signal) {
     var body = {
@@ -388,30 +422,7 @@ function unpackChatWindow(chat) {
         ? workbenchServices.uiSurface().getInstanceId()
         : "",
     };
-    if (Object.prototype.hasOwnProperty.call(input, "boost") && typeof input.boost === "boolean") {
-      body.boost = input.boost;
-    }
-    if (Object.prototype.hasOwnProperty.call(input, "workspaceOverride")) {
-      body.workspaceOverride = input.workspaceOverride || "";
-    }
-    if (Object.prototype.hasOwnProperty.call(input, "soulActive")) {
-      body.soulActive = !!input.soulActive;
-    }
-    if (Object.prototype.hasOwnProperty.call(input, "workspaceActive")) {
-      body.workspaceActive = !!input.workspaceActive;
-    }
-    if (Object.prototype.hasOwnProperty.call(input, "shortTermMemoryActive")) {
-      body.shortTermMemoryActive = !!input.shortTermMemoryActive;
-    }
-    if (Object.prototype.hasOwnProperty.call(input, "projectMemoryActive")) {
-      body.projectMemoryActive = !!input.projectMemoryActive;
-    }
-    if (Object.prototype.hasOwnProperty.call(input, "remoteDeviceIds")) {
-      body.remoteDeviceIds = Array.isArray(input.remoteDeviceIds) ? input.remoteDeviceIds : [];
-    }
-    if (Object.prototype.hasOwnProperty.call(input, "contextActivations")) {
-      body.contextActivations = input.contextActivations || {};
-    }
+    attachOptionalSendFields(body, input);
     var endpoint = input.questionId ? "/answer" : "/messages";
     if (input.questionId) {
       body.question_id = input.questionId;
@@ -462,18 +473,22 @@ function unpackChatWindow(chat) {
     ).catch(function () { return null; });
   }
 
-  function sendGuidance(chatId, message, clientRequestId, attachments = []) {
+  function sendGuidance(chatId, message, clientRequestId, attachments = [], viewerSelections = []) {
+    var payload = {
+      message: message || "",
+      attachments,
+      clientRequestId: clientRequestId || "",
+      uiInstanceId: window.CyreneUI.has("uiSurface")
+        ? workbenchServices.uiSurface().getInstanceId()
+        : "",
+    };
+    if (Array.isArray(viewerSelections) && viewerSelections.length) {
+      payload.viewerSelections = viewerSelections;
+    }
     return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "/guidance", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: message || "",
-        attachments,
-        clientRequestId: clientRequestId || "",
-        uiInstanceId: window.CyreneUI.has("uiSurface")
-          ? workbenchServices.uiSurface().getInstanceId()
-          : "",
-      }),
+      body: JSON.stringify(payload),
       // Guidance is optimistically visible and idempotent. Do not turn a slow
       // durable acknowledgement into a false failure after the agent accepted it.
       timeout: 0,

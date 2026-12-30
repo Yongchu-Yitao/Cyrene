@@ -47,6 +47,9 @@ html[data-theme="dark"] {
   --r-xl: 16px;
   --mono: "IBM Plex Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
   --sans: "Manrope", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --wb-context-menu-font-size: 12.5px;
+  --wb-context-menu-font-weight: 500;
+  --wb-context-menu-line-height: 1.35;
 }
 
 html[data-theme="light"] {
@@ -100,6 +103,13 @@ html[data-theme="light"] {
 
 * {
   box-sizing: border-box;
+}
+
+/* Suppress browser/Electron's native focus outline (the orange Chromium ring)
+   at zero specificity so any component's explicit :focus/:focus-visible rule
+   continues to take precedence. */
+:where(*:focus, *:focus-visible) {
+  outline: none;
 }
 
 html,
@@ -168,6 +178,18 @@ body {
 /* Match the regular font used by PDF.js to measure character advances. */
 .pdfViewer .textLayer {
   font-weight: normal;
+}
+
+/* Keep thousands of transparent PDF text-layer PaintLayers out of Blink's
+   style/layerize/paint passes while resizing, idle outside the PDF, or offscreen. */
+body.wbc-resizing-pane-column .pdfViewer .textLayer,
+body.wbc-resizing-pane-row .pdfViewer .textLayer,
+body.wbc-resizing-side-agent .pdfViewer .textLayer,
+body.wb-col-resizing .pdfViewer .textLayer,
+.pdfViewer[data-pdf-resizing="1"] .textLayer,
+.pdfViewer[data-pdf-text-idle="1"] .textLayer,
+.pdfViewer .page[data-pdf-page-offscreen="1"] .textLayer {
+  content-visibility: hidden;
 }
 
 button,

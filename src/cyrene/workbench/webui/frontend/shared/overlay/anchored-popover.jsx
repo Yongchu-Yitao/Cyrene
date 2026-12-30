@@ -8,11 +8,12 @@ import { isReducedMotion } from "../runtime/platform.mjs"
 var { useEffect: usePopEffect, useRef: usePopRef, useState: usePopState } = React;
 
 var PORTAL_THEME_VARS = [
-  "--wb-surface", "--wb-card-bg", "--wb-card-bg-strong", "--wb-line", "--wb-line-2",
+  "--wb-surface", "--wb-panel-2", "--wb-card-bg", "--wb-card-bg-strong", "--wb-line", "--wb-line-2",
   "--wb-text", "--wb-muted", "--wb-faint",
   "--wb-control-bg", "--wb-control-hover-bg", "--wb-row-hover-bg",
-  "--wb-flyout-bg", "--wb-flyout-border", "--wb-flyout-radius", "--wb-flyout-shadow",
-  "--wb-green", "--wb-amber", "--wb-red", "--wb-accent", "--wb-ui-font-scale",
+  "--wb-flyout-bg", "--wb-flyout-surface-bg", "--wb-flyout-border", "--wb-flyout-radius", "--wb-flyout-shadow",
+  "--wb-card-rim-border", "--wb-card-rim-shadow",
+  "--wb-green", "--wb-amber", "--wb-red", "--wb-accent", "--wb-accent-text", "--wb-ui-font-scale", "--wb-font",
 ];
 
 function readPortalTheme() {

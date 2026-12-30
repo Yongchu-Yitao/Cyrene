@@ -17,6 +17,7 @@ html[data-theme="light"] {
 }
 
 * { box-sizing: border-box; }
+:where(*:focus, *:focus-visible) { outline: none; }
 
 html,
 body {

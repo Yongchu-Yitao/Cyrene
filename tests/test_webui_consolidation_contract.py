@@ -164,7 +164,7 @@ def test_workbench_uses_one_module_entry_after_ordered_vendor_scripts():
         "katex/katex.min.js",
         "purify.min.js",
         "highlight.min.js",
-        "compiled/app.js?v=0.9.4.8",
+        "compiled/app.js?v=0.9.5.0",
     ]
 
     positions = [scripts.index(next(value for value in scripts if value.split("?", 1)[0] == script.split("?", 1)[0])) for script in required_in_order]
@@ -173,8 +173,8 @@ def test_workbench_uses_one_module_entry_after_ordered_vendor_scripts():
         assert optional_vendor not in index
         assert optional_vendor in lazy_assets
     compiled_scripts = [script for script in scripts if script.startswith("compiled/")]
-    assert compiled_scripts == ["compiled/app.js?v=0.9.4.8"]
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.8"></script>' in index
+    assert compiled_scripts == ["compiled/app.js?v=0.9.5.0"]
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
 
 
 def test_single_webui_source_build_and_entrypoint_shape():
@@ -247,7 +247,7 @@ def test_ui_background_and_pdf_resources_have_explicit_cleanup_paths():
     assert "}, [toastOverlayActive]);" in feedback
     for source in (chat, library):
         assert "abortLoader.abort()" in source
-        assert "loadedDocument.destroy()" in source
+        assert "loadedDocument.destroy()" in source or "docToDestroy.destroy()" in source
         assert "selectionSanitizer.abort()" in source
         assert "result.disconnect()" in source
     assert "result.disconnect()" in standalone_pdf

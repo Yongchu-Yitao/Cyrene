@@ -339,9 +339,9 @@ function useAssistantThreadScroll(mainRef, sessionId) {
   };
   function onScroll(event) {
     var thread = event.currentTarget;
-    // Frozen history temporarily changes scroll geometry. Preserve the reader's
-    // intent until the shared resize owner has restored the viewport.
-    if (thread.wbcResizeActive) return;
+    // Frozen history or active disclosure animations temporarily change scroll
+    // geometry. Preserve the reader's intent until layout settles.
+    if (thread.wbcResizeActive || thread.wbcDisclosureActive) return;
     stick.current = wbcShouldStickToConversationBottom(
       stick.current, lastScrollTop.current, thread.scrollTop, thread.scrollHeight, thread.clientHeight
     );
@@ -412,7 +412,7 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
   var { pending, running } = assistantConversationState(chat, runtime, answeredIds.current, answering, sending);
   React.useEffect(function () {
     var thread = scrollRef.current;
-    if (stick.current && thread && !thread.wbcResizeActive) {
+    if (stick.current && thread && !thread.wbcResizeActive && !thread.wbcDisclosureActive) {
       thread.scrollTop = thread.scrollHeight;
       lastScrollTop.current = thread.scrollTop;
       setShowScrollToBottom(false);
@@ -440,10 +440,10 @@ function AssistantChat({ sessionId, project, title, onOpenFile, onOpenResult, on
     catch (err) { fail(err); }
     refreshRef.current();
   }
-  async function guidance(text, attachments) {
+  async function guidance(text, attachments, viewerSelections) {
     history.followLatest();
     setShowScrollToBottom(false);
-    try { return await duplex.submitGuidance(text, attachments, (requestId) => model.sendGuidance(sessionId, text, requestId, attachments)); }
+    try { return await duplex.submitGuidance(text, attachments, (requestId) => model.sendGuidance(sessionId, text, requestId, attachments, viewerSelections)); }
     catch (err) { fail(err); throw err; }
   }
   async function answer(questionId, value, mode) {

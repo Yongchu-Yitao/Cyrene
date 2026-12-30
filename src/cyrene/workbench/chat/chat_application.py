@@ -969,7 +969,11 @@ def _projected_public_usage(
 def public_message(message: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(message, dict):
         return message
-    payload = {key: value for key, value in message.items() if key != "agentAttachments"}
+    payload = {
+        key: value
+        for key, value in message.items()
+        if key not in {"agentAttachments", "agentViewerSelections"}
+    }
     if (
         str(payload.get("role") or "") == "assistant"
         and not str(payload.get("content") or "").strip()

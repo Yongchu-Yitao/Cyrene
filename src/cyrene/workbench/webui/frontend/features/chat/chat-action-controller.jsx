@@ -3,19 +3,21 @@ import { isPermissionQuestion } from "./behavior.mjs"
 import { WbcVoice, wbcClearModelOutputForRetry, wbcErrorText, wbcMergeChronologicalMessages, wbcNormalizePermissionMode, wbcRetryTurnSelection } from "../../workbench-chat.jsx"
 import { wbcIsLiveAgentRequest } from "./conversation.jsx"
 
-function wbcHandleGuidance(context, message, attachments = []) {
+function wbcHandleGuidance(context, message, attachments = [], viewerSelections = []) {
   var chatId = context.activeChatIdRef.current;
   var text = String(message || "").trim();
-  if (!chatId || (!text && !attachments.length) || !context.runtimeEngine.isRunning(chatId)) return Promise.resolve(null);
+  var selections = Array.isArray(viewerSelections) ? viewerSelections : [];
+  if (!chatId || (!text && !attachments.length && !selections.length) || !context.runtimeEngine.isRunning(chatId)) return Promise.resolve(null);
   var requestId = "guide_" + Date.now();
   var optimistic = {
     id: "guidance_pending_" + requestId, role: "user", content: text, attachments,
+    ...(selections.length ? { viewerSelections: selections } : {}),
     createdAt: new Date().toISOString(), guidance: true, optimistic: true,
     clientRequestId: requestId,
   };
   context.setError("");
   guidanceProjection(context, chatId, { type: "begin", message: optimistic }, wbcMergeChronologicalMessages);
-  return context.model.sendGuidance(chatId, text, requestId, attachments).then(function (response) {
+  return context.model.sendGuidance(chatId, text, requestId, attachments, selections).then(function (response) {
     if (response && response.userMessage) {
       guidanceProjection(context, chatId, { type: "confirm", message: response.userMessage, optimisticId: optimistic.id }, wbcMergeChronologicalMessages);
     }
@@ -23,7 +25,7 @@ function wbcHandleGuidance(context, message, attachments = []) {
   }).catch(function (error) {
     guidanceProjection(context, chatId, { type: "reject", requestId: requestId }, wbcMergeChronologicalMessages);
     if (error && error.code === "chat_not_running") {
-      context.runtimeEngine.deferSend(chatId, { message: text, attachments }, context.model);
+      context.runtimeEngine.deferSend(chatId, { message: text, attachments, viewerSelections: selections }, context.model);
       return { deferred: true };
     }
     context.setErrorKind("message");

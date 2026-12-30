@@ -1,4 +1,5 @@
 import { wbcApplyTimeline } from "./runtime-timeline.jsx"
+import { wbcHtmlSelectionBridgeScript } from "./viewer-html-bridge.mjs"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_COMMANDS, WBC_ICONS, wbcAgentEventPayload, wbcAgentSessionPayload, wbcAgentToolDisplayName, wbcAttachmentVisual, wbcConfirmOptimisticMessage, wbcDurableTracePayload, wbcErrorText, wbcFileDragPayload, wbcFileViewKind, wbcFinalizeRuntime, wbcMergeToolOccurrence, wbcPersistDurableTrace, wbcSetResourceDrag, wbcStructuredEventSummary, wbcSubagentStatusText, wbcT, wbcToolArgsPreview } from "../../workbench-chat.jsx"
 
@@ -108,6 +109,7 @@ var WBC_HTML_PREVIEW_STORAGE_BOOTSTRAP = [
 ].join("");
 
 function wbcHtmlPreviewDocument(source, sourceUrl) {
+  var options = arguments[2];
   var html = String(source || "");
   var absoluteUrl = "";
   if (sourceUrl) {
@@ -116,6 +118,9 @@ function wbcHtmlPreviewDocument(source, sourceUrl) {
     } catch (e) {}
   }
   var headContent = WBC_HTML_PREVIEW_STORAGE_BOOTSTRAP;
+  if (options && options.bridgeToken) {
+    headContent += wbcHtmlSelectionBridgeScript(options.bridgeToken);
+  }
   if (absoluteUrl) {
     var escapedUrl = absoluteUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
     headContent = '<base href="' + escapedUrl + '">' + headContent;
@@ -600,6 +605,7 @@ var WorkbenchChatRuntimes = (function () {
         ...nextInput,
         message: [previousText, nextText].filter(Boolean).join("\n\n"),
         attachments: (previous.input.attachments || []).concat(nextInput.attachments || []),
+        viewerSelections: (previous.input.viewerSelections || []).concat(nextInput.viewerSelections || []),
       };
     }
     deferredSends[chatId] = { input: nextInput, model: model };
@@ -1391,6 +1397,7 @@ var WorkbenchChatRuntimes = (function () {
         role: "user",
         content: String(input.message || ""),
         attachments: Array.isArray(input.attachments) ? input.attachments.slice() : [],
+        ...(Array.isArray(input.viewerSelections) && input.viewerSelections.length ? { viewerSelections: input.viewerSelections.slice() } : {}),
         createdAt: new Date(startedAt).toISOString(),
         optimistic: true,
         clientRequestId: clientRequestId,

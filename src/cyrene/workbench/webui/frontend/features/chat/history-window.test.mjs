@@ -173,3 +173,17 @@ test("changing conversations or clearing history cancels late reads and discards
     assert.equal(f.listeners.size, 0);
   }
 });
+
+test("disclosure animations suppress synthetic scroll clamping from re-sticking or fetching older pages", () => {
+  const f = mount(page(64, 128));
+  f.stick.current = false;
+  f.thread.wbcDisclosureActive = true;
+  // Scroll clamp downward near the top must not trigger older-history reads.
+  f.scroll(10);
+  assert.equal(f.reads.length, 0);
+  // Programmatic anchor compensation back to the bottom must not re-lock stick.
+  f.scroll(f.thread.scrollHeight - f.thread.clientHeight);
+  assert.equal(f.stick.current, false);
+  f.thread.wbcDisclosureActive = false;
+  f.api.unmount();
+});

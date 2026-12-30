@@ -110,7 +110,7 @@ function observeReading(thread, stick, observedTop, readEarlier) {
   }
   function scroll() {
     const top = thread.scrollTop;
-    if (!thread.wbcResizeActive) {
+    if (!thread.wbcResizeActive && !thread.wbcDisclosureActive) {
       if (top < observedTop.current && thread.scrollHeight - thread.clientHeight > top) earlier();
       if (top > observedTop.current && thread.scrollHeight - thread.clientHeight - top <= 1) stick.current = true;
     }

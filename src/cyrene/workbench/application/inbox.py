@@ -897,6 +897,8 @@ class WorkbenchAgentInbox:
         origin_session_id: str = "",
         agent_message_kind: str = "",
         attachments: list[dict[str, Any]] | None = None,
+        viewer_selections: list[dict[str, Any]] | None = None,
+        public_viewer_selections: list[dict[str, Any]] | None = None,
         delivery_mode: str = "",
         generation: int = 0,
         spoken_watermark: dict[str, Any] | None = None,
@@ -924,6 +926,10 @@ class WorkbenchAgentInbox:
                 "agent_message_kind": str(agent_message_kind),
                 "attachments": attachments or [],
             }
+            if viewer_selections:
+                guidance_payload["viewer_selections"] = list(viewer_selections)
+            if public_viewer_selections:
+                guidance_payload["public_viewer_selections"] = list(public_viewer_selections)
             if delivery_mode:
                 guidance_payload["delivery_mode"] = str(delivery_mode).strip().lower()
             if generation:
@@ -1936,9 +1942,9 @@ def read_workbench_guidance_records(db_path: str) -> list[dict[str, Any]]:
             payload = inbox_payload(payload_json)
             message_id = str(payload.get("public_message_id") or "").strip()
             text = str(payload.get("text") or "").strip()
-            if not message_id or not (text or payload.get("attachments")):
+            if not message_id or not (text or payload.get("attachments") or payload.get("viewer_selections")):
                 continue
-            records.append({
+            record = {
                 "sessionId": str(session_id or ""),
                 "eventId": str(event_id or ""),
                 "runId": str(run_id or ""),
@@ -1952,7 +1958,10 @@ def read_workbench_guidance_records(db_path: str) -> list[dict[str, Any]]:
                     public_chat_attachment(item) for item in payload.get("attachments", [])
                 ],
                 "createdAt": str(payload.get("public_created_at") or created_at or ""),
-            })
+            }
+            if payload.get("public_viewer_selections"):
+                record["viewerSelections"] = list(payload["public_viewer_selections"])
+            records.append(record)
         return records
     except sqlite3.OperationalError as exc:
         if "no such table" not in str(exc).lower():

@@ -177,11 +177,50 @@ class ChatGroupsReplaceBody(APIBody):
     intent: dict[str, Any] | None = None
 
 
+class ViewerSelectionComponentBody(APIBody):
+    kind: str = Field(default="element", max_length=48)
+    tag: str | None = Field(default=None, max_length=40)
+    role: str | None = Field(default=None, max_length=48)
+    label: str | None = Field(default=None, max_length=240)
+    text: str | None = Field(default=None, max_length=2000)
+    cssSelector: str | None = Field(default=None, max_length=300)
+    outerHtmlSnippet: str | None = Field(default=None, max_length=1200)
+    startLine: int | None = Field(default=None, ge=1)
+    endLine: int | None = Field(default=None, ge=1)
+    page: int | None = Field(default=None, ge=1)
+    slide: int | None = Field(default=None, ge=1)
+    bbox: dict[str, float] | None = None
+
+
+class ViewerSelectionFileBody(APIBody):
+    name: str = Field(default="", max_length=300)
+    path: str | None = Field(default=None, max_length=2048)
+    url: str | None = Field(default=None, max_length=2048)
+    attachmentId: str | None = Field(default=None, max_length=300)
+    sourceKind: str | None = Field(default=None, max_length=64)
+    format: str | None = Field(default=None, max_length=40)
+    contentType: str | None = Field(default=None, max_length=160)
+
+
+class ViewerSelectionBody(APIBody):
+    id: str | None = Field(default=None, max_length=120)
+    kind: Literal["text", "region"] = "text"
+    file: ViewerSelectionFileBody = Field(default_factory=ViewerSelectionFileBody)
+    locator: dict[str, Any] = Field(default_factory=dict)
+    selectedText: str = Field(default="", max_length=20_000)
+    beforeContext: str = Field(default="", max_length=2000)
+    afterContext: str = Field(default="", max_length=2000)
+    components: list[ViewerSelectionComponentBody] = Field(default_factory=list, max_length=20)
+    visualAttachment: dict[str, Any] | None = None
+    note: str = Field(default="", max_length=10_000)
+
+
 class ChatMessageBody(APIBody):
     message: str | None = Field(default=None, max_length=200_000)
     clientRequestId: str | None = Field(default=None, max_length=200)
     clientSendEpochMs: float | None = Field(default=None, ge=0)
     attachments: list[Any] = Field(default_factory=list, max_length=100)
+    viewerSelections: list[ViewerSelectionBody] = Field(default_factory=list, max_length=20)
     command: str | None = Field(default=None, max_length=20_000)
     model: str | None = Field(default=None, max_length=500)
     reasoningEffort: Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] = ""
@@ -206,6 +245,7 @@ class ChatMessageBody(APIBody):
 
 class ChatGuidanceBody(APIBody):
     attachments: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    viewerSelections: list[ViewerSelectionBody] = Field(default_factory=list, max_length=20)
     message: str = Field(default="", max_length=200_000)
     clientRequestId: str | None = Field(default=None, max_length=200)
     uiInstanceId: str | None = Field(default=None, max_length=200)

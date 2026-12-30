@@ -264,8 +264,8 @@ function WbcMessageMenuSecondaryItems({ msg, actions }) {
 
 var MSG_PORTAL_THEME_VARS = [
   "--wb-surface", "--wb-card-bg", "--wb-card-bg-strong", "--wb-line", "--wb-line-2",
-  "--wb-text", "--wb-muted", "--wb-faint", "--wb-control-hover-bg",
-  "--wb-flyout-bg", "--wb-flyout-border", "--wb-flyout-shadow",
+  "--wb-text", "--wb-muted", "--wb-faint", "--wb-control-hover-bg", "--wb-row-hover-bg",
+  "--wb-flyout-bg", "--wb-flyout-border", "--wb-flyout-radius", "--wb-flyout-shadow",
   "--wb-red", "--wb-accent", "--wb-ui-font-scale", "--wb-font", "--sans", "--mono",
 ];
 

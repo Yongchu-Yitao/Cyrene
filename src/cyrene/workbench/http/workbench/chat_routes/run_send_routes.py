@@ -167,6 +167,9 @@ class _SendOperation:
         if error is not None:
             return error
         self.environment = environment
+        error = self._resolve_viewer_selections()
+        if error is not None:
+            return error
         turn, error = await self._prepare_user_turn()
         if error is not None:
             return error
@@ -260,6 +263,7 @@ class _SendOperation:
         attachments = body.get("attachments") if isinstance(body.get("attachments"), list) else []
         if attachments:
             attachments = [await self.context.resolve_library_file_payload(item) if isinstance(item, dict) else item for item in attachments]
+        self.raw_viewer_selections = body.get("viewerSelections") if isinstance(body.get("viewerSelections"), list) else []
         command = str(body.get("command") or "").strip()
         self.options = SendOptions.parse(body)
         self.controller.preferences.persist_language(self.options.lang)
@@ -267,7 +271,7 @@ class _SendOperation:
         normalized = self.routes.normalize_attachments(attachments)
         public_attachments = [self.routes.build_public_attachment_payload(item) for item in normalized]
         self.input = SendInput(message, public_message, command, normalized, public_attachments)
-        if not self.options.retry and not message and not normalized and not command:
+        if not self.options.retry and not message and not normalized and not command and not self.raw_viewer_selections:
             return localized_error_response(
                 "A message or attachment is required.",
                 "请输入消息或添加附件。",
@@ -764,10 +768,15 @@ class _SendOperation:
         ):
             return
         self._session_naming_scheduled = True
+        title_message = self.turn.input.public_message
+        if not title_message and self.turn.input.public_viewer_selections:
+            from cyrene.workbench.chat.viewer_selections import viewer_selections_fallback_title
+
+            title_message = viewer_selections_fallback_title(self.turn.input.public_viewer_selections)
         task = self.controller.session_naming.generate_and_persist(
             chat_id=self.chat_id,
             project_id=str(getattr(self, "project_id", "") or ""),
-            message=self.turn.input.public_message,
+            message=title_message,
         )
         track_session_title_task(asyncio.create_task(task))
 
@@ -809,10 +818,60 @@ class _SendOperation:
         else:
             await asyncio.to_thread(state_path.write_bytes, previous)
 
+    def _resolve_viewer_selections(self):
+        if self.options.retry or not getattr(self, "raw_viewer_selections", None):
+            return None
+        from cyrene.workbench.chat.viewer_selections import (
+            merge_unique_attachments,
+            normalize_and_resolve_viewer_selections,
+        )
+
+        public_vs, agent_vs, visual_attachments = normalize_and_resolve_viewer_selections(
+            self.raw_viewer_selections,
+            workspace_dir=self.environment.workspace_dir,
+            chat=self.chat,
+        )
+        if not public_vs and not visual_attachments:
+            if not self.input.message and not self.input.normalized and not self.input.command:
+                return localized_error_response(
+                    "A message or attachment is required.",
+                    "请输入消息或添加附件。",
+                    400,
+                    "message_required",
+                    language=self.options.lang,
+                )
+            return None
+        merged_normalized = merge_unique_attachments(self.input.normalized, visual_attachments)
+        self.input = SendInput(
+            self.input.message,
+            self.input.public_message,
+            self.input.command,
+            merged_normalized,
+            self.input.public_attachments,
+            self.input.dynamic_command,
+            self.input.dynamic_command_prompt,
+            agent_vs,
+            public_vs,
+        )
+        return None
+
     def _build_agent_message(self) -> None:
+        from cyrene.workbench.chat.viewer_selections import viewer_selections_prompt_block
+
         self.agent_message = self.turn.input.message
         if self.is_external_agent and self.turn.input.command:
             self.agent_message = "/" + self.turn.input.command + ((" " + self.turn.input.message) if self.turn.input.message else "")
+        if self.turn.input.viewer_selections:
+            selection_block = viewer_selections_prompt_block(
+                self.turn.input.viewer_selections,
+                language=self.options.lang,
+            )
+            if selection_block:
+                self.agent_message = (
+                    (self.agent_message + selection_block)
+                    if self.agent_message
+                    else selection_block.lstrip("\n")
+                )
         if self.turn.input.normalized:
             self.agent_message = (
                 self.agent_message

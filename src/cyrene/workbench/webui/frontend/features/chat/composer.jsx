@@ -1,5 +1,6 @@
 import { attachmentSubmissionBlocked, composerSendDisabled, requiresVisionModel } from "./composer-vision.mjs"
-import { prepareComposerSubmission, wbcApplyClientSlashChoice, wbcAvailableContextIds, wbcBuildClientCommands, wbcFilterComposerSlashCommands, wbcMergeSlashPool, wbcParseSlashCommandText, wbcSubmitAwaitingAnswer, wbcTryClientCommand } from "./composer-submission.jsx"
+import { prepareComposerSubmission, wbcApplyClientSlashChoice, wbcAvailableContextIds, wbcBuildClientCommands, wbcFilterComposerSlashCommands, wbcMergeSlashPool, wbcParseSlashCommandText, wbcSubmitAwaitingAnswer, wbcSubmitRunningGuidance, wbcTryClientCommand } from "./composer-submission.jsx"
+import { wbcViewerSelectionVisualImages } from "./viewer-selection-model.mjs"
 import { handleComposerKey } from "./composer-keyboard.jsx"
 import { listenAssistantDeviceSelection } from "../shell/assistant-device-actions.mjs"
 import { useWbcComposerSettings, resolveComposerSettings, wbcNormalizeContextActivations } from "./composer-settings.jsx"
@@ -173,7 +174,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   var shouldClearOnSend = clearOnSend !== false;
   var workspaceContextKey = wbcWorkspaceContextKey(chatId, projectId);
   var draftState = useWbcComposerDraft(chatId, draftNs);
-  var { draft, setDraft, draftRef, prevChatIdRef, persistCurrentDraft } = draftState;
+  var { draft, setDraft, draftRef, prevChatIdRef, persistCurrentDraft, viewerSelections, updateViewerSelectionNote, removeViewerSelection, clearViewerSelections, restoreViewerSelections } = draftState;
   var composerSettings = useWbcComposerSettings(chat);
   var { mode, soulActive, workspaceActive, shortTermMemoryActive, projectMemoryActive, contextActivations } = composerSettings.settings;
   var { setMode, setSoulActive, setWorkspaceActive, setShortTermMemoryActive, setProjectMemoryActive, setContextActivations } = composerSettings.actions;
@@ -509,6 +510,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
         var saved = lastSentRef.current;
         setDraft(saved.message || "");
         setAttachments(saved.attachments || []);
+        if (saved.viewerSelections) restoreViewerSelections(saved.viewerSelections, chatId);
         if (saved.command) setCommand(saved.command);
       }
       lastSentRef.current = null;
@@ -526,23 +528,14 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
       return;
     }
     if (running) {
-      if ((!text && !attachments.length) || !capSteer || !onGuidance || attachmentBlocked) return;
-      draftRef.current = "";
-      setDraft("");
-      persistCurrentDraft();
-      setAttachments([]);
-      onGuidance(text, attachments).catch(function () {
-        if (prevChatIdRef.current !== chatId) {
-          wbcSaveDraft(chatId, [text, wbcLoadDraft(chatId, draftNs)].filter(Boolean).join("\n\n"), draftNs);
-          wbcSaveAttachments(chatId, attachments.concat(wbcLoadAttachments(chatId, draftNs)), draftNs);
-          return;
-        }
-        setDraft(function (current) { return [text, current].filter(Boolean).join("\n\n"); });
-        setAttachments(function (current) { return attachments.concat(current); });
+      wbcSubmitRunningGuidance({
+        text, attachments, viewerSelections, capSteer, onGuidance, attachmentBlocked, chatId, draftNs,
+        draftRef, setDraft, persistCurrentDraft, setAttachments, clearViewerSelections, restoreViewerSelections,
+        prevChatIdRef, saveDraft: wbcSaveDraft, loadDraft: wbcLoadDraft, saveAttachments: wbcSaveAttachments, loadAttachments: wbcLoadAttachments,
       });
       return;
     }
-    var payload = prepareComposerSubmission(text, { command, slashPool, attachments, attachmentBlocked, contextActivationsRef, mcpAvailable, skillsAvailable, pluginPacksAvailable, contextCatalog, mode, agentManagedModels, selectedModelId, reasoningEffort, boostSupported: boostSupported, boostActive: effectiveBoostActive, boostAllowExternal: effectiveBoostAllowExternal, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef }, function (activations) {
+    var payload = prepareComposerSubmission(text, { command, slashPool, attachments, viewerSelections, attachmentBlocked, contextActivationsRef, mcpAvailable, skillsAvailable, pluginPacksAvailable, contextCatalog, mode, agentManagedModels, selectedModelId, reasoningEffort, boostSupported: boostSupported, boostActive: effectiveBoostActive, boostAllowExternal: effectiveBoostAllowExternal, soulAvailable, personaOn, workspaceAvailable, workspaceOverride, workspaceOn, memoryAvailable, shortTermMemoryOn, projectMemoryOn, composerContextAvailable, remoteAvailable, remoteDeviceIdsRef }, function (activations) {
       contextActivationsRef.current = activations;
       setContextActivations(activations);
     });
@@ -556,6 +549,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
       setDraft("");
       persistCurrentDraft();
       setAttachments([]);
+      clearViewerSelections();
       setCommand("");
     }
     onSend(payload);
@@ -686,7 +680,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   var selectedModel = configuredModels.find(function (item) {
     return String(item.id || item.model || "") === String(selectedModelId || "");
   });
-  var imageModelBlocked = requiresVisionModel(attachments, selectedModel, builtinContextCapabilities);
+  var imageModelBlocked = requiresVisionModel(attachments.concat(wbcViewerSelectionVisualImages(viewerSelections)), selectedModel, builtinContextCapabilities);
   var attachmentBlocked = attachmentSubmissionBlocked(imageModelBlocked, uploading);
   var agentModelConfig = agentConfigOptions.find(function (option) {
     return String(option.category || "") === "model";
@@ -949,6 +943,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   // stop, so the running composer never fabricates a guidance send path.
   var canSteerWhileRunning = !running || capSteer;
   var hasRuntimeGuidance = running && (!!draft.trim() || attachments.length > 0 || uploading);
+  if (running && viewerSelections.length > 0) hasRuntimeGuidance = true;
   if (!capSteer) hasRuntimeGuidance = false;
   var cancelUnsupported = running && !capCancel;
   // An Agent without interaction.cancel never shows a misleading Stop action;
@@ -957,7 +952,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   var showStopButton = !awaitingAnswer && running && !hasRuntimeGuidance && capCancel;
   var sendDisabled = awaitingAnswer ? (!canAnswerInComposer || !draft.trim()) : (running
     ? waitingForAgent
-    : (!draft.trim() && attachments.length === 0 && !command) || (!!draft.trim() && !capText));
+    : (!draft.trim() && attachments.length === 0 && viewerSelections.length === 0 && !command) || (!!draft.trim() && !capText));
   sendDisabled = composerSendDisabled(sendDisabled, awaitingAnswer, showStopButton, attachmentBlocked);
   // Self-management may prepare text in the current visible composer. Submit
   // is an explicit stable R2 action, so it is never inherited from the generic
@@ -1077,7 +1072,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   }, [chatId, compact, running, chat && chat.pendingQuestion, hasRuntimeGuidance, sendDisabled]);
 
   return (
-    <div className={"wbc-composer" + (compact ? " compact" : "")} data-tour="chat_composer">
+    <div className={"wbc-composer" + (compact ? " compact" : "")} data-tour="chat_composer" data-composer-chat-id={chatId || ""} data-composer-draft-ns={draftNs || ""}>
       {activeCommand && (
         <div className="wbc-command-row">
           <span className="wbc-command-chip">
@@ -1128,7 +1123,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
             </div>
           </div>
         ) : null}
-        <WbcComposerAttachmentView attachments={attachments} failedImagePreviews={failedImagePreviews} setFailedImagePreviews={setFailedImagePreviews} setAttachments={setAttachments} awaitingAnswer={awaitingAnswer} leadingAttachment={leadingAttachment} />
+        <WbcComposerAttachmentView attachments={attachments} failedImagePreviews={failedImagePreviews} setFailedImagePreviews={setFailedImagePreviews} setAttachments={setAttachments} awaitingAnswer={awaitingAnswer} leadingAttachment={leadingAttachment} viewerSelections={viewerSelections} onUpdateViewerSelectionNote={updateViewerSelectionNote} onRemoveViewerSelection={removeViewerSelection} />
         <textarea
           ref={taRef}
           className="wbc-composer-textarea"

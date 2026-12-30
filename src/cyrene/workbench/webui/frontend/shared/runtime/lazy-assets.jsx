@@ -2,6 +2,26 @@
 
 var styleLoads = {};
 var scriptLoads = {};
+var preloadHints = {};
+var pdfJsReadyPromise = null;
+
+function preloadAsset(path, asType) {
+  if (typeof document === "undefined" || !document.head) return;
+  var href = versionedAsset(path);
+  var base = path.split("?")[0];
+  if (preloadHints[base]) return;
+  preloadHints[base] = true;
+  var existing = Array.from(document.querySelectorAll('link[rel="preload"]')).find(function (node) {
+    var attr = String(node.getAttribute("href") || "");
+    return attr === href || attr.split("?")[0] === base;
+  });
+  if (existing) return;
+  var link = document.createElement("link");
+  link.rel = "preload";
+  link.as = asType;
+  link.href = href;
+  document.head.appendChild(link);
+}
 
 function assetRevisionQuery() {
   if (typeof document === "undefined") return "";
@@ -127,7 +147,12 @@ function ensurePdfJs() {
     }
     return Promise.resolve({ lib: window.pdfjsLib, viewer: window.pdfjsViewer });
   }
-  return Promise.all([
+  if (pdfJsReadyPromise) return pdfJsReadyPromise;
+  // Fetch pdf_viewer.js and the worker in parallel with pdf.min.js so cold
+  // PDF opens do not pay a three-step sequential download waterfall.
+  preloadAsset("pdfjs/pdf_viewer.js", "script");
+  preloadAsset("pdfjs/pdf.worker.min.js", "script");
+  pdfJsReadyPromise = Promise.all([
     loadStylesheet("pdfjs/pdf_viewer.css"),
     loadScript("pdfjs/pdf.min.js", function () {
       return typeof window !== "undefined" && Boolean(window.pdfjsLib);
@@ -143,7 +168,11 @@ function ensurePdfJs() {
     return typeof window !== "undefined"
       ? { lib: window.pdfjsLib, viewer: window.pdfjsViewer }
       : { lib: null, viewer: null };
+  }).catch(function (error) {
+    pdfJsReadyPromise = null;
+    throw error;
   });
+  return pdfJsReadyPromise;
 }
 
 if (

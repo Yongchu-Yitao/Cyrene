@@ -188,6 +188,7 @@ _WORKBENCH_I18N_SOURCE_FILES = (
     "shared/i18n/graph-translations.jsx",
     "shared/i18n/goal-translations.jsx",
     "shared/i18n/pack-translations.jsx",
+    "shared/i18n/viewer-select-translations.jsx",
     "shared/i18n/conversation-panel-translations.mjs",
     "shared/i18n/catalog-en.jsx",
     "shared/i18n/catalog-zh.jsx",

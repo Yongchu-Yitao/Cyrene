@@ -1,8 +1,50 @@
 const pendingLayouts = new WeakMap();
 
+function captureHandoffAnchor(thread, rowSelector) {
+  const viewportTop = thread.getBoundingClientRect().top;
+  const rows = Array.from(thread.querySelectorAll(rowSelector));
+  const rowIndex = rows.findIndex(row => !row.hasAttribute('data-wbc-resize-frozen')
+    && row.getBoundingClientRect().bottom > viewportTop);
+  if (rowIndex < 0) return { rowIndex: -1, blockIndex: -1, offset: 0, scrollTop: thread.scrollTop };
+  const row = rows[rowIndex];
+  let anchor = row;
+  let blockIndex = -1;
+  const blocks = Array.from(row.querySelectorAll('.wbc-msg-body.markdown > *'));
+  const foundBlock = blocks.findIndex(node => !node.hasAttribute('data-wbc-resize-frozen')
+    && node.getBoundingClientRect().bottom > viewportTop);
+  if (foundBlock >= 0) {
+    blockIndex = foundBlock;
+    anchor = blocks[foundBlock];
+  }
+  return {
+    rowIndex,
+    blockIndex,
+    offset: anchor.getBoundingClientRect().top - viewportTop,
+    scrollTop: thread.scrollTop,
+  };
+}
+
+function restoreHandoffAnchor(thread, rowSelector, anchor) {
+  if (!anchor) return;
+  const rows = thread.querySelectorAll(rowSelector);
+  const row = anchor.rowIndex >= 0 ? rows[anchor.rowIndex] : null;
+  if (!row) {
+    if (Number.isFinite(anchor.scrollTop)) thread.scrollTop = anchor.scrollTop;
+    return;
+  }
+  let target = row;
+  if (anchor.blockIndex >= 0) {
+    const blocks = row.querySelectorAll('.wbc-msg-body.markdown > *');
+    if (blocks[anchor.blockIndex]) target = blocks[anchor.blockIndex];
+  }
+  const viewportTop = thread.getBoundingClientRect().top;
+  const delta = (target.getBoundingClientRect().top - viewportTop) - anchor.offset;
+  if (Number.isFinite(delta)) thread.scrollTop += delta;
+}
+
 // One owner for frozen rows, frame restoration and paired subscriptions.
 class TranscriptResizeProtection {
-  constructor(thread, page, isSticking, onRestored, conversationId, rowSelector = ":scope > [data-wbc-thread-item]") {
+  constructor(thread, page, isSticking, onRestored, conversationId, rowSelector = ":scope > [data-wbc-thread-item]", onHandoffSticking = null) {
     this.thread = thread;
     this.page = page;
     this.isSticking = isSticking;
@@ -13,20 +55,25 @@ class TranscriptResizeProtection {
     this.win = this.doc.defaultView;
     this.frozen = [];
     this.timeout = 0;
+    this.windowResizeTimer = 0;
     this.prepared = false;
     this.restoreFrame = 0;
     this.dragging = false;
     this.transitions = new Set();
     this.disclosure = { timer: 0, active: new Set() };
 
-    // Closing a pane may replace WbcChatSplit with WbcMain. Adopt measured
-    // offscreen heights before the new owner's first layout effects measure it.
+    // Opening or closing a pane may replace WbcMain with WbcChatSplit (or vice
+    // versa). Adopt measured offscreen heights and reading anchor before the
+    // new owner's first layout effects measure or clamp scrollTop.
     const layouts = pendingLayouts.get(this.page);
     const snapshot = this.options.conversationId && layouts?.get(this.options.conversationId);
     if (snapshot) {
       layouts.delete(this.options.conversationId);
+      if (typeof onHandoffSticking === 'function' && typeof snapshot.sticking === 'boolean') {
+        onHandoffSticking(snapshot.sticking);
+      }
       const rows = this.thread.querySelectorAll(this.options.rowSelector);
-      if (rows.length === snapshot.count) {
+      if (rows.length === snapshot.count && Array.isArray(snapshot.heights)) {
         rows.forEach((row, index) => {
           const height = snapshot.heights[index];
           if (!height) return;
@@ -34,7 +81,12 @@ class TranscriptResizeProtection {
           row.setAttribute('data-wbc-resize-frozen', '');
           this.frozen.push(row);
         });
-        this.thread.wbcResizeActive = this.frozen.length > 0;
+      }
+      if (snapshot.sticking === false && snapshot.anchor) {
+        restoreHandoffAnchor(this.thread, this.options.rowSelector, snapshot.anchor);
+      }
+      if (this.frozen.length > 0) {
+        this.thread.wbcResizeActive = true;
         this.timeout = this.win.setTimeout(() => this.restore(true, true), 1000);
       }
     }
@@ -43,6 +95,7 @@ class TranscriptResizeProtection {
     this.prepare = this.prepare.bind(this);
     this.prepareHandoff = this.prepareHandoff.bind(this);
     this.resizePhase = this.resizePhase.bind(this);
+    this.onWindowResize = this.onWindowResize.bind(this);
     this.cancelDrag = this.cancelDrag.bind(this);
     this.start = this.start.bind(this);
     this.end = this.end.bind(this);
@@ -57,10 +110,12 @@ class TranscriptResizeProtection {
       [this.win, "workbench:right-resize", this.resizePhase],
       [this.win, "workbench:split-resize-start", this.resizePhase],
       [this.win, "workbench:split-resize-end", this.resizePhase],
+      [this.win, "resize", this.onWindowResize],
       [this.win, "blur", this.cancelDrag],
       [this.page, "transitionrun", this.start],
       [this.page, "transitionend", this.end],
       [this.page, "transitioncancel", this.end],
+      [this.page, "workbench:pane-swap-end", this.end],
       [this.thread, "wheel", this.interrupt, { passive: true }],
       [this.thread, "touchstart", this.interrupt, { passive: true }],
       [this.doc, "pointerdown", this.beforeInteraction, true],
@@ -100,6 +155,8 @@ class TranscriptResizeProtection {
     this.prepared = false;
     this.win.clearTimeout(this.timeout);
     this.timeout = 0;
+    this.win.clearTimeout(this.windowResizeTimer);
+    this.windowResizeTimer = 0;
     if (!this.frozen.length) return;
     const bottom = (0, this.isSticking)();
     const top = this.thread.getBoundingClientRect().top;
@@ -152,6 +209,7 @@ class TranscriptResizeProtection {
 
   freeze() {
     this.restore();
+    this.options.handoffAnchor = null;
     // Keep selection, editors and rows currently yielding space to a PiP live.
     const selection = this.win.getSelection();
     if (selection && !selection.isCollapsed) return;
@@ -164,13 +222,22 @@ class TranscriptResizeProtection {
     function outside(rect) {
       return rect.bottom < viewport.top - buffer || rect.top > viewport.bottom + buffer;
     }
-    for (const row of rows) {
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+      const row = rows[rowIndex];
       if (row.contains(this.doc.activeElement) || row.classList.contains('retry-clearing')) continue;
       const rect = row.getBoundingClientRect();
       if (outside(rect) && !row.classList.contains('wbc-browser-avoid-left')
         && !row.classList.contains('wbc-browser-avoid-right')) {
         candidates.push([row, rect.height]);
         continue;
+      }
+      if (!this.options.handoffAnchor && rect.bottom > viewport.top) {
+        this.options.handoffAnchor = {
+          rowIndex,
+          blockIndex: -1,
+          offset: rect.top - viewport.top,
+          scrollTop: this.thread.scrollTop,
+        };
       }
       // A single reply can span hundreds of screens. Its visible wrapper
       // must stay live, but distant Markdown blocks need not rewrap each frame.
@@ -193,8 +260,10 @@ class TranscriptResizeProtection {
   }
 
   end(event) {
-    if (!this.layoutTransition(event)) return;
-    this.transitions.delete(event.target);
+    if (event?.type !== 'workbench:pane-swap-end') {
+      if (!this.layoutTransition(event)) return;
+      this.transitions.delete(event.target);
+    }
     if (!this.dragging && !this.transitions.size) this.restore(true, true);
   }
 
@@ -221,22 +290,41 @@ class TranscriptResizeProtection {
     if (this.dragging) this.resizePhase({detail: {phase: 'end'}});
   }
 
+  onWindowResize() {
+    if (!this.dragging && !this.frozen.length) this.freeze();
+    this.win.clearTimeout(this.windowResizeTimer);
+    this.windowResizeTimer = this.win.setTimeout(() => {
+      this.windowResizeTimer = 0;
+      if (!this.dragging && !this.transitions.size) this.restore(true, true);
+    }, 240);
+    if (this.timeout) {
+      this.win.clearTimeout(this.timeout);
+      this.timeout = this.win.setTimeout(() => this.restore(true, true), 1000);
+    }
+  }
+
   prepare() { this.freeze(); this.prepared = this.frozen.length > 0; }
 
   prepareHandoff() {
     // A drag already measured and froze distant history. Thawing all of it
     // just to measure/freeze it again at pointerup forces a full-history
     // layout exactly when the exit animation is handing over to React.
-    if (!this.frozen.length) this.prepare();
+    const wasFrozen = this.frozen.length > 0;
+    if (!wasFrozen) this.prepare();
     else this.prepared = true;
-    if (!this.options.conversationId || !this.frozen.length) return;
+    if (!this.options.conversationId) return;
+    const sticking = Boolean((0, this.isSticking)());
+    if (!this.frozen.length && sticking) return;
     const rows = Array.from(this.thread.querySelectorAll(this.options.rowSelector));
     let layouts = pendingLayouts.get(this.page);
     if (!layouts) pendingLayouts.set(this.page, layouts = new Map());
+    const anchor = sticking ? null : (wasFrozen ? this.options.handoffAnchor : captureHandoffAnchor(this.thread, this.options.rowSelector));
     const snapshot = {
       count: rows.length,
       heights: rows.map(row => row.hasAttribute('data-wbc-resize-frozen')
         ? row.style.getPropertyValue('--wbc-resize-row-height') : null),
+      sticking,
+      anchor,
     };
     layouts.set(this.options.conversationId, snapshot);
     this.win.setTimeout(() => {
@@ -264,8 +352,8 @@ class TranscriptResizeProtection {
   }
 }
 
-export function protectTranscriptResize(thread, page, isSticking, onRestored = () => {}, conversationId = "") {
-  const owner = new TranscriptResizeProtection(thread, page, isSticking, onRestored, conversationId);
+export function protectTranscriptResize(thread, page, isSticking, onRestored = () => {}, conversationId = "", onHandoffSticking = null) {
+  const owner = new TranscriptResizeProtection(thread, page, isSticking, onRestored, conversationId, undefined, onHandoffSticking);
   return () => owner.dispose();
 }
 

@@ -89,20 +89,6 @@ html[data-theme="dark"] .workbench-shell {
   --wb-chart-tooltip-text: #f1f1f4;
 }
 
-html[data-theme="light"] .settings-overlay-panel {
-  background: color-mix(in srgb, #ffffff 94%, transparent);
-  border-color: color-mix(in srgb, #cfd6df 78%, transparent);
-  box-shadow: 0 32px 90px rgba(24, 37, 46, 0.18), 0 8px 24px rgba(24, 37, 46, 0.08);
-}
-
-html[data-theme="light"] .settings-overlay-body {
-  background: color-mix(in srgb, #f5f6f8 88%, transparent);
-}
-
-html[data-theme="light"] .settings-overlay-content {
-  background: color-mix(in srgb, #f5f6f8 72%, #ffffff);
-}
-
 html[data-theme="light"] .settings-overlay-nav {
   background: color-mix(in srgb, #ffffff 76%, transparent);
   border-right-color: color-mix(in srgb, #d9dfe7 72%, transparent);
@@ -433,17 +419,24 @@ html[data-theme="light"] .wb-tool-list .mono {
   .settings-overlay-content[data-settings-active-tab="profile"] {
     animation: settings-content-in 0.18s ease-out;
   }
-  html:not([data-performance-mode="on"]) .settings-crumb {
-    animation: settings-crumb-slide 180ms cubic-bezier(.2,.7,.25,1);
+  html:not([data-performance-mode="on"]) .settings-crumb-part {
+    animation: settings-crumb-slide 200ms cubic-bezier(.22, 1, .36, 1) both;
   }
 }
 .settings-overlay-content[data-slide-direction="back"],
-.settings-crumb[data-slide-direction="back"] { --crumb-offset: -12px; }
-.settings-crumb[data-slide-direction="forward"] { --crumb-offset: 12px; }
+.settings-crumb[data-slide-direction="back"] { --crumb-offset: -6px; }
+.settings-overlay-content[data-slide-direction="forward"],
+.settings-crumb[data-slide-direction="forward"] { --crumb-offset: 6px; }
 
 @keyframes settings-crumb-slide {
-  from { transform: translateX(var(--crumb-offset, 12px)); }
-  to { transform: translateX(0); }
+  from {
+    opacity: 0;
+    transform: translate3d(var(--crumb-offset, 6px), 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 .settings-overlay-content::-webkit-scrollbar { width: 8px; }
 .settings-overlay-content::-webkit-scrollbar-thumb {

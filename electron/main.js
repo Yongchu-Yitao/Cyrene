@@ -783,6 +783,7 @@ const BROWSER_TAB_PICKER_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
+  :where(*:focus, *:focus-visible) { outline: none; }
   html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
   body { padding: 6px; font-family: Manrope, "Noto Sans SC", system-ui, "Segoe UI", sans-serif; font-weight: 560; font-synthesis-weight: none; -webkit-font-smoothing: antialiased; }
   #menu { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 8px; padding: 10px; overflow: hidden; border: 1px solid var(--line, #d8dce4); border-radius: var(--radius, 16px); background: var(--panel, #fff); color: var(--text, #17191d); box-shadow: none; opacity: 0; transform: translate3d(0,-8px,0) scale(.985); transform-origin: top left; }

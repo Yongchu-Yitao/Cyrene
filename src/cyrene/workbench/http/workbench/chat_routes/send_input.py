@@ -17,6 +17,8 @@ class SendInput:
     public_attachments: list[Any]
     dynamic_command: dict[str, Any] | None = None
     dynamic_command_prompt: str = ""
+    viewer_selections: list[Any] = field(default_factory=list)
+    public_viewer_selections: list[Any] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +68,8 @@ async def resolve_send_command(source: SendInput, chat, is_external_agent, langu
         public_message = "/" + command
 
     return SendInput(message, public_message, command, source.normalized,
-                     source.public_attachments, dynamic_command, dynamic_command_prompt), None
+                     source.public_attachments, dynamic_command, dynamic_command_prompt,
+                     source.viewer_selections, source.public_viewer_selections), None
 
 
 async def retry_send_input(source: SendInput, user_entry, chat, is_external_agent, normalize_attachments):
@@ -100,8 +103,13 @@ async def retry_send_input(source: SendInput, user_entry, chat, is_external_agen
             ).strip()
     normalized = normalize_attachments(user_entry.get("agentAttachments") or [])
     public_attachments = user_entry.get("attachments") if isinstance(user_entry.get("attachments"), list) else []
+    viewer_selections = user_entry.get("agentViewerSelections") if isinstance(user_entry.get("agentViewerSelections"), list) else []
+    public_viewer_selections = user_entry.get("viewerSelections") if isinstance(user_entry.get("viewerSelections"), list) else []
+    if not viewer_selections and public_viewer_selections:
+        viewer_selections = list(public_viewer_selections)
     return SendInput(message, public_message, command, normalized, public_attachments,
-                     dynamic_command, dynamic_command_prompt)
+                     dynamic_command, dynamic_command_prompt,
+                     viewer_selections, public_viewer_selections)
 
 
 def append_user_message(chat, messages, source: SendInput, origin, now, short_id):
@@ -139,16 +147,26 @@ def append_user_message(chat, messages, source: SendInput, origin, now, short_id
         user_entry["originSessionId"] = origin.origin_session_id
     if source.public_attachments:
         user_entry["attachments"] = source.public_attachments
+    if source.normalized:
         user_entry["agentAttachments"] = source.normalized
+    if source.public_viewer_selections:
+        user_entry["viewerSelections"] = source.public_viewer_selections
+    if source.viewer_selections:
+        user_entry["agentViewerSelections"] = source.viewer_selections
     is_first_message = not any(item.get("role") == "user" for item in messages)
     messages.append(user_entry)
     if is_first_message:
         locked_agent = dict(chat.get("agent") or {})
         locked_agent["bindingLocked"] = True
         chat["agent"] = locked_agent
-    if is_first_message and chat.get("title") in ("", "New chat", "新对话", None) and source.public_message:
-        chat["title"] = source.public_message.replace("\n", " ")[:24]
-    if is_first_message and bool(source.public_message) and not bool(chat.get("titleLocked")) and not chat.get("titleNamingStatus"):
+    title_seed = source.public_message
+    if not title_seed and source.public_viewer_selections:
+        from cyrene.workbench.chat.viewer_selections import viewer_selections_fallback_title
+
+        title_seed = viewer_selections_fallback_title(source.public_viewer_selections)
+    if is_first_message and chat.get("title") in ("", "New chat", "新对话", None) and title_seed:
+        chat["title"] = title_seed.replace("\n", " ")[:24]
+    if is_first_message and bool(title_seed) and not bool(chat.get("titleLocked")) and not chat.get("titleNamingStatus"):
         should_generate_title = True
         chat["titleNamingStatus"] = "pending"
         chat["titleNamingStartedAt"] = now

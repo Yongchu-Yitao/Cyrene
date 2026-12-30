@@ -2,9 +2,10 @@ import { WORKBENCH_GOAL_ZH } from "./goal-translations.jsx"
 import { WORKBENCH_GRAPH_ZH } from "./graph-translations.jsx"
 import { WORKBENCH_DOCTOR_ZH } from "./doctor-translations.jsx"
 import { WORKBENCH_PACKS_ZH } from "./pack-translations.jsx"
+import { WORKBENCH_VIEWER_SELECT_ZH } from "./viewer-select-translations.jsx"
 export const WORKBENCH_TRANSLATIONS_ZH = {
   ...WORKBENCH_GOAL_ZH,
-  ...WORKBENCH_GRAPH_ZH, ...WORKBENCH_DOCTOR_ZH, ...WORKBENCH_PACKS_ZH,
+  ...WORKBENCH_GRAPH_ZH, ...WORKBENCH_DOCTOR_ZH, ...WORKBENCH_PACKS_ZH, ...WORKBENCH_VIEWER_SELECT_ZH,
     "settings.page.preferences": "使用偏好",
     "settings.page.modelsGroup": "模型与助手",
     "settings.page.connections": "连接与服务",
@@ -2757,7 +2758,7 @@ export const WORKBENCH_TRANSLATIONS_ZH = {
     "workbenchChat.codeBlock.copied": "已复制",
     "workbenchChat.codeBlock.copyFailed": "复制失败",
     "workbenchChat.codeBlock.edit": "编辑",
-    "workbenchChat.codeBlock.editTitle": "在编辑器中打开",
+    "workbenchChat.codeBlock.editTitle": "原地编辑",
     "workbenchChat.voicePlayback": "朗读",
     "workbenchChat.voicePlaybackStop": "停止朗读",
     "workbenchChat.voicePlaybackFailed": "无法播放语音：{error}",
@@ -3308,7 +3309,7 @@ export const WORKBENCH_TRANSLATIONS_ZH = {
     "workbenchChat.microphoneUnavailable": "当前无法访问麦克风",
     "workbenchChat.noRecordedAudio": "没有录到音频",
     "workbenchChat.noRecognizedSpeech": "没有识别到语音",
-    "workbenchChat.selection.actions": "选中文字操作",
+    "workbenchChat.selection.actions": "选中内容操作",
     "workbenchChat.selection.askInSidebar": "在侧边提问",
     "workbenchChat.sideAgent.agent": "Agent",
     "workbenchChat.sideAgent.askHint": "这个 Agent 拥有独立上下文，不会打断主对话。",

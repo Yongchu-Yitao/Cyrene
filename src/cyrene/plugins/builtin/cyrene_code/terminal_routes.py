@@ -54,6 +54,10 @@ class TerminalAgentEventRequest(BaseModel):
     payload: dict = Field(default_factory=dict)
 
 
+class TerminalInputRequest(BaseModel):
+    data: str = Field(min_length=1, max_length=65536)
+
+
 def _http_error(exc: Exception) -> HTTPException:
     logger.warning("Terminal request failed", exc_info=(type(exc), exc, exc.__traceback__))
     if isinstance(exc, TerminalNotFoundError):
@@ -228,6 +232,14 @@ def register_terminal_routes(router: APIRouter) -> None:
         except Exception as exc:
             raise _http_error(exc) from exc
         return {"terminal": result["terminal"]}
+
+    @router.post("/api/terminals/{terminal_id}/input")
+    async def send_terminal_input(terminal_id: str, payload: TerminalInputRequest):
+        try:
+            result = await client.input(terminal_id, payload.data, actor="user")
+        except Exception as exc:
+            raise _http_error(exc) from exc
+        return {"ok": True, "terminal": result.get("terminal")}
 
     @router.post("/api/terminals/{terminal_id}/read")
     async def mark_terminal_read(terminal_id: str):

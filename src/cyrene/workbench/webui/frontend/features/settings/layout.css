@@ -2136,8 +2136,8 @@ html[data-theme] .settings-overlay :where(.about-pref) > .wb-toggle {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: min(100%, var(--settings-page-width, 920px));
-  margin: 0 auto 8px;
+  width: 100%;
+  margin: 0 0 24px;
   font-size: var(--settings-type-body);
   color: var(--wb-muted);
 }

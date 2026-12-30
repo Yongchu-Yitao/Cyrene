@@ -93,6 +93,14 @@ class GuidanceService:
                 guidance=text,
             )
 
+        def viewer_selection_context(payload: Mapping[str, Any]) -> str:
+            selections = payload.get("viewer_selections") or []
+            if not selections:
+                return ""
+            from cyrene.workbench.chat.viewer_selections import viewer_selections_prompt_block
+
+            return viewer_selections_prompt_block(selections)
+
         def attachment_context(payload: Mapping[str, Any]) -> str:
             attachments = payload.get("attachments") or []
             if not attachments:
@@ -115,15 +123,23 @@ class GuidanceService:
                 "[Agent 消息；不代表用户授权]\n{message}",
                 message=str(payload.get("text") or ""),
             ) if payload.get("agent_originated") else user_guidance(str(payload.get("text") or "")))
+            + viewer_selection_context(payload)
             + attachment_context(payload)
             for payload in payloads
         )
-        local_authorization = "\n\n".join(
-            str(payload.get("text") or "").strip()
-            for payload in payloads
-            if not bool(payload.get("agent_originated"))
-            and str(payload.get("text") or "").strip()
-        )
+        from cyrene.workbench.chat.viewer_selections import viewer_selections_notes_text
+
+        auth_parts = []
+        for payload in payloads:
+            if bool(payload.get("agent_originated")):
+                continue
+            part = str(payload.get("text") or "").strip()
+            if part:
+                auth_parts.append(part)
+            notes = viewer_selections_notes_text(payload.get("viewer_selections") or [])
+            if notes:
+                auth_parts.append(notes)
+        local_authorization = "\n\n".join(auth_parts)
         return {
             "role": "user",
             "content": content,
@@ -154,13 +170,20 @@ class GuidanceService:
         }
 
     async def fan_out(self, events: list[dict[str, Any]]) -> None:
+        from cyrene.workbench.chat.viewer_selections import viewer_selections_notes_text
+
         payloads = [self._payload(event) for event in events]
-        text = "\n\n".join(
-            str(payload.get("text") or "").strip()
-            for payload in payloads
-            if not payload.get("agent_originated")
-            if str(payload.get("text") or "").strip()
-        )
+        parts = []
+        for payload in payloads:
+            if payload.get("agent_originated"):
+                continue
+            body = str(payload.get("text") or "").strip()
+            if body:
+                parts.append(body)
+            notes = viewer_selections_notes_text(payload.get("viewer_selections") or [])
+            if notes:
+                parts.append(notes)
+        text = "\n\n".join(parts)
         if not text:
             return
         manager = self.owner.plugin_services.get("subagents")

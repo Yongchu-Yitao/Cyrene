@@ -1852,6 +1852,13 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   function onScroll() {
     var el = scrollRef.current;
     if (!el) return;
+    // Layout clamping during disclosure animations or frozen resize frames emits
+    // synthetic scroll events; keep stickRef owned by the active gesture/anchor
+    // until workbench:transcript-resize-end reconciles the settled geometry.
+    if (el.wbcDisclosureActive || el.wbcResizeActive) {
+      lastObservedScrollTopRef.current = el.scrollTop;
+      return;
+    }
     stickRef.current = wbcShouldStickToConversationBottom(
       stickRef.current,
       lastObservedScrollTopRef.current,
@@ -1886,14 +1893,17 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   }, [messages.length, runtime && runtime.progress.length, runtime && runtime.activities && runtime.activities.length, runtime && runtime.segments && runtime.segments.length]);
 
   useWbcEffect(function () {
-    stickRef.current = true;
-    setShowScrollToBottom(false);
+    var chatKey = chat && chat.id || "";
+    var adopted = Boolean(chatKey && resizeAvoidanceRef.handoffChatId === chatKey);
+    resizeAvoidanceRef.handoffChatId = "";
+    if (!adopted) stickRef.current = true;
+    setShowScrollToBottom(!stickRef.current);
     var el = scrollRef.current;
     if (el) {
-      el.scrollTop = el.scrollHeight;
+      if (stickRef.current) el.scrollTop = el.scrollHeight;
       lastObservedScrollTopRef.current = el.scrollTop;
     }
-    scheduleStickyViewportRestore();
+    if (stickRef.current) scheduleStickyViewportRestore();
     scheduleBrowserAvoidance();
   }, [chat && chat.id]);
 
@@ -1902,14 +1912,11 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
     var thread = scrollRef.current;
     if (!stage || !thread) return undefined;
     function syncBottomAfterLayout() {
-      if (stickRef.current) {
-        scheduleStickyViewportRestore();
-        return;
-      }
+      if (thread.wbcDisclosureActive || !thread.clientHeight) return;
+      if (stickRef.current) { scheduleStickyViewportRestore(); return; }
       // Collapsing details can bring the bottom back to a stationary viewport
-      // without a scroll event. Ignore intermediate animation and frozen rows.
-      if (thread.wbcDisclosureActive || thread.wbcResizeActive || !thread.clientHeight) return;
-      if (thread.scrollTop + thread.clientHeight < thread.scrollHeight) return;
+      // without a scroll event. Ignore frozen rows until resize settles.
+      if (thread.wbcResizeActive || thread.scrollTop + thread.clientHeight < thread.scrollHeight) return;
       lastObservedScrollTopRef.current = thread.scrollTop;
       stickRef.current = true;
       setShowScrollToBottom(false);
@@ -1918,8 +1925,9 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
       if (avoidanceApplyingRef.current) return;
       if (document.body.classList.contains("wbc-resizing-side-agent")) return;
       syncBottomAfterLayout();
-      scheduleBrowserAvoidance();
+      if (!thread.wbcDisclosureActive) scheduleBrowserAvoidance();
     }
+    function onTranscriptResizeEnd() { syncBottomAfterLayout(); scheduleBrowserAvoidance(); }
     var observedItems = typeof WeakSet === "function" ? new WeakSet() : null;
     var resizeObserver = typeof ResizeObserver === "function"
       ? new ResizeObserver(onTranscriptResize)
@@ -1972,7 +1980,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
       });
     }
     thread.addEventListener("workbench:trace-disclosure", preserveTraceDisclosureAnchor);
-    thread.addEventListener("workbench:transcript-resize-end", syncBottomAfterLayout);
+    thread.addEventListener("workbench:transcript-resize-end", onTranscriptResizeEnd);
     window.addEventListener("workbench:browser-layout", scheduleBrowserAvoidance);
     window.addEventListener("resize", scheduleBrowserAvoidance);
     scheduleBrowserAvoidance();
@@ -1992,7 +2000,7 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
       if (resizeObserver) resizeObserver.disconnect();
       if (mutationObserver) mutationObserver.disconnect();
       thread.removeEventListener("workbench:trace-disclosure", preserveTraceDisclosureAnchor);
-      thread.removeEventListener("workbench:transcript-resize-end", syncBottomAfterLayout);
+      thread.removeEventListener("workbench:transcript-resize-end", onTranscriptResizeEnd);
       window.removeEventListener("workbench:browser-layout", scheduleBrowserAvoidance);
       window.removeEventListener("resize", scheduleBrowserAvoidance);
     };

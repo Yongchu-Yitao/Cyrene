@@ -1,4 +1,5 @@
 import { WBC_ICONS, useWbcState, wbcAttachmentTypeLabel, wbcFileViewKind, wbcT } from "../../workbench-chat.jsx"
+import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WbcFileVisual, wbcCanOpenExternally, wbcDownloadLink } from "./file-resources.jsx"
 import { openFileContextMenu } from "../../shared/file-context-menu/index.jsx"
 import { fileSurfaceContextProps } from "../../shared/file-context-menu/surface-helpers.jsx"
@@ -114,8 +115,19 @@ function WbcInlineMediaAttachment({ file, onOpenFile, viewKind }) {
   );
 }
 
+function wbcPrewarmPdfAsset(file) {
+  if (!file || wbcFileViewKind(file) !== "pdf") return;
+  try {
+    var pdf = workbenchServices.pdf();
+    if (pdf && !pdf.lib && typeof pdf.ensureReady === "function") {
+      pdf.ensureReady().catch(function () {});
+    }
+  } catch (error) {}
+}
+
 function WbcGenericAttachment({ file, onOpenFile }) {
   var open = function () { if (onOpenFile && file.url) onOpenFile(file); };
+  var prewarm = function () { wbcPrewarmPdfAsset(file); };
   var canOpen = !!(onOpenFile && file.url);
   var dragHandlers = wbcFileDragHandlers(file);
   var content = (
@@ -136,7 +148,7 @@ function WbcGenericAttachment({ file, onOpenFile }) {
   var openMenu = function (event) { openFileContextMenu(event, file, { onPreview: canOpen ? open : null }); };
   if (!canOpen) return <div className="wbc-attach-file" data-cyrene-context-menu="true" onContextMenu={openMenu} {...dragHandlers}>{content}</div>;
   return (
-    <button type="button" className="wbc-attach-file" data-cyrene-context-menu="true" data-file-drag-handle="" onContextMenu={openMenu} onClick={open} title={wbcT("workbenchChat.viewInSide", "View on the right")} {...dragHandlers}>
+    <button type="button" className="wbc-attach-file" data-cyrene-context-menu="true" data-file-drag-handle="" onContextMenu={openMenu} onPointerEnter={prewarm} onFocus={prewarm} onClick={open} title={wbcT("workbenchChat.viewInSide", "View on the right")} {...dragHandlers}>
       {content}
     </button>
   );

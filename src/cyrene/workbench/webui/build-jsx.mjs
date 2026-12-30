@@ -413,6 +413,17 @@ async function build() {
           // (like `const t=...`) leaking to global scope.
           content = '(function(){\n' + content + '\n})();'
         } else if (dst === 'pdf_viewer.js') {
+          // Scope --viewer-container-height away from document.documentElement:
+          // mutating an inherited custom property on :root during window resize
+          // forces full-document style recalculation across the Workbench DOM.
+          const rootHeightAnchor = 'docStyle.setProperty("--viewer-container-height", `${height}px`);'
+          if (!content.includes(rootHeightAnchor)) {
+            throw new Error('PDF.js viewer height anchor changed: ' + rootHeightAnchor)
+          }
+          content = content.replace(
+            rootHeightAnchor,
+            'if (this._scrollMode === ScrollMode.PAGE) { this.viewer?.style.setProperty("--viewer-container-height", `${height}px`); }',
+          )
           // Transform export { X as Y, Z } → globalThis.pdfjsViewer={Y:X, Z}
           // so viewer components are accessible as window.pdfjsViewer.XXX.
           content = content.replace(/\bexport\s*\{([\s\S]*?)\};?/g, (_m, body) => {
@@ -424,6 +435,7 @@ async function build() {
             return `globalThis.pdfjsViewer={${props.join(',')}};`
           })
           content = '(function(){\n' + content + '\n})();'
+          content = (await esbuild.transform(content, { minifyWhitespace: true, legalComments: 'inline' })).code
         } else if (dst === 'pdf.worker.min.js') {
           content = customizeSelectionWorker(content)
           // Preserve the legacy polyfills and their names in the classic worker.

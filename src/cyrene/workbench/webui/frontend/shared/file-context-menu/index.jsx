@@ -39,7 +39,7 @@ var THEME_VARS = [
   "--wb-text", "--wb-muted", "--wb-faint",
   "--wb-control-bg", "--wb-control-hover-bg", "--wb-row-hover-bg",
   "--wb-flyout-bg", "--wb-flyout-border", "--wb-flyout-radius", "--wb-flyout-shadow",
-  "--wb-green", "--wb-amber", "--wb-red", "--wb-accent", "--wb-ui-font-scale",
+  "--wb-green", "--wb-amber", "--wb-red", "--wb-accent", "--wb-ui-font-scale", "--wb-font",
 ];
 
 function readMenuPortalTheme() {

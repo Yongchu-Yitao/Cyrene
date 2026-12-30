@@ -1961,7 +1961,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.8">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.0">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx"
     ).read_text(encoding="utf-8")
@@ -5083,7 +5083,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在运行的 Agent" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.8"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -6761,6 +6761,12 @@ def test_workbench_attachment_preview_falls_back_without_overflowing():
     assert '"workbenchChat.collapseImages": "收起"' in i18n
     assert 'className={"wbc-attach-card" + (showImagePreview ? " image" : " file")}' in source
     assert ".wbc-attach-file-open" in styles
+    attach_hover_rule = styles.split("\nbutton.wbc-attach-file:hover {", 1)[1].split("}", 1)[0]
+    assert "var(--wb-accent)" in attach_hover_rule
+    assert "var(--wb-red)" not in attach_hover_rule
+    attach_open_rule = styles.split("\n.wbc-attach-file-open {", 1)[1].split("}", 1)[0]
+    assert "color: var(--wb-accent);" in attach_open_rule
+    assert "#e0454f" not in attach_open_rule
     assert ".wbc-inline-image-preview img" in styles
     message_row_rule = styles.split(".wbc-msg-row {", 1)[1].split("}", 1)[0]
     assert "justify-content: flex-end;" in message_row_rule
@@ -8183,6 +8189,12 @@ def test_code_blocks_use_declared_language_and_resilient_clipboard_actions():
     actions = (
         root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "shared" / "markdown" / "actions.jsx"
     ).read_text(encoding="utf-8")
+    editor = (
+        root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "shared" / "markdown" / "code-block-editor.jsx"
+    ).read_text(encoding="utf-8")
+    scrollbar = (
+        root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "shared" / "markdown" / "code-block-scrollbar.jsx"
+    ).read_text(encoding="utf-8")
     styles = (
         root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "shared" / "markdown" / "highlight.css"
     ).read_text(encoding="utf-8")
@@ -8192,14 +8204,33 @@ def test_code_blocks_use_declared_language_and_resilient_clipboard_actions():
     assert 'typeof window.cyrene.writeClipboardText === "function"' in actions
     assert 'navigator.clipboard && typeof navigator.clipboard.writeText === "function"' in actions
     assert 'document.execCommand("copy")' in actions
-    assert 'translate("workbenchChat.codeBlock.copy", "Copy")' in actions
-    assert 'translate("workbenchChat.codeBlock.edit", "Edit")' in actions
+    assert 'translate("workbenchChat.codeBlock.copy", "Copy")' in editor
+    assert 'translate("workbenchChat.codeBlock.runTitle", "Run in terminal")' in editor
+    assert "code-action-icon-only" in editor
+    assert "cyrene:run-code-block" in editor
+    assert '"workbenchChat.codeBlock.edit"' in editor
     assert 'window.addEventListener("cyrene:i18n-changed", localizeActions)' in actions
     assert 'if (!codeElement || codeElement.tagName !== "CODE") return;' in actions
     assert "pre.prepend(bar);" in actions
+    assert "createScrollbarManager" in scrollbar
     toolbar_rule = styles.split(".code-block-actions {", 1)[1].split("}", 1)[0]
-    assert "position: absolute" not in toolbar_rule
+    assert "position: absolute" in toolbar_rule
+    assert "opacity: 0;" in toolbar_rule
+    assert "grid-template-rows: 0fr;" in styles
+    assert "grid-template-rows: 1fr;" in styles
+    assert "--cb-accent: var(--wb-accent, var(--accent" in styles
     assert 'pre[data-actions-added="1"] > code' in styles
+
+    terminal_controller = (
+        root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "features" / "chat" / "terminal-controller.jsx"
+    ).read_text(encoding="utf-8")
+    terminal_routes = (
+        root / "src" / "cyrene" / "plugins" / "builtin" / "cyrene_code" / "terminal_routes.py"
+    ).read_text(encoding="utf-8")
+    assert 'window.addEventListener("cyrene:run-code-block", onRunCodeBlock)' in terminal_controller
+    assert '/api/terminals/' in terminal_controller and '+ "/input"' in terminal_controller
+    assert '@router.post("/api/terminals/{terminal_id}/input")' in terminal_routes
+    assert 'actor="user"' in terminal_routes
 
 
 def test_tool_error_previews_do_not_render_as_code_blocks_or_show_a_left_rule():
@@ -8244,7 +8275,7 @@ def test_workbench_side_viewer_keeps_html_sandboxed_and_uses_pdfjs_text_layer():
     assert 'href.charAt(0) !== "#"' in source
     assert 'target.scrollIntoView({ behavior: "smooth", block: "start" });' in source
     assert 'onClick={handleMarkdownLink}' in source
-    assert 'return <WbcPdfJsViewer file={file} url={url} onViewed={confirmViewed} />;' in source
+    assert 'return <WbcPdfJsViewer file={file} url={url} ownerChatId={ownerChatId} onViewed={confirmViewed} />;' in source
     assert 'pdf.setupViewer(container, function (fittedScale)' in source
     assert 'fitScaleRef.current = fittedScale;' in source
     assert 'applyPdfGestureScale(v.currentScale / 1.15);' in source
@@ -8363,7 +8394,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.4.8" in index
+    assert "workbench.css?v=0.9.5.0" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8383,7 +8414,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.8"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8841,7 +8872,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.8"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8898,7 +8929,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.8"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.0"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -10810,7 +10841,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.4.8">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.0">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

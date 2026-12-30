@@ -127,7 +127,7 @@ function wbcDiscardProjectFileDraft(file) {
   if (key) delete WBC_PROJECT_FILE_DRAFTS[key];
 }
 
-function WbcArtifactSplitHost({ file, items, width, label, onSelect, onResize, onClose, onViewed, splitSide, onToggleSide, onSplitDragStart, onSplitDragEnd }) {
+function WbcArtifactSplitHost({ file, items, width, label, ownerChatId, onSelect, onResize, onClose, onViewed, splitSide, onToggleSide, onSplitDragStart, onSplitDragEnd }) {
   return (
        <WbcResourceSplitHost openKey={wbcArtifactFileKey(file)} width={width} onResize={onResize} splitSide={splitSide} onToggleSide={onToggleSide} onClose={onClose} onSplitDragStart={onSplitDragStart} onSplitDragEnd={onSplitDragEnd}>
       {file ? (
@@ -135,6 +135,7 @@ function WbcArtifactSplitHost({ file, items, width, label, onSelect, onResize, o
           file={file}
           items={items}
           label={label}
+          ownerChatId={ownerChatId}
           onSelect={onSelect}
           onClose={onClose}
           onViewed={onViewed}
@@ -144,7 +145,7 @@ function WbcArtifactSplitHost({ file, items, width, label, onSelect, onResize, o
   );
 }
 
-function WbcArtifactSplit({ file, items, label, onSelect, onClose, onViewed }) {
+function WbcArtifactSplit({ file, items, label, ownerChatId, onSelect, onClose, onViewed }) {
   var [pickerOpen, setPickerOpen] = useWbcState(false);
   var [htmlMode, setHtmlMode] = useWbcState("rendered");
   var [markdownMode, setMarkdownMode] = useWbcState("rendered");
@@ -251,6 +252,7 @@ function WbcArtifactSplit({ file, items, label, onSelect, onClose, onViewed }) {
       <div className="wbc-artifact-split-viewer">
         <WbcViewerTab
           file={file}
+          ownerChatId={ownerChatId}
           onViewed={onViewed}
           hideHeader={true}
           htmlMode={htmlMode}
@@ -346,6 +348,16 @@ function WbcChangeSplit({ change, onSelect, onClose }) {
   );
 }
 
+function wbcPrewarmViewerPdf(file) {
+  if (!file || wbcFileViewKind(file) !== "pdf") return;
+  try {
+    var pdf = workbenchServices.pdf();
+    if (pdf && !pdf.lib && typeof pdf.ensureReady === "function") {
+      pdf.ensureReady().catch(function () {});
+    }
+  } catch (error) {}
+}
+
 function WbcViewerList({ files, selectedFile, onSelect }) {
   var items = Array.isArray(files) ? files : [];
   var selectedKey = wbcArtifactFileKey(selectedFile);
@@ -355,8 +367,9 @@ function WbcViewerList({ files, selectedFile, onSelect }) {
         var file = item && item.file;
         var active = wbcArtifactFileKey(file) === selectedKey;
         var visual = wbcSideFileVisual(file);
+        var prewarm = function () { wbcPrewarmViewerPdf(file); };
         return (
-          <button type="button" className={"wbc-resource-list-row" + (active ? " current" : "")} key={wbcArtifactFileKey(file) + ":" + index} draggable="true" onDragStart={function (event) { wbcStartFileDrag(event, file); }} {...fileSurfaceContextProps(file, { onPreview: onSelect ? function () { onSelect(file); } : null })} onClick={function () { if (onSelect) onSelect(file); }}>
+          <button type="button" className={"wbc-resource-list-row" + (active ? " current" : "")} key={wbcArtifactFileKey(file) + ":" + index} draggable="true" onDragStart={function (event) { wbcStartFileDrag(event, file); }} onPointerEnter={prewarm} onFocus={prewarm} {...fileSurfaceContextProps(file, { onPreview: onSelect ? function () { onSelect(file); } : null })} onClick={function () { if (onSelect) onSelect(file); }}>
             <span className={"wbc-resource-list-icon is-tone-" + visual.tone} aria-hidden="true">{visual.icon}</span>
             <span className="wbc-resource-list-copy"><b>{file && file.name || "file"}</b><small>{wbcAttachmentTypeLabel(file)}</small></span>
             <span className="wbc-resource-list-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>

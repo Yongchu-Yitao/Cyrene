@@ -220,7 +220,7 @@ async def test_send_rejects_images_before_persistence(monkeypatch):
     op = object.__new__(_SendOperation)
     op.is_external_agent = False
     op.chat_id = "chat"
-    op.options = SimpleNamespace(lang="zh")
+    op.options = SimpleNamespace(lang="zh", retry=False)
 
     async def ok(*args):
         return None
@@ -275,8 +275,8 @@ def test_image_prompt_does_not_require_attachment_tool():
     from cyrene.workbench.http.workbench.chat_routes.run_send_routes import _SendOperation
     op = object.__new__(_SendOperation)
     op.is_external_agent = op.is_side_agent = False
-    op.options = SimpleNamespace(lang="zh")
-    op.turn = SimpleNamespace(input=SimpleNamespace(message="Look", normalized=[
+    op.options = SimpleNamespace(lang="zh", retry=False)
+    op.turn = SimpleNamespace(input=SimpleNamespace(message="Look", viewer_selections=[], normalized=[
         {"path": "/uploads/image.png", "content_type": "image/png"}]))
     seen = []
     op.routes = SimpleNamespace(attachment_prompt_block=lambda items, **kwargs: seen.append(items) or "")

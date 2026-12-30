@@ -320,3 +320,161 @@ test("swap marks moving cards, strips ghost browser session ids, and dispatches 
   assert.equal(events[0].type, "workbench:browser-layout")
   assert.equal(events[0].detail.force, true)
 })
+
+test("opening a viewer beside a bottom-stuck chat keeps .wbc-thread pinned every frame and notifies swap end", () => {
+  const frames = []
+  const rootEvents = []
+  let now = 100
+  const { runPaneSwapTransition } = loadSwapModule({
+    performance: { now: () => now },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+    window: {
+      requestAnimationFrame(cb) { frames.push(cb); return frames.length },
+      cancelAnimationFrame() {},
+      matchMedia: () => ({ matches: false }),
+      ReactDOM: { flushSync: fn => fn() },
+      dispatchEvent() {},
+    },
+  })
+
+  const makeThread = (scrollTop, scrollHeight, clientHeight) => ({
+    classList: { contains: c => c === "wbc-thread" },
+    scrollTop,
+    scrollHeight,
+    clientHeight,
+    getBoundingClientRect: () => ({ top: 60, bottom: 60 + clientHeight }),
+    querySelectorAll: () => [],
+  })
+
+  let thread = makeThread(3200, 4000, 800)
+  const chat = makeCard("chat:main", "left", { left: 8, top: 58, width: 984, height: 930 })
+  chat.querySelector = sel => (sel.includes(".wbc-thread") ? thread : null)
+  const viewer = makeCard("viewer:1", "right", { left: 616, top: 58, width: 520, height: 930 })
+  let isSplit = false
+  let liveCards = [chat]
+  const layout = {
+    clientLeft: 0,
+    clientTop: 0,
+    classList: { contains: c => (c === "split" ? isSplit : !isSplit) },
+    getBoundingClientRect: () => ({ left: 64, right: 1200, top: 0, width: 1136, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild() {},
+    removeChild() {},
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      if (sel.includes("wbc-pane-card")) return liveCards.slice()
+      return []
+    },
+  }
+  const root = {
+    classList: { contains: () => false },
+    getBoundingClientRect: () => ({ left: 0, right: 1200, top: 0, width: 1200, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    dispatchEvent(ev) { rootEvents.push(ev) },
+    querySelector: sel => (sel === ".wbc-pane-layout" ? layout : null),
+  }
+
+  runPaneSwapTransition(root, () => {
+    isSplit = true
+    // Simulate WbcMain -> WbcChatSplit remount with a fresh .wbc-thread node.
+    thread = makeThread(3200, 4000, 800)
+    chat._setSide("left", { left: 8, top: 58, width: 596, height: 930 })
+    liveCards = [chat, viewer]
+  })
+
+  // Frame 0 pins immediately; mid-animation wrapping increases scrollHeight.
+  assert.equal(thread.scrollTop, 4000)
+  assert.equal(rootEvents.length, 0)
+
+  thread.scrollHeight = 4600
+  now = 240
+  frames.shift()(now)
+  assert.equal(thread.scrollTop, 4600)
+  assert.equal(rootEvents.length, 0)
+
+  thread.scrollHeight = 5100
+  now = 650
+  frames.shift()(now)
+  assert.equal(thread.scrollTop, 5100)
+  assert.equal(rootEvents.length, 1)
+  assert.equal(rootEvents[0].type, "workbench:pane-swap-end")
+})
+
+test("opening a viewer beside a scrolled-up chat anchors the visible reading block across the shrink", () => {
+  const frames = []
+  let now = 100
+  const { runPaneSwapTransition } = loadSwapModule({
+    performance: { now: () => now },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+    window: {
+      requestAnimationFrame(cb) { frames.push(cb); return frames.length },
+      cancelAnimationFrame() {},
+      matchMedia: () => ({ matches: false }),
+      ReactDOM: { flushSync: fn => fn() },
+      dispatchEvent() {},
+    },
+  })
+
+  let rowTop = 100
+  const makeRow = (topFn) => ({
+    isConnected: true,
+    hasAttribute: () => false,
+    getBoundingClientRect: () => ({ top: topFn(), bottom: topFn() + 120 }),
+    querySelectorAll: () => [],
+  })
+  const makeThread = (scrollTop, rows) => ({
+    classList: { contains: c => c === "wbc-thread" },
+    scrollTop,
+    scrollHeight: 5000,
+    clientHeight: 800,
+    getBoundingClientRect: () => ({ top: 60, bottom: 860 }),
+    querySelectorAll: () => rows,
+  })
+
+  const beforeRows = [makeRow(() => -400), makeRow(() => 100)]
+  let thread = makeThread(1500, beforeRows)
+  const chat = makeCard("chat:main", "left", { left: 8, top: 58, width: 984, height: 930 })
+  chat.querySelector = sel => (sel.includes(".wbc-thread") ? thread : null)
+  const viewer = makeCard("viewer:1", "right", { left: 616, top: 58, width: 520, height: 930 })
+  let isSplit = false
+  let liveCards = [chat]
+  const layout = {
+    clientLeft: 0,
+    clientTop: 0,
+    classList: { contains: c => (c === "split" ? isSplit : !isSplit) },
+    getBoundingClientRect: () => ({ left: 64, right: 1200, top: 0, width: 1136, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild() {},
+    removeChild() {},
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      if (sel.includes("wbc-pane-card")) return liveCards.slice()
+      return []
+    },
+  }
+  const root = {
+    classList: { contains: () => false },
+    getBoundingClientRect: () => ({ left: 0, right: 1200, top: 0, width: 1200, height: 1000 }),
+    setAttribute() {},
+    removeAttribute() {},
+    dispatchEvent() {},
+    querySelector: sel => (sel === ".wbc-pane-layout" ? layout : null),
+  }
+
+  runPaneSwapTransition(root, () => {
+    isSplit = true
+    rowTop = 100
+    thread = makeThread(1500, [makeRow(() => -400), makeRow(() => rowTop)])
+    chat._setSide("left", { left: 8, top: 58, width: 596, height: 930 })
+    liveCards = [chat, viewer]
+  })
+
+  // Anchor offset was 100 - 60 = 40px. When text wraps and pushes rowTop to 240, scrollTop compensates by +140.
+  rowTop = 240
+  now = 240
+  frames.shift()(now)
+  assert.equal(thread.scrollTop, 1640)
+})

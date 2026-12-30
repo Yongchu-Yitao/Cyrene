@@ -72,6 +72,12 @@ function wbcReuseActiveContentCard(context, ownerChatId, normalizedType, payload
   return null;
 }
 
+function notifyPaneLayoutChange() {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent("workbench:pane-layout-change"));
+  }
+}
+
 function wbcOpenPaneContent(context, type, payload, options) {
   var opts = options || {};
   var ownerChatId = String(opts.ownerChatId || context.activeChatIdRef.current || "");
@@ -102,6 +108,7 @@ function wbcOpenPaneContent(context, type, payload, options) {
   var card = existing
     ? wbcPaneCard(normalizedType, payload, { ownerChatId: contentOwnerId, freshInstance: true })
     : baseCard;
+  notifyPaneLayoutChange();
   wbcUpdatePaneLayout(context, function (layout) {
     if (opts.restore) context.paneLayoutRestoreRef.current[card.id] = layout;
     if (opts.restore && Object.prototype.hasOwnProperty.call(opts, "restoreLayout")) {

@@ -46,6 +46,11 @@
   gap: 16px;
 }
 
+.wbc-thread:focus,
+.wbc-thread:focus-visible {
+  outline: none;
+}
+
 /* A height animation in a nested disclosure otherwise makes the column flex
    algorithm revisit intrinsic sizes throughout the history. One fixed-width
    grid track keeps the same message widths and 16px gap without that pass.
@@ -2003,8 +2008,8 @@ html[data-theme="dark"] .wbc-browser-window.maximized .wbc-browser-window-action
 
 button.wbc-attach-file { cursor: pointer; }
 button.wbc-attach-file:hover {
-  border-color: color-mix(in srgb, var(--wb-red) 34%, var(--wb-line));
-  background: color-mix(in srgb, var(--wb-red) 2.5%, var(--wb-card-bg));
+  border-color: color-mix(in srgb, var(--wb-accent) 34%, var(--wb-line));
+  background: color-mix(in srgb, var(--wb-accent) 4%, var(--wb-card-bg));
 }
 button.wbc-attach-file:focus-visible {
   outline: 2px solid var(--wb-active-border);
@@ -2428,7 +2433,7 @@ button.wbc-attach-file:focus-visible {
   margin-left: 6px;
   padding-left: 13px;
   border-left: 1px solid var(--wb-line);
-  color: #e0454f;
+  color: var(--wb-accent);
   font-size: calc(12px * var(--wb-ui-font-scale, 1));
   font-weight: 600;
   white-space: nowrap;
@@ -2976,14 +2981,14 @@ button.wbc-msg-action.is-speaking,
   color: var(--wb-accent);
 }
 
-/* ---- concentric message popover menu (outer 12px = inner 7px + padding 5px) ---- */
+/* ---- message popover / context menu (matches shared .wb-item-context-menu surface) ---- */
 
 .wbc-msg-popover {
   position: absolute;
   z-index: 60;
   min-width: 204px;
-  padding: 5px;
-  border-radius: 12px;
+  padding: 6px;
+  border-radius: var(--wb-flyout-radius, 14px);
   background: var(--wb-flyout-bg, var(--wb-card-bg));
   border: 1px solid var(--wb-flyout-border, var(--wb-line));
   box-shadow: var(--wb-flyout-shadow, 0 12px 32px rgba(0, 0, 0, 0.24));
@@ -3014,26 +3019,27 @@ button.wbc-msg-action.is-speaking,
 
 .wbc-msg-popover .wbc-msg-menu-item {
   width: 100%;
+  min-height: 34px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 9px !important;
+  padding: 6px 9px !important;
   border: 0;
-  border-radius: 7px;
+  border-radius: max(7px, calc(var(--wb-flyout-radius, 14px) - 7px));
   background: transparent;
   color: var(--wb-text);
   font-family: var(--wb-font, var(--sans, system-ui, sans-serif));
-  font-size: calc(12px * var(--wb-ui-font-scale, 1)) !important;
-  font-weight: 460;
-  line-height: 1.35;
+  font-size: calc(var(--wb-context-menu-font-size, 12.5px) * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: var(--wb-context-menu-font-weight, 500);
+  line-height: var(--wb-context-menu-line-height, 1.35);
   text-align: left;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease;
 }
 
 .wbc-msg-popover .wbc-msg-menu-item:hover {
-  background: var(--wb-control-hover-bg);
+  background: var(--wb-row-hover-bg, var(--wb-control-hover-bg));
 }
 
 .wbc-msg-popover .wbc-msg-menu-item.is-danger {
@@ -3695,6 +3701,18 @@ html[data-theme="dark"] .wbc-edit-hint.is-warn {
   min-width: 0;
 }
 
+.wbc-thread-item:has(.wbc-msg-foot) + .wbc-thread-item:not(.retry-clearing):has(> .wbc-activity-group) {
+  margin-top: -13px;
+}
+
+.wbc-thread-item:has(.wbc-msg-foot) + .wbc-thread-item:not(.retry-clearing):has(> .wbc-trace) {
+  margin-top: -12px;
+}
+
+.wbc-thread-item:not(.retry-clearing):has(> :is(.wbc-activity-group, .wbc-trace)):has(+ .wbc-thread-item > :is(.wbc-msg-row-shell.assistant, .wbc-msg.assistant)) {
+  transition: margin-bottom 200ms cubic-bezier(.2, .8, .2, 1);
+}
+
 .wbc-thread-item:not(.retry-clearing):has(> .wbc-activity-group):has(+ .wbc-thread-item > :is(.wbc-msg-row-shell.assistant, .wbc-msg.assistant)) {
   margin-bottom: -10px;
 }
@@ -3865,6 +3883,7 @@ html[data-theme="dark"] .wbc-edit-hint.is-warn {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .wbc-thread-item:not(.retry-clearing):has(> :is(.wbc-activity-group, .wbc-trace)):has(+ .wbc-thread-item > :is(.wbc-msg-row-shell.assistant, .wbc-msg.assistant)),
   .wbc-activity-group-summary,
   .wbc-activity-group-chevron,
   .wbc-activity-group-collapse {

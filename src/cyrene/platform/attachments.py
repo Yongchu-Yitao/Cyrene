@@ -1,4 +1,5 @@
 import base64
+from collections import OrderedDict
 from collections.abc import Mapping
 import hashlib
 import io
@@ -8,6 +9,7 @@ import mimetypes
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -569,6 +571,32 @@ def _image_dimensions(path: Path) -> tuple[int | None, int | None]:
 image_dimensions = _image_dimensions
 
 
+_EXPORT_SOURCE_LOCK = threading.Lock()
+_EXPORT_SOURCE_PATHS: OrderedDict[str, str] = OrderedDict()
+_EXPORT_SOURCE_LIMIT = 1024
+
+
+def _record_export_source(export_id: str, source_path: str) -> None:
+    key = str(export_id or "").strip()
+    val = str(source_path or "").strip()
+    if not key or not val:
+        return
+    with _EXPORT_SOURCE_LOCK:
+        _EXPORT_SOURCE_PATHS[key] = val
+        _EXPORT_SOURCE_PATHS.move_to_end(key)
+        while len(_EXPORT_SOURCE_PATHS) > _EXPORT_SOURCE_LIMIT:
+            _EXPORT_SOURCE_PATHS.popitem(last=False)
+
+
+def lookup_generated_attachment_source(export_id: str) -> str:
+    """Return the original source path recorded when ``export_id`` was exported."""
+    key = str(export_id or "").strip()
+    if not key:
+        return ""
+    with _EXPORT_SOURCE_LOCK:
+        return _EXPORT_SOURCE_PATHS.get(key, "")
+
+
 def register_generated_attachment(path_str: str, display_name: str | None = None) -> dict[str, Any]:
     source = Path(path_str).resolve()
     if not source.exists() or not source.is_file():
@@ -583,6 +611,7 @@ def register_generated_attachment(path_str: str, display_name: str | None = None
     target = EXPORTS_DIR / export_id
     if source != target:
         shutil.copy2(source, target)
+    _record_export_source(target.name, str(source))
 
     content_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
     kind = attachment_kind_from_meta(content_type, safe_display_name)
@@ -591,6 +620,7 @@ def register_generated_attachment(path_str: str, display_name: str | None = None
         "id": target.name,
         "name": display_name or source.name,
         "path": str(target.resolve()),
+        "source_path": str(source),
         "content_type": content_type,
         "size": target.stat().st_size,
         "kind": kind,

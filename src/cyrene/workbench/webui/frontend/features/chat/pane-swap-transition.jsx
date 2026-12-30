@@ -67,29 +67,138 @@ function wbcStripSwapIdentities(root) {
   });
 }
 
+var SCROLLABLE_CLONE_SELECTOR = ".wbc-thread, .wbc-boost-stream, .wbc-side-body, .wbc-resource-split-body, .wbc-viewer-pdf-scroller, .wbc-office-render-surface, .wbc-viewer-scroll, .wbc-viewer-md, .wbc-viewer-pre, .cm-scroller, .xterm-viewport, .wbc-terminal-host, pre, code";
+var STREAM_SCROLL_SELECTOR = ".wbc-boost-stream, .wbc-thread";
+
+function wbcFindCardStream(card) {
+  return card && card.querySelector ? card.querySelector(STREAM_SCROLL_SELECTOR) : null;
+}
+
+function wbcCaptureStreamAnchor(stream) {
+  if (!stream || !stream.classList || !stream.classList.contains("wbc-thread")) return null;
+  if (typeof stream.querySelectorAll !== "function" || typeof stream.getBoundingClientRect !== "function") return null;
+  var streamRect = stream.getBoundingClientRect();
+  var rows = Array.prototype.slice.call(stream.querySelectorAll(":scope > [data-wbc-thread-item]"));
+  var rowIndex = -1;
+  var row = null;
+  for (var i = 0; i < rows.length; i += 1) {
+    if (rows[i].hasAttribute && rows[i].hasAttribute("data-wbc-resize-frozen")) continue;
+    if (rows[i].getBoundingClientRect().bottom > streamRect.top) {
+      rowIndex = i;
+      row = rows[i];
+      break;
+    }
+  }
+  if (!row) return null;
+  var anchor = row;
+  var blockIndex = -1;
+  if (typeof row.querySelectorAll === "function") {
+    var blocks = Array.prototype.slice.call(row.querySelectorAll(".wbc-msg-body.markdown > *"));
+    for (var b = 0; b < blocks.length; b += 1) {
+      if (blocks[b].hasAttribute && blocks[b].hasAttribute("data-wbc-resize-frozen")) continue;
+      if (blocks[b].getBoundingClientRect().bottom > streamRect.top) {
+        blockIndex = b;
+        anchor = blocks[b];
+        break;
+      }
+    }
+  }
+  return {
+    rowIndex: rowIndex,
+    blockIndex: blockIndex,
+    offset: anchor.getBoundingClientRect().top - streamRect.top,
+  };
+}
+
+function wbcCaptureStreamScroll(card) {
+  var stream = wbcFindCardStream(card);
+  if (!stream) return { nearBottom: false, scrollAnchor: null };
+  var nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 24;
+  return {
+    nearBottom: nearBottom,
+    scrollAnchor: nearBottom ? null : wbcCaptureStreamAnchor(stream),
+  };
+}
+
+function wbcResolveAnchoredStream(card, anchor) {
+  var stream = wbcFindCardStream(card);
+  if (!stream || !anchor || typeof stream.querySelectorAll !== "function") return null;
+  var rows = stream.querySelectorAll(":scope > [data-wbc-thread-item]");
+  var row = rows && rows[anchor.rowIndex];
+  if (!row) return null;
+  var node = row;
+  if (anchor.blockIndex >= 0 && typeof row.querySelectorAll === "function") {
+    var blocks = row.querySelectorAll(".wbc-msg-body.markdown > *");
+    if (blocks && blocks[anchor.blockIndex]) node = blocks[anchor.blockIndex];
+  }
+  return { stream: stream, node: node, offset: anchor.offset };
+}
+
+function wbcSyncSwapStreams(plan) {
+  for (var j = 0; j < plan.pinnedStreams.length; j += 1) {
+    plan.pinnedStreams[j].scrollTop = plan.pinnedStreams[j].scrollHeight;
+  }
+  for (var k = 0; k < plan.anchoredStreams.length; k += 1) {
+    var item = plan.anchoredStreams[k];
+    if (!item.node || item.node.isConnected === false) continue;
+    var delta = (item.node.getBoundingClientRect().top - item.stream.getBoundingClientRect().top) - item.offset;
+    if (Math.abs(delta) > 0.5) item.stream.scrollTop += delta;
+  }
+}
+
+function wbcCanvasVisibleInHost(src, hostRect) {
+  if (!src || !src.width || !src.height || !hostRect) return false;
+  var rect = src.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return false;
+  return rect.bottom >= hostRect.top - 40 && rect.top <= hostRect.bottom + 40
+    && rect.right >= hostRect.left - 40 && rect.left <= hostRect.right + 40;
+}
+
+function wbcCopyVisibleCanvases(element, clone) {
+  var origCanvases = element.querySelectorAll("canvas");
+  if (!origCanvases.length) return;
+  var hostRect = element.getBoundingClientRect();
+  var cloneCanvases = clone.querySelectorAll("canvas");
+  origCanvases.forEach(function (src, index) {
+    if (!wbcCanvasVisibleInHost(src, hostRect)) return;
+    var dst = cloneCanvases[index];
+    if (!dst || !dst.getContext) return;
+    var scale = Math.min(1, 1024 / Math.max(src.width, src.height));
+    dst.width = Math.max(1, Math.round(src.width * scale));
+    dst.height = Math.max(1, Math.round(src.height * scale));
+    var ctx = dst.getContext("2d");
+    if (ctx) { try { ctx.drawImage(src, 0, 0, dst.width, dst.height); } catch (e) {} }
+  });
+}
+
+function wbcPruneHeavyGhostLayers(clone) {
+  clone.querySelectorAll(".pdfViewer .textLayer, .pdfViewer .annotationLayer, .wbc-viewer-scrollbar").forEach(function (node) {
+    if (node.parentNode) node.parentNode.removeChild(node);
+  });
+}
+
 function wbcCloneOutgoingSurface(element, wrapWithSideClass) {
   var scrolls = [];
   var values = [];
-  var origNodes = element.querySelectorAll("*");
-  origNodes.forEach(function (el, index) {
+  var origScrollables = element.querySelectorAll(SCROLLABLE_CLONE_SELECTOR);
+  origScrollables.forEach(function (el, index) {
     if (el.scrollTop || el.scrollLeft) scrolls.push([index, el.scrollTop, el.scrollLeft]);
-    if ((el.tagName === "TEXTAREA" || el.tagName === "INPUT") && el.value) values.push([index, el.value]);
+  });
+  var origInputs = element.querySelectorAll("textarea, input");
+  origInputs.forEach(function (el, index) {
+    if (el.value) values.push([index, el.value]);
   });
   var clone = element.cloneNode(true);
   wbcStripSwapIdentities(clone);
-  var cloneNodes = clone.querySelectorAll("*");
-  values.forEach(function (item) {
-    if (cloneNodes[item[0]]) cloneNodes[item[0]].value = item[1];
-  });
-  var origCanvases = element.querySelectorAll("canvas");
-  if (origCanvases.length) {
-    var cloneCanvases = clone.querySelectorAll("canvas");
-    origCanvases.forEach(function (src, index) {
-      var dst = cloneCanvases[index];
-      var ctx = dst && src.width && src.height && dst.getContext ? dst.getContext("2d") : null;
-      if (ctx) { try { ctx.drawImage(src, 0, 0); } catch (e) {} }
+  var cloneScrollables = scrolls.length ? clone.querySelectorAll(SCROLLABLE_CLONE_SELECTOR) : [];
+  if (values.length) {
+    var cloneInputs = clone.querySelectorAll("textarea, input");
+    values.forEach(function (item) {
+      if (cloneInputs[item[0]]) cloneInputs[item[0]].value = item[1];
     });
   }
+  wbcCopyVisibleCanvases(element, clone);
+  wbcPruneHeavyGhostLayers(clone);
   var ghost = clone;
   if (wrapWithSideClass && element.ownerDocument) {
     var wrapper = element.ownerDocument.createElement("div");
@@ -101,7 +210,7 @@ function wbcCloneOutgoingSurface(element, wrapWithSideClass) {
     ghost: ghost,
     restoreScroll: function () {
       scrolls.forEach(function (item) {
-        var target = cloneNodes[item[0]];
+        var target = cloneScrollables[item[0]];
         if (target) { target.scrollTop = item[1]; target.scrollLeft = item[2]; }
       });
     },
@@ -115,7 +224,17 @@ function wbcDockedSideCard(root) {
   return card && wbcSurfaceVisible(card, side) ? card : null;
 }
 
-function wbcCaptureBeforeCards(root, layout) {
+function wbcShouldClonePaneCard(id, side, wasSplit, options) {
+  if (!options) return true;
+  if (options.skipSingleColumnCardClones && !wasSplit) return false;
+  if (options.skipSide && side === options.skipSide) return false;
+  if (Array.isArray(options.cloneOnlyIds)) {
+    return options.cloneOnlyIds.indexOf(String(id)) >= 0;
+  }
+  return true;
+}
+
+function wbcCaptureBeforeCards(root, layout, wasSplit, options) {
   var stageRect = layout.getBoundingClientRect();
   var before = new Map();
   layout.querySelectorAll(".wbc-pane-swap-ghost[data-pane-swap-ghost]").forEach(function (ghost) {
@@ -132,13 +251,14 @@ function wbcCaptureBeforeCards(root, layout) {
     var id = card.getAttribute("data-pane-card-id");
     var column = card.closest(".wbc-pane-column") || card;
     if (!id || !wbcSurfaceVisible(card, column)) return;
-    var stream = card.querySelector(".wbc-boost-stream");
-    var nearBottom = !!(stream && (stream.scrollHeight - stream.scrollTop - stream.clientHeight < 24));
+    var side = card.closest(".wbc-pane-column.left") ? "left" : "right";
+    var scrollState = wbcCaptureStreamScroll(card);
     before.set(id, {
       box: wbcRelativeBox(card, stageRect, layout),
-      side: card.closest(".wbc-pane-column.left") ? "left" : "right",
-      nearBottom: nearBottom,
-      cloned: wbcCloneOutgoingSurface(card, false),
+      side: side,
+      nearBottom: scrollState.nearBottom,
+      scrollAnchor: scrollState.scrollAnchor,
+      cloned: wbcShouldClonePaneCard(id, side, wasSplit, options) ? wbcCloneOutgoingSurface(card, false) : null,
     });
   });
   var sideCard = wbcDockedSideCard(root);
@@ -194,9 +314,14 @@ function wbcAddAfterSurface(ctx, card, id, side, settleAttr) {
         ? (prev.box.left + prev.box.width) - (afterBox.left + afterBox.width)
         : prev.box.left - afterBox.left;
     }
-    if (prev.nearBottom && prev.box.width > afterBox.width) {
-      var stream = card.querySelector(".wbc-boost-stream");
-      if (stream) ctx.pinnedStreams.push(stream);
+    if (resize) {
+      if (prev.nearBottom) {
+        var stream = wbcFindCardStream(card);
+        if (stream) ctx.pinnedStreams.push(stream);
+      } else if (prev.scrollAnchor) {
+        var anchored = wbcResolveAnchoredStream(card, prev.scrollAnchor);
+        if (anchored) ctx.anchoredStreams.push(anchored);
+      }
     }
     return;
   }
@@ -226,6 +351,7 @@ function wbcBuildSwapPlan(root, nextLayout, before) {
     tracks: [],
     ghosts: [],
     pinnedStreams: [],
+    anchoredStreams: [],
     resizerDx: 0,
   };
 
@@ -256,7 +382,12 @@ function wbcBuildSwapPlan(root, nextLayout, before) {
   var resizer = ctx.resizerDx ? nextLayout.querySelector(":scope > .wbc-pane-column-resizer") : null;
   if (resizer) ctx.tracks.push({ el: resizer, dx0: ctx.resizerDx, dy0: 0, resize: false, t0: 0, t1: 1 });
 
-  return { tracks: ctx.tracks, ghosts: ctx.ghosts, pinnedStreams: ctx.pinnedStreams };
+  return {
+    tracks: ctx.tracks,
+    ghosts: ctx.ghosts,
+    pinnedStreams: ctx.pinnedStreams,
+    anchoredStreams: ctx.anchoredStreams,
+  };
 }
 
 function wbcApplySwapTime(plan, rawT) {
@@ -273,8 +404,12 @@ function wbcApplySwapTime(plan, rawT) {
       if (Math.abs(tr.h1 - tr.h0) > 0.5) tr.el.style.height = (tr.h0 + (tr.h1 - tr.h0) * p) + "px";
     }
   }
-  for (var j = 0; j < plan.pinnedStreams.length; j += 1) {
-    plan.pinnedStreams[j].scrollTop = plan.pinnedStreams[j].scrollHeight;
+  wbcSyncSwapStreams(plan);
+}
+
+function wbcNotifyPaneSwapEnded(root) {
+  if (root && typeof root.dispatchEvent === "function" && typeof CustomEvent === "function") {
+    root.dispatchEvent(new CustomEvent("workbench:pane-swap-end"));
   }
 }
 
@@ -308,6 +443,8 @@ function wbcDriveSwapPlan(root, nextLayout, plan) {
     root.removeAttribute("data-pane-swapping");
     nextLayout.removeAttribute("data-pane-swapping");
     if (root.__wbcPaneSwapAbort === cleanup) delete root.__wbcPaneSwapAbort;
+    wbcSyncSwapStreams(plan);
+    wbcNotifyPaneSwapEnded(root);
     wbcNotifyBrowserSwapSettled();
   }
   root.__wbcPaneSwapAbort = cleanup;
@@ -349,11 +486,11 @@ export function isPaneSwapRestore(current, restore) {
   });
 }
 
-export function runPaneSwapTransition(root, commit) {
+export function runPaneSwapTransition(root, commit, options) {
   var layout = root && root.querySelector(".wbc-pane-layout");
   if (!layout || root.__wbcPaneSwapInCommit || !wbcPaneSwapSupported()) return commit();
   var wasSplit = !!(layout.classList && layout.classList.contains("split"));
-  var before = wbcCaptureBeforeCards(root, layout);
+  var before = wbcCaptureBeforeCards(root, layout, wasSplit, options);
   if (root.__wbcPaneSwapAbort) root.__wbcPaneSwapAbort();
   root.setAttribute("data-pane-swapping", "");
   root.__wbcPaneSwapInCommit = true;
@@ -367,6 +504,7 @@ export function runPaneSwapTransition(root, commit) {
   var isSplit = !!(nextLayout && nextLayout.classList && nextLayout.classList.contains("split"));
   if (!nextLayout || (!wasSplit && !isSplit)) {
     root.removeAttribute("data-pane-swapping");
+    wbcNotifyPaneSwapEnded(root);
     wbcNotifyBrowserSwapSettled();
     return result;
   }

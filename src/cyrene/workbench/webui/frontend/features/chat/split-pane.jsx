@@ -242,13 +242,10 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
 
   const sticking = useWbcRef(true);
   const history = useHistoryWindow(chat, scrollRef, sticking, streamRuntime?.retryTruncateAfterMessageId);
-  useSplitTranscriptResize(scrollRef, splitRef, sticking, chatId, loading, history.messages, running, streamText);
-
 
   // Split conversations own an absolutely positioned composer. Measure it on
-  // the split itself instead of relying on the main page's reserve variable:
-  // detached windows do not have a `.wbc-page` ancestor, and an invalid/missing
-  // reserve would leave the end of the transcript underneath the composer.
+  // the split itself before initial scroll anchoring so the bottom runway uses
+  // the real composer height instead of the fallback 164px reserve.
   useWbcLayoutEffect(function () {
     var split = splitRef.current;
     var composer = split && split.querySelector(":scope > .wbc-composer");
@@ -261,6 +258,7 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
       if (height <= 0 || height === lastHeight) return;
       lastHeight = height;
       split.style.setProperty("--wbc-composer-reserve-height", height + "px");
+      if (scrollRef.current && sticking.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
     function scheduleComposerReserveHeight() {
       if (resizeRaf) return;
@@ -279,6 +277,8 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
       split.style.removeProperty("--wbc-composer-reserve-height");
     };
   }, [chatId]);
+
+  useSplitTranscriptResize(scrollRef, splitRef, sticking, chatId, loading, history.messages, running, streamText);
 
   // Dismiss the panel when the user interacts with the split conversation
   // around it (transcript, composer, grip); clicks inside the panel keep it.
@@ -318,17 +318,19 @@ function WbcChatSplit({ chatId, initialChat, project, runtimeEngine, onOpenConte
     });
   }
 
-  function guide(message, attachments = []) {
+  function guide(message, attachments = [], viewerSelections = []) {
     var current = chatIdRef.current;
     var text = String(message || "").trim();
-    if (!running || !current || (!text && !attachments.length)) return Promise.resolve(null);
+    var selections = Array.isArray(viewerSelections) ? viewerSelections : [];
+    if (!running || !current || (!text && !attachments.length && !selections.length)) return Promise.resolve(null);
     history.followLatest();
     setError("");
     return WorkbenchChatModel.sendGuidance(
       current,
       text,
       "guide_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8),
-      attachments
+      attachments,
+      selections
     ).then(function (response) {
       if (response && response.userMessage && !disposedRef.current) {
         setChat(function (prev) {

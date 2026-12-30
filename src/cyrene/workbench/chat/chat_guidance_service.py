@@ -18,13 +18,22 @@ def _previous_guidance(chat, client_request_id):
                  if client_request_id and item.get("clientRequestId") == client_request_id), None)
 
 
-def _guidance_conflict(previous, agent_originated, origin_session_id, agent_message_kind, message, public_attachments):
+def _guidance_conflict(
+    previous,
+    agent_originated,
+    origin_session_id,
+    agent_message_kind,
+    message,
+    public_attachments,
+    public_viewer_selections=None,
+):
     return previous is not None and (
         bool(previous.get("agentOriginated")) != agent_originated
         or previous.get("originSessionId", "") != origin_session_id
         or previous.get("agentMessageKind", "") != agent_message_kind
         or previous.get("content") != message
         or previous.get("attachments", []) != public_attachments
+        or previous.get("viewerSelections", []) != (public_viewer_selections or [])
     )
 
 
@@ -65,12 +74,21 @@ class ChatGuidanceApplicationService:
         origin_session_id: str = "",
         agent_message_kind: str = "",
         attachments: list[dict[str, Any]] | None = None,
+        viewer_selections: list[dict[str, Any]] | None = None,
+        public_viewer_selections: list[dict[str, Any]] | None = None,
+        visual_attachments: list[dict[str, Any]] | None = None,
         delivery_mode: str = "",
         generation: int = 0,
         spoken_watermark: dict[str, Any] | None = None,
     ) -> ChatGuidanceResult:
+        from cyrene.workbench.chat.viewer_selections import merge_unique_attachments
+
         normalized, public_attachments = _guidance_attachments(attachments)
-        if not message and not normalized:
+        normalized_visuals, _ = _guidance_attachments(visual_attachments)
+        inbox_attachments = merge_unique_attachments(normalized, normalized_visuals)
+        agent_selections = list(viewer_selections or [])
+        public_selections = list(public_viewer_selections or [])
+        if not message and not inbox_attachments and not agent_selections:
             return self._error(
                 localized("Guidance message is empty.", "引导消息不能为空。"),
                 "guidance_empty",
@@ -91,7 +109,15 @@ class ChatGuidanceApplicationService:
             )
         now = self.dependencies.utc_now_iso()
         previous = _previous_guidance(chat, client_request_id)
-        if _guidance_conflict(previous, agent_originated, origin_session_id, agent_message_kind, message, public_attachments):
+        if _guidance_conflict(
+            previous,
+            agent_originated,
+            origin_session_id,
+            agent_message_kind,
+            message,
+            public_attachments,
+            public_selections,
+        ):
             return self._error("Agent message request ID conflicts with an existing turn.",
                                "agent_message_conflict", 422)
         message_id = str(previous["id"]) if previous else self.dependencies.short_id("msg")
@@ -106,7 +132,9 @@ class ChatGuidanceApplicationService:
                 agent_originated=agent_originated,
                 origin_session_id=origin_session_id,
                 agent_message_kind=agent_message_kind,
-                attachments=normalized,
+                attachments=inbox_attachments,
+                viewer_selections=agent_selections,
+                public_viewer_selections=public_selections,
                 delivery_mode=delivery_mode,
                 generation=generation,
                 spoken_watermark=spoken_watermark,
@@ -139,6 +167,10 @@ class ChatGuidanceApplicationService:
         )
         if public_attachments:
             entry["attachments"] = public_attachments
+        if public_selections:
+            entry["viewerSelections"] = public_selections
+        if agent_selections:
+            entry["agentViewerSelections"] = agent_selections
 
         def persist(current: dict[str, Any]) -> None:
             messages = current.setdefault("messages", [])

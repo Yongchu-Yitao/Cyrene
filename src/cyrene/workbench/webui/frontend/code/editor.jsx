@@ -16,6 +16,66 @@ function loadCodeMirrorRuntime() {
   return codeMirrorRuntimePromise;
 }
 
+function computeEditorAnchorRect(view, main, hostRef) {
+  var startCoords = view.coordsAtPos(main.from);
+  var endCoords = view.coordsAtPos(main.to);
+  if (!startCoords || !endCoords) {
+    return hostRef.current ? hostRef.current.getBoundingClientRect() : null;
+  }
+  return {
+    left: Math.min(startCoords.left, endCoords.left),
+    top: Math.min(startCoords.top, endCoords.top),
+    right: Math.max(startCoords.right, endCoords.right),
+    bottom: Math.max(startCoords.bottom, endCoords.bottom),
+    width: Math.max(20, Math.abs(endCoords.right - startCoords.left)),
+    height: Math.max(18, Math.abs(endCoords.bottom - startCoords.top)),
+  };
+}
+
+function readEditorClientRects(fallbackRect) {
+  var domSel = typeof window !== "undefined" && window.getSelection ? window.getSelection() : null;
+  if (domSel && !domSel.isCollapsed && domSel.rangeCount) {
+    return Array.prototype.slice.call(domSel.getRangeAt(0).getClientRects());
+  }
+  return fallbackRect ? [fallbackRect] : [];
+}
+
+function createEditorSelectionApi(viewRef, hostRef) {
+  return {
+    getSelectionSnapshot: function () {
+      var currentView = viewRef.current;
+      var main = currentView && currentView.state.selection.main;
+      if (!currentView || !main || main.empty) return null;
+      var doc = currentView.state.doc;
+      var text = doc.sliceString(main.from, main.to);
+      if (!text.trim()) return null;
+      var fromLine = doc.lineAt(main.from);
+      var toLine = doc.lineAt(main.to);
+      var rect = computeEditorAnchorRect(currentView, main, hostRef);
+      return {
+        selectedText: text,
+        startLine: fromLine.number,
+        endLine: toLine.number,
+        startCol: (main.from - fromLine.from) + 1,
+        endCol: (main.to - toLine.from) + 1,
+        beforeContext: doc.sliceString(Math.max(0, main.from - 260), main.from).trim(),
+        afterContext: doc.sliceString(main.to, Math.min(doc.length, main.to + 260)).trim(),
+        anchorRect: rect,
+        clientRects: readEditorClientRects(rect),
+      };
+    },
+    jumpToLine: function (lineNumber) {
+      var currentView = viewRef.current;
+      if (!currentView) return;
+      var doc = currentView.state.doc;
+      var safeLine = Math.max(1, Math.min(doc.lines, Number(lineNumber) || 1));
+      var info = doc.line(safeLine);
+      currentView.dispatch({ selection: { anchor: info.from, head: info.to }, scrollIntoView: true });
+      currentView.focus();
+    },
+  };
+}
+
 (function (root) {
   "use strict";
 
@@ -51,12 +111,14 @@ function loadCodeMirrorRuntime() {
     var valueRef = useRef(String(props.value == null ? "" : props.value));
     var onChangeRef = useRef(props.onChange);
     var onSaveRef = useRef(props.onSave);
+    var onSelectionCollapseRef = useRef(props.onSelectionCollapse);
     var themeCompartmentRef = useRef(null);
     var languageCompartmentRef = useRef(null);
     var applyingExternalRef = useRef(false);
 
     onChangeRef.current = props.onChange;
     onSaveRef.current = props.onSave;
+    onSelectionCollapseRef.current = props.onSelectionCollapse;
 
     useEffect(function () {
       if (!codeAvailable || runtime) return undefined;
@@ -92,12 +154,16 @@ function loadCodeMirrorRuntime() {
         themeCompartment: themeCompartment,
         languageCompartment: languageCompartment,
         onUpdate: function (update) {
+          if (update.selectionSet && update.state.selection.main.empty && onSelectionCollapseRef.current) {
+            onSelectionCollapseRef.current();
+          }
           if (!update.docChanged || applyingExternalRef.current) return;
           valueRef.current = update.state.doc.toString();
           if (onChangeRef.current) onChangeRef.current(valueRef.current);
         },
       });
       viewRef.current = view;
+      if (props.editorApiRef) props.editorApiRef.current = createEditorSelectionApi(viewRef, hostRef);
 
       function updateTheme() {
         if (!viewRef.current || !themeCompartmentRef.current) return;
@@ -108,6 +174,7 @@ function loadCodeMirrorRuntime() {
       window.addEventListener("cyrene-tweak-theme-change", updateTheme);
       return function () {
         window.removeEventListener("cyrene-tweak-theme-change", updateTheme);
+        if (props.editorApiRef) props.editorApiRef.current = null;
         view.destroy();
         if (viewRef.current === view) viewRef.current = null;
       };

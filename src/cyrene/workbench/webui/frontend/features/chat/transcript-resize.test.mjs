@@ -225,7 +225,6 @@ test('losing window focus restores a held separator without leaving hidden histo
   f.cleanup();
 });
 
-
 test('replacement transcript adopts old offscreen heights before its first layout', () => {
   const f = fixture(200, 'chat');
   f.doc.defaultView.emit('workbench:pane-layout-change');
@@ -357,4 +356,144 @@ test('drag-close reuses frozen history without a second geometry pass and still 
   f.flushFrames();
   assert.equal(f.frozen().length, 0);
   f.cleanup();
+});
+
+test('window resize freezes offscreen history and gradually restores after settle', () => {
+  const f = fixture(120);
+  f.doc.defaultView.emit('resize');
+  assert.ok(f.frozen().length > 32);
+  f.doc.defaultView.emit('resize');
+  assert.ok(f.frozen().length > 32);
+  for (const timer of [...f.timers.values()]) timer();
+  f.flushFrames();
+  assert.equal(f.frozen().length, 0);
+  f.cleanup();
+  assert.equal(f.doc.listeners + f.thread.listeners + f.page.listeners + f.doc.defaultView.listeners, 0);
+  assert.equal(f.frames.size + f.timers.size, 0);
+});
+
+test('disclosure animations do not re-lock sticky scroll or run mid-frame avoidance, and transition margin-bottom smoothly', () => {
+  const f = fixture();
+  const {thread, doc} = f;
+  const ref = current => ({current});
+  const stickRef = ref(true);
+  const lastObservedScrollTopRef = ref(1500);
+  let visible = false, stickyRestores = 0, avoidances = 0, resize;
+  const source = readFileSync(new URL('./conversation.jsx', import.meta.url), 'utf8');
+  const scrollStart = source.indexOf('  function onScroll() {');
+  const scrollEnd = source.indexOf('\n  useWbcEffect(function () {', scrollStart);
+  const stickFnStart = source.indexOf('export function wbcShouldStickToConversationBottom(');
+  const stickFnEnd = source.indexOf('\n}\n', stickFnStart) + 2;
+  const effectEnd = source.indexOf('  }, [scheduleBrowserAvoidance, scheduleStickyViewportRestore, project');
+  const effectStart = source.lastIndexOf('  useWbcEffect(function () {', effectEnd);
+  const ctx = {
+    useWbcEffect: effect => effect(), window: doc.defaultView, document: {body: {classList: {contains: () => false}}},
+    requestAnimationFrame: doc.defaultView.requestAnimationFrame, cancelAnimationFrame: doc.defaultView.cancelAnimationFrame,
+    setTimeout: doc.defaultView.setTimeout, clearTimeout: doc.defaultView.clearTimeout,
+    ResizeObserver: class { constructor(fn) { resize = fn; } observe() {} disconnect() {} },
+    stageRef: ref(f.page), scrollRef: ref(thread), stickRef, lastObservedScrollTopRef,
+    avoidanceRafRef: ref(0), avoidanceApplyingRafRef: ref(0), avoidanceApplyingRef: ref(false),
+    avoidanceScrollTimerRef: ref(null), avoidanceScrollingRef: ref(false),
+    stickyRestoreRafRef: ref(0), traceDisclosureRafRef: ref(0),
+    scheduleBrowserAvoidance() { avoidances++; },
+    scheduleStickyViewportRestore() { stickyRestores++; },
+    setShowScrollToBottom(show) { visible = show; },
+  };
+  const { onScroll, cleanup } = vm.runInNewContext(
+    source.slice(stickFnStart, stickFnEnd).replace(/^export /, '') + '\n'
+    + source.slice(scrollStart, scrollEnd) + '\n'
+    + 'const cleanup = ' + source.slice(effectStart, effectEnd) + '  });\n'
+    + '({ onScroll, cleanup });',
+    ctx,
+  );
+  const collapse = {};
+  const anchor = {isConnected: true, parentElement: {querySelector: () => collapse}, getBoundingClientRect: () => ({top: 100})};
+  thread.clientHeight = 1500;
+  avoidances = 0;
+
+  // Expanding from bottom: a transient scroll clamp at bottomDistance=0 during
+  // the disclosure animation must not flip stickRef back to true or schedule
+  // sticky-bottom pulls or PiP avoidance mid-animation.
+  thread.emit('workbench:trace-disclosure', {detail: {anchor, expanding: true}});
+  assert.equal(thread.wbcDisclosureActive, true);
+  assert.equal(stickRef.current, false);
+  thread.scrollHeight = 2997;
+  thread.scrollTop = 1497;
+  onScroll();
+  assert.equal(stickRef.current, false);
+  assert.equal(visible, true);
+  assert.equal(lastObservedScrollTopRef.current, 1497);
+
+  thread.scrollHeight = 3080;
+  resize();
+  assert.equal(stickyRestores, 0);
+  assert.equal(avoidances, 0);
+  thread.emit('transitionend', {target: collapse, propertyName: 'grid-template-rows'});
+  assert.equal(thread.wbcDisclosureActive, false);
+  assert.equal(stickRef.current, false);
+  assert.equal(avoidances, 1);
+
+  // Collapsing while already stuck at bottom must not pull every animation frame;
+  // it reconciles once on transitionend.
+  stickRef.current = true;
+  stickyRestores = 0;
+  avoidances = 0;
+  thread.emit('workbench:trace-disclosure', {detail: {anchor, expanding: false}});
+  thread.scrollHeight = 3040;
+  resize();
+  assert.equal(stickyRestores, 0);
+  assert.equal(avoidances, 0);
+  thread.emit('transitionend', {target: collapse, propertyName: 'grid-template-rows'});
+  assert.equal(stickyRestores, 1);
+  assert.equal(avoidances, 1);
+
+  const css = readFileSync(new URL('./conversation.css', import.meta.url), 'utf8');
+  assert.match(css, /\.wbc-thread-item:not\(\.retry-clearing\):has\(> :is\(\.wbc-activity-group, \.wbc-trace\)\):has\(\+ \.wbc-thread-item > :is\(\.wbc-msg-row-shell\.assistant, \.wbc-msg\.assistant\)\)\s*\{\s*transition:\s*margin-bottom 200ms cubic-bezier\(\.2, \.8, \.2, 1\);/);
+  cleanup();
+  f.cleanup();
+  assert.equal(thread.listeners, 0);
+});
+
+test('replacement transcript thaws immediately on workbench:pane-swap-end instead of waiting for fallback timeout', () => {
+  const f = fixture(200, 'chat-swap');
+  f.stick();
+  f.doc.defaultView.emit('workbench:pane-layout-change');
+  const count = f.frozen().length;
+  assert.ok(count > 0);
+  f.cleanup();
+
+  let sticking = true;
+  const release = protectTranscriptResize(f.thread, f.page, () => sticking, () => {}, 'chat-swap', v => { sticking = v; });
+  assert.equal(f.frozen().length, count);
+  assert.equal(f.timers.size, 1);
+
+  f.thread.scrollHeight = 4200;
+  f.page.emit('workbench:pane-swap-end');
+  f.flushFrames();
+  assert.equal(f.frozen().length, 0);
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.thread.scrollTop, 4200);
+  release();
+});
+
+test('non-sticky reading position survives pane layout handoff even without frozen rows', () => {
+  const f = fixture(6, 'chat-short');
+  for (let i = 0; i < f.rows.length; i++) {
+    f.rows[i].getBoundingClientRect = () => ({ top: (i - 2) * 100, bottom: (i - 1) * 100, height: 100 });
+  }
+  f.thread.scrollTop = 220;
+  f.doc.defaultView.emit('workbench:pane-layout-change');
+  assert.equal(f.frozen().length, 0);
+  f.cleanup();
+
+  // Simulate remounted split transcript whose anchor row shifted down by 80px at the new width.
+  for (let i = 0; i < f.rows.length; i++) {
+    f.rows[i].getBoundingClientRect = () => ({ top: (i - 2) * 100 + 80, bottom: (i - 1) * 100 + 80, height: 100 });
+  }
+  let sticking = true;
+  const release = protectTranscriptResize(f.thread, f.page, () => sticking, () => {}, 'chat-short', v => { sticking = v; });
+  assert.equal(sticking, false);
+  assert.equal(f.thread.scrollTop, 300);
+  assert.equal(f.timers.size, 0);
+  release();
 });

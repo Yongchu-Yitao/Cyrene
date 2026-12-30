@@ -32,6 +32,12 @@ function wbcPaneSemanticName(card, catalogs) {
   return kind;
 }
 
+function paneCardContentId(card) {
+  if (typeof card.payload === "string") return card.payload;
+  var p = card.payload;
+  return String((p && (p.path || p.id || p.url)) || "");
+}
+
 function WbcPaneSemanticController({ active, layout, rootRef, chats, terminals, onOpenPane, onMovePane, onSwapPanes, onClosePane }) {
   useWbcEffect(function () {
     if (!active || !window.CyreneUI.has("uiSurface")) return undefined;
@@ -121,7 +127,7 @@ function WbcPaneSemanticController({ active, layout, rootRef, chats, terminals, 
             state: {
               card_id: String(card.id || ""),
               content_kind: String(card.kind || ""),
-              content_id: typeof card.payload === "string" ? card.payload : "",
+              content_id: paneCardContentId(card),
               side: location.side,
               position: location.index === 0 ? "top" : "bottom",
             },

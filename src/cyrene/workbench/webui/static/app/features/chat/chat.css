@@ -2787,16 +2787,21 @@ html[data-theme="dark"] .wbc-rail-show-all:hover {
 }
 
 body.wbc-resizing-pane-row,
-body.wbc-resizing-pane-row *,
-body.wbc-resizing-pane-column,
-body.wbc-resizing-pane-column * {
+body.wbc-resizing-pane-column {
   user-select: none !important;
 }
 
-body.wbc-resizing-pane-row,
-body.wbc-resizing-pane-row * { cursor: row-resize !important; }
-body.wbc-resizing-pane-column,
-body.wbc-resizing-pane-column * { cursor: col-resize !important; }
+body.wbc-resizing-pane-row { cursor: row-resize !important; }
+body.wbc-resizing-pane-column { cursor: col-resize !important; }
+
+body.wbc-resizing-pane-row .wbc-pane-column,
+body.wbc-resizing-pane-column .wbc-pane-column,
+body.wbc-resizing-pane-row .wbc-rail,
+body.wbc-resizing-pane-column .wbc-rail,
+body.wbc-resizing-pane-row .wbc-side,
+body.wbc-resizing-pane-column .wbc-side {
+  pointer-events: none;
+}
 
 body.wbc-resizing-pane-row .wbc-pane-column,
 body.wbc-resizing-pane-column .wbc-pane-layout {
@@ -2951,10 +2956,19 @@ html.wbc-split-view-transition-closing::view-transition-new(wbc-displaced-conver
   animation: none !important;
 }
 
-.wbc-page[data-pane-swapping] :is(.wbc-pane-card, .wbc-panel-accordion-surface) {
+.wbc-page[data-pane-swapping] :is(.wbc-pane-card, .wbc-panel-accordion-surface, .wbc-composer-box) {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+
+.wbc-page[data-pane-swapping] :is(.wbc-pane-card, .wbc-panel-accordion-surface) {
   background: linear-gradient(var(--wbc-panel-surface), var(--wbc-panel-surface)), var(--wb-main-bg);
+}
+
+.wbc-pane-card[data-pane-swap-moving],
+.wbc-pane-swap-ghost {
+  will-change: transform;
+  contain: layout style paint;
 }
 
 .wbc-pane-swap-ghost {
@@ -2992,10 +3006,13 @@ html.wbc-split-view-transition-closing::view-transition-new(wbc-displaced-conver
   box-shadow: inset 2px 0 color-mix(in srgb, var(--wb-accent) 55%, transparent);
 }
 
-body.wbc-resizing-side-agent,
-body.wbc-resizing-side-agent * {
+body.wbc-resizing-side-agent {
   cursor: col-resize !important;
   user-select: none !important;
+}
+
+body.wbc-resizing-side-agent .wbc-page {
+  pointer-events: none;
 }
 
 body.wbc-resizing-side-agent .wbc-page {
@@ -4979,7 +4996,10 @@ html[data-platform="darwin"] .wbc-browser-split.maximized .wbc-side-agent-split-
   background: transparent;
   color: var(--wb-text);
   text-align: left;
-  font-size: calc(13px * var(--wb-ui-font-scale, 1));
+  font-family: var(--wb-font, var(--sans, system-ui, sans-serif));
+  font-size: calc(var(--wb-context-menu-font-size, 12.5px) * var(--wb-ui-font-scale, 1));
+  font-weight: var(--wb-context-menu-font-weight, 500);
+  line-height: var(--wb-context-menu-line-height, 1.35);
   padding: 8px 10px;
   border-radius: 7px;
   cursor: pointer;

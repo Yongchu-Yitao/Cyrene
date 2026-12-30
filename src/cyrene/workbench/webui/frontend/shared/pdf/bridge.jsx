@@ -1,6 +1,76 @@
 (function () {
   var pdfjsAnalysisPageTextCache = new WeakMap();
 
+  function isLayoutResizing() {
+    var classes = document.body && document.body.classList;
+    return !!(classes && (
+      classes.contains('wbc-resizing-side-agent')
+      || classes.contains('wbc-resizing-pane-column')
+      || classes.contains('wbc-resizing-pane-row')
+      || classes.contains('wb-col-resizing')
+    ));
+  }
+
+  function runningGridTransitions(container) {
+    var running = [];
+    if (!container || typeof container.closest !== 'function') return running;
+    var nodes = [];
+    var layout = container.closest('.wbc-pane-layout');
+    var page = container.closest('.wbc-page');
+    if (layout) nodes.push(layout);
+    if (page && page !== layout) nodes.push(page);
+    for (var i = 0; i < nodes.length; i++) {
+      if (typeof nodes[i].getAnimations !== 'function') continue;
+      var anims = nodes[i].getAnimations();
+      for (var j = 0; j < anims.length; j++) {
+        var anim = anims[j];
+        if (anim && anim.transitionProperty === 'grid-template-columns' && anim.playState === 'running') {
+          running.push(anim);
+        }
+      }
+    }
+    return running;
+  }
+
+  function waitForLayoutTransition(container, signal) {
+    var running = runningGridTransitions(container);
+    if (!running.length) return Promise.resolve();
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish() {
+        if (done) return;
+        done = true;
+        window.clearTimeout(fallbackTimer);
+        if (signal) signal.removeEventListener('abort', finish);
+        resolve();
+      }
+      var fallbackTimer = window.setTimeout(finish, 450);
+      if (signal) signal.addEventListener('abort', finish, { once: true });
+      function awaitCurrent(current) {
+        Promise.all(current.map(function (anim) {
+          return anim.finished.catch(function () {});
+        })).then(function () {
+          if (done || (signal && signal.aborted)) {
+            finish();
+            return;
+          }
+          // A continuous window resize cancels and replaces the active
+          // grid-template-columns transition on each frame. Keep waiting until
+          // no replacement transition is running.
+          var next = runningGridTransitions(container);
+          if (next.length) {
+            window.clearTimeout(fallbackTimer);
+            fallbackTimer = window.setTimeout(finish, 450);
+            awaitCurrent(next);
+            return;
+          }
+          finish();
+        });
+      }
+      awaitCurrent(running);
+    });
+  }
+
   // ---- PDFViewer setup ----
   // Creates the container DOM and constructs a PDFViewer.
   // Disconnect the fit-width observer when the preview unmounts.
@@ -9,6 +79,7 @@
     container.style.overflow = 'auto';
     container.style.position = 'absolute';
     container.style.inset = '0';
+    container.style.contain = 'strict';
     var viewerEl = document.createElement('div');
     viewerEl.className = 'pdfViewer';
     // Chromium uses the UI language for generic DOM fonts even with lang="".
@@ -19,6 +90,7 @@
     viewerEl.style.width = '100%';
     container.appendChild(viewerEl);
 
+    var viewerAbort = new AbortController();
     var eventBus = new window.pdfjsViewer.EventBus();
     var viewer = new window.pdfjsViewer.PDFViewer({
       container: container,
@@ -27,26 +99,197 @@
       imageResourcesPath: '/static/app/pdfjs/images/',
       textLayerMode: 1,
       annotationMode: window.pdfjsLib.AnnotationMode.ENABLE,
+      abortSignal: viewerAbort.signal,
     });
     var width = 0;
+    var resizeTimer = 0;
+    var awaitingTransition = false;
+    var windowResizeActive = false;
+    var windowResizeTimer = 0;
+    var embeddedInWorkbench = !!(container.closest && container.closest('.wbc-viewer'));
+    var pointerInside = false;
+    function hasSelectionInside() {
+      var sel = document.getSelection && document.getSelection();
+      if (!sel || sel.isCollapsed) return false;
+      return container.contains(sel.anchorNode) || container.contains(sel.focusNode);
+    }
+    function setTextLayerIdle(idle) {
+      if (idle) viewerEl.setAttribute('data-pdf-text-idle', '1');
+      else viewerEl.removeAttribute('data-pdf-text-idle');
+    }
+    function setPdfResizing(active) {
+      if (active) viewerEl.setAttribute('data-pdf-resizing', '1');
+      else viewerEl.removeAttribute('data-pdf-resizing');
+    }
+    function syncOffscreenTextLayers() {
+      if (viewerAbort.signal.aborted || !viewer._pages || !viewer._pages.length) return;
+      var visible = null;
+      try { visible = viewer._getVisiblePages(); } catch (error) { return; }
+      var firstId = visible && visible.first ? visible.first.id : 1;
+      var lastId = visible && visible.last ? visible.last.id : firstId;
+      var minKeep = firstId - 1;
+      var maxKeep = lastId + 1;
+      var pages = viewer._pages;
+      for (var p = 0; p < pages.length; p++) {
+        var pageView = pages[p];
+        var pageDiv = pageView && pageView.div;
+        if (!pageDiv) continue;
+        var offscreen = pageView.id < minKeep || pageView.id > maxKeep;
+        if (offscreen) {
+          if (!pageDiv.hasAttribute('data-pdf-page-offscreen')) {
+            pageDiv.setAttribute('data-pdf-page-offscreen', '1');
+          }
+        } else if (pageDiv.hasAttribute('data-pdf-page-offscreen')) {
+          pageDiv.removeAttribute('data-pdf-page-offscreen');
+        }
+      }
+    }
+    if (embeddedInWorkbench && !(container.matches && container.matches(':hover')) && !hasSelectionInside()) {
+      setTextLayerIdle(true);
+    }
+    function wakeTextLayer() {
+      pointerInside = true;
+      setTextLayerIdle(false);
+    }
+    function onPointerLeave() {
+      pointerInside = false;
+      if (embeddedInWorkbench && !hasSelectionInside()) setTextLayerIdle(true);
+    }
+    function onSelectionChange() {
+      if (!embeddedInWorkbench) return;
+      if (hasSelectionInside()) setTextLayerIdle(false);
+      else if (!pointerInside) setTextLayerIdle(true);
+    }
+    function onWindowKeyDown(event) {
+      if (!embeddedInWorkbench || !event) return;
+      if ((event.metaKey || event.ctrlKey) && /^(f|a)$/i.test(String(event.key || ''))) {
+        setTextLayerIdle(false);
+      }
+    }
+    function clearResizeTimer() {
+      if (resizeTimer) {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = 0;
+      }
+    }
+    function clearWindowResizeTimer() {
+      if (windowResizeTimer) {
+        window.clearTimeout(windowResizeTimer);
+        windowResizeTimer = 0;
+      }
+    }
     function fitWidth() {
-      if (!container.clientWidth || !viewer.pagesCount || document.body.classList.contains('wbc-resizing-side-agent')) return;
+      clearResizeTimer();
+      if (viewerAbort.signal.aborted || !container.clientWidth || !viewer.pagesCount || isLayoutResizing()) return;
       width = container.clientWidth;
       viewer.currentScaleValue = 'page-width';
-      viewer.update();
+      syncOffscreenTextLayers();
       if (onFit) onFit(viewer.currentScale);
     }
+    function needsWidthFit() {
+      return container.clientWidth > 0
+        && container.clientWidth !== width
+        && (!width || viewer.currentScaleValue === 'page-width');
+    }
+    function scheduleDebouncedFit(delayMs) {
+      clearResizeTimer();
+      resizeTimer = window.setTimeout(function () {
+        resizeTimer = 0;
+        if (
+          !viewerAbort.signal.aborted
+          && !isLayoutResizing()
+          && !windowResizeActive
+          && !runningGridTransitions(container).length
+          && needsWidthFit()
+        ) {
+          fitWidth();
+        }
+      }, delayMs);
+    }
+    function onWindowResize() {
+      if (viewerAbort.signal.aborted || !viewer.pagesCount) return;
+      windowResizeActive = true;
+      setPdfResizing(true);
+      clearResizeTimer();
+      clearWindowResizeTimer();
+      windowResizeTimer = window.setTimeout(function () {
+        windowResizeTimer = 0;
+        windowResizeActive = false;
+        if (viewerAbort.signal.aborted || isLayoutResizing()) return;
+        if (runningGridTransitions(container).length) {
+          onResize();
+          return;
+        }
+        setPdfResizing(false);
+        if (needsWidthFit()) fitWidth();
+        else syncOffscreenTextLayers();
+      }, 220);
+    }
     function onResize() {
-      if (container.clientWidth !== width && (!width || viewer.currentScaleValue === 'page-width')) fitWidth();
+      if (viewerAbort.signal.aborted || !viewer.pagesCount || isLayoutResizing() || windowResizeActive) return;
+      if (!needsWidthFit()) return;
+      if (runningGridTransitions(container).length) {
+        setPdfResizing(true);
+        if (!awaitingTransition) {
+          awaitingTransition = true;
+          waitForLayoutTransition(container, viewerAbort.signal).then(function () {
+            awaitingTransition = false;
+            if (!windowResizeActive) setPdfResizing(false);
+            if (!viewerAbort.signal.aborted && !isLayoutResizing() && !windowResizeActive && needsWidthFit()) {
+              fitWidth();
+            }
+          });
+        }
+        return;
+      }
+      if (!width) {
+        fitWidth();
+        return;
+      }
+      scheduleDebouncedFit(200);
+    }
+    function onSplitResizeEnd() {
+      if (viewerAbort.signal.aborted || !viewer.pagesCount || isLayoutResizing()) return;
+      setPdfResizing(false);
+      if (needsWidthFit()) fitWidth();
+      else syncOffscreenTextLayers();
+    }
+    function onRightResize(event) {
+      if (event && event.detail && event.detail.phase === 'end') onSplitResizeEnd();
     }
     eventBus.on('pagesinit', fitWidth);
+    eventBus.on('updateviewarea', syncOffscreenTextLayers);
+    eventBus.on('textlayerrendered', syncOffscreenTextLayers);
+    container.addEventListener('pointerenter', wakeTextLayer, { passive: true });
+    container.addEventListener('pointerdown', wakeTextLayer, { passive: true });
+    container.addEventListener('touchstart', wakeTextLayer, { passive: true });
+    container.addEventListener('focusin', wakeTextLayer, { passive: true });
+    container.addEventListener('pointerleave', onPointerLeave, { passive: true });
+    document.addEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('keydown', onWindowKeyDown);
     var observer = new ResizeObserver(onResize);
     observer.observe(container);
-    window.addEventListener('workbench:split-resize-end', onResize);
+    window.addEventListener('resize', onWindowResize);
+    window.addEventListener('workbench:split-resize-end', onSplitResizeEnd);
+    window.addEventListener('workbench:right-resize', onRightResize);
     function disconnect() {
+      clearResizeTimer();
+      clearWindowResizeTimer();
+      viewerAbort.abort();
       observer.disconnect();
       eventBus.off('pagesinit', fitWidth);
-      window.removeEventListener('workbench:split-resize-end', onResize);
+      eventBus.off('updateviewarea', syncOffscreenTextLayers);
+      eventBus.off('textlayerrendered', syncOffscreenTextLayers);
+      container.removeEventListener('pointerenter', wakeTextLayer);
+      container.removeEventListener('pointerdown', wakeTextLayer);
+      container.removeEventListener('touchstart', wakeTextLayer);
+      container.removeEventListener('focusin', wakeTextLayer);
+      container.removeEventListener('pointerleave', onPointerLeave);
+      document.removeEventListener('selectionchange', onSelectionChange);
+      window.removeEventListener('keydown', onWindowKeyDown);
+      window.removeEventListener('resize', onWindowResize);
+      window.removeEventListener('workbench:split-resize-end', onSplitResizeEnd);
+      window.removeEventListener('workbench:right-resize', onRightResize);
     }
     return { viewer: viewer, eventBus: eventBus, disconnect: disconnect };
   }
@@ -73,8 +316,14 @@
 
     return loadingTask.promise
       .then(function (doc) {
-        viewer.setDocument(doc);
-        return doc;
+        return waitForLayoutTransition(viewer && viewer.container, signal).then(function () {
+          if (signal && signal.aborted) {
+            try { doc.destroy(); } catch (error) {}
+            throw (signal.reason || new DOMException('PDF loading aborted', 'AbortError'));
+          }
+          viewer.setDocument(doc);
+          return doc;
+        });
       })
       .finally(function () {
         if (signal) signal.removeEventListener('abort', abortLoading);
@@ -243,6 +492,7 @@
   // transparent text layer; the canvas-rendered PDF remains unchanged.
   function pdfjsInstallSelectionSanitizer(container, viewer, eventBus) {
     var ctrl = new AbortController();
+    var pendingTimers = new Set();
 
     function median(values) {
       if (!values.length) return 0;
@@ -251,53 +501,121 @@
       return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
     }
 
+    function inlineFontHeight(div) {
+      return parseFloat(div.style && div.style.getPropertyValue('--font-height')) || 0;
+    }
+
     function sanitizePage(pageNumber) {
+      if (ctrl.signal.aborted) return;
       var pageView = (viewer._pages || [])[pageNumber - 1];
       var page = pageView && pageView.div;
       var highlighter = pageView && (pageView._textHighlighter || (pageView.textLayer && pageView.textLayer.highlighter));
       if (!page || !highlighter) return;
       var divs = highlighter.textDivs || [];
       var strings = highlighter.textContentItemsStr || [];
-      var pageRect = page.getBoundingClientRect();
+      if (!divs.length) return;
+
+      // Phase 1 (READ ONLY): avoid interleaving DOM style writes with style or
+      // layout reads across thousands of word/space spans.
+      var spaceDivs = [];
       var normalSizes = [];
+      var fallbackSizeDivs = [];
+      var numericIndices = [];
+      var useInlineSizes = true;
       for (var i = 0; i < divs.length; i++) {
         var value = strings[i] || '';
-        // Chromium can hit the neighbouring space at a fractional pixel on a
-        // glyph edge. Keep spaces selectable, but give the word priority.
-        if (value === ' ') divs[i].style.zIndex = '0';
-        if (value.trim().length >= 3) normalSizes.push(parseFloat(getComputedStyle(divs[i]).fontSize) || 0);
-      }
-      var normalSize = median(normalSizes.filter(function (size) { return size > 0; }));
-      if (!normalSize) return;
-
-      for (var j = 0; j < divs.length; j++) {
-        var text = strings[j] || '';
-        if (!/^\d{1,3}$/.test(text.trim())) continue;
-        var div = divs[j];
-        var rect = div.getBoundingClientRect();
-        var size = parseFloat(getComputedStyle(div).fontSize) || normalSize;
-        var relativeX = (rect.left - pageRect.left) / pageRect.width;
-        var inColumnNumberBand = relativeX >= 0.48 && relativeX <= 0.56;
-        var inRightMarginNumberBand = relativeX >= 0.9;
-        if (size >= normalSize * 0.72 || (!inColumnNumberBand && !inRightMarginNumberBand)) continue;
-
-        div.dataset.pdfSelectionSkip = 'line-number';
-        div.style.visibility = 'hidden';
-        var previous = divs[j - 1];
-        if (previous && /^\s*$/.test(strings[j - 1] || '')) {
-          previous.dataset.pdfSelectionSkip = 'line-number-space';
-          previous.style.visibility = 'hidden';
+        var div = divs[i];
+        if (value === ' ') spaceDivs.push(div);
+        var trimmed = value.trim();
+        if (trimmed.length >= 3) {
+          var size = inlineFontHeight(div);
+          if (size > 0) {
+            normalSizes.push(size);
+          } else {
+            useInlineSizes = false;
+            fallbackSizeDivs.push(div);
+          }
         }
+        if (/^\d{1,3}$/.test(trimmed)) numericIndices.push(i);
+      }
+      if (!useInlineSizes && fallbackSizeDivs.length) {
+        normalSizes = [];
+        for (var f = 0; f < divs.length; f++) {
+          if ((strings[f] || '').trim().length >= 3) {
+            var computed = parseFloat(getComputedStyle(divs[f]).fontSize) || 0;
+            if (computed > 0) normalSizes.push(computed);
+          }
+        }
+      }
+      var normalSize = median(normalSizes);
+
+      var skipDivs = [];
+      var skipSpaceDivs = [];
+      if (normalSize > 0 && numericIndices.length) {
+        var unrotated = ((pageView.rotation || 0) % 360) === 0;
+        var pageRect = null;
+        for (var n = 0; n < numericIndices.length; n++) {
+          var idx = numericIndices[n];
+          var numDiv = divs[idx];
+          var numSize = useInlineSizes
+            ? (inlineFontHeight(numDiv) || normalSize)
+            : (parseFloat(getComputedStyle(numDiv).fontSize) || normalSize);
+          if (numSize >= normalSize * 0.72) continue;
+
+          var relativeX = NaN;
+          var inlineLeft = unrotated && numDiv.style ? numDiv.style.left : '';
+          if (inlineLeft && inlineLeft.charAt(inlineLeft.length - 1) === '%') {
+            relativeX = parseFloat(inlineLeft) / 100;
+          } else {
+            if (!pageRect) pageRect = page.getBoundingClientRect();
+            if (pageRect.width > 0) {
+              relativeX = (numDiv.getBoundingClientRect().left - pageRect.left) / pageRect.width;
+            }
+          }
+          var inColumnNumberBand = relativeX >= 0.48 && relativeX <= 0.56;
+          var inRightMarginNumberBand = relativeX >= 0.9;
+          if (!inColumnNumberBand && !inRightMarginNumberBand) continue;
+
+          skipDivs.push(numDiv);
+          var previous = divs[idx - 1];
+          if (previous && /^\s*$/.test(strings[idx - 1] || '')) {
+            skipSpaceDivs.push(previous);
+          }
+        }
+      }
+
+      // Phase 2 (WRITE ONLY): apply all style/dataset mutations without
+      // triggering synchronous style recalculation.
+      // Chromium can hit the neighbouring space at a fractional pixel on a
+      // glyph edge. Keep spaces selectable, but give the word priority.
+      for (var s = 0; s < spaceDivs.length; s++) {
+        spaceDivs[s].style.zIndex = '0';
+      }
+      for (var k = 0; k < skipDivs.length; k++) {
+        skipDivs[k].dataset.pdfSelectionSkip = 'line-number';
+        skipDivs[k].style.visibility = 'hidden';
+      }
+      for (var m = 0; m < skipSpaceDivs.length; m++) {
+        skipSpaceDivs[m].dataset.pdfSelectionSkip = 'line-number-space';
+        skipSpaceDivs[m].style.visibility = 'hidden';
       }
     }
 
     function onTextLayerRendered(event) {
-      window.setTimeout(function () { sanitizePage(event.pageNumber); }, 0);
+      if (ctrl.signal.aborted) return;
+      var pageNumber = event.pageNumber;
+      var timerId = window.setTimeout(function () {
+        pendingTimers.delete(timerId);
+        sanitizePage(pageNumber);
+      }, 0);
+      pendingTimers.add(timerId);
     }
 
     eventBus.on('textlayerrendered', onTextLayerRendered);
     ctrl.signal.addEventListener('abort', function () {
       eventBus.off('textlayerrendered', onTextLayerRendered);
+      pendingTimers.forEach(function (timerId) { window.clearTimeout(timerId); });
+      pendingTimers.clear();
     }, { once: true });
     return ctrl;
   }
@@ -317,11 +635,47 @@
     return Promise.reject(new Error("PDF.js loader unavailable"));
   }
 
+  function pdfjsSurroundingText(container, pageNum, selectedText) {
+    var pageEl = container.querySelector('.page[data-page-number="' + pageNum + '"]');
+    var textLayer = pageEl && pageEl.querySelector('.textLayer');
+    if (!textLayer) return { beforeContext: '', afterContext: '' };
+    var pageText = String(textLayer.textContent || '').replace(/\s+/g, ' ');
+    var needle = selectedText.replace(/\s+/g, ' ').slice(0, 80);
+    var idx = needle ? pageText.indexOf(needle) : -1;
+    if (idx < 0) return { beforeContext: '', afterContext: '' };
+    return {
+      beforeContext: pageText.slice(Math.max(0, idx - 260), idx).trim(),
+      afterContext: pageText.slice(idx + needle.length, idx + needle.length + 260).trim(),
+    };
+  }
+
+  function pdfjsGetSelectionContext(container, fallbackPage) {
+    var selection = document.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+    if (!container || !container.contains(selection.anchorNode) || !container.contains(selection.focusNode)) return null;
+    var selectedText = pdfjsGetSelectedText(container).trim();
+    if (!selectedText) return null;
+    var pageEls = container.querySelectorAll('.page[data-page-number]');
+    var pages = pdfjsSelectionPageNumbers(container, pageEls.length || 1, fallbackPage);
+    var firstPage = pages[0] || fallbackPage || 1;
+    var around = pdfjsSurroundingText(container, firstPage, selectedText);
+    return {
+      selectedText: selectedText,
+      page: firstPage,
+      pages: pages,
+      beforeContext: around.beforeContext,
+      afterContext: around.afterContext,
+      range: selection.getRangeAt(0),
+    };
+  }
+
   var pdfService = {
     ensureReady: ensurePdfJsReady,
     setupViewer: pdfjsSetupViewer,
     loadPdf: pdfjsLoadPdf,
     getSelectedText: pdfjsGetSelectedText,
+    selectionPageNumbers: pdfjsSelectionPageNumbers,
+    getSelectionContext: pdfjsGetSelectionContext,
     buildAnalysisInventory: pdfjsBuildAnalysisInventory,
     extractAnalysisContext: pdfjsExtractAnalysisContext,
     installSelectionSanitizer: pdfjsInstallSelectionSanitizer,

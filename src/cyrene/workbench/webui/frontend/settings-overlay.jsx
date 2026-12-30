@@ -1,3 +1,4 @@
+import { WbcPaneCardFrame } from "./features/chat/split-pane.jsx"
 import { replyStyleChanges } from "./features/settings/reply-style.jsx"
 import { SettingsBreadcrumb } from "./features/settings/breadcrumb.jsx"
 import { agentSettingsPayload } from "./features/settings/agent-limits.jsx"
@@ -127,6 +128,8 @@ function SettingsPage({
   function selectTab(next) {
     if (next === tab) return;
     tabDirection.current = settingsTabOrder.indexOf(next) < settingsTabOrder.indexOf(tab) ? "back" : "forward";
+    var container = document.querySelector(".settings-overlay-content");
+    if (container) container.scrollTop = 0;
     setTab(next);
   }
 
@@ -778,45 +781,41 @@ function SettingsPage({
         ),
 
         // Content area
-        React.createElement("main", {
-          className: "settings-overlay-content main-region",
-          key: tab,
-          "data-settings-active-tab": tab,
-          "data-slide-direction": tabDirection.current,
-          "data-cyrene-node-id": "settings_content_" + tab,
-        },
-          tab !== "models" && breadcrumb,
-          tab === "profile" && React.createElement("div", { className: "settings-profile-panel" },
+        <div className="settings-content-card-slot"><WbcPaneCardFrame card={{ id: "settings-content", kind: "settings" }}>
+          <main className="settings-overlay-content main-region" data-settings-active-tab={tab} data-slide-direction={tabDirection.current} data-cyrene-node-id={"settings_content_" + tab}>
+          {tab !== "models" && breadcrumb}
+          {tab === "profile" && React.createElement("div", { className: "settings-profile-panel" },
             React.createElement(workbenchServices.profile().Page)
-          ),
-          ["general","network","maps"].includes(tab) && React.createElement(GeneralPanel, { section: tab, t, lang, setLang, desktopNotifications, toggleDesktopNotifications, mapProvider, setMapProvider, amapKey, setAmapKey, amapKeySaved, setAmapKeySaved, project, pluginModules }),
-          tab === "search" && React.createElement(SearchPanel, { t: t }),
-          tab === "models" && React.createElement(workbenchServices.modelSettings().ServicesPage, { t: t, breadcrumb, project: project, routeAnchor: normalizedScrollToId, initialConnectionId: navigation.connection, navigationRequest: navigation.revision }),
+          )}
+          {["general","network","maps"].includes(tab) && React.createElement(GeneralPanel, { section: tab, t, lang, setLang, desktopNotifications, toggleDesktopNotifications, mapProvider, setMapProvider, amapKey, setAmapKey, amapKeySaved, setAmapKeySaved, project, pluginModules })}
+          {tab === "search" && React.createElement(SearchPanel, { t: t })}
+          {tab === "models" && React.createElement(workbenchServices.modelSettings().ServicesPage, { t: t, breadcrumb, project: project, routeAnchor: normalizedScrollToId, initialConnectionId: navigation.connection, navigationRequest: navigation.revision })}
 
-          tab === "media" && React.createElement(MediaPanel, { t: t, available: settingsTabAvailable("media") }),
-          tab === "channels" && ChannelsPanel({ t, telegramToken, setTelegramToken, telegramSaved, setTelegramSaved, notifyTelegram, setNotifyTelegram, notifyWechat, setNotifyWechat }),
-          tab === "remote" && React.createElement(RemotePanel, { t }),
-          tab === "agents" && AgentsPanel({ t, config, setConfig, configLoading, soulDraft, setSoulDraft, soulStatus, saveSoul, saveAgents, pluginModules }),
-          tab === "external-agents" && React.createElement(ExternalAgentsPanel, { t, config, setConfig, configLoading, pluginModules, initialAgentId: focusedAgentId, initialAgentRequest: navigation.revision }),
-          tab === "appearance" && React.createElement(AppearancePanel, { t, tweaks, setTweak, actualTheme, theme: initialTheme }),
-          tab === "voice" && React.createElement(CapabilitiesPanel, {
+          {tab === "media" && React.createElement(MediaPanel, { t: t, available: settingsTabAvailable("media") })}
+          {tab === "channels" && ChannelsPanel({ t, telegramToken, setTelegramToken, telegramSaved, setTelegramSaved, notifyTelegram, setNotifyTelegram, notifyWechat, setNotifyWechat })}
+          {tab === "remote" && React.createElement(RemotePanel, { t })}
+          {tab === "agents" && AgentsPanel({ t, config, setConfig, configLoading, soulDraft, setSoulDraft, soulStatus, saveSoul, saveAgents, pluginModules })}
+          {tab === "external-agents" && React.createElement(ExternalAgentsPanel, { t, config, setConfig, configLoading, pluginModules, initialAgentId: focusedAgentId, initialAgentRequest: navigation.revision })}
+          {tab === "appearance" && React.createElement(AppearancePanel, { t, tweaks, setTweak, actualTheme, theme: initialTheme })}
+          {tab === "voice" && React.createElement(CapabilitiesPanel, {
             t,
             voiceStatus, voiceReferenceText, setVoiceReferenceText,
             voiceReferenceFile, setVoiceReferenceFile, voiceReferencePhase, voiceReferenceElapsed,
             startVoiceReferenceRecording, finishVoiceReferenceRecording,
             voiceBusy, voiceNotice, saveVoiceSetting, refreshVoiceStatus,
             saveVoiceMode, saveVoicePreset, saveVoiceTtsModel, saveVoiceProfile, deleteVoiceProfile,
-          }),
-          tab === "plugin-registry" && React.createElement(PluginRegistryPanel, { t: t, pluginModules: pluginModules }),
-          tab === "hooks" && React.createElement(HooksPanel, { t: t }),
-          tab === "integrations" && React.createElement(GeneralPanel, { integrationsOnly: true, t, lang, setLang, desktopNotifications, toggleDesktopNotifications, mapProvider, setMapProvider, amapKey, setAmapKey, amapKeySaved, setAmapKeySaved, project, pluginModules }),
-          tab === "shortcuts" && React.createElement(ShortcutsPanel, { t }),
-          tab === "data" && React.createElement(DataPanel, { t, redactSecrets, saveRedactSecrets, config, configLoading, resetStatus, setResetStatus, resetting, setResetting, backupList, backupMsg, setBackupMsg, loadBackups, exportSids, setExportSids, exportFmt, setExportFmt, exportMsg, setExportMsg, formatBytes, formatDate }),
-          (tab === "budget" || tab === "usage") && React.createElement(BudgetPanel, { t, config, mode: tab }),
-          tab === "doctor" && React.createElement(DoctorPanel, {}),
-          tab === "about" && AboutPanel({ t, config }),
-          React.createElement(PluginSettingsPagePanel, { page: pluginSettings.pageById[tab], project: project, t: t }),
-        ),
+          })}
+          {tab === "plugin-registry" && React.createElement(PluginRegistryPanel, { t: t, pluginModules: pluginModules })}
+          {tab === "hooks" && React.createElement(HooksPanel, { t: t })}
+          {tab === "integrations" && React.createElement(GeneralPanel, { integrationsOnly: true, t, lang, setLang, desktopNotifications, toggleDesktopNotifications, mapProvider, setMapProvider, amapKey, setAmapKey, amapKeySaved, setAmapKeySaved, project, pluginModules })}
+          {tab === "shortcuts" && React.createElement(ShortcutsPanel, { t })}
+          {tab === "data" && React.createElement(DataPanel, { t, redactSecrets, saveRedactSecrets, config, configLoading, resetStatus, setResetStatus, resetting, setResetting, backupList, backupMsg, setBackupMsg, loadBackups, exportSids, setExportSids, exportFmt, setExportFmt, exportMsg, setExportMsg, formatBytes, formatDate })}
+          {(tab === "budget" || tab === "usage") && React.createElement(BudgetPanel, { t, config, mode: tab })}
+          {tab === "doctor" && React.createElement(DoctorPanel, {})}
+          {tab === "about" && AboutPanel({ t, config })}
+          {React.createElement(PluginSettingsPagePanel, { page: pluginSettings.pageById[tab], project: project, t: t })}
+          </main>
+        </WbcPaneCardFrame></div>,
       ),
     ),
   );

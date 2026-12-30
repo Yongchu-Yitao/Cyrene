@@ -7,10 +7,24 @@ import { WBC_ICONS, WBC_OFFICE_MAX_FILE_BYTES, useWbcEffect, useWbcLayoutEffect,
 import { WBC_PROJECT_FILE_DRAFTS, useWbcMapData, wbcCanEditProjectTextFile, wbcMapItemKey, wbcProjectFileDraftKey, wbcProjectFileEditUrl, wbcZoomAnchorRestorer } from "./split-pane.jsx"
 import { WbcFileVisual, wbcCanOpenExternally, wbcDownloadLink, wbcHtmlPreviewDocument } from "./file-resources.jsx"
 import { fileSurfaceContextProps } from "../../shared/file-context-menu/surface-helpers.jsx"
+import { WbcViewerMarqueeToggle } from "./viewer-region-selector.jsx"
+import { WbcViewerSelectionOverlays } from "./viewer-selection-controller.jsx"
+import { WbcViewerOverlayScrollbars } from "./viewer-overlay-scrollbars.jsx"
+import { useOfficeViewerSelection, usePdfViewerSelection, useViewerTabSelection } from "./viewer-adapters.jsx"
 
 // Workbench chat feature module with explicit ESM dependencies.
-function WbcPdfJsViewer({ file, url, onViewed }) {
+function wbcEqualPdfViewerProps(prev, next) {
+  return prev.url === next.url
+    && prev.ownerChatId === next.ownerChatId
+    && (prev.file && prev.file.name) === (next.file && next.file.name)
+    && (prev.file && prev.file.id) === (next.file && next.file.id)
+    && (prev.file && prev.file.path) === (next.file && next.file.path);
+}
+
+var WbcPdfJsViewer = React.memo(function WbcPdfJsViewer({ file, url, ownerChatId, onViewed }) {
   var pdf = workbenchServices.pdf();
+  var onViewedRef = useWbcRef(onViewed);
+  onViewedRef.current = onViewed;
   var gestureRef = useWbcRef(null);
   var containerRef = useWbcRef(null);
   var viewerRef = useWbcRef(null);
@@ -21,15 +35,18 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
   var [loading, setLoading] = useWbcState(true);
   var [failed, setFailed] = useWbcState(false);
   var [failReason, setFailReason] = useWbcState("");
-  var [analyzing, setAnalyzing] = useWbcState(false);
-  var [analysisResult, setAnalysisResult] = useWbcState("");
-  var analyzeButtonRef = useWbcRef(null);
   var pdfPinchRef = useWbcRef({ distance: 0, scale: 1 });
+  var pdfTargetScaleRef = useWbcRef(0);
+  var pdfSel = usePdfViewerSelection({
+    file: file, url: url, ownerChatId: ownerChatId, pageNum: pageNum,
+    loading: loading, failed: failed, pdf: pdf, gestureRef: gestureRef, containerRef: containerRef, viewerRef: viewerRef,
+  });
+  var loadUrl = pdfSel.effectiveUrl;
 
   useWbcEffect(function () {
     var container = containerRef.current;
     if (!container) { setFailReason('container not mounted'); setFailed(true); setLoading(false); return; }
-    if (!url) { setFailReason('no URL'); setFailed(true); setLoading(false); return; }
+    if (!loadUrl) { setFailReason('no URL'); setFailed(true); setLoading(false); return; }
     setLoading(true);
     setFailed(false);
     setFailReason("");
@@ -65,6 +82,7 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
       }
       result = pdf.setupViewer(container, function (fittedScale) {
         fitScaleRef.current = fittedScale;
+        pdfTargetScaleRef.current = fittedScale;
         setScale(fittedScale);
       });
       var viewer = result.viewer;
@@ -78,17 +96,12 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
       eventBus.on('pagechanging', onPageChanging);
       selectionSanitizer = pdf.installSelectionSanitizer(container, viewer, eventBus);
 
-      pdf.loadPdf(url, viewer, abortLoader.signal).then(function (doc) {
+      pdf.loadPdf(loadUrl, viewer, abortLoader.signal).then(function (doc) {
         loadedDocument = doc;
-        if (cancelled) {
-          try { doc.destroy(); } catch (e) {}
-          return;
-        }
-        clearTimeout(timer);
-        setPageCount(doc.numPages);
-        setPageNum(1);
-        setLoading(false);
-        if (onViewed) onViewed();
+        if (cancelled) { try { doc.destroy(); } catch (e) {} return; }
+        clearTimeout(timer); setPageCount(doc.numPages); setPageNum(1); setLoading(false);
+        pdfSel.restoreAfterLoad(viewer, container);
+        if (onViewedRef.current) onViewedRef.current();
       }).catch(function (err) {
         if (!cancelled) {
           clearTimeout(timer);
@@ -129,15 +142,20 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
         gestureSurface.removeEventListener("touchmove", handlePdfTouchMove);
       }
       if (eventBus) eventBus.off('pagechanging', onPageChanging);
-      if (viewerRef.current) {
-        try { viewerRef.current.setDocument(null); } catch (e) {}
-      }
-      if (loadedDocument) {
-        try { loadedDocument.destroy(); } catch (e) {}
-      }
+      var viewerToDispose = viewerRef.current;
+      var docToDestroy = loadedDocument;
       viewerRef.current = null;
+      var disposePdf = function () {
+        if (viewerToDispose) { try { viewerToDispose.setDocument(null); } catch (e) {} }
+        if (docToDestroy) { try { docToDestroy.destroy(); } catch (e) {} }
+      };
+      if (typeof document !== "undefined" && document.querySelector(".wbc-page[data-pane-swapping]")) {
+        window.setTimeout(disposePdf, 420);
+      } else {
+        disposePdf();
+      }
     };
-  }, [url]);
+  }, [loadUrl]);
 
   function zoomIn() {
     var v = viewerRef.current;
@@ -153,24 +171,40 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
       var restoreAnchor = wbcZoomAnchorRestorer(containerRef.current, v.currentScale);
       v.currentScaleValue = 'page-width';
       fitScaleRef.current = v.currentScale;
+      pdfTargetScaleRef.current = v.currentScale;
       setScale(v.currentScale);
       restoreAnchor(v.currentScale);
     }
   }
-  function applyPdfGestureScale(nextScale, clientX, clientY) {
+  function applyPdfGestureScale(nextScale, clientX, clientY, drawingDelay) {
     var v = viewerRef.current;
     if (!v) return;
     var oldScale = v.currentScale;
+    var clamped = Math.max(fitScaleRef.current, Math.min(5, nextScale));
+    pdfTargetScaleRef.current = clamped;
     var restoreAnchor = wbcZoomAnchorRestorer(containerRef.current, oldScale, clientX, clientY);
-    v.currentScale = Math.max(fitScaleRef.current, Math.min(5, nextScale));
-    setScale(v.currentScale);
-    restoreAnchor(v.currentScale);
+    var delay = drawingDelay === undefined ? 140 : Number(drawingDelay);
+    var rounded = Math.round(clamped * 100) / 100;
+    if (delay > 0 && typeof v.updateScale === "function" && oldScale > 0 && rounded >= fitScaleRef.current) {
+      if (Math.abs(rounded - oldScale) >= 0.005) {
+        v.updateScale({ scaleFactor: clamped / oldScale, drawingDelay: delay });
+      }
+    } else {
+      v.currentScale = clamped;
+    }
+    var appliedScale = v.currentScale;
+    setScale(function (prev) {
+      return Math.round(prev * 100) === Math.round(appliedScale * 100) ? prev : appliedScale;
+    });
+    restoreAnchor(appliedScale);
   }
   function handlePdfWheel(event) {
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     var v = viewerRef.current;
-    if (v) applyPdfGestureScale(v.currentScale * Math.exp(-event.deltaY * 0.01), event.clientX, event.clientY);
+    if (!v) return;
+    var baseScale = pdfTargetScaleRef.current > 0 ? pdfTargetScaleRef.current : v.currentScale;
+    applyPdfGestureScale(baseScale * Math.exp(-event.deltaY * 0.01), event.clientX, event.clientY, 150);
   }
   function handlePdfTouchStart(event) {
     if (event.touches.length !== 2) return;
@@ -186,84 +220,20 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
     applyPdfGestureScale(
       pdfPinchRef.current.scale * Math.hypot(dx, dy) / pdfPinchRef.current.distance,
       (event.touches[0].clientX + event.touches[1].clientX) / 2,
-      (event.touches[0].clientY + event.touches[1].clientY) / 2
+      (event.touches[0].clientY + event.touches[1].clientY) / 2,
+      150
     );
-  }
-
-  // Text selection → agent analysis
-  function analyzePdfText() {
-    var text = pdf.getSelectedText(containerRef.current).trim();
-    if (!text || analyzing) return;
-    var language = workbenchServices.i18n().getLang();
-
-    setAnalyzing(true);
-    setAnalysisResult('');
-
-    if (!pdf.buildAnalysisInventory || !pdf.extractAnalysisContext) {
-      setAnalysisResult(wbcT(
-        "workbenchChat.pdfAnalysisFailed",
-        "Analysis failed: {error}",
-        { error: wbcT("workbenchChat.pdfAnalysisUnavailable", "PDF context tools unavailable") }
-      ));
-      setAnalyzing(false);
-      return;
-    }
-
-    pdf.buildAnalysisInventory(containerRef.current, viewerRef.current, pageNum)
-      .then(function (inventory) {
-        return fetch('/api/pdf/context-plan', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: text,
-            pdf_name: file ? file.name || 'PDF' : 'PDF',
-            lang: language,
-            inventory: inventory,
-          }),
-        }).then(function (response) { return response.json(); })
-          .then(function (plan) {
-            if (plan.error) throw new Error(plan.error);
-            return pdf.extractAnalysisContext(
-              viewerRef.current,
-              plan.page_numbers,
-              inventory,
-              plan.reason
-            );
-          });
-      })
-      .then(function (context) {
-        return fetch('/api/pdf/analyze', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: text,
-            pdf_name: file ? file.name || 'PDF' : 'PDF',
-            lang: language,
-            context: context,
-          }),
-        });
-      })
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        if (data.error) throw new Error(data.error);
-        setAnalysisResult(data.result || wbcT("workbenchChat.pdfAnalysisEmpty", "No result"));
-        var sel = window.getSelection();
-        if (sel) sel.removeAllRanges();
-      }).catch(function (err) {
-        setAnalysisResult(wbcT(
-          "workbenchChat.pdfAnalysisFailed",
-          "Analysis failed: {error}",
-          { error: err.message }
-        ));
-      }).finally(function () {
-        setAnalyzing(false);
-        if (analyzeButtonRef.current) analyzeButtonRef.current.style.display = 'none';
-      });
   }
 
   var head = (
     <div className="wbc-viewer-head" {...fileSurfaceContextProps(file)}>
       <span className="wbc-viewer-name" title={file && file.name}>{(file && file.name) || "PDF"}</span>
+      {!loading && !failed && (
+        <WbcViewerMarqueeToggle
+          active={pdfSel.controller.marqueeMode}
+          onToggle={pdfSel.controller.toggleMarquee}
+        />
+      )}
       {!loading && !failed && (
         <span className="wbc-viewer-switch wbc-viewer-zoom">
           <button type="button" onClick={zoomOut} disabled={scale <= fitScaleRef.current + 0.001}>−</button>
@@ -282,16 +252,16 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
   );
 
   var body = (
-    <div ref={gestureRef} className="wbc-viewer-scroll wbc-gesture-zoom" style={{ overflow: 'hidden', position: 'relative' }} onMouseUp={function () {
-      if (loading || failed) return;
-      setTimeout(function () {
-        if (pdf.getSelectedText(containerRef.current).trim()) {
-          if (analyzeButtonRef.current) analyzeButtonRef.current.style.display = 'inline-flex';
-        }
-      }, 200);
-    }}>
+    <div
+      ref={gestureRef}
+      className="wbc-viewer-scroll wbc-gesture-zoom"
+      style={{ overflow: 'hidden', position: 'relative' }}
+      onMouseUp={pdfSel.onPointerSelect}
+      onKeyUp={function (e) { if (e.shiftKey || String(e.key || "").indexOf("Arrow") >= 0) pdfSel.onPointerSelect(); }}
+    >
       {/* Container div for PDF.js — always rendered so ref is available */}
-      <div ref={containerRef} style={{ position: 'relative', overflow: 'auto', height: '100%' }} />
+      <div ref={containerRef} className="wbc-viewer-pdf-scroller" style={{ position: 'relative', overflow: 'auto', height: '100%' }} />
+      <WbcViewerOverlayScrollbars targetRef={containerRef} />
 
       {loading && (
         <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg, #fff)', zIndex: 10 }}>
@@ -308,29 +278,7 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
         </div>
       )}
 
-      <button ref={analyzeButtonRef} id="wbc-pdf-analyze-btn" className="wbc-pdf-analyze" style={{ display: 'none' }}
-        onClick={analyzePdfText}
-        disabled={analyzing}
-      >
-        {analyzing ? <span className="wbc-pdf-analysis-spinner" aria-hidden="true" /> : null}
-        <span>{analyzing
-          ? wbcT("workbenchChat.pdfAnalyzing", "Analyzing…")
-          : wbcT("workbenchChat.pdfAnalyze", "Analyze selection")}</span>
-      </button>
-
-      {(analyzing || analysisResult) ? (
-        <section className="wbc-pdf-analysis" role="region" aria-live="polite" aria-label={wbcT("workbenchChat.pdfAnalysisTitle", "PDF analysis")}>
-          {!analyzing ? <button type="button" className="wbc-pdf-analysis-close" aria-label={wbcT("workbenchChat.pdfAnalysisClose", "Close PDF analysis")} onClick={function () { setAnalysisResult(''); }}>×</button> : null}
-          {analyzing ? (
-            <div className="wbc-pdf-analysis-loading">
-              <span className="wbc-pdf-analysis-spinner" aria-hidden="true" />
-              <span>{wbcT("workbenchChat.pdfAnalysisLoading", "Agent is choosing and reading the relevant PDF context…")}</span>
-            </div>
-          ) : (
-            <div className="wbc-pdf-analysis-body markdown wbc-msg-body" dangerouslySetInnerHTML={{ __html: wbcRenderMarkdown(analysisResult) }} />
-          )}
-        </section>
-      ) : null}
+      <WbcViewerSelectionOverlays controller={pdfSel.controller} stageRef={gestureRef} />
     </div>
   );
 
@@ -340,22 +288,49 @@ function WbcPdfJsViewer({ file, url, onViewed }) {
       {body}
     </div>
   );
+}, wbcEqualPdfViewerProps);
+
+var WBC_OFFICE_FAILURE_TEXT = {
+  office_file_too_large: ["workbenchChat.officeFileTooLarge", "This Office file is too large to preview safely."],
+  office_archive_too_large: ["workbenchChat.officeArchiveTooLarge", "The expanded Office document is too large to preview safely."],
+  office_invalid_archive: ["workbenchChat.officeInvalid", "This is not a valid DOCX or PPTX file."],
+  office_render_timeout: ["workbenchChat.officeTimeout", "Office preview timed out."],
+};
+
+function wbcOfficeFailureText(code) {
+  var entry = WBC_OFFICE_FAILURE_TEXT[code];
+  return entry ? wbcT(entry[0], entry[1]) : wbcT("workbenchChat.viewerLoadFailed", "File failed to load.");
 }
 
-function WbcOfficeViewer({ file, url, kind, onViewed }) {
-  var containerRef = useWbcRef(null);
-  var contentRef = useWbcRef(null);
-  var viewerRef = useWbcRef(null);
-  var docxFitRef = useWbcRef(null);
-  var zoomRef = useWbcRef(100);
+function WbcOfficeFloatingTools({ controller, zoomPercent, onZoomOut, onZoomReset, onZoomIn }) {
+  return (
+    <div className="wbc-viewer-floating-tools">
+      <WbcViewerMarqueeToggle active={controller.marqueeMode} onToggle={controller.toggleMarquee} />
+      <span className="wbc-viewer-switch wbc-viewer-zoom wbc-office-zoom">
+        <button type="button" disabled={zoomPercent <= 100} onClick={onZoomOut} aria-label={wbcT("workbenchChat.zoomOut", "Zoom out")}>−</button>
+        <button type="button" onClick={onZoomReset} title={wbcT("workbenchChat.fitWidth", "Fit width")}>{zoomPercent + "%"}</button>
+        <button type="button" onClick={onZoomIn} aria-label={wbcT("workbenchChat.zoomIn", "Zoom in")}>+</button>
+      </span>
+    </div>
+  );
+}
+
+function WbcOfficeViewer({ file, url, kind, ownerChatId, onViewed }) {
+  var stageRef = useWbcRef(null), containerRef = useWbcRef(null), contentRef = useWbcRef(null);
+  var viewerRef = useWbcRef(null), docxFitRef = useWbcRef(null), zoomRef = useWbcRef(100);
   var [loading, setLoading] = useWbcState(true);
   var [failureCode, setFailureCode] = useWbcState("");
   var [zoomPercent, setZoomPercent] = useWbcState(100);
   var officePinchRef = useWbcRef({ distance: 0, zoom: 100 });
+  var officeSel = useOfficeViewerSelection({
+    file: file, url: url, kind: kind, ownerChatId: ownerChatId,
+    loading: loading, failureCode: failureCode, stageRef: stageRef, containerRef: containerRef,
+  });
+  var loadUrl = officeSel.effectiveUrl;
 
   useWbcEffect(function () {
     var container = containerRef.current;
-    if (!container || !url) {
+    if (!container || !loadUrl) {
       setLoading(false);
       setFailureCode("office_renderer_unavailable");
       return undefined;
@@ -391,7 +366,7 @@ function WbcOfficeViewer({ file, url, kind, onViewed }) {
       if (Number(file && file.size || 0) > WBC_OFFICE_MAX_FILE_BYTES) {
         throw new Error("office_file_too_large");
       }
-      return fetch(url, { signal: abortController.signal });
+      return fetch(loadUrl, { signal: abortController.signal });
     }).then(function (response) {
       if (!response.ok) throw new Error("HTTP " + response.status);
       var contentLength = Number(response.headers.get("content-length") || 0);
@@ -494,7 +469,7 @@ function WbcOfficeViewer({ file, url, kind, onViewed }) {
       }
       container.replaceChildren();
     };
-  }, [url, kind]);
+  }, [loadUrl, kind]);
 
   function applyOfficeZoom(nextZoom, clientX, clientY) {
     var next = Math.max(100, Math.min(300, Number(nextZoom) || 100));
@@ -527,26 +502,21 @@ function WbcOfficeViewer({ file, url, kind, onViewed }) {
     );
   }
 
-  var failureText = failureCode === "office_file_too_large"
-    ? wbcT("workbenchChat.officeFileTooLarge", "This Office file is too large to preview safely.")
-    : (failureCode === "office_archive_too_large"
-      ? wbcT("workbenchChat.officeArchiveTooLarge", "The expanded Office document is too large to preview safely.")
-      : (failureCode === "office_invalid_archive"
-        ? wbcT("workbenchChat.officeInvalid", "This is not a valid DOCX or PPTX file.")
-        : (failureCode === "office_render_timeout"
-          ? wbcT("workbenchChat.officeTimeout", "Office preview timed out.")
-          : wbcT("workbenchChat.viewerLoadFailed", "File failed to load."))));
+  var failureText = wbcOfficeFailureText(failureCode);
 
   return (
-    <div className={"wbc-office-viewer is-" + kind}>
-      {!loading && !failureCode && (
-        <span className="wbc-viewer-switch wbc-viewer-zoom wbc-office-zoom">
-          <button type="button" disabled={zoomPercent <= 100} onClick={function () { applyOfficeZoom(zoomRef.current - 25); }} aria-label={wbcT("workbenchChat.zoomOut", "Zoom out")}>−</button>
-          <button type="button" onClick={function () { applyOfficeZoom(100); }} title={wbcT("workbenchChat.fitWidth", "Fit width")}>{zoomPercent + "%"}</button>
-          <button type="button" onClick={function () { applyOfficeZoom(zoomRef.current + 25); }} aria-label={wbcT("workbenchChat.zoomIn", "Zoom in")}>+</button>
-        </span>
-      )}
-      <div ref={containerRef} className="wbc-office-render-surface wbc-gesture-zoom" />
+    <div ref={stageRef} className={"wbc-office-viewer is-" + kind}>
+      {!loading && !failureCode ? (
+        <WbcOfficeFloatingTools
+          controller={officeSel.controller} zoomPercent={zoomPercent}
+          onZoomOut={function () { applyOfficeZoom(zoomRef.current - 25); }}
+          onZoomReset={function () { applyOfficeZoom(100); }}
+          onZoomIn={function () { applyOfficeZoom(zoomRef.current + 25); }}
+        />
+      ) : null}
+      <div ref={containerRef} className="wbc-office-render-surface wbc-gesture-zoom" onMouseUp={officeSel.onPointerSelect} />
+      <WbcViewerOverlayScrollbars targetRef={containerRef} />
+      <WbcViewerSelectionOverlays controller={officeSel.controller} stageRef={stageRef} />
       {loading && (
         <div className="wbc-office-viewer-state" role="status">
           <span className="wbc-pdf-analysis-spinner" aria-hidden="true" />
@@ -660,18 +630,70 @@ function wbcUpdateProjectFileDraft(draftKey, content, baseContent, version, dirt
   };
 }
 
-function useMarkdownResizeProtection(kind, editUrl, text, textLoading, failed, url) {
-  var markdownRef = useWbcRef(null);
-  useWbcEffect(function () {
-    var container = markdownRef.current;
-    if (kind !== "markdown" || editUrl || textLoading || failed || !container) return;
-    var page = container.closest(".wbc-page");
-    if (page) return protectMarkdownResize(container, page);
-  }, [kind, editUrl, text, textLoading, failed, url]);
-  return markdownRef;
+function wbcViewerStageScrollSelector(kind) {
+  if (kind === "image") return ".wbc-viewer-scroll.is-image";
+  if (kind === "markdown") return ".cm-scroller, .wbc-viewer-md";
+  if (kind === "code" || kind === "html") return ".cm-scroller, .wbc-viewer-pre";
+  return "";
 }
 
-function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode, onHtmlModeChange, markdownMode: controlledMarkdownMode, onMarkdownModeChange, onDirtyChange }) {
+function wbcHandleSelectionKeyUp(event, onPointerSelect) {
+  if (event.shiftKey || String(event.key || "").indexOf("Arrow") >= 0) onPointerSelect();
+}
+
+function WbcViewerStage({ tabSel, kind, textLoading, failed, rebindKey, children }) {
+  var ready = !textLoading && !failed;
+  var showTool = tabSel.supportsSelection && kind !== "image" && ready;
+  var scrollSelector = ready ? wbcViewerStageScrollSelector(kind) : "";
+  return (
+    <div
+      ref={tabSel.stageRef}
+      className="wbc-viewer-stage"
+      onMouseUp={tabSel.onPointerSelect}
+      onKeyUp={function (e) { wbcHandleSelectionKeyUp(e, tabSel.onPointerSelect); }}
+    >
+      {showTool ? (
+        <div className="wbc-viewer-floating-tools is-left-only">
+          <WbcViewerMarqueeToggle active={tabSel.controller.marqueeMode} onToggle={tabSel.controller.toggleMarquee} />
+        </div>
+      ) : null}
+      {children}
+      {scrollSelector ? <WbcViewerOverlayScrollbars targetRef={tabSel.stageRef} targetSelector={scrollSelector} rebindKey={rebindKey} /> : null}
+      {tabSel.supportsSelection ? <WbcViewerSelectionOverlays controller={tabSel.controller} stageRef={tabSel.stageRef} /> : null}
+    </div>
+  );
+}
+
+function WbcViewerModeSwitch({ mode, onChange }) {
+  return (
+    <span className="wbc-viewer-switch">
+      <button type="button" className={mode === "rendered" ? "active" : ""} onClick={function () { onChange("rendered"); }}>{wbcT("workbenchChat.viewerRendered", "Rendered")}</button>
+      <button type="button" className={mode === "source" ? "active" : ""} onClick={function () { onChange("source"); }}>{wbcT("workbenchChat.viewerSource", "Source")}</button>
+    </span>
+  );
+}
+
+function WbcViewerTabHeader({ file, kind, url, htmlMode, setHtmlMode, markdownMode, setMarkdownMode, editUrl, imageZoom, applyImageZoom, imageZoomRef, controller }) {
+  return (
+    <div className="wbc-viewer-head" {...fileSurfaceContextProps(file)}>
+      <span className="wbc-viewer-name" title={file.name}>{file.name || "file"}</span>
+      {kind === "html" ? <WbcViewerModeSwitch mode={htmlMode} onChange={setHtmlMode} /> : null}
+      {kind === "markdown" && editUrl ? <WbcViewerModeSwitch mode={markdownMode} onChange={setMarkdownMode} /> : null}
+      {kind === "image" ? <WbcViewerMarqueeToggle active={controller.marqueeMode} onToggle={controller.toggleMarquee} /> : null}
+      {kind === "image" ? (
+        <span className="wbc-viewer-switch wbc-viewer-zoom">
+          <button type="button" disabled={imageZoom <= 100} onClick={function () { applyImageZoom(imageZoomRef.current - 25); }} aria-label={wbcT("workbenchChat.zoomOut", "Zoom out")}>−</button>
+          <button type="button" onClick={function () { applyImageZoom(100); }} title={wbcT("workbenchChat.fitWidth", "Fit width")}>{imageZoom + "%"}</button>
+          <button type="button" onClick={function () { applyImageZoom(imageZoomRef.current + 25); }} aria-label={wbcT("workbenchChat.zoomIn", "Zoom in")}>+</button>
+        </span>
+      ) : null}
+      {wbcCanOpenExternally(file) ? <a className="wbc-viewer-open" href={url} target="_blank" rel="noreferrer" title={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}>↗</a> : null}
+      {wbcDownloadLink(file, { className: "wbc-viewer-download" })}
+    </div>
+  );
+}
+
+function WbcViewerTab({ file, ownerChatId, onViewed, hideHeader, htmlMode: controlledHtmlMode, onHtmlModeChange, markdownMode: controlledMarkdownMode, onMarkdownModeChange, onDirtyChange }) {
   var kind = wbcFileViewKind(file);
   var [pluginSnapshot, setPluginSnapshot] = useWbcState(function () { return PluginFrontendService.snapshot(); });
   useWbcEffect(function () { return PluginFrontendService.subscribe(setPluginSnapshot); }, []);
@@ -713,7 +735,13 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
   var url = file && file.url;
   var editUrl = wbcCanEditProjectTextFile(file) ? wbcProjectFileEditUrl(file) : "";
   var draftKey = wbcProjectFileDraftKey(file);
-  var markdownRef = useMarkdownResizeProtection(kind, editUrl, text, textLoading, failed, url);
+  var tabSel = useViewerTabSelection({
+    file: file, kind: kind, url: url, text: text, textLoading: textLoading, failed: failed,
+    htmlMode: htmlMode, markdownMode: markdownMode, editUrl: editUrl, ownerChatId: ownerChatId,
+    imageSurfaceRef: imageSurfaceRef, editorDirtyRef: editorDirtyRef, saveEditor: saveEditor,
+  });
+  var markdownRef = tabSel.markdownRef;
+  var loadUrl = tabSel.effectiveUrl;
   function confirmViewed() {
     var key = String(url || "") + "::" + String(file && file.name || "");
     if (!key || viewedRef.current === key) return;
@@ -721,8 +749,8 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
     if (onViewed) onViewed(file);
   }
   var htmlPreview = useWbcMemo(function () {
-    return kind === "html" ? wbcHtmlPreviewDocument(text, url) : "";
-  }, [text, url, kind]);
+    return kind === "html" ? wbcHtmlPreviewDocument(text, url, { bridgeToken: tabSel.bridgeToken }) : "";
+  }, [text, url, kind, tabSel.bridgeToken]);
 
   function publishEditorDirty(next) {
     editorDirtyRef.current = next;
@@ -773,13 +801,13 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
     setImageZoom(100);
     setHtmlMode("rendered");
     setMarkdownMode("rendered");
-    if (!url) return;
+    if (!loadUrl) return;
     var cancelled = false;
     if (kind === "html" || kind === "markdown" || kind === "code") {
       setTextLoading(true);
       var request = editUrl
         ? fetch(editUrl, { cache: "no-store" }).then(readEditorResponse)
-        : fetch(url, { cache: "no-store" }).then(function (r) {
+        : fetch(loadUrl, { cache: "no-store" }).then(function (r) {
             if (!r.ok) throw new Error("HTTP " + r.status);
             return r.text();
           });
@@ -799,7 +827,7 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
       }).finally(function () { if (!cancelled) setTextLoading(false); });
     }
     return function () { cancelled = true; };
-  }, [url, kind, editUrl]);
+  }, [loadUrl, kind, editUrl]);
 
   useWbcEffect(function () {
     if (!editorDirty) return undefined;
@@ -1021,37 +1049,19 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
 
   // PDF is handled entirely by its own component — skip the wrapper.
   if (kind === "pdf") {
-    return <WbcPdfJsViewer file={file} url={url} onViewed={confirmViewed} />;
+    return <WbcPdfJsViewer file={file} url={url} ownerChatId={ownerChatId} onViewed={confirmViewed} />;
   }
   if (kind === "docx" || kind === "pptx") {
-    return <WbcOfficeViewer key={url} file={file} url={url} kind={kind} onViewed={confirmViewed} />;
+    return <WbcOfficeViewer key={url} file={file} url={url} kind={kind} ownerChatId={ownerChatId} onViewed={confirmViewed} />;
   }
 
   var head = (
-    <div className="wbc-viewer-head" {...fileSurfaceContextProps(file)}>
-      <span className="wbc-viewer-name" title={file.name}>{file.name || "file"}</span>
-      {kind === "html" && (
-        <span className="wbc-viewer-switch">
-          <button type="button" className={htmlMode === "rendered" ? "active" : ""} onClick={function () { setHtmlMode("rendered"); }}>{wbcT("workbenchChat.viewerRendered", "Rendered")}</button>
-          <button type="button" className={htmlMode === "source" ? "active" : ""} onClick={function () { setHtmlMode("source"); }}>{wbcT("workbenchChat.viewerSource", "Source")}</button>
-        </span>
-      )}
-      {kind === "markdown" && editUrl && (
-        <span className="wbc-viewer-switch">
-          <button type="button" className={markdownMode === "rendered" ? "active" : ""} onClick={function () { setMarkdownMode("rendered"); }}>{wbcT("workbenchChat.viewerRendered", "Rendered")}</button>
-          <button type="button" className={markdownMode === "source" ? "active" : ""} onClick={function () { setMarkdownMode("source"); }}>{wbcT("workbenchChat.viewerSource", "Source")}</button>
-        </span>
-      )}
-      {kind === "image" && (
-        <span className="wbc-viewer-switch wbc-viewer-zoom">
-          <button type="button" disabled={imageZoom <= 100} onClick={function () { applyImageZoom(imageZoomRef.current - 25); }} aria-label={wbcT("workbenchChat.zoomOut", "Zoom out")}>−</button>
-          <button type="button" onClick={function () { applyImageZoom(100); }} title={wbcT("workbenchChat.fitWidth", "Fit width")}>{imageZoom + "%"}</button>
-          <button type="button" onClick={function () { applyImageZoom(imageZoomRef.current + 25); }} aria-label={wbcT("workbenchChat.zoomIn", "Zoom in")}>+</button>
-        </span>
-      )}
-      {wbcCanOpenExternally(file) ? <a className="wbc-viewer-open" href={url} target="_blank" rel="noreferrer" title={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}>↗</a> : null}
-      {wbcDownloadLink(file, { className: "wbc-viewer-download" })}
-    </div>
+    <WbcViewerTabHeader
+      file={file} kind={kind} url={url} htmlMode={htmlMode} setHtmlMode={setHtmlMode}
+      markdownMode={markdownMode} setMarkdownMode={setMarkdownMode} editUrl={editUrl}
+      imageZoom={imageZoom} applyImageZoom={applyImageZoom} imageZoomRef={imageZoomRef}
+      controller={tabSel.controller}
+    />
   );
 
   var editorBody = null;
@@ -1063,6 +1073,8 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
           value={text}
           onChange={handleEditorChange}
           onSave={function () { saveEditor(false); }}
+          editorApiRef={tabSel.editorApiRef}
+          onSelectionCollapse={tabSel.onCodeSelectionCollapse}
           ariaLabel={wbcT("workbenchChat.editorLabel", "Project file editor")}
         />
       : <textarea className="wbc-text-editor-fallback" value={text} onChange={function (event) { handleEditorChange(event.target.value); }} spellCheck="false" />;
@@ -1080,7 +1092,7 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
   } else if (failed) {
     body = <p className="workbench-muted wbc-viewer-pad">{wbcT("workbenchChat.viewerLoadFailed", "File failed to load.")}{url ? " " + wbcT("workbenchChat.viewerOpenFallback", "Try opening it in a new window.") : ""}</p>;
   } else if (kind === "image") {
-    body = <div ref={imageSurfaceRef} className="wbc-viewer-scroll is-image wbc-gesture-zoom"><div className="wbc-viewer-image-stage" style={{ width: imageZoom + "%", height: imageZoom + "%" }}><img className="wbc-viewer-img" src={url} alt={file.name || "image"} decoding="async" onLoad={confirmViewed} onError={function () { setFailed(true); }} /></div></div>;
+    body = <div ref={imageSurfaceRef} className="wbc-viewer-scroll is-image wbc-gesture-zoom"><div className="wbc-viewer-image-stage" style={{ width: imageZoom + "%", height: imageZoom + "%" }}><img className="wbc-viewer-img" src={loadUrl} alt={file.name || "image"} decoding="async" onLoad={confirmViewed} onError={function () { setFailed(true); }} /></div></div>;
   } else if (kind === "audio") {
     body = <div className="wbc-viewer-media-wrap"><audio className="wbc-viewer-media" src={url} controls onCanPlay={confirmViewed} /></div>;
   } else if (kind === "video") {
@@ -1089,7 +1101,7 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
     body = editUrl && htmlMode === "source"
       ? editorBody
       : htmlMode === "rendered"
-      ? <iframe key={url + "::" + (text ? "1" : "0")} className="wbc-viewer-iframe" sandbox="allow-scripts" srcDoc={htmlPreview} title={file.name || "HTML"} />
+      ? <iframe ref={tabSel.iframeRef} key={loadUrl + "::" + (text ? "1" : "0")} className="wbc-viewer-iframe" sandbox="allow-scripts" srcDoc={htmlPreview} title={file.name || "HTML"} />
       : <pre className="wbc-viewer-pre">{text}</pre>;
   } else if (editorBody) {
     body = editorBody;
@@ -1125,7 +1137,7 @@ function WbcViewerTab({ file, onViewed, hideHeader, htmlMode: controlledHtmlMode
         <button type="button" onClick={reloadEditor}>{wbcT("workbenchChat.editorReload", "Reload latest")}</button>
         <button type="button" onClick={function () { setEditorConflict(null); setEditorAutoSavePaused(true); }}>{wbcT("workbenchChat.editorKeepDraft", "Keep draft")}</button>
       </div> : null}
-      {body}
+      <WbcViewerStage tabSel={tabSel} kind={kind} textLoading={textLoading} failed={failed} rebindKey={kind + ":" + htmlMode + ":" + markdownMode + ":" + (editUrl ? "e" : "v")}>{body}</WbcViewerStage>
     </div>
   );
 }

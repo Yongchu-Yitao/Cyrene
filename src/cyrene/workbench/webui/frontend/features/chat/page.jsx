@@ -38,6 +38,7 @@ import { wbcFinishPaneCardDrag, wbcStartPaneCardDrag } from "./pane-card-drag-co
 import { wbcHandleResourceSplitDragOver, wbcHandleResourceSplitDrop, wbcResourceSplitDropGeometry, wbcResourceSplitSideAt } from "./page-drop-controller.jsx"
 import { wbcHandlePaneDrop, wbcPlaceExistingPaneCard } from "./pane-drop-controller.jsx"
 import { WbcPaneSemanticController, wbcPaneSemanticNodeId } from "./pane-semantic-controller.jsx"
+import { WbcViewerPageBridge } from "./viewer-page-bridge.jsx"
 import { wbcLoadSubagents, wbcMarkViewerFileRead, wbcOpenProjectFile, wbcOpenViewer, wbcRevealTopbarResource } from "./page-resource-controller.jsx"
 import { useWbcRuntimePageHooks, wbcMergeChatSummary } from "./runtime-page-hooks.jsx"
 import { wbcCloseDeletedChatSplits, wbcClosePaneCard, wbcCreatePaneConversation, wbcMovePaneCard, wbcMovePaneCardOtherSide, wbcOpenPaneContent, wbcPaneContentCard, wbcPaneLayoutFor, wbcPaneOwnerKey, wbcProjectPaneOwnerKey, wbcResizePaneRow, wbcRestoreTerminalReplacement, wbcSwapPaneCards, wbcUpdatePaneCard, wbcUpdatePaneLayout } from "./pane-layout-controller.jsx"
@@ -500,7 +501,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     var owner = options && options.ownerChatId ? String(options.ownerChatId) : "";
     var animate = !owner || owner === String(activeChatIdRef.current || "");
     function open() { return wbcOpenPaneContent(paneLayoutContext(), type, payload, options); }
-    return animate ? runPaneSwapTransition(pageRef.current, open) : open();
+    return animate ? runPaneSwapTransition(pageRef.current, open, options && options.replaceWorkspace ? null : { skipSingleColumnCardClones: true, skipSide: options && options.side === "right" ? "left" : "" }) : open();
   }
 
   function updatePaneCard(cardId, updater) { return wbcUpdatePaneCard(paneLayoutContext(), cardId, updater); }
@@ -508,7 +509,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     var owner = ownerChatId != null ? String(ownerChatId) : "";
     var animate = !owner || owner === String(activeChatIdRef.current || "");
     function close() { return wbcClosePaneCard(paneLayoutContext(), cardId, ownerChatId); }
-    return animate ? runPaneSwapTransition(pageRef.current, close) : close();
+    return animate ? runPaneSwapTransition(pageRef.current, close, { cloneOnlyIds: [].concat(cardId) }) : close();
   }
   function closeDeletedChatSplits(chatId) { return wbcCloseDeletedChatSplits(paneLayoutContext(), chatId); }
   function paneDetachmentContext() {
@@ -652,6 +653,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   var subagentRefreshTimerRef = useWbcRef(null);
 
   useWbcEffect(function () {
+    var clampTimer = 0;
     function keepSplitWithinViewport() {
       setSideAgentSplitWidth(function (current) {
         var next = wbcClampSideSplitWidthForPage(current, pageRef.current);
@@ -660,15 +662,23 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         return next;
       });
     }
+    function scheduleKeepSplitWithinViewport() {
+      if (clampTimer) window.clearTimeout(clampTimer);
+      clampTimer = window.setTimeout(function () {
+        clampTimer = 0;
+        keepSplitWithinViewport();
+      }, 150);
+    }
     keepSplitWithinViewport();
     var observer = typeof ResizeObserver !== "undefined" && pageRef.current
-      ? new ResizeObserver(keepSplitWithinViewport)
+      ? new ResizeObserver(scheduleKeepSplitWithinViewport)
       : null;
     if (observer) observer.observe(pageRef.current);
-    window.addEventListener("resize", keepSplitWithinViewport);
+    window.addEventListener("resize", scheduleKeepSplitWithinViewport);
     return function () {
+      if (clampTimer) window.clearTimeout(clampTimer);
       if (observer) observer.disconnect();
-      window.removeEventListener("resize", keepSplitWithinViewport);
+      window.removeEventListener("resize", scheduleKeepSplitWithinViewport);
     };
   }, [splitSide]);
 
@@ -727,8 +737,24 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   function replaceSideChatCardPayload(draftId, persistedId) {
     setPaneLayoutsByChat(function (current) { return replaceSideChatCardInLayouts(current, draftId, persistedId); });
   }
-  function closeSideChatCard(targetId) {
-    setPaneLayoutsByChat(function (current) { return removeSideChatCardFromLayouts(current, targetId, wbcDefaultPaneLayout); });
+  function closeSideChatCard(targetId, onBeforeRemove) {
+    var layout = paneLayoutFor();
+    var closingCards = layout.left.concat(layout.right).filter(function (card) {
+      return card && card.kind === "side-chat" && String(card.payload || "") === String(targetId || "");
+    });
+    function commit() {
+      if (closingCards.length) window.dispatchEvent(new CustomEvent("workbench:pane-layout-change"));
+      if (typeof onBeforeRemove === "function") onBeforeRemove();
+      setPaneLayoutsByChat(function (current) {
+        return removeSideChatCardFromLayouts(current, targetId, wbcDefaultPaneLayout);
+      });
+    }
+    if (closingCards.length) {
+      return runPaneSwapTransition(pageRef.current, commit, {
+        cloneOnlyIds: closingCards.map(function (card) { return card.id; }),
+      });
+    }
+    return commit();
   }
   var sideChatController = useSideChatController({
     enabled: sideChatAvailable,
@@ -1212,7 +1238,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         return;
       }
       if (detail.type === "terminal" && detail.terminalId) {
-        openTerminal(detail.terminalId);
+        openTerminal(detail.terminalId, detail.side);
       }
     }
     window.addEventListener("cyrene:workbench-navigate", onNavigate);
@@ -1738,7 +1764,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       setQuickRenameChat: setQuickRenameChat,
     };
   }
-  function handleGuidance(message, attachments) { return wbcHandleGuidance(chatActionContext(), message, attachments); }
+  function handleGuidance(message, attachments, viewerSelections) { return wbcHandleGuidance(chatActionContext(), message, attachments, viewerSelections); }
   function answerQuestionForChat(chatId, questionId, optionText, resumeMode) {
     return wbcAnswerQuestionForChat(chatActionContext(), chatId, questionId, optionText, resumeMode);
   }
@@ -2642,6 +2668,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         onSplitDragStart={dragStart}
         onSplitDragEnd={handlePaneCardDragEnd}
       />;
+      var paneOwnerChatId = card.ownerChatId || activeChatId;
       content = renderBoostOrHomePaneCard(card, close, openContentFromPaneCard, HomeResultPane);
       if (content) {
       } else if (card.kind === "file" || card.kind === "viewer") {
@@ -2655,6 +2682,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
           file={file}
           items={fileItems}
           label={wbcT("workbenchChat.viewer", "Viewer")}
+          ownerChatId={paneOwnerChatId}
           onSelect={function (nextFile) { updatePaneCard(card.id, function (current) { return Object.assign({}, current, { payload: nextFile }); }); }}
           onClose={close}
           onViewed={markViewerFileRead}
@@ -2667,27 +2695,27 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         />;
       } else if (card.kind === "map" && mapAvailable) {
         content = <WbcMapPaneContent
-          chatId={card.ownerChatId || activeChatId}
+          chatId={paneOwnerChatId}
           item={card.payload}
           available={mapAvailable}
           onSelect={function (nextItem) { updatePaneCard(card.id, function (current) { return Object.assign({}, current, { payload: nextItem }); }); }}
           onClose={close}
         />;
       } else if (card.kind === "browser" && browserAvailable) {
-        var cardBrowserState = wbcBrowserStateForChat(card.ownerChatId || activeChatId);
+        var cardBrowserState = wbcBrowserStateForChat(paneOwnerChatId);
         content = <WbcBrowserSplit key={browserReopens[card.id] || 0}
           active={isActive}
           tabId={String(card.payload || "")}
           tabs={cardBrowserState && cardBrowserState.tabs || []}
           browserState={cardBrowserState}
-          browserSessionId={card.ownerChatId || activeChatId}
+          browserSessionId={paneOwnerChatId}
           onSelect={function (tabId) { updatePaneCard(card.id, function (current) { return Object.assign({}, current, { payload: tabId }); }); }}
           onClose={close}
           onTakeoverComplete={function () { return Promise.resolve(); }}
         />;
       } else if (card.kind === "subagents") {
         content = <aside className="wbc-side-agent-split wbc-subagents-split" aria-label={wbcT("workbenchChat.subagents", "Subagents")}>
-          <div className="wbc-resource-split-body wbc-subagents-split-body"><WbcSubagentsTab data={subagentData} loading={subagentLoading} onSelectRound={function (roundId) { loadSubagents(card.ownerChatId || activeChatId, roundId); }} onClose={close} /></div>
+          <div className="wbc-resource-split-body wbc-subagents-split-body"><WbcSubagentsTab data={subagentData} loading={subagentLoading} onSelectRound={function (roundId) { loadSubagents(paneOwnerChatId, roundId); }} onClose={close} /></div>
         </aside>;
       } else if (card.kind === "terminal") {
         var TerminalPane = terminalModule.Pane;
@@ -2986,11 +3014,24 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         chat={visibleChat || selectedChatSummary}
         onGoalChanged={applyGoalChanged}
       />
+      <WbcViewerPageBridge
+        active={isActive}
+        activeChatId={activeChatId}
+        activeChatIdRef={activeChatIdRef}
+        projectId={projectId}
+        runtimeEngine={runtimeEngine}
+        model={model}
+        handleSend={handleSend}
+        handleGuidance={handleGuidance}
+        sideChatAvailable={sideChatAvailable}
+        sideChatController={sideChatController}
+      />
       {!projectPaneOnly && !floatingConversationPanelOpen && !splitDetailOpen ? renderConversationPanel(false) : null}
       {false ? <>
       <WbcArtifactSplitHost
         file={splitArtifact}
         items={artifactItems}
+        ownerChatId={activeChatId}
         width={sideAgentSplitWidth}
         onSelect={selectArtifact}
         onResize={resizeSideAgentSplit}
@@ -3015,6 +3056,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
       <WbcArtifactSplitHost
         file={splitViewer}
         items={viewerItems}
+        ownerChatId={activeChatId}
         width={sideAgentSplitWidth}
         label={wbcT("workbenchChat.viewer", "Viewer")}
         onSelect={function (file) { selectResourceSplit("viewer", wbcArtifactFileKey(file)); }}

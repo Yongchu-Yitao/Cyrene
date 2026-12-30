@@ -20,7 +20,9 @@ function mergeSideChatList(current, incoming) {
   return found ? next : next.concat([incoming]);
 }
 
-function useSideChatEvents(enabled, activeChatIdRef, setSideChats, setActiveId) {
+function useSideChatEvents(enabled, activeChatIdRef, setSideChats, setActiveId, closeSideChatCard, setSideTab) {
+  var closeCardRef = useWbcRef(closeSideChatCard);
+  closeCardRef.current = closeSideChatCard;
   useWbcEffect(function () {
     if (!enabled) return undefined;
     function onEvent(event) {
@@ -30,7 +32,16 @@ function useSideChatEvents(enabled, activeChatIdRef, setSideChats, setActiveId) 
         setSideChats(function (current) { return mergeSideChatList(current, detail.sideChat); });
       } else if (detail.change === "deleted" && detail.side_chat_id) {
         var deletedId = String(detail.side_chat_id);
-        setSideChats(function (current) { return current.filter(function (item) { return String(item.id || "") !== deletedId; }); });
+        function pruneDeleted() {
+          setSideChats(function (current) {
+            var next = current.filter(function (item) { return String(item.id || "") !== deletedId; });
+            if (!next.length && setSideTab) setSideTab(function (tab) { return tab === "side-chats" ? "" : tab; });
+            setActiveId(function (prev) { return prev === deletedId ? (next.length ? next[next.length - 1].id : "") : prev; });
+            return next;
+          });
+        }
+        if (closeCardRef.current) closeCardRef.current(deletedId, pruneDeleted);
+        else pruneDeleted();
       } else if (detail.change === "parent_deleted") {
         setSideChats([]);
         setActiveId("");
@@ -91,11 +102,13 @@ function persistSideChatDraft(draft, ctx) {
       current.forEach(function (item) {
         if (item.id === draft.id || item.clientKey === key) {
           if (!replaced) {
-            var durableMessages = Array.isArray(item.messages)
-              ? item.messages.filter(function (m) { return m && !m.optimistic; })
-              : [];
-            var keepMessages = durableMessages.length && !(Array.isArray(hydrated.messages) && hydrated.messages.length);
-            next.push(keepMessages ? Object.assign({}, hydrated, { messages: durableMessages }) : hydrated);
+            var existingMessages = Array.isArray(item.messages) ? item.messages : [];
+            var keepMessages = existingMessages.length && !(Array.isArray(hydrated.messages) && hydrated.messages.length);
+            var nextStatus = item.status === "running" && hydrated.status !== "running" ? "running" : hydrated.status;
+            next.push(Object.assign({}, hydrated, {
+              status: nextStatus,
+              messages: keepMessages ? existingMessages : (hydrated.messages || []),
+            }));
             replaced = true;
           }
           return;
@@ -122,21 +135,41 @@ function removeSideChatItem(targetId, ctx) {
   var id = String(targetId || "");
   if (!id) return Promise.resolve();
   var existing = ctx.sideChats.find(function (item) { return item.id === id; });
-  function pruneLocal() {
+  function pruneState() {
     ctx.setSideChats(function (current) {
       var next = current.filter(function (item) { return item.id !== id; });
       if (!next.length && ctx.setSideTab) ctx.setSideTab(function (tab) { return tab === "side-chats" ? "" : tab; });
       ctx.setActiveId(function (prev) { return prev === id ? (next.length ? next[next.length - 1].id : "") : prev; });
       return next;
     });
-    if (ctx.closeSideChatCard) ctx.closeSideChatCard(id);
+  }
+  function pruneLocal() {
+    if (ctx.closeSideChatCard) ctx.closeSideChatCard(id, pruneState);
+    else pruneState();
   }
   if (!existing || isSideChatDraft(existing)) { pruneLocal(); return Promise.resolve(); }
   WbcVoice.stop();
-  return deleteSideChat(id).then(pruneLocal).catch(function (error) {
+  pruneLocal();
+  return deleteSideChat(id).catch(function (error) {
     if (ctx.setErrorKind) ctx.setErrorKind("message");
     if (ctx.setError) ctx.setError(wbcErrorText(error));
   });
+}
+
+function seedDraftInitialSubmission(draft, submission) {
+  if (!submission) return draft;
+  var msg = {
+    id: "side_pending_" + Date.now(),
+    role: "user",
+    content: String(submission.message || "").trim(),
+    attachments: Array.isArray(submission.attachments) ? submission.attachments : [],
+    createdAt: new Date().toISOString(),
+    optimistic: true,
+  };
+  if (Array.isArray(submission.viewerSelections) && submission.viewerSelections.length) {
+    msg.viewerSelections = submission.viewerSelections;
+  }
+  return Object.assign({}, draft, { status: "running", messages: [msg] });
 }
 
 function useSideChatController(config) {
@@ -147,7 +180,7 @@ function useSideChatController(config) {
   var pendingPersistRef = useWbcRef({});
   var initialSubmissionsRef = useWbcRef({});
   useSideChatLoader(enabled, activeChatId, activeChatIdRef, setSideChats, setLoading, setActiveId);
-  useSideChatEvents(enabled, activeChatIdRef, setSideChats, setActiveId);
+  useSideChatEvents(enabled, activeChatIdRef, setSideChats, setActiveId, closeSideChatCard, setSideTab);
 
   function updateSideChat(nextItem) {
     if (!nextItem || !nextItem.id) return;
@@ -161,7 +194,10 @@ function useSideChatController(config) {
     if (!enabled) return null;
     var opts = options || {};
     var draft = createSideChatDraft(activeChat, { quote: opts.quote || "", sourceMessageId: opts.sourceMessageId || "" });
-    if (opts.initialSubmission) initialSubmissionsRef.current[draft.clientKey] = opts.initialSubmission;
+    if (opts.initialSubmission) {
+      initialSubmissionsRef.current[draft.clientKey] = opts.initialSubmission;
+      draft = seedDraftInitialSubmission(draft, opts.initialSubmission);
+    }
     setSideChats(function (current) { return current.concat([draft]); });
     setActiveId(draft.id);
     openPaneContent("side-chat", draft.id, { side: "right", sourceCardId: "chat:" + String(activeChatId || ""), promoteSourceLeft: true });

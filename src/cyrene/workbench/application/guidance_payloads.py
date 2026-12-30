@@ -263,4 +263,6 @@ def guidance_message_provenance(record: dict[str, Any]) -> dict[str, Any]:
                   if record.get("agentOriginated") else {})
     if record.get("attachments"):
         provenance["attachments"] = record["attachments"]
+    if record.get("viewerSelections"):
+        provenance["viewerSelections"] = record["viewerSelections"]
     return provenance

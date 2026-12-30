@@ -182,13 +182,18 @@ def test_both_pdf_viewers_submit_automatic_context():
         / "pdf_routes.py"
     ).read_text(encoding="utf-8")
 
-    assert "pdf.buildAnalysisInventory(containerRef.current, viewerRef.current, pageNum)" in workbench
-    assert "pdf.extractAnalysisContext(" in workbench
-    assert "fetch('/api/pdf/context-plan'" in workbench
-    assert "lang: language" in workbench
-    assert "wbcRenderMarkdown(analysisResult)" in workbench
-    assert 'className="wbc-pdf-analysis"' in workbench
-    assert "context: context" in workbench
+    # Workbench PDF viewer routes selection analysis into the unified Side Chat bridge.
+    bridge = (
+        ROOT
+        / "src" / "cyrene" / "workbench" / "webui" / "frontend"
+        / "features" / "chat" / "viewer-page-bridge.jsx"
+    ).read_text(encoding="utf-8")
+    assert "usePdfViewerSelection(" in workbench
+    assert "WbcViewerSelectionOverlays" in workbench
+    assert "WbcViewerPageBridge" in workbench
+    assert "cyrene:viewer-analyze-selection" in bridge
+    assert "sideChatController.openNewSideChat" in bridge
+    # Standalone /pdf/viewer retains automatic context planning via /api/pdf/context-plan.
     assert "pdfBridge.buildAnalysisInventory(container, viewer, currentPage)" in routes
     assert "pdfBridge.extractAnalysisContext(viewer, plan.page_numbers" in routes
     assert 'type="module" src="/static/app/compiled/pdf.js?v={asset_version}"' in routes

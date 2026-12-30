@@ -751,3 +751,65 @@ def test_browser_tab_menu_uses_a_snapshot_before_hiding_native_content():
     )
     assert "interactionPreview || tabMenuPreview" in browser
     assert "onLoad={onTabMenuPreviewLoad}" in browser
+
+
+def test_all_context_menus_share_unified_typography_tokens():
+    base_css = (
+        ROOT / "src/cyrene/workbench/webui/frontend/shared/theme/base.css"
+    ).read_text(encoding="utf-8")
+    styles = workbench_style_source()
+    library_css = (
+        ROOT / "src/cyrene/workbench/webui/frontend/workbench-library.css"
+    ).read_text(encoding="utf-8")
+    mcfg_css = (
+        ROOT / "src/cyrene/workbench/webui/frontend/settings-model-configuration.css"
+    ).read_text(encoding="utf-8")
+
+    for token in (
+        "--wb-context-menu-font-size:",
+        "--wb-context-menu-font-weight:",
+        "--wb-context-menu-line-height:",
+    ):
+        assert token in base_css
+
+    for source, selector in (
+        (styles, ".wb-item-context-menu button {"),
+        (styles, ".wb-card-menu button {"),
+        (styles, ".wbc-menu button {"),
+        (styles, ".workbench-top-project-actions button {"),
+        (styles, ".wbc-msg-popover .wbc-msg-menu-item {"),
+        (library_css, ".wb-lib-context-menu button {"),
+        (mcfg_css, ".wb-mcfg-context-menu button {"),
+    ):
+        block = source.split(selector, 1)[1].split("}", 1)[0]
+        assert "var(--wb-font" in block
+        assert "var(--wb-context-menu-font-size" in block
+        assert "var(--wb-context-menu-font-weight" in block
+        assert "var(--wb-context-menu-line-height" in block
+        assert "font: inherit;" not in block
+
+    # Ensure the global .workbench-shell button !important rule in
+    # settings-surfaces.css does not inflate in-shell context menus relative
+    # to portalled context menus.
+    settings_surfaces = frontend_module_source("features/chat/settings-surfaces.css")
+    global_btn_idx = settings_surfaces.index(
+        ".workbench-shell :where(button, input, textarea, select)"
+    )
+    unified_menu_idx = settings_surfaces.index(".wb-item-context-menu button,")
+    assert unified_menu_idx > global_btn_idx
+    unified_block = settings_surfaces[unified_menu_idx:].split("}", 1)[0]
+    for menu_sel in (
+        ".wb-item-context-menu button",
+        ".wb-card-menu button",
+        ".wb-lib-context-menu button",
+        ".wb-mcfg-context-menu button",
+        ".wbc-menu button",
+        ".workbench-top-project-actions button",
+        ".wbc-msg-popover .wbc-msg-menu-item",
+    ):
+        assert menu_sel in unified_block
+    assert "calc(var(--wb-context-menu-font-size, 12.5px) * var(--wb-ui-font-scale, 1)) !important;" in unified_block
+
+    # Message popover also uses shared flyout radius token.
+    msg_popover = styles.split(".wbc-msg-popover {", 1)[1].split("}", 1)[0]
+    assert "var(--wb-flyout-radius" in msg_popover

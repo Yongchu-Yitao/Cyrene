@@ -16,6 +16,33 @@ from cyrene.workbench.http.errors import localized_error_response
 from cyrene.workbench.http.workbench.chat_routes.context import ChatRouteContext
 
 
+async def _resolve_guidance_workspace(context, service, chat_id: str) -> tuple[str, dict[str, Any] | None]:
+    chat = None
+    try:
+        repo = getattr(service, "repository", None)
+        getter = getattr(repo, "get", None)
+        if callable(getter):
+            chat = await asyncio.to_thread(getter, chat_id)
+    except Exception:
+        chat = None
+    if not isinstance(chat, dict):
+        return "", None
+    runtime_fn = getattr(context, "runtime", None)
+    resolve_ws = getattr(service, "resolve_chat_workspace_dir", None)
+    if not callable(runtime_fn) or not callable(resolve_ws):
+        return "", chat
+    try:
+        routes = runtime_fn()
+        project_store = await asyncio.to_thread(routes.read_store)
+        project = routes.find_project(project_store, str(chat.get("projectId") or ""))
+        if not project:
+            return "", chat
+        workspace_dir = resolve_ws(chat, project, routes.resolve_workspace_dir)
+        return str(workspace_dir or ""), chat
+    except Exception:
+        return "", chat
+
+
 async def _resolve_guidance_attachment(context, item):
     # Library references are resolved by the store. Never fall back to a
     # client-supplied path when the library lookup fails.
@@ -133,11 +160,30 @@ def register_run_stream_routes(
                     "附件不可用，请重新添加。", 422, "attachment_unavailable",
                 )
             attachments.append(attachment)
+        public_viewer_selections: list[dict[str, Any]] = []
+        agent_viewer_selections: list[dict[str, Any]] = []
+        visual_attachments: list[dict[str, Any]] = []
+        if body_model.viewerSelections:
+            from cyrene.workbench.chat.viewer_selections import (
+                normalize_and_resolve_viewer_selections,
+            )
+
+            workspace_dir, chat_snapshot = await _resolve_guidance_workspace(context, service, chat_id)
+            public_viewer_selections, agent_viewer_selections, visual_attachments = (
+                normalize_and_resolve_viewer_selections(
+                    body_model.viewerSelections,
+                    workspace_dir=workspace_dir,
+                    chat=chat_snapshot,
+                )
+            )
         result = await guidance_service.submit(
             chat_id=chat_id,
             message=str(body.get("message") or "").strip(),
             client_request_id=str(body.get("clientRequestId") or "").strip(),
             attachments=attachments,
+            viewer_selections=agent_viewer_selections,
+            public_viewer_selections=public_viewer_selections,
+            visual_attachments=visual_attachments,
         )
         if result.status_code != 200:
             code = str(

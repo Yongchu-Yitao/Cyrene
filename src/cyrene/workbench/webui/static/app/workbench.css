@@ -749,6 +749,10 @@ html[data-platform="darwin"] .workbench-project-switcher-btn {
   border-radius: 7px;
   background: transparent;
   color: var(--wb-text);
+  font-family: var(--wb-font, var(--sans, system-ui, sans-serif));
+  font-size: calc(var(--wb-context-menu-font-size, 12.5px) * var(--wb-ui-font-scale, 1));
+  font-weight: var(--wb-context-menu-font-weight, 500);
+  line-height: var(--wb-context-menu-line-height, 1.35);
   text-align: left;
   cursor: pointer;
 }
@@ -6103,12 +6107,14 @@ html[data-theme="dark"] .workbench-project-memory-selected-version {
   padding: 8px 10px;
   border-radius: 9px;
   text-align: left;
-  font-size: calc(13px * var(--wb-ui-font-scale, 1));
+  font-family: var(--wb-font, var(--sans, system-ui, sans-serif));
+  font-size: calc(var(--wb-context-menu-font-size, 12.5px) * var(--wb-ui-font-scale, 1));
+  font-weight: var(--wb-context-menu-font-weight, 500);
+  line-height: var(--wb-context-menu-line-height, 1.35);
   color: var(--wb-text);
   background: none;
   border: none;
   cursor: pointer;
-  line-height: 1.4;
 }
 
 .wb-card-menu button:hover {

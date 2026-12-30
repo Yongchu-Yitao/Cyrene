@@ -17,6 +17,7 @@ import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_QUESTION_CHEVRON, wbcQuestionHeaderMeta } from "./question-meta.jsx"
 import { buildPermissionCardModel } from "./permission-card.mjs"
 import { WbcPermissionPromptBody, WbcQuestionHead } from "./permission-card-body.jsx"
+import { WbcMessageViewerSelections } from "./viewer-selection-chips.jsx"
 import { WBC_ICONS, WbcVoice, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAgentErrorPresentation, wbcCompactNumber, wbcErrorText, wbcFileViewKind, wbcFormatProcessingDuration, wbcFormatTime, wbcRandomThinkingPhrase, wbcRenderMarkdown, wbcRuntimeTimelineMessages, wbcT, wbcToolPresentationKind, wbcToolPresentationText, wbcToolPreviewText } from "../../workbench-chat.jsx"
 import { WbcThreadItem, wbcElicitationFields, wbcElicitationInitialValues, wbcPermissionOptionLabel, wbcPermissionQuestionText, wbcQuestionOptionLabel, wbcQuestionOptionValue, wbcValidateElicitationForm } from "./conversation.jsx"
 import { wbcCanOpenExternally, wbcDownloadLink } from "./file-resources.jsx"
@@ -582,14 +583,17 @@ function WbcUserMessage({ msg, onOpenFile, onEditMessage, canEdit, onRetryMessag
       <WbcMessageCheckSlot msgId={msg.id} actions={actions} />
       <div className="wbc-msg user">
         <WbcPluginMessageDecorators msg={msg} position="header" chatId={actions.chatId} projectId={actions.projectId} />
+        <WbcMessageViewerSelections selections={msg.viewerSelections} onOpenFile={onOpenFile} />
         {hasAttachments && hasCopy ? (
           <WbcUserAttachments attachments={attachments} onOpenFile={onOpenFile} />
         ) : null}
-        <div className="wbc-msg-row">
-          {hasCopy
-            ? <WbcUserMessageBubble msg={msg} />
-            : <WbcUserAttachments attachments={attachments} onOpenFile={onOpenFile} />}
-        </div>
+        {(hasCopy || hasAttachments) ? (
+          <div className="wbc-msg-row">
+            {hasCopy
+              ? <WbcUserMessageBubble msg={msg} />
+              : <WbcUserAttachments attachments={attachments} onOpenFile={onOpenFile} />}
+          </div>
+        ) : null}
         <WbcPluginMessageDecorators msg={msg} position="footer" chatId={actions.chatId} projectId={actions.projectId} />
         <WbcUserMessageFooter
           msg={msg} copied={copied} onCopy={copyText}

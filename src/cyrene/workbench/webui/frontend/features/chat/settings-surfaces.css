@@ -591,6 +591,22 @@ html[data-density="compact"] :where(.workbench-confirm-modal, .workbench-toast-h
   font-size: calc(14px * var(--wb-ui-font-scale)) !important;
 }
 
+/* Keep every context menu (both in-shell and portalled to document.body) on one
+   shared typography scale instead of letting the global `.workbench-shell button`
+   override inflate in-shell menus relative to portalled ones. */
+.wb-item-context-menu button,
+.wb-card-menu button,
+.wb-lib-context-menu button,
+.wb-mcfg-context-menu button,
+.wbc-menu button,
+.workbench-top-project-actions button,
+.wbc-msg-popover .wbc-msg-menu-item {
+  font-family: var(--wb-font, var(--sans, system-ui, sans-serif));
+  font-size: calc(var(--wb-context-menu-font-size, 12.5px) * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: var(--wb-context-menu-font-weight, 500);
+  line-height: var(--wb-context-menu-line-height, 1.35);
+}
+
 .workbench-shell :where(
   .workbench-brand strong,
   .workbench-session-tab-title,
@@ -827,6 +843,7 @@ html[data-density="compact"] .wbc-page {
   margin: 9px auto;
   border: none;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+  contain: layout style;
 }
 .wbc-viewer .pdfViewer .canvasWrapper canvas {
   display: block;
