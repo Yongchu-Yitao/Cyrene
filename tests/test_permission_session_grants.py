@@ -281,7 +281,7 @@ def test_pure_scratch_cleanup_is_deterministically_allowed(tmp_path, command):
     ("git reset --hard", "destructive_confirmation"),
     ("git clean -fd", "destructive_confirmation"),
 ])
-def test_unbounded_or_high_risk_deletions_still_require_human_confirmation(tmp_path, command, expected_kind):
+def test_unbounded_or_high_risk_deletions_still_require_human_confirmation(tmp_path, command, expected_kind, permission_temp_root):
     scratch = tmp_path / ".cyrene" / "scratch"
     scratch.mkdir(parents=True)
     outside = tmp_path / "user-files"
@@ -352,7 +352,7 @@ def test_nested_project_scratch_cleanup_matches_installed_task_layout(tmp_path, 
 
 
 @pytest.mark.parametrize("escape", ["symlink_project", "symlink_scratch_root", "outside_workspace"])
-def test_nested_scratch_cleanup_keeps_ownership_boundary(tmp_path, escape):
+def test_nested_scratch_cleanup_keeps_ownership_boundary(tmp_path, escape, permission_temp_root):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     outside = tmp_path / "outside"
@@ -464,6 +464,7 @@ def test_multiline_workspace_delete_with_home_test_keeps_outside_check_scope(tmp
 ])
 def test_multiline_and_variable_bypass_attempts_still_require_human_confirmation(
     tmp_path,
+    permission_temp_root,
     command,
     expected_kind,
 ):
@@ -624,7 +625,7 @@ def test_recursive_read_boundary_fixes_false_positives_and_keeps_real_broad_scan
     assert ls_recursive["requires_human"] is True
 
 
-def test_workspace_session_grant_cannot_authorize_unbounded_or_temp_deletions(tmp_path):
+def test_workspace_session_grant_cannot_authorize_unbounded_or_temp_deletions(tmp_path, permission_temp_root):
     context = PluginContext(workspace=tmp_path)
     grants = PermissionGrants(threading.RLock())
     bounded = bash_boundary({"command": "rm first.txt"}, context)
@@ -643,7 +644,7 @@ def test_workspace_session_grant_cannot_authorize_unbounded_or_temp_deletions(tm
         grants.session_fingerprint("Bash", outside_req),
     )
 
-    tmp_cmd = {"command": "rm -f /tmp/shot_01.log"}
+    tmp_cmd = {"command": f'rm -f "{permission_temp_root}/shot_01.log"'}
     tmp_req = bash_boundary(tmp_cmd, context)
     assert tmp_req["requires_human"] is False
     assert tmp_req["single_use"] is True

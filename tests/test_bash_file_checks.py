@@ -80,7 +80,7 @@ def test_stat_errors_are_not_reported_as_absence(tmp_path, monkeypatch):
     assert 'actual' not in result['file_checks'][0]
 
 
-def test_file_check_permission_scope_and_shell_review_are_preserved(tmp_path):
+def test_file_check_permission_scope_and_shell_review_are_preserved(tmp_path, permission_temp_root):
     context = PluginContext(workspace=tmp_path)
     inside = {'path': 'output', 'expected': 'file'}
     outside = {'path': str(tmp_path.parent / 'external'), 'expected': 'absent'}

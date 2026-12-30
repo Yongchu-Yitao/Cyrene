@@ -439,3 +439,13 @@ def isolated_plugin_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(config_store, "_KEY_PATH", tmp_path / ".config_key")
     monkeypatch.setattr(config_store, "_fernet", None)
     monkeypatch.setattr(plugin, "application_plugin_scope", lambda: tools.application_plugin_scope())
+
+
+@pytest.fixture
+def permission_temp_root(tmp_path_factory, monkeypatch):
+    """Keep simulated OS temp roots distinct from workspace fixtures on every OS."""
+    import cyrene.core.plugin.core_impl.permission_boundaries as boundaries
+
+    root = tmp_path_factory.mktemp("permission-os-tmp").resolve()
+    monkeypatch.setattr(boundaries, "_temp_roots", lambda: (root,))
+    return root
