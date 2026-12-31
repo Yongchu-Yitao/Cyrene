@@ -64,7 +64,7 @@ const {
 } = require('./browser/browser-popup-policy');
 const { BROWSER_FIND_TARGET_SCRIPT } = require('./browser/browser-target');
 const { HostControl } = require('./desktop/host-control');
-const { createFileActionHandlers, registerExtraFileActionIpc } = require('./desktop/file-actions');
+const { createAttachmentPickerHandlers, createFileActionHandlers, registerAttachmentPickerIpc, registerExtraFileActionIpc } = require('./desktop/file-actions');
 const { createLocalPreview } = require('./browser/browser-local-preview');
 const { runTerminalLifecycleSoak } = require('./scripts/terminal-lifecycle-soak');
 const { BackendProcess } = require('./backend/backend-process');
@@ -6604,6 +6604,14 @@ if (!gotSingleInstanceLock) {
       return { ok: true };
     });
     registerExtraFileActionIpc(ipcMain, createFileActionHandlers({ shell, dialog, app, readDesktopSettings, desktopT, getOwnerWindow: (e) => BrowserWindow.fromWebContents(e.sender) || mainWindow }));
+    registerAttachmentPickerIpc(ipcMain, createAttachmentPickerHandlers({
+      dialog,
+      readDesktopSettings,
+      desktopT,
+      getOwnerWindow: (e) => BrowserWindow.fromWebContents(e.sender) || mainWindow,
+      getBackendPort: () => backend.port,
+      getAuthToken: () => AUTH_TOKEN,
+    }));
     ipcMain.handle('dialog:pick-directory', async (event) => {
       const settings = readDesktopSettings();
       const owner = BrowserWindow.fromWebContents(event.sender);

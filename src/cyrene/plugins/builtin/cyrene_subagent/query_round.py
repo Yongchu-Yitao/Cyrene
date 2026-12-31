@@ -25,9 +25,29 @@ def _tool_query_round(
             "Only the main agent can inspect live round status.",
             "只有主 Agent 可以查看实时轮次状态。",
         )
-    result = subagent_manager(context).query(
-        round_id=str(args.get("round_id", "")).strip()
+    result = dict(
+        subagent_manager(context).query(
+            round_id=str(args.get("round_id", "")).strip()
+        )
     )
+    subagents = result.get("subagents") or []
+    has_pending = any(
+        isinstance(item, dict)
+        and (
+            item.get("ready_for_delivery")
+            or str(item.get("status") or "") not in {"done", "failed", "cancelled", "timeout", "incomplete"}
+        )
+        for item in subagents
+    )
+    if has_pending:
+        result["waiting_note"] = plugin_localized(
+            context,
+            "Active or finished subagents deliver their results automatically in one batch "
+            "after you end your current turn. Stop polling and yield without writing the "
+            "final answer until all results arrive.",
+            "运行中或已完成的子 Agent 会在你结束当前轮后一次性自动汇总投递结果。"
+            "请停止轮询，不要提前写出最终回答，直接结束当前轮等待自动唤醒即可。",
+        )
     return result_text(result)
 
 

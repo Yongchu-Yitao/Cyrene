@@ -246,8 +246,8 @@ var WbcPdfJsViewer = React.memo(function WbcPdfJsViewer({ file, url, ownerChatId
           {pageNum} / {pageCount}
         </span>
       )}
-      {url ? <a className="wbc-viewer-open" href={"/pdf/viewer?url=" + encodeURIComponent(url) + "&name=" + encodeURIComponent((file && file.name) || "PDF") + "&lang=" + encodeURIComponent(workbenchServices.i18n().getLang())} target="_blank" rel="noreferrer" title={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}>↗</a> : null}
-      {file ? wbcDownloadLink(file, { className: "wbc-viewer-download" }) : null}
+      {url ? <a className="wbc-viewer-open" href={"/pdf/viewer?url=" + encodeURIComponent(url) + "&name=" + encodeURIComponent((file && file.name) || "PDF") + "&lang=" + encodeURIComponent(workbenchServices.i18n().getLang())} target="_blank" rel="noreferrer" title={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")} aria-label={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}>{WBC_ICONS.openExternal}</a> : null}
+      {file ? wbcDownloadLink(file, { className: "wbc-viewer-download", "aria-label": wbcT("workbenchChat.download", "Download") }) : null}
     </div>
   );
 
@@ -687,8 +687,8 @@ function WbcViewerTabHeader({ file, kind, url, htmlMode, setHtmlMode, markdownMo
           <button type="button" onClick={function () { applyImageZoom(imageZoomRef.current + 25); }} aria-label={wbcT("workbenchChat.zoomIn", "Zoom in")}>+</button>
         </span>
       ) : null}
-      {wbcCanOpenExternally(file) ? <a className="wbc-viewer-open" href={url} target="_blank" rel="noreferrer" title={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}>↗</a> : null}
-      {wbcDownloadLink(file, { className: "wbc-viewer-download" })}
+      {wbcCanOpenExternally(file) ? <a className="wbc-viewer-open" href={url} target="_blank" rel="noreferrer" title={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")} aria-label={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}>{WBC_ICONS.openExternal}</a> : null}
+      {wbcDownloadLink(file, { className: "wbc-viewer-download", "aria-label": wbcT("workbenchChat.download", "Download") })}
     </div>
   );
 }

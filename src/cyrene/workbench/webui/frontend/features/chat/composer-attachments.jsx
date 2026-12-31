@@ -31,12 +31,79 @@ function wbcAttachmentKey(file) {
   return String(file.id || file.path || file.url || file.name || "")
 }
 
-function useWbcComposerResourceDrops({ chatId, composerBoxRef, awaitingAnswer, addResourceFile, addFiles, setDraft }) {
+function wbcIsComposerVisible(box) {
+  if (!box) return true
+  if (box.isConnected === false) return false
+  if (typeof box.closest === "function" && box.closest(".workbench-stable-surface.is-hidden")) return false
+  if (typeof box.getClientRects === "function" && box.getClientRects().length === 0) return false
+  return true
+}
+
+function wbcMatchesAttachmentDropTarget(detail, box, chatId, draftNamespace) {
+  if (detail.targetComposer) return Boolean(box && box === detail.targetComposer)
+  if (detail.targetDraftNamespace !== undefined
+      && String(detail.targetDraftNamespace || "") !== String(draftNamespace || "")) return false
+  if (detail.targetChatId !== undefined) return String(detail.targetChatId || "") === String(chatId || "")
+  return wbcIsComposerVisible(box)
+}
+
+function wbcNativeAttachmentBridge() {
+  var bridge = typeof window !== "undefined" && window.cyrene
+  return bridge && typeof bridge.pickAttachments === "function" && typeof bridge.uploadPickedAttachments === "function"
+    ? bridge : null
+}
+
+function wbcRunNativeAttachmentPick(bridge, options) {
+  var requestChatId = options.chatId
+  options.pickingRef.current = true
+  options.setPicking(true)
+  Promise.resolve(bridge.pickAttachments({
+    allowFiles: options.canAttachFiles,
+    allowImages: options.canAttachImages,
+    title: wbcT("workbenchChat.addAttachment", "Add attachment"),
+  })).then(function (picked) {
+    options.pickingRef.current = false
+    options.setPicking(false)
+    if (!picked || picked.canceled) return
+    if (picked.rejectedFiles) {
+      workbenchServices.feedback().showToast(
+        wbcT("workbenchChat.capability.noFile", "This Agent does not support file input"),
+        "error"
+      )
+    }
+    if (picked.rejectedImages) {
+      workbenchServices.feedback().showToast(
+        wbcT("workbenchChat.capability.noImage", "This Agent does not support image input"),
+        "error"
+      )
+    }
+    if (!picked.token || !picked.count || options.previousChatIdRef.current !== requestChatId) return
+    options.uploadFiles(function () {
+      return Promise.resolve(bridge.uploadPickedAttachments(picked.token)).then(function (res) {
+        if (!res || res.ok === false) throw new Error((res && res.error) || "Upload failed")
+        return Array.isArray(res.files) ? res.files : []
+      })
+    }, function (uploaded) {
+      if (options.previousChatIdRef.current !== requestChatId) return
+      options.setAttachments(function (prev) { return prev.concat(uploaded) })
+    })
+  }).catch(function (error) {
+    options.pickingRef.current = false
+    options.setPicking(false)
+    workbenchServices.feedback().showToast(
+      wbcT("workbenchChat.uploadFailed", "Upload failed: {error}", { error: wbcErrorText(error) }),
+      "error"
+    )
+  })
+}
+
+function useWbcComposerResourceDrops({ chatId, draftNamespace, composerBoxRef, awaitingAnswer, addResourceFile, addFiles, setDraft }) {
   useWbcEffect(function () {
     function onDroppedFiles(event) {
       if (awaitingAnswer) return
       var detail = event && event.detail || {}
-      if (detail.targetChatId && String(detail.targetChatId) !== String(chatId)) return
+      var box = composerBoxRef && composerBoxRef.current
+      if (!wbcMatchesAttachmentDropTarget(detail, box, chatId, draftNamespace)) return
       if (detail.resource && detail.resource.kind === "file") {
         addResourceFile(detail.resource.file || detail.resource)
         return
@@ -52,7 +119,7 @@ function useWbcComposerResourceDrops({ chatId, composerBoxRef, awaitingAnswer, a
     }
     window.addEventListener("cyrene:add-chat-attachments", onDroppedFiles)
     return function () { window.removeEventListener("cyrene:add-chat-attachments", onDroppedFiles) }
-  }, [chatId, awaitingAnswer, addResourceFile, addFiles, setDraft])
+  }, [chatId, draftNamespace, composerBoxRef, awaitingAnswer, addResourceFile, addFiles, setDraft])
 
   useWbcEffect(function () {
     if (!composerBoxRef) return
@@ -80,33 +147,30 @@ function useWbcComposerResourceDrops({ chatId, composerBoxRef, awaitingAnswer, a
 }
 
 function useWbcComposerAttachments({
-  awaitingAnswer,
-  canAttachFiles,
-  canAttachImages,
-  chatId,
-  composerBoxRef,
-  draftNamespace,
-  model,
-  previousChatIdRef,
-  setDraft,
+  awaitingAnswer, canAttachFiles, canAttachImages, chatId, composerBoxRef,
+  draftNamespace, model, previousChatIdRef, setDraft,
 }) {
-  var [attachments, setAttachments] = useWbcState(function () {
-    return wbcLoadAttachments(chatId, draftNamespace)
-  })
+  var [attachments, setAttachments] = useWbcState(function () { return wbcLoadAttachments(chatId, draftNamespace) })
   var [uploading, setUploading] = useWbcState(false)
+  var [picking, setPicking] = useWbcState(false)
   var [failedImagePreviews, setFailedImagePreviews] = useWbcState({})
   var fileRef = useWbcRef(null)
   var uploadCountRef = useWbcRef(0)
+  var pickingRef = useWbcRef(false)
   var attachRef = useWbcRef(attachments)
 
   useWbcEffect(function () { attachRef.current = attachments })
   useWbcEffect(function () {
-    if (previousChatIdRef.current === chatId) {
-      wbcSaveAttachments(chatId, attachments, draftNamespace)
-    }
+    if (previousChatIdRef.current === chatId) wbcSaveAttachments(chatId, attachments, draftNamespace)
   }, [attachments])
 
   function pickFiles() {
+    if (awaitingAnswer || uploading || pickingRef.current) return
+    var bridge = wbcNativeAttachmentBridge()
+    if (bridge) {
+      wbcRunNativeAttachmentPick(bridge, { canAttachFiles, canAttachImages, chatId, pickingRef, previousChatIdRef, setAttachments, setPicking, uploadFiles })
+      return
+    }
     if (fileRef.current) fileRef.current.click()
   }
 
@@ -216,11 +280,11 @@ function useWbcComposerAttachments({
     addFiles(files)
   }
 
-  useWbcComposerResourceDrops({ chatId, composerBoxRef, awaitingAnswer, addResourceFile, addFiles, setDraft })
+  useWbcComposerResourceDrops({ chatId, draftNamespace, composerBoxRef, awaitingAnswer, addResourceFile, addFiles, setDraft })
 
   return {
     attachRef, attachments, failedImagePreviews, fileRef, onFilePick, onPaste,
-    pickFiles, setAttachments, setFailedImagePreviews, uploading,
+    pickFiles, picking, setAttachments, setFailedImagePreviews, uploading,
   }
 }
 

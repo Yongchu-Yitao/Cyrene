@@ -14,9 +14,12 @@ _TOOL_DEFS: tuple[dict[str, Any], ...] = (
             "description": (
                 "Main agent only. Spawn an independent execution worker or a bounded "
                 "discussion participant. Workers have separate ContextTrees and share "
-                "only the session-scoped agent inbox. Subagents cannot request "
-                "permission elevation, so do not delegate out-of-workspace file access "
-                "or privileged shell mutations to them."
+                "only the session-scoped agent inbox. After spawning, yield your turn "
+                "without polling, inspecting internal state files, or writing a premature "
+                "final answer; in discussion mode, peer messages are only delivered once "
+                "you yield, and the runtime wakes you once after all subagents finish. "
+                "Subagents cannot request permission elevation, so do not delegate "
+                "out-of-workspace file access or privileged shell mutations to them."
             ),
             "parameters": {
                 "type": "object",
@@ -145,7 +148,11 @@ _TOOL_DEFS: tuple[dict[str, Any], ...] = (
         "type": "function",
         "function": {
             "name": "query_round",
-            "description": "Main agent only. List this session's subagents and status.",
+            "description": (
+                "Main agent only. Inspect this session's subagents and status when "
+                "needed. Do not poll in a loop waiting for completion—end your turn "
+                "so the runtime can finish all subagents and deliver their results together."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {

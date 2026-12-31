@@ -11,6 +11,7 @@ import { WbcMessageActionsProvider } from "./message-actions.jsx"
 var WbcHistoryActivityGroup = WbcActivityGroupBoundary || WbcActivityGroup;
 import { WbcComposer } from "./composer.jsx"
 import { renderBoostTimelineItem, useBoostTimeline } from "../boost/boost-deck.jsx"
+import { WbcSubagentsInlineCard } from "./subagents-ui.jsx"
 import { WbcConversationNavigator } from "./conversation-navigator.jsx"
 import { useHistoryWindow } from "./history-window.jsx"
 import { useMainTranscriptResize } from "./transcript-resize-hooks.jsx"
@@ -1122,22 +1123,36 @@ function wbcUserMessageNavigationMeta(message) {
   if (attachmentTypes.length > 2) attachmentPreview += " · +" + (attachmentTypes.length - 2);
   var preview = contentPreview || attachmentPreview || prefix;
   return {
+    id: String(msg.id || ""),
+    ordinal: msg.historyOrdinal != null ? Number(msg.historyOrdinal) : null,
+    clientRequestId: String(msg.clientRequestId || ""),
     role: "user",
     label: contentPreview ? prefix + ": " + preview : preview,
     text: preview,
   };
 }
 
+function wbcThreadItemNavAttrs(nav) {
+  if (!nav) return null;
+  return {
+    "data-wbc-nav-id": nav.id || undefined,
+    "data-wbc-nav-ordinal": nav.ordinal != null ? String(nav.ordinal) : undefined,
+    "data-wbc-nav-req-id": nav.clientRequestId || undefined,
+    "data-wbc-nav-role": nav.role,
+    "data-wbc-nav-label": nav.label,
+    "data-wbc-nav-text": nav.text,
+  };
+}
+
 function WbcThreadItem({ children, navigation, className }) {
   var nav = navigation || null;
+  var navAttrs = wbcThreadItemNavAttrs(nav);
   return (
     <div
       className={"wbc-thread-item" + (className ? " " + className : "")}
       data-wbc-thread-item="true"
       data-wbc-nav-item={nav ? "true" : undefined}
-      data-wbc-nav-role={nav ? nav.role : undefined}
-      data-wbc-nav-label={nav ? nav.label : undefined}
-      data-wbc-nav-text={nav ? nav.text : undefined}
+      {...navAttrs}
     >
       {children}
     </div>
@@ -1558,7 +1573,7 @@ function wbcRenderConversationTimeline(renderedHistory, runtime, onOpenFile, cha
 
 // Keep token-level state below the conversation shell. This fragment adds no
 // wrapper so thread-item observers and scroll anchoring keep their DOM contract.
-function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClearingMessageIds, onAnswer, onEditMessage, onOpenFile, onOpenBoost, onRetryMessage }) {
+function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClearingMessageIds, onAnswer, onEditMessage, onOpenFile, onOpenBoost, onRetryMessage, subagentData, subagentSplitOpen, onOpenSubagents }) {
   var chatId = composerChat && composerChat.id;
   var runtime = useWbcConversationRuntime(composerChat, runtimeEngine);
   var running = !!runtime;
@@ -1616,8 +1631,14 @@ function WbcConversationMessages({ chat, composerChat, runtimeEngine, retryClear
     });
   }, [messages, pendingQuestionId]);
 
+  var hasSubagents = Boolean(subagentData && Array.isArray(subagentData.agents) && subagentData.agents.length > 0);
   return <React.Fragment>
     {renderedTimeline}
+    {hasSubagents ? (
+      <WbcThreadItem>
+        <WbcSubagentsInlineCard data={subagentData} isOpen={Boolean(subagentSplitOpen)} onOpen={onOpenSubagents} />
+      </WbcThreadItem>
+    ) : null}
     {chat && chat.pendingQuestion && chat.pendingQuestion.id && (!runtime || wbcIsLiveAgentRequest(chat.pendingQuestion)) && !pendingQuestionInTimeline && (
       <WbcThreadItem><WbcQuestionPrompt pending={chat.pendingQuestion} onAnswer={onAnswer} busy={running && !wbcIsLiveAgentRequest(chat.pendingQuestion)} /></WbcThreadItem>
     )}
@@ -1649,7 +1670,7 @@ function wbcChatSupportsFork(chat) {
   return !wbcChatAgent(chat) || wbcIsBuiltinAgent(wbcChatAgent(chat));
 }
 
-function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, errorKind, onRetry, onSend, onGuidance, onInterrupt, onClientCommand, onAnswer, onRetryMessage, onRetryClearAnimationEnd, retryClearingMessageIds, onEditMessage, onDeleteMessages, onForkFromMessage, onAskSelection, onConversationContextMenu, onRename, onDelete, onOpenFile, onOpenBoost, onOpenDroppedChat, sideVisible, sidePanelTabExpanded, onToggleSide, browserState, browserSessionId, browserVisible, browserWindowMode, onBrowserMaximize, onBrowserRestore, onBrowserTakeoverComplete, splitOpen, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail, surface }) {
+function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, errorKind, onRetry, onSend, onGuidance, onInterrupt, onClientCommand, onAnswer, onRetryMessage, onRetryClearAnimationEnd, retryClearingMessageIds, onEditMessage, onDeleteMessages, onForkFromMessage, onAskSelection, onConversationContextMenu, onRename, onDelete, onOpenFile, onOpenBoost, onOpenDroppedChat, subagentData, subagentSplitOpen, onOpenSubagents, sideVisible, sidePanelTabExpanded, onToggleSide, browserState, browserSessionId, browserVisible, browserWindowMode, onBrowserMaximize, onBrowserRestore, onBrowserTakeoverComplete, splitOpen, draftAgent, onDraftAgentChange, onSwitchAgent, onOpenAgentDetail, surface }) {
   // The lightweight list item already contains every Composer preference.
   // Keep using it while the full transcript hydrates so switching chats never
   // paints a temporary "new chat" Composer with global/default settings.
@@ -2032,6 +2053,15 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
   const answerFromThread = followOnSubmit(onAnswer);
   const guideFromThread = followOnSubmit(onGuidance);
 
+  function handleNavigatorJumpStart() {
+    stickRef.current = false;
+    if (stickyRestoreRafRef.current) {
+      cancelAnimationFrame(stickyRestoreRafRef.current);
+      stickyRestoreRafRef.current = 0;
+    }
+    setShowScrollToBottom(true);
+  }
+
   function scrollToConversationBottom() {
     var el = scrollRef.current;
     if (!el) return;
@@ -2137,9 +2167,23 @@ function WbcMain({ project, chat, chatSummary, loading, runtimeEngine, error, er
           onOpenFile={onOpenFile}
           onOpenBoost={onOpenBoost}
           onRetryMessage={onRetryMessage}
+          subagentData={subagentData}
+          subagentSplitOpen={subagentSplitOpen}
+          onOpenSubagents={onOpenSubagents}
         />
       </div>
-      <WbcConversationNavigator threadRef={scrollRef} chatId={chat && chat.id} messagesRevision={projection.durableMessages} />
+      <WbcConversationNavigator
+        threadRef={scrollRef}
+        chatId={chat && chat.id}
+        messageGeneration={chat && chat.messageGeneration}
+        chatHistoryBefore={chat && chat.historyBefore}
+        chatMessageCount={chat && chat.messageCount}
+        oldestLoadedOrdinal={history.before}
+        hasEarlierHistory={Boolean(history.hasEarlier)}
+        onLoadUntil={history.loadUntil}
+        onJumpStart={handleNavigatorJumpStart}
+        messagesRevision={projection.durableMessages}
+      />
       {selectionMenuPortal}
       {!isSecondary && (
         <div className="wbc-browser-movement-region">

@@ -187,3 +187,48 @@ test("disclosure animations suppress synthetic scroll clamping from re-sticking 
   f.thread.wbcDisclosureActive = false;
   f.api.unmount();
 });
+
+test("loadUntil fetches bounded backward chunks until target ordinal and commits contiguously", async () => {
+  const f = mount(page(300, 364));
+  assert.equal(f.api.value.hasEarlier, true);
+  assert.equal(f.api.value.before, 300);
+
+  // Target already inside the loaded tail resolves immediately without fetching.
+  assert.equal(await f.api.value.loadUntil(320), true);
+  assert.equal(f.reads.length, 0);
+
+  // Jumping to ordinal 0 fetches in <=200 chunks and commits once complete.
+  const jump = f.api.value.loadUntil(0);
+  assert.equal(f.stick.current, false);
+  assert.equal(f.reads.length, 1);
+  assert.equal(f.reads[0].before, 300);
+  assert.equal(f.reads[0].limit, 200);
+  await f.respond(0, page(100, 300));
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.reads[1].before, 100);
+  assert.equal(f.reads[1].limit, 116);
+  await f.respond(1, page(0, 100));
+  assert.equal(await jump, true);
+  assert.equal(f.api.value.hasEarlier, false);
+  assert.equal(f.api.value.before, 0);
+  assert.deepEqual(f.ids(), page(0, 364).messages.map(row => row.id));
+  f.api.unmount();
+});
+
+test("a newer loadUntil supersedes an in-flight older jump cleanly", async () => {
+  const f = mount(page(200, 264));
+  const first = f.api.value.loadUntil(0);
+  assert.equal(f.reads.length, 1);
+  const second = f.api.value.loadUntil(160);
+  assert.equal(f.reads[0].options.signal.aborted, true);
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.reads[1].before, 200);
+  assert.equal(f.reads[1].limit, 64);
+  await f.respond(0, page(0, 200));
+  assert.equal(await first, false);
+  await f.respond(1, page(136, 200));
+  assert.equal(await second, true);
+  assert.equal(f.api.value.before, 136);
+  assert.deepEqual(f.ids(), page(136, 264).messages.map(row => row.id));
+  f.api.unmount();
+});

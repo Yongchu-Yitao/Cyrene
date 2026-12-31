@@ -163,6 +163,10 @@ function useWbcLiveEventController(context) {
         clearTimeout(context.remoteChatRefreshTimerRef.current);
         context.remoteChatRefreshTimerRef.current = null;
       }
+      if (context.subagentRefreshTimerRef.current) {
+        clearTimeout(context.subagentRefreshTimerRef.current);
+        context.subagentRefreshTimerRef.current = null;
+      }
       context.remoteChangedChatIdsRef.current = new Set();
     };
   }, []);

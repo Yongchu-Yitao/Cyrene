@@ -54,7 +54,7 @@ function useWorkbenchFileDrop(onFiles, enabled) {
       event.preventDefault();
       reset();
       var files = event.dataTransfer && event.dataTransfer.files;
-      if (files && files.length && callbackRef.current) callbackRef.current(files);
+      if (files && files.length && callbackRef.current) callbackRef.current(files, event);
     }
 
     document.addEventListener("dragenter", onDragEnter);

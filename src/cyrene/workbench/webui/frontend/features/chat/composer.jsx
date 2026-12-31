@@ -275,7 +275,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
   var capReasoningEffort = wbcCapabilityEnabled(capabilitySource, "model", "reasoningEffort");
   var capSwitchModel = wbcCapabilityEnabled(capabilitySource, "model", "switchDuringSession", { strictUnknown: true });
   var {
-    attachRef, attachments, failedImagePreviews, fileRef, onFilePick, onPaste, pickFiles,
+    attachRef, attachments, failedImagePreviews, fileRef, onFilePick, onPaste, pickFiles, picking,
     setAttachments, setFailedImagePreviews, uploading,
   } = useWbcComposerAttachments({
     awaitingAnswer: awaitingAnswer || (running && !capSteer),
@@ -1161,7 +1161,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
         <div className="wbc-composer-actions"><WbcPluginComposerItems projectId={projectId} chatId={chatId} draftRef={draftRef} setDraft={setDraft} />
           <input ref={fileRef} type="file" multiple accept={!capFile && capImage ? "image/*" : undefined} style={{ display: "none" }} onChange={onFilePick} />
           {(capFile || capImage) && (
-            <button type="button" data-tour="chat_attach" className="wbc-composer-icon" title={uploading ? wbcT("workbenchChat.uploading", "Uploading...") : wbcT("workbenchChat.addAttachment", "Add attachment")} disabled={uploading || !canSteerWhileRunning || awaitingAnswer} onClick={pickFiles}>
+            <button type="button" data-tour="chat_attach" className={"wbc-composer-icon" + (picking ? " active" : "")} title={uploading ? wbcT("workbenchChat.uploading", "Uploading...") : wbcT("workbenchChat.addAttachment", "Add attachment")} disabled={uploading || !canSteerWhileRunning || awaitingAnswer} onClick={pickFiles}>
               {uploading ? <span className="wb-spinner small" /> : WBC_ICONS.attach}
             </button>
           )}

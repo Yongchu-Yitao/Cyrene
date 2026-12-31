@@ -1367,15 +1367,35 @@ function WbcDetachedPaneApp() {
     var chatId = context && context.kind === "subagents" ? String(context.ownerChatId || "") : "";
     if (!chatId) return undefined;
     var disposed = false;
-    setSubagentsLoading(true);
-    WorkbenchChatModel.getSubagents(chatId, "", { toast: false }).then(function (data) {
-      if (!disposed) setSubagents(data);
-    }).catch(function () {
-      if (!disposed) setSubagents({ rounds: [], activeRoundId: "", agents: [], messages: [] });
-    }).finally(function () {
-      if (!disposed) setSubagentsLoading(false);
+    var refreshTimer = null;
+    function fetchSubagents(initial) {
+      if (initial) setSubagentsLoading(true);
+      WorkbenchChatModel.getSubagents(chatId, "", { toast: false }).then(function (data) {
+        if (!disposed) setSubagents(data);
+      }).catch(function () {
+        if (!disposed && initial) setSubagents({ rounds: [], activeRoundId: "", agents: [], messages: [] });
+      }).finally(function () {
+        if (!disposed && initial) setSubagentsLoading(false);
+      });
+    }
+    fetchSubagents(true);
+    var unsubscribe = workbenchServices.events().subscribe(function (event) {
+      if (!event) return;
+      var eventChatId = String(event.session_id || event.chat_id || event.chatId || "");
+      if (eventChatId !== chatId) return;
+      if (
+        event.type !== "subagent_update"
+        && event.type !== "agent_comm"
+        && event.type !== "agent_chat_user_message"
+      ) return;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(function () { fetchSubagents(false); }, 120);
     });
-    return function () { disposed = true; };
+    return function () {
+      disposed = true;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      unsubscribe();
+    };
   }, [context && context.kind, context && context.ownerChatId]);
 
   useWbcEffect(function () {
@@ -1458,6 +1478,8 @@ function WbcDetachedPaneApp() {
           <WbcSubagentsTab
             data={subagents}
             loading={subagentsLoading}
+            chatId={ownerChatId}
+            onDataChange={setSubagents}
             onSelectRound={function (roundId) {
               setSubagentsLoading(true);
               WorkbenchChatModel.getSubagents(ownerChatId, roundId, { toast: false }).then(setSubagents).catch(function () {}).finally(function () { setSubagentsLoading(false); });

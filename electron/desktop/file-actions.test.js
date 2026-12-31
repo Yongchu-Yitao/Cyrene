@@ -1,10 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  createAttachmentPickerHandlers,
   createFileActionHandlers,
+  isImageAttachmentPath,
   isJunkAppBundlePath,
   isSafeExternalUrl,
+  mimeTypeForAttachmentPath,
   normalizeDiscoveredApps,
+  shouldAttachOpenDialogToOwner,
 } = require('./file-actions');
 
 test('isSafeExternalUrl allows http, https, and mailto while rejecting unsafe schemes', () => {
@@ -105,4 +109,91 @@ test('createFileActionHandlers supports showItemInFolder, openPath, openExternal
   const openedDialog = await handlers.openWith(null, { path: '/tmp/report.html' });
   assert.deepEqual(openedDialog, { ok: true });
   assert.deepEqual(calls.at(-1), ['execFile', 'open', ['-a', '/Applications/Google Chrome.app', '/tmp/report.html']]);
+});
+
+test('shouldAttachOpenDialogToOwner avoids macOS sheet overhead on normal windows but attaches on Quick Chat or fullscreen', () => {
+  const normalWin = { isAlwaysOnTop: () => false, isFullScreen: () => false };
+  const quickChatWin = { isAlwaysOnTop: () => true, isFullScreen: () => false };
+  const fullScreenWin = { isAlwaysOnTop: () => false, isFullScreen: () => true };
+
+  assert.equal(shouldAttachOpenDialogToOwner(normalWin, 'darwin'), false);
+  assert.equal(shouldAttachOpenDialogToOwner(quickChatWin, 'darwin'), true);
+  assert.equal(shouldAttachOpenDialogToOwner(fullScreenWin, 'darwin'), true);
+  assert.equal(shouldAttachOpenDialogToOwner(normalWin, 'win32'), true);
+  assert.equal(shouldAttachOpenDialogToOwner(normalWin, 'linux'), true);
+  assert.equal(shouldAttachOpenDialogToOwner(null, 'win32'), false);
+});
+
+test('createAttachmentPickerHandlers opens native dialog cleanly and redeems single-use upload tokens', async () => {
+  const dialogCalls = [];
+  const fetchCalls = [];
+  const existing = new Set(['/tmp/notes.pdf', '/tmp/photo.png']);
+  const normalWin = { isAlwaysOnTop: () => false, isFullScreen: () => false };
+
+  const handlers = createAttachmentPickerHandlers({
+    fs: { existsSync: (p) => existing.has(p) },
+    openAsBlob: async (filePath, opts) => ({ filePath, type: opts && opts.type || '' }),
+    dialog: {
+      showOpenDialog: async (...args) => {
+        dialogCalls.push(args);
+        return { canceled: false, filePaths: ['/tmp/notes.pdf', '/tmp/photo.png'] };
+      },
+    },
+    FormData: class FakeFormData {
+      constructor() { this.entries = []; }
+      append(name, value, filename) { this.entries.push([name, value, filename]); }
+    },
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return { ok: true, status: 200, json: async () => ({ files: [{ id: 'u1_notes.pdf', name: 'notes.pdf' }] }) };
+    },
+    platform: 'darwin',
+    getOwnerWindow: () => normalWin,
+    getBackendPort: () => 8765,
+    getAuthToken: () => 'secret-token',
+    desktopT: (key) => key,
+  });
+
+  assert.equal(isImageAttachmentPath('/tmp/photo.PNG'), true);
+  assert.equal(isImageAttachmentPath('/tmp/notes.pdf'), false);
+  assert.equal(mimeTypeForAttachmentPath('/tmp/notes.pdf'), 'application/pdf');
+  assert.equal(mimeTypeForAttachmentPath('/tmp/photo.png'), 'image/png');
+
+  const senderEvent = { sender: { id: 42 } };
+  const picked = await handlers.pickAttachments(senderEvent, { allowFiles: true, allowImages: false, title: 'Add attachment' });
+  assert.equal(dialogCalls.length, 1);
+  // Standalone panel on normal macOS window (no owner argument, no filters)
+  assert.equal(dialogCalls[0].length, 1);
+  assert.equal(dialogCalls[0][0].filters, undefined);
+  assert.deepEqual(dialogCalls[0][0].properties, ['openFile', 'multiSelections']);
+  assert.equal(picked.canceled, false);
+  assert.equal(picked.count, 1);
+  assert.equal(picked.rejectedImages, true);
+  assert.equal(picked.rejectedFiles, false);
+  assert.ok(picked.token);
+
+  // Wrong sender cannot redeem token
+  const wrongSender = await handlers.uploadPickedAttachments({ sender: { id: 99 } }, { token: picked.token });
+  assert.equal(wrongSender.ok, false);
+
+  // Valid sender redeems token and uploads to local backend with auth header
+  const uploaded = await handlers.uploadPickedAttachments(senderEvent, { token: picked.token });
+  assert.equal(uploaded.ok, true);
+  assert.deepEqual(uploaded.files, [{ id: 'u1_notes.pdf', name: 'notes.pdf' }]);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, 'http://127.0.0.1:8765/api/workbench/uploads');
+  assert.equal(fetchCalls[0].init.headers['X-Cyrene-Token'], 'secret-token');
+  assert.deepEqual(fetchCalls[0].init.body.entries, [
+    ['files', { filePath: '/tmp/notes.pdf', type: 'application/pdf' }, 'notes.pdf'],
+  ]);
+
+  // Token is single-use
+  const replay = await handlers.uploadPickedAttachments(senderEvent, { token: picked.token });
+  assert.equal(replay.ok, false);
+
+  // Image-only agent passes image extension filters
+  await handlers.pickAttachments(senderEvent, { allowFiles: false, allowImages: true });
+  assert.equal(dialogCalls.length, 2);
+  assert.ok(Array.isArray(dialogCalls[1][0].filters));
+  assert.ok(dialogCalls[1][0].filters[0].extensions.includes('png'));
 });

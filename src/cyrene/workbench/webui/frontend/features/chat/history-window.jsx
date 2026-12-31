@@ -4,6 +4,52 @@ import {CHAT_HISTORY_PAGE_SIZE} from "./model-api.jsx";
 import {wbcTruncateMessagesAfterUser} from "./runtime-timeline.jsx";
 
 const EMPTY = [];
+const MAX_JUMP_PAGE_SIZE = 200;
+
+function appendLoadedPages(current, key, pages) {
+  if (current.key !== key || !current.tail || !pages.length) return current;
+  let nextPast = current.past;
+  for (const page of pages) {
+    const addition = clipBefore(page, current.tail);
+    if (!addition || nextPast.some(item => addition.start < item.end && addition.end > item.start)) continue;
+    nextPast = nextPast === current.past ? [...current.past, addition] : [...nextPast, addition];
+  }
+  if (nextPast === current.past) return current;
+  return {...current, past:nextPast.sort((a, b) => a.start - b.start)};
+}
+
+async function fetchPagesUntil(chat, startCursor, targetOrdinal, signal) {
+  let cursor = startCursor;
+  const pages = [];
+  while (cursor > 0 && cursor > targetOrdinal) {
+    const limit = Math.min(MAX_JUMP_PAGE_SIZE, Math.max(CHAT_HISTORY_PAGE_SIZE, cursor - targetOrdinal + 16));
+    const result = await workbenchServices.chat().Model.getChatPage(chat.id, cursor, {signal, toast:true}, limit);
+    if (signal.aborted || (result.messageGeneration ?? 0) !== (chat.messageGeneration ?? 0)) {
+      return {pages, completed:false};
+    }
+    const page = messagePage(result);
+    if (!page || page.end <= page.start || page.end > cursor) break;
+    pages.push(page);
+    cursor = page.start;
+  }
+  return {pages, completed:true};
+}
+
+async function fetchVisiblePage(chat, cursor, limit, signal, stick) {
+  let page;
+  let end;
+  do {
+    const result = await workbenchServices.chat().Model.getChatPage(chat.id, cursor, {signal, toast:true}, limit);
+    if (signal.aborted || (result.messageGeneration ?? 0) !== (chat.messageGeneration ?? 0)) return null;
+    page = messagePage(result);
+    if (!page || page.end <= page.start || page.end > cursor) return null;
+    end ??= page.end;
+    cursor = page.start;
+    // A page consisting entirely of hidden protocol records has no row
+    // to scroll past. Continue the same reading gesture across it.
+  } while (!page.rows.length && cursor && !limit && !stick.current);
+  return page.end === end ? page : {...page, end};
+}
 
 function messagePage(chat) {
   if (!chat || !Object.hasOwn(chat, "historyBefore")) return null;
@@ -156,37 +202,43 @@ export function useHistoryWindow(chat, scrollRef, stick, retryAfter) {
   const request = useWbcRef(null);
   const restore = useWbcRef(null);
   const loadRef = useWbcRef(null);
+  const beforeRef = useWbcRef(before);
+  beforeRef.current = before;
   const observedTop = useWbcRef(0);
 
   async function load(cursor, limit) {
     if (!cursor || request.current || restore.current?.cursor === cursor) return;
-    const requestedBefore = cursor;
     const controller = new AbortController();
     request.current = controller;
     try {
-      let page;
-      let end;
-      do {
-        const result = await workbenchServices.chat().Model.getChatPage(chat.id, cursor, {signal:controller.signal, toast:true}, limit);
-        if (controller.signal.aborted || (result.messageGeneration ?? 0) !== (chat.messageGeneration ?? 0)) return;
-        page = messagePage(result);
-        if (!page || page.end <= page.start || page.end > cursor) return;
-        end ??= page.end;
-        cursor = page.start;
-        // A page consisting entirely of hidden protocol records has no row
-        // to scroll past. Continue the same reading gesture across it.
-      } while (!page.rows.length && cursor && !limit && !stick.current);
-      if (page.end !== end) page = {...page, end};
-      restore.current = {key, cursor:requestedBefore, start:page.start, position:stick.current ? null : capturePosition(scrollRef.current)};
-      setStored(current => {
-        if (current.key !== key || !current.tail) return current;
-        const addition = clipBefore(page, current.tail);
-        if (!addition || current.past.some(item => addition.start < item.end && addition.end > item.start)) return current;
-        return {...current, past:[...current.past, addition].sort((a, b) => a.start - b.start)};
-      });
+      const page = await fetchVisiblePage(chat, cursor, limit, controller.signal, stick);
+      if (!page) return;
+      restore.current = {key, cursor, start:page.start, position:stick.current ? null : capturePosition(scrollRef.current)};
+      setStored(current => appendLoadedPages(current, key, [page]));
     } catch {
       // The shared API reports the failure. The next upward gesture retries
       // the same cursor and leaves the visible transcript in place.
+    } finally {
+      if (request.current === controller) request.current = null;
+    }
+  }
+  async function loadUntil(targetOrdinal) {
+    const target = Number(targetOrdinal);
+    if (!chat?.id || !Number.isFinite(target)) return false;
+    const startCursor = beforeRef.current;
+    if (!startCursor || target >= startCursor) return true;
+    stick.current = false;
+    request.current?.abort();
+    restore.current = null;
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const outcome = await fetchPagesUntil(chat, startCursor, target, controller.signal);
+      if (!outcome.completed || controller.signal.aborted) return false;
+      if (outcome.pages.length) setStored(current => appendLoadedPages(current, key, outcome.pages));
+      return true;
+    } catch {
+      return false;
     } finally {
       if (request.current === controller) request.current = null;
     }
@@ -229,5 +281,5 @@ export function useHistoryWindow(chat, scrollRef, stick, retryAfter) {
       observedTop.current = thread.scrollTop;
     }
   }
-  return {messages, followLatest};
+  return {messages, followLatest, before:before ?? null, hasEarlier:Boolean(before), loadUntil};
 }

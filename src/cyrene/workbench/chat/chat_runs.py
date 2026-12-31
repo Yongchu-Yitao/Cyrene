@@ -779,6 +779,9 @@ class ChatRunEventStore:
         )
 
 
+_GLOBAL_SUBAGENT_EVENTS = frozenset({"subagent_update", "agent_comm"})
+
+
 class ChatRun:
     """One in-flight conversation exchange and its replayable event buffer."""
 
@@ -1182,6 +1185,17 @@ class ChatRun:
             except Exception:
                 logger.debug(
                     "Failed to publish Workbench usage event for %s",
+                    self.chat_id,
+                    exc_info=True,
+                )
+        if event_type in _GLOBAL_SUBAGENT_EVENTS:
+            try:
+                from cyrene.observability import debug
+
+                await debug.publish_event(dict(event), session_id=self.chat_id)
+            except Exception:
+                logger.debug(
+                    "Failed to publish Workbench subagent SSE event for %s",
                     self.chat_id,
                     exc_info=True,
                 )

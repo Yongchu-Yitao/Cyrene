@@ -110,6 +110,7 @@ _WORKBENCH_CHAT_SOURCE_FILES = (
     "features/chat/composer.jsx",
     "features/chat/resource-splits.jsx",
     "features/chat/conversation-panel-ui.jsx",
+    "features/chat/subagents-ui.jsx",
     "features/chat/split-pane.jsx",
     "features/chat/split-drag-controller.jsx",
     "features/chat/split-selection-controller.jsx",

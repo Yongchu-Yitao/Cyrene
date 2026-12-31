@@ -449,7 +449,7 @@
     "decisions": 47
   },
   "src/cyrene/workbench/webui/frontend/features/chat/context-panel.jsx::WbcDetachedPaneApp": {
-    "lines": 336,
+    "lines": 346,
     "decisions": 36
   },
   "src/cyrene/workbench/webui/frontend/features/chat/context-panel.jsx::WbcDetachedPaneApp.<anonymous>.<anonymous>": {
@@ -517,7 +517,7 @@
     "decisions": 22
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::WbcConversationMessages": {
-    "decisions": 24
+    "decisions": 29
   },
   "src/cyrene/workbench/webui/frontend/features/chat/conversation.jsx::wbcElicitationFields.<anonymous>": {
     "decisions": 35
@@ -1519,10 +1519,10 @@
     "decisions": 33
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/catalog-en.jsx": {
-    "module_lines": 4521
+    "module_lines": 4559
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/catalog-zh.jsx": {
-    "module_lines": 4521
+    "module_lines": 4559
   },
   "src/cyrene/workbench/webui/frontend/shared/i18n/extension-translations.jsx": {
     "module_lines": 1363
@@ -1986,5 +1986,32 @@
   },
   "src/cyrene/workbench/webui/frontend/shared/browser/viewport.jsx::ElectronBrowserViewportPanel.<anonymous>.onBrowserObscured": {
     "decisions": 22
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/subagents-ui.jsx::wbcSubagentSummaryModel": {
+    "decisions": 39
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/subagents-ui.jsx::WbcSubagentsInlineCard": {
+    "lines": 183,
+    "decisions": 81
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/subagents-ui.jsx::WbcSubagentsInlineCard.<anonymous>#7": {
+    "decisions": 24
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/subagents-ui.jsx::WbcSubagentsTab": {
+    "lines": 314,
+    "decisions": 67,
+    "hooks": 16
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/subagents-ui.jsx::WbcSubagentPaneHeader": {
+    "decisions": 31
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/subagents-ui.jsx::WbcSubagentMemberList.<anonymous>": {
+    "decisions": 43
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/subagents-ui.jsx::WbcSubagentStream": {
+    "decisions": 23
+  },
+  "src/cyrene/workbench/webui/frontend/features/chat/subagents-ui.jsx::WbcSubagentBubble": {
+    "decisions": 52
   }
 }

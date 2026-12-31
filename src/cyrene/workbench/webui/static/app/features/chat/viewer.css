@@ -105,26 +105,45 @@
   white-space: nowrap;
 }
 
-.wbc-viewer-switch {
+.wbc-viewer-switch:not(.wbc-viewer-zoom) {
   display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--wb-line);
-  border-radius: 7px;
-  overflow: hidden;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--wb-control-bg) 72%, var(--wb-card-bg));
 }
 
-.wbc-viewer-switch button {
+.wbc-viewer-switch:not(.wbc-viewer-zoom) button,
+.workbench-shell .wbc-viewer-switch:not(.wbc-viewer-zoom) button {
+  height: 24px;
+  min-height: 24px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--wb-muted);
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
-  padding: 3px 9px;
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 560;
+  line-height: 1;
+  padding: 0 9px;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
-.wbc-viewer-switch button.active {
-  background: var(--wb-active-bg);
+.wbc-viewer-switch:not(.wbc-viewer-zoom) button:hover:not(.active):not(:disabled) {
+  background: color-mix(in srgb, var(--wb-text) 5%, transparent);
   color: var(--wb-text);
+}
+
+.wbc-viewer-switch:not(.wbc-viewer-zoom) button.active {
+  background: var(--wb-card-bg);
+  color: var(--wb-text);
+  font-weight: 640;
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.08),
+    0 0 0 1px color-mix(in srgb, var(--wb-line) 55%, transparent);
 }
 
 .wbc-viewer-switch button:disabled {
@@ -134,16 +153,56 @@
 
 .wbc-viewer-open,
 .wbc-viewer-download {
+  width: 30px;
+  height: 30px;
   flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  border: 1px solid var(--wb-line);
+  border-radius: 9px;
+  background: var(--wb-card-bg);
   color: var(--wb-muted);
   text-decoration: none;
-  font-size: calc(13px * var(--wb-ui-font-scale, 1));
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.wbc-viewer-open svg,
+.wbc-viewer-download svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.85;
 }
 
 .wbc-viewer-open:hover,
-.wbc-viewer-download:hover { color: var(--wb-accent); }
+.wbc-viewer-download:hover {
+  border-color: var(--wb-line-2);
+  background: color-mix(in srgb, var(--wb-control-hover-bg) 56%, var(--wb-card-bg));
+  color: var(--wb-text);
+}
 
-.wbc-viewer-download { margin-left: 6px; }
+.wbc-viewer-download { margin-left: 0; }
+
+html[data-theme="dark"] .wbc-viewer-switch:not(.wbc-viewer-zoom),
+html[data-theme="dark"] .wbc-viewer-open,
+html[data-theme="dark"] .wbc-viewer-download {
+  border-color: color-mix(in srgb, var(--wb-line-2) 76%, var(--wb-surface));
+  background: color-mix(in srgb, var(--wb-card-bg) 48%, var(--wb-surface));
+}
+
+html[data-theme="dark"] .wbc-viewer-switch:not(.wbc-viewer-zoom) button.active {
+  background: color-mix(in srgb, var(--wb-card-bg) 92%, var(--wb-text) 8%);
+  color: var(--wb-text);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="dark"] .wbc-viewer-open:hover,
+html[data-theme="dark"] .wbc-viewer-download:hover {
+  background: color-mix(in srgb, var(--wb-card-bg) 72%, var(--wb-surface));
+}
 
 .wbc-viewer-scroll {
   flex: 1;

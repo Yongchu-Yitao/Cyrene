@@ -262,3 +262,23 @@ def test_opening_side_chat_list_reads_only_matching_message_windows(sync_app):
         assert side_chat["historyAnchorOrdinal"] == 0
         f.repo.message_window.assert_called_once_with("side", 64)
         f.repo.get.assert_not_called()
+
+
+def test_navigation_route_returns_full_user_index_without_hydrating_transcript(sync_app):
+    repo = sync_app.repo
+    messages = [
+        {"id": f"m{i}", "role": "user" if i % 2 == 0 else "assistant", "content": f"Turn {i}"}
+        for i in range(180)
+    ]
+    repo.mutate_one("a", lambda chat: chat.update(messages=messages, messageGeneration=2))
+    repo.get.side_effect = AssertionError("full transcript was read")
+
+    response = sync_app.client.get("/api/workbench/chats/a/navigation")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["chatId"] == "a"
+    assert payload["messageGeneration"] == 2
+    assert len(payload["items"]) == 90
+    assert payload["items"][0] == {"id": "m0", "ordinal": 0, "role": "user", "content": "Turn 0"}
+    assert payload["items"][-1] == {"id": "m178", "ordinal": 178, "role": "user", "content": "Turn 178"}
+    assert sync_app.client.get("/api/workbench/chats/missing/navigation").status_code == 404

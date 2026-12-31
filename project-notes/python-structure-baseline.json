@@ -1399,13 +1399,13 @@
     "decisions": 31
   },
   "src/cyrene/plugins/builtin/cyrene_subagent/manager.py": {
-    "module_lines": 1842
+    "module_lines": 2049
   },
   "src/cyrene/plugins/builtin/cyrene_subagent/manager.py::SubagentManager": {
-    "methods": 48
+    "methods": 51
   },
   "src/cyrene/plugins/builtin/cyrene_subagent/manager.py::SubagentManager._deliver_inbox": {
-    "decisions": 22
+    "decisions": 25
   },
   "src/cyrene/plugins/builtin/cyrene_subagent/manager.py::SubagentManager._on_child_event": {
     "decisions": 27,
@@ -1420,10 +1420,10 @@
     "decisions": 27
   },
   "src/cyrene/plugins/builtin/cyrene_subagent/manager.py::SubagentManager.mode_context": {
-    "lines": 108
+    "lines": 110
   },
   "src/cyrene/plugins/builtin/cyrene_subagent/manager.py::SubagentManager.send": {
-    "lines": 179,
+    "lines": 180,
     "decisions": 47
   },
   "src/cyrene/plugins/builtin/cyrene_subagent/manager.py::SubagentManager.spawn": {
@@ -1595,7 +1595,7 @@
     "decisions": 21
   },
   "src/cyrene/workbench/chat/chat_runs.py": {
-    "module_lines": 2351
+    "module_lines": 2358
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRun": {
     "fields": 40
@@ -1636,7 +1636,7 @@
     "decisions": 49
   },
   "src/cyrene/workbench/chat/conversation_context_service.py": {
-    "module_lines": 2730
+    "module_lines": 2890
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::AgentContextRepository._read_tree": {
     "lines": 221,
@@ -1650,7 +1650,8 @@
     "decisions": 29
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::ConversationContextQueryService.subagents": {
-    "decisions": 50
+    "decisions": 86,
+    "lines": 219
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::ConversationInboxQueryService._agent_events": {
     "decisions": 27
@@ -1898,7 +1899,7 @@
     "decisions": 23
   },
   "src/cyrene/workbench/chat/chat_repository.py::ChatRepository": {
-    "methods": 32
+    "methods": 33
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime.drain_commit_outbox.operate": {
     "nesting": 6
@@ -2068,8 +2069,8 @@
     "decisions": 24
   },
   "src/cyrene/workbench/chat/chat_runs.py::ChatRun._publish_one": {
-    "lines": 108,
-    "decisions": 41
+    "lines": 118,
+    "decisions": 42
   },
   "src/cyrene/workbench/core_adapter/conversation_runtime.py::ConversationRuntime._open_bridge._rebind_for_turn": {
     "decisions": 38,
@@ -2523,5 +2524,18 @@
   },
   "src/cyrene/workbench/chat/conversation_context_service.py::ConversationContextQueryService._dynamic_contexts_payload": {
     "decisions": 22
+  },
+  "src/cyrene/plugins/builtin/cyrene_subagent/manager.py::SubagentManager.send_user_discussion_message": {
+    "lines": 146,
+    "decisions": 34
+  },
+  "src/cyrene/plugins/builtin/cyrene_subagent/manager.py::SubagentManager._drive_loop": {
+    "decisions": 27
+  },
+  "src/cyrene/workbench/chat/conversation_context_service.py::ConversationContextQueryService.subagents._project_agent": {
+    "decisions": 21
+  },
+  "src/cyrene/workbench/persistence/history_window.py::chat_navigation": {
+    "decisions": 29
   }
 }

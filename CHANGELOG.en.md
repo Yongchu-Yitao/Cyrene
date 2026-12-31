@@ -2,6 +2,32 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.5.2] - 2026-12-31
+
+### Features and interface updates
+
+#### 1. Subagent discussions and parallel tasks
+
+- Reworked the subagent panel to distinguish live discussions from parallel execution, with conversation streams, member lists, filtering and split-view access. Refined cards, avatars, statuses, expandable details and narrow-panel layouts.
+- Join active discussions directly, addressing an individual member or everyone, with user messages and reply relationships shown in the stream. Completed discussions show a read-only notice and can be continued from the main conversation.
+- Inspect and copy member prompts and outputs, with execution rounds and tool-use counts. Added explicit failed, cancelled, timed-out and partially completed states so finished work is not left looking active.
+- Improved discussion-message delivery, follow-up rounds and continuation after members finish, reducing delayed messages, missed follow-ups and premature completion. Parallel subagents return their results to the main conversation together, reducing repeated wakeups and early summaries.
+- Live updates keep member status and discussion messages current. Improved merging of current members and historical rounds to reduce duplicates, stale states and delayed updates when returning to a conversation.
+
+#### 2. Long-conversation navigation and history loading
+
+- Conversation navigation can list earlier user messages that are not loaded yet, using readable summaries and ordering without requiring every history page to be opened first.
+- Selecting an older entry loads the required history before jumping to the message. A loading indicator and cancellation of stale jumps on conversation or history changes reduce incorrect navigation.
+- Improved history-page merging, deduplication and range handling to reduce repeated requests and duplicated content in large conversations. Navigation summaries omit internal records and resolved approval choices while retaining readable attachment and card-request descriptions.
+- Refined navigation markers, reading-position highlights and history-loading coordination for more reliable jumps during streaming, historical reading and conversation switching.
+
+#### 3. Desktop attachments and file previews
+
+- Desktop attachment selection uses the native file picker with multiple selection and file/image restrictions matching assistant capabilities. Improved picker behavior in regular, always-on-top and fullscreen macOS windows.
+- Selected files upload directly from the desktop host, reducing repeated transfer through the interface. Separate selection and upload states prevent duplicate pickers, with clearer cancellation, expiry and failure feedback.
+- Switching conversations during selection or upload no longer adds files to the wrong draft. Dragged attachments target the actual composer more reliably instead of split drop sensors or hidden inputs.
+- Unified external-open, download and source/render controls in file previews and split headers, with consistent icons, grouping, spacing and accessible labels.
+
 ## [0.9.5.1] - 2026-12-31
 
 ### Features and interface updates

@@ -54,7 +54,10 @@ function wbcLoadSubagents(context, chatId, roundId) {
     return Promise.resolve(null);
   }
   context.setSubagentLoading(true);
-  return context.model.getSubagents(chatId, roundId).then(function (payload) {
+  return context.model.getSubagents(chatId, roundId, { toast: false }).then(function (payload) {
+    if (context.chatCache && context.chatCache.subagents && !roundId) {
+      context.chatCache.subagents[chatId] = payload;
+    }
     if (context.activeChatIdRef.current === chatId) context.setSubagentData(payload);
     return payload;
   }).catch(function (error) {

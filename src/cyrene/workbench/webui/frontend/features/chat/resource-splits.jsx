@@ -226,22 +226,9 @@ function WbcArtifactSplit({ file, items, label, ownerChatId, onSelect, onClose, 
           <span className="wbc-side-agent-split-picker-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span>
         </button>
         <span className="wbc-artifact-split-actions">
-          {kind === "html" && (
-            <span className="wbc-artifact-mode-switch">
-              <button type="button" className={htmlMode === "rendered" ? "active" : ""} onClick={function () { setHtmlMode("rendered"); }}>{wbcT("workbenchChat.viewerRendered", "Rendered")}</button>
-              <button type="button" className={htmlMode === "source" ? "active" : ""} onClick={function () { setHtmlMode("source"); }}>{wbcT("workbenchChat.viewerSource", "Source")}</button>
-            </span>
-          )}
-          {kind === "markdown" && wbcCanEditProjectTextFile(file) && (
-            <span className="wbc-artifact-mode-switch">
-              <button type="button" className={markdownMode === "rendered" ? "active" : ""} onClick={function () { setMarkdownMode("rendered"); }}>{wbcT("workbenchChat.viewerRendered", "Rendered")}</button>
-              <button type="button" className={markdownMode === "source" ? "active" : ""} onClick={function () { setMarkdownMode("source"); }}>{wbcT("workbenchChat.viewerSource", "Source")}</button>
-            </span>
-          )}
-          {wbcCanOpenExternally(file) ? (
-            <a className="wbc-side-agent-split-action" href={file.url} target="_blank" rel="noreferrer" title={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")} aria-label={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}>{WBC_ICONS.openExternal}</a>
-          ) : null}
-          {wbcDownloadLink(file, { className: "wbc-side-agent-split-action", "aria-label": wbcT("workbenchChat.download", "Download") })}
+          {kind === "html" && <WbcArtifactModeSwitch mode={htmlMode} onChange={setHtmlMode} />}
+          {kind === "markdown" && wbcCanEditProjectTextFile(file) && <WbcArtifactModeSwitch mode={markdownMode} onChange={setMarkdownMode} />}
+          <WbcArtifactSplitFileActions file={file} />
           <button
             type="button"
             className="wbc-side-agent-split-close"
@@ -288,6 +275,46 @@ function WbcArtifactSplit({ file, items, label, ownerChatId, onSelect, onClose, 
       </div>
     </aside>
   );
+}
+
+function WbcArtifactModeSwitch({ mode, onChange }) {
+  return (
+    <span className="wbc-artifact-mode-switch" role="group">
+      <button
+        type="button"
+        className={mode === "rendered" ? "active" : ""}
+        aria-pressed={mode === "rendered"}
+        onClick={function () { onChange("rendered"); }}
+      >{wbcT("workbenchChat.viewerRendered", "Rendered")}</button>
+      <button
+        type="button"
+        className={mode === "source" ? "active" : ""}
+        aria-pressed={mode === "source"}
+        onClick={function () { onChange("source"); }}
+      >{wbcT("workbenchChat.viewerSource", "Source")}</button>
+    </span>
+  );
+}
+
+function WbcArtifactSplitFileActions({ file }) {
+  var openExternalAction = wbcCanOpenExternally(file) ? (
+    <a
+      className="wbc-side-agent-split-action"
+      href={file.url}
+      target="_blank"
+      rel="noreferrer"
+      title={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}
+      aria-label={wbcT("workbenchChat.viewerOpenExternal", "Open in a new window")}
+    >{WBC_ICONS.openExternal}</a>
+  ) : null;
+  var downloadAction = wbcDownloadLink(file, {
+    className: "wbc-side-agent-split-action",
+    "aria-label": wbcT("workbenchChat.download", "Download"),
+  });
+  if (openExternalAction && downloadAction) {
+    return <span className="wbc-artifact-action-group">{openExternalAction}{downloadAction}</span>;
+  }
+  return openExternalAction || downloadAction;
 }
 
 function WbcChangeSplitHost({ change, width, onSelect, onResize, onClose, splitSide, onToggleSide, onSplitDragStart, onSplitDragEnd }) {

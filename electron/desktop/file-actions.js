@@ -1,7 +1,46 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
+
+const ATTACHMENT_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'heic', 'heif'];
+const ATTACHMENT_IMAGE_EXT_SET = new Set(ATTACHMENT_IMAGE_EXTENSIONS.map((ext) => '.' + ext));
+const ATTACHMENT_PICK_TTL_MS = 60 * 1000;
+const ATTACHMENT_UPLOAD_TIMEOUT_MS = 120 * 1000;
+const ATTACHMENT_MIME_BY_EXT = Object.freeze({
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.svg': 'image/svg+xml',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.xml': 'application/xml',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.zip': 'application/zip',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+});
 
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 const JUNK_APP_PATH_PATTERNS = [
@@ -23,6 +62,8 @@ const FILE_ACTION_MESSAGES = Object.freeze({
     applicationsFilterName: 'Applications',
     applicationNoLongerExists: 'The selected application no longer exists.',
     openWithFailed: 'Could not open with the selected application.',
+    chooseAttachmentsTitle: 'Add attachment',
+    imagesFilterName: 'Images',
   },
   zh: {
     filePathRequired: '必须提供文件路径。',
@@ -32,6 +73,8 @@ const FILE_ACTION_MESSAGES = Object.freeze({
     applicationsFilterName: '应用程序',
     applicationNoLongerExists: '所选应用程序已不存在。',
     openWithFailed: '无法使用所选应用程序打开。',
+    chooseAttachmentsTitle: '添加附件',
+    imagesFilterName: '图片',
   },
 });
 
@@ -375,13 +418,154 @@ function registerFileActionIpc(ipcMain, handlers) {
   registerExtraFileActionIpc(ipcMain, handlers);
 }
 
+function isImageAttachmentPath(filePath) {
+  return ATTACHMENT_IMAGE_EXT_SET.has(path.extname(String(filePath || '')).toLowerCase());
+}
+
+function mimeTypeForAttachmentPath(filePath) {
+  return ATTACHMENT_MIME_BY_EXT[path.extname(String(filePath || '')).toLowerCase()] || '';
+}
+
+function shouldAttachOpenDialogToOwner(owner, platform) {
+  if (!owner) return false;
+  if (platform !== 'darwin') return true;
+  const alwaysOnTop = typeof owner.isAlwaysOnTop === 'function' && owner.isAlwaysOnTop();
+  const fullScreen = typeof owner.isFullScreen === 'function' && owner.isFullScreen();
+  return Boolean(alwaysOnTop || fullScreen);
+}
+
+function senderIdOf(event) {
+  return event && event.sender && event.sender.id != null ? String(event.sender.id) : '';
+}
+
+function buildAttachmentDialogOptions(info, allowFiles, allowImages, deps) {
+  const title = String(info.title || '').trim() || translateMessage('chooseAttachmentsTitle', deps);
+  const options = { title, properties: ['openFile', 'multiSelections'] };
+  if (!allowFiles && allowImages) {
+    options.filters = [{ name: translateMessage('imagesFilterName', deps), extensions: ATTACHMENT_IMAGE_EXTENSIONS }];
+  }
+  return options;
+}
+
+function filterPickedAttachmentPaths(rawPaths, allowFiles, allowImages, fsMod) {
+  let rejectedFiles = false;
+  let rejectedImages = false;
+  const accepted = [];
+  for (const rawPath of rawPaths) {
+    const resolved = path.resolve(String(rawPath || ''));
+    if (!resolved || !fsMod.existsSync(resolved)) continue;
+    const isImg = isImageAttachmentPath(resolved);
+    if (isImg && !allowImages) { rejectedImages = true; continue; }
+    if (!isImg && !allowFiles) { rejectedFiles = true; continue; }
+    accepted.push(resolved);
+  }
+  return { accepted, rejectedFiles, rejectedImages };
+}
+
+function attachmentUploadSignal() {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(ATTACHMENT_UPLOAD_TIMEOUT_MS);
+  }
+  return undefined;
+}
+
+async function buildAttachmentUploadForm(filePaths, deps) {
+  const form = new deps.FormData();
+  for (const filePath of filePaths) {
+    const type = mimeTypeForAttachmentPath(filePath);
+    const blob = await deps.openAsBlob(filePath, type ? { type } : undefined);
+    form.append('files', blob, path.basename(filePath));
+  }
+  return form;
+}
+
+async function uploadAttachmentPathsToBackend(filePaths, deps) {
+  const port = Number(deps.getBackendPort() || 0);
+  if (!port) return { ok: false, error: 'Backend service is unavailable' };
+  const form = await buildAttachmentUploadForm(filePaths, deps);
+  const authToken = String(deps.getAuthToken() || '');
+  const headers = authToken ? { 'X-Cyrene-Token': authToken } : {};
+  const response = await deps.fetch(`http://127.0.0.1:${port}/api/workbench/uploads`, {
+    method: 'POST', headers, body: form, signal: attachmentUploadSignal(),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) return { ok: false, error: String(payload.error || ('HTTP ' + response.status)) };
+  return { ok: true, files: Array.isArray(payload.files) ? payload.files : [] };
+}
+
+function createAttachmentPickerHandlers(overrides = {}) {
+  const deps = {
+    fs: overrides.fs || fs,
+    openAsBlob: overrides.openAsBlob || fs.openAsBlob,
+    dialog: overrides.dialog,
+    fetch: overrides.fetch || global.fetch,
+    FormData: overrides.FormData || global.FormData,
+    platform: overrides.platform || process.platform,
+    readDesktopSettings: overrides.readDesktopSettings || (() => ({})),
+    desktopT: overrides.desktopT || null,
+    getOwnerWindow: overrides.getOwnerWindow || (() => null),
+    getBackendPort: overrides.getBackendPort || (() => 0),
+    getAuthToken: overrides.getAuthToken || (() => ''),
+    pickTtlMs: overrides.pickTtlMs || ATTACHMENT_PICK_TTL_MS,
+  };
+  const pendingPicks = new Map();
+
+  function storePendingPick(senderId, filePaths) {
+    const token = crypto.randomBytes(16).toString('hex');
+    const timer = setTimeout(() => { pendingPicks.delete(token); }, deps.pickTtlMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    pendingPicks.set(token, { senderId, filePaths, timer });
+    return token;
+  }
+
+  async function pickAttachments(event, info = {}) {
+    const allowFiles = info.allowFiles !== false;
+    const allowImages = info.allowImages !== false;
+    const empty = { canceled: true, token: '', count: 0, rejectedFiles: false, rejectedImages: false };
+    if (!allowFiles && !allowImages) return empty;
+    const owner = deps.getOwnerWindow(event);
+    const options = buildAttachmentDialogOptions(info, allowFiles, allowImages, deps);
+    const result = shouldAttachOpenDialogToOwner(owner, deps.platform)
+      ? await deps.dialog.showOpenDialog(owner, options)
+      : await deps.dialog.showOpenDialog(options);
+    const rawPaths = !result || result.canceled || !Array.isArray(result.filePaths) ? [] : result.filePaths;
+    if (!rawPaths.length) return empty;
+    const { accepted, rejectedFiles, rejectedImages } = filterPickedAttachmentPaths(rawPaths, allowFiles, allowImages, deps.fs);
+    if (!accepted.length) return { canceled: false, token: '', count: 0, rejectedFiles, rejectedImages };
+    return { canceled: false, token: storePendingPick(senderIdOf(event), accepted), count: accepted.length, rejectedFiles, rejectedImages };
+  }
+
+  async function uploadPickedAttachments(event, info = {}) {
+    const token = String(info && info.token || '').trim();
+    const entry = token ? pendingPicks.get(token) : null;
+    if (!entry || entry.senderId !== senderIdOf(event)) {
+      return { ok: false, error: 'Attachment selection expired' };
+    }
+    pendingPicks.delete(token);
+    if (entry.timer) clearTimeout(entry.timer);
+    return uploadAttachmentPathsToBackend(entry.filePaths, deps);
+  }
+
+  return { pickAttachments, uploadPickedAttachments };
+}
+
+function registerAttachmentPickerIpc(ipcMain, handlers) {
+  ipcMain.handle('dialog:pick-attachments', handlers.pickAttachments);
+  ipcMain.handle('dialog:upload-picked-attachments', handlers.uploadPickedAttachments);
+}
+
 module.exports = {
   appBundlePriority,
+  createAttachmentPickerHandlers,
   createFileActionHandlers,
+  isImageAttachmentPath,
   isJunkAppBundlePath,
   isSafeExternalUrl,
+  mimeTypeForAttachmentPath,
   normalizeDiscoveredApps,
   parseJxaAppsOutput,
+  registerAttachmentPickerIpc,
   registerExtraFileActionIpc,
   registerFileActionIpc,
+  shouldAttachOpenDialogToOwner,
 };

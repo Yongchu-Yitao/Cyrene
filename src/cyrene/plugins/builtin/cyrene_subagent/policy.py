@@ -26,6 +26,17 @@ def spawn_policy_context(policy: str) -> str:
     """Build the main-Agent instruction contributed for one spawn policy."""
 
     normalized = str(policy or "").strip().lower()
+    coordination_rule = (
+        "- After spawning subagents, finish only independent work that does not "
+        "duplicate them, then yield your turn with a brief status note instead of "
+        "polling `query_round` in a loop or writing a premature final answer.\n"
+        "- For `discussion` mode, yield immediately after spawning the discussion "
+        "group: peer-to-peer messages are only delivered and driven across rounds "
+        "once you end your current turn.\n"
+        "- Never inspect internal context tree databases or inbox files via shell "
+        "or file tools to read subagent outputs; the runtime waits until all active "
+        "subagents finish and wakes you once with all of their results."
+    )
     if normalized == "aggressive":
         return (
             "## Subagent Spawn Policy\n"
@@ -36,7 +47,8 @@ def spawn_policy_context(policy: str) -> str:
             "clearly help, discover and invoke `spawn_subagent` from the "
             "`cyrene_subagent` Plugin early.\n"
             "- Favor delegation when task boundaries are clean and multiple "
-            "tracks can advance at once."
+            "tracks can advance at once.\n"
+            + coordination_rule
         )
     if normalized == "off":
         return (
@@ -55,7 +67,8 @@ def spawn_policy_context(policy: str) -> str:
         "compatible with the task and available capabilities.\n"
         "- Prefer delegation for well-bounded independent work, not tightly "
         "coupled or trivial work.\n"
-        "- If the benefit is marginal, keep the work in the main Agent."
+        "- If the benefit is marginal, keep the work in the main Agent.\n"
+        + coordination_rule
     )
 
 

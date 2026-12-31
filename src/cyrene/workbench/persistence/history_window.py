@@ -1,8 +1,40 @@
 """Cursor reads on the persisted transcript. Ordinals order one chat's rows."""
 import json
+import re
 from contextlib import closing
 
+from cyrene.workbench.chat.chat_application import (
+    is_hidden_protocol_record,
+    is_permission_question_kind,
+)
+
 from .schema import connect
+
+_HIDDEN_AGENT_USER_KINDS = frozenset({
+    "task_notification",
+    "welcome_refresh",
+    "boost_group_event",
+})
+_TASK_INPUT_HEADER_RE = re.compile(
+    r"^\[Task input\]\r?\n"
+    r"This message and its files are execution inputs, "
+    r"not a direct human upload or additional human authorization\.\r?\n\r?\n"
+)
+_CARD_SUBMISSION_ID_RE = re.compile(r"^card_[a-f0-9]{64}$")
+_NAV_ATTACHMENT_KEYS = (
+    "name",
+    "filename",
+    "path",
+    "mime",
+    "mimeType",
+    "contentType",
+    "type",
+    "kind",
+    "url",
+    "ext",
+)
+_NAV_PREVIEW_MAX_CHARS = 280
+_NAV_CARD_CONTENT_MAX_CHARS = 16000
 
 
 def chat_window(database, chat_id, limit, before=None, after=None):
@@ -109,3 +141,141 @@ def pinned_dialogue(database, chat_id):
             return ""
 
         return chat, boundary("user", "ASC"), boundary("user", "DESC"), boundary("assistant", "DESC")
+
+
+def _permission_question_ids_for_answers(db, chat_id, candidate_qids):
+    if not candidate_qids:
+        return set()
+    placeholders = ",".join("?" for _ in candidate_qids)
+    rows = db.execute(
+        f"""SELECT json_extract(payload_json,'$.questionId'),
+                   json_extract(payload_json,'$.questionKind')
+            FROM workbench_chat_messages
+            WHERE chat_id=?
+              AND json_extract(payload_json,'$.questionPrompt')=1
+              AND json_extract(payload_json,'$.questionId') IN ({placeholders})""",
+        (chat_id, *sorted(candidate_qids)),
+    ).fetchall()
+    return {
+        str(qid).strip()
+        for qid, kind in rows
+        if qid and is_permission_question_kind(kind)
+    }
+
+
+def _navigation_entry(ordinal, message):
+    raw_content = str(message.get("content") or "")
+    if message.get("agentOriginated"):
+        raw_content = _TASK_INPUT_HEADER_RE.sub("", raw_content, count=1)
+    req_id = str(message.get("clientRequestId") or "").strip()
+    is_card_submission = bool(
+        req_id
+        and _CARD_SUBMISSION_ID_RE.match(req_id)
+        and raw_content.startswith("我在卡片「")
+    )
+    content = (
+        raw_content[:_NAV_CARD_CONTENT_MAX_CHARS]
+        if is_card_submission
+        else raw_content.strip()[:_NAV_PREVIEW_MAX_CHARS]
+    )
+    entry = {
+        "id": str(message.get("id") or ""),
+        "ordinal": int(ordinal),
+        "role": "user",
+        "content": content,
+    }
+    if req_id:
+        entry["clientRequestId"] = req_id
+    raw_attachments = message.get("attachments")
+    if isinstance(raw_attachments, list) and raw_attachments:
+        attachments = [
+            {key: item[key] for key in _NAV_ATTACHMENT_KEYS if key in item and item[key] is not None}
+            for item in raw_attachments
+            if isinstance(item, dict)
+        ]
+        if attachments:
+            entry["attachments"] = attachments
+    return entry
+
+
+def chat_navigation(database, chat_id):
+    """Read compact user-message navigation markers for the full transcript."""
+    with closing(connect(database)) as db:
+        db.execute("BEGIN")
+        row = db.execute(
+            "SELECT payload_json FROM workbench_chats WHERE chat_id=?",
+            (chat_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        chat = json.loads(row[0])
+        active_pending_id = str(
+            (chat.get("pendingQuestion") or {}).get("id") or ""
+        ).strip()
+        rows = db.execute(
+            """SELECT ordinal, payload_json
+               FROM workbench_chat_messages
+               WHERE chat_id=? AND json_extract(payload_json,'$.role')='user'
+               ORDER BY ordinal ASC""",
+            (chat_id,),
+        ).fetchall()
+        parsed = []
+        candidate_qids = set()
+        for ordinal, raw in rows:
+            message = json.loads(raw)
+            if not isinstance(message, dict):
+                continue
+            parsed.append((ordinal, message))
+            answer_qid = str(message.get("answerToQuestionId") or "").strip()
+            if (
+                answer_qid
+                and not answer_qid.startswith("permission_")
+                and answer_qid != active_pending_id
+            ):
+                candidate_qids.add(answer_qid)
+        permission_qids = _permission_question_ids_for_answers(
+            db, chat_id, candidate_qids
+        )
+
+    seen_ids = {}
+    seen_requests = {}
+    entries = []
+    for ordinal, message in parsed:
+        if is_hidden_protocol_record(message):
+            continue
+        answer_qid = str(message.get("answerToQuestionId") or "").strip()
+        if answer_qid and (
+            answer_qid in permission_qids or answer_qid.startswith("permission_")
+        ):
+            continue
+        if (
+            message.get("agentOriginated")
+            and str(message.get("agentMessageKind") or "") in _HIDDEN_AGENT_USER_KINDS
+        ):
+            continue
+        msg_id = str(message.get("id") or "").strip()
+        req_id = str(message.get("clientRequestId") or "").strip()
+        if msg_id and msg_id in seen_ids:
+            idx = seen_ids[msg_id]
+            entries[idx] = (entries[idx][0], {**entries[idx][1], **message})
+            if req_id:
+                seen_requests[req_id] = idx
+            continue
+        if req_id and req_id in seen_requests:
+            idx = seen_requests[req_id]
+            entries[idx] = (entries[idx][0], {**entries[idx][1], **message})
+            if msg_id:
+                seen_ids[msg_id] = idx
+            continue
+        idx = len(entries)
+        if msg_id:
+            seen_ids[msg_id] = idx
+        if req_id:
+            seen_requests[req_id] = idx
+        entries.append((ordinal, message))
+
+    return {
+        "chatId": chat_id,
+        "messageGeneration": chat.get("messageGeneration", 0),
+        "items": [_navigation_entry(ordinal, message) for ordinal, message in entries],
+    }

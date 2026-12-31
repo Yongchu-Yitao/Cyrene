@@ -93,6 +93,10 @@ contextBridge.exposeInMainWorld('cyrene', {
   pickExtensionPath: (options) => ipcRenderer.invoke('dialog:pick-extension-path', options || {}),
   pickBackupSavePath: (options) => ipcRenderer.invoke('dialog:pick-backup-save-path', options || {}),
   pickBackupFile: (options) => ipcRenderer.invoke('dialog:pick-backup-file', options || {}),
+  pickAttachments: (options) => ipcRenderer.invoke('dialog:pick-attachments', options || {}),
+  uploadPickedAttachments: (token) => ipcRenderer.invoke('dialog:upload-picked-attachments', {
+    token: String(token || ''),
+  }),
   browser: {
     getState: (sessionId) => ipcRenderer.invoke('browser:get-state', { sessionId: String(sessionId || '') }),
     getManagerState: () => ipcRenderer.invoke('browser:get-manager-state'),

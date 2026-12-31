@@ -209,3 +209,83 @@ test("WbcMapSplit includes the focused item while loading and dismisses on outsi
   listeners.get("pointerdown")({ target: "outside" })
   assert.equal(openState, false)
 })
+
+test("wbcDownloadLink uses custom className without prepending wb-btn ghost", () => {
+  const { wbcDownloadLink } = loadModule("./file-resources.jsx", {
+    WBC_ICONS: { download: "dl" },
+    wbcT: (_key, fallback) => fallback,
+    workbenchServices: { events: () => ({ subscribe: () => () => {} }) },
+  })
+  const file = { name: "README.md", url: "/api/files/README.md" }
+  const defaultLink = wbcDownloadLink(file)
+  assert.equal(defaultLink.props.className, "wb-btn ghost")
+
+  const splitLink = wbcDownloadLink(file, { className: "wbc-side-agent-split-action" })
+  assert.equal(splitLink.props.className, "wbc-side-agent-split-action")
+})
+
+test("WbcArtifactSplit groups viewer file actions uniformly and renders mode switch with pressed state", () => {
+  const { wbcDownloadLink } = loadModule("./file-resources.jsx", {
+    WBC_ICONS: { download: "dl" },
+    wbcT: (_key, fallback) => fallback,
+    workbenchServices: { events: () => ({ subscribe: () => () => {} }) },
+  })
+  function renderArtifact(kind, canOpenExternal) {
+    const { WbcArtifactSplit } = loadModule("./resource-splits.jsx", {
+      WBC_ICONS: { chevronRight: ">", x: "x", file: "f", openExternal: "↗" },
+      WbcSplitPickerMenu: () => null,
+      useWbcState: initial => [initial, () => {}],
+      useWbcRef: current => ({ current }),
+      useWbcEffect: () => {},
+      wbcFileViewKind: () => kind,
+      wbcT: (_key, fallback) => fallback,
+      wbcCanOpenExternally: () => canOpenExternal,
+      wbcDownloadLink,
+      fileSurfaceContextProps: () => ({}),
+      PluginFrontendService: { fileTypeFor: () => null },
+      WbcViewerTab: () => null,
+    })
+    return WbcArtifactSplit({
+      file: {
+        name: kind === "html" ? "preview.html" : "README.md",
+        url: "/api/files/README.md",
+        source: "project",
+        projectId: "proj-1",
+        path: "README.md",
+      },
+      items: [],
+      label: "Viewer",
+      onSelect: () => {},
+      onClose: () => {},
+    })
+  }
+
+  const mdTree = renderArtifact("markdown", true)
+  const actionsWrap = findAll(mdTree, el => el.props?.className === "wbc-artifact-split-actions")[0]
+  assert.ok(actionsWrap)
+  const modeSwitchComp = findAll(actionsWrap, el => typeof el.type === "function" && el.type.name === "WbcArtifactModeSwitch")[0]
+  assert.ok(modeSwitchComp)
+  const modeSwitchTree = modeSwitchComp.type(modeSwitchComp.props)
+  const modeButtons = findAll(modeSwitchTree, el => el.type === "button")
+  assert.equal(modeButtons.length, 2)
+  assert.equal(modeButtons[0].props["aria-pressed"], true)
+  assert.equal(modeButtons[1].props["aria-pressed"], false)
+
+  const fileActionsComp = findAll(actionsWrap, el => typeof el.type === "function" && el.type.name === "WbcArtifactSplitFileActions")[0]
+  assert.ok(fileActionsComp)
+  const groupedTree = fileActionsComp.type(fileActionsComp.props)
+  assert.equal(groupedTree.props.className, "wbc-artifact-action-group")
+  const groupedLinks = findAll(groupedTree, el => el.type === "a")
+  assert.equal(groupedLinks.length, 2)
+  assert.deepEqual(groupedLinks.map(el => el.props.className), [
+    "wbc-side-agent-split-action",
+    "wbc-side-agent-split-action",
+  ])
+
+  const htmlTree = renderArtifact("html", false)
+  const htmlActionsWrap = findAll(htmlTree, el => el.props?.className === "wbc-artifact-split-actions")[0]
+  const htmlFileActionsComp = findAll(htmlActionsWrap, el => typeof el.type === "function" && el.type.name === "WbcArtifactSplitFileActions")[0]
+  const singleAction = htmlFileActionsComp.type(htmlFileActionsComp.props)
+  assert.equal(singleAction.type, "a")
+  assert.equal(singleAction.props.className, "wbc-side-agent-split-action")
+})

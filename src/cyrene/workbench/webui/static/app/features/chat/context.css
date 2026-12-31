@@ -490,6 +490,10 @@ html[data-theme="dark"] .wbc-side-accordion > .wbc-side-accordion-item.expanded 
   padding: 4px 12px 12px;
 }
 
+.wbc-side-accordion .wbc-side-body:has(.wbc-artifact-list-row, .wbc-resource-list-row) {
+  padding-bottom: 6px;
+}
+
 .wbc-side-body:has(.wbc-ctx-sticky-head) {
   padding-top: 0;
 }
@@ -975,16 +979,860 @@ html[data-theme="light"] .diff-viewer-panel {
   height: 16px;
 }
 
-/* Workbench-only subagent page. Kept under .wbc-* to preserve chat scoping. */
-.wbc-subagent-page {
+/* Workbench-only subagent UI (main-thread Boost-inspired card + adaptive split pane). */
+.wbc-sub-inline-slot {
+  width: 100%;
+  max-width: 680px;
+  margin: 6px auto 4px;
+}
+
+.wbc-sub-card {
+  padding: 13px 14px;
+  border-radius: 18px;
+  border: var(--wb-card-rim-border, 1px solid var(--wb-line));
+  background: var(--wb-card-bg);
+  box-shadow: var(--wb-card-rim-shadow, none);
+  color: var(--wb-text);
   display: flex;
   flex-direction: column;
+  transition: padding 160ms ease;
+}
+
+.wbc-sub-card.is-collapsed {
+  padding: 10px 13px;
+}
+
+.wbc-sub-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wbc-sub-card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+  cursor: pointer;
+}
+
+.wbc-sub-badge-lg {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--wb-accent);
+  background: color-mix(in srgb, var(--wb-accent) 14%, transparent);
+  flex: 0 0 32px;
+}
+
+.wbc-sub-card-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wbc-sub-card-name {
+  font-size: calc(13.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 660;
+  line-height: 1.3;
+  color: var(--wb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-sub-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  line-height: 1.3;
+  color: var(--wb-muted);
+}
+
+.wbc-sub-card-meta-copy {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-sub-card-ratio {
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--wb-modal-soft);
+  color: var(--wb-text);
+  font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 620;
+  flex: 0 0 auto;
+}
+
+.wbc-sub-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--wb-text) 11%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--wb-text) 3.5%, transparent);
+  flex: 0 0 auto;
+}
+
+.wbc-sub-act-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wb-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.wbc-sub-act-btn:hover {
+  background: var(--wb-modal-soft-hover);
+  color: var(--wb-text);
+}
+
+.wbc-sub-act-btn.is-active {
+  background: var(--wb-modal-primary-bg, color-mix(in srgb, var(--wb-accent) 15%, transparent));
+  color: var(--wb-accent);
+}
+
+.wbc-sub-card-toggle svg {
+  transition: transform 180ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+.wbc-sub-card-toggle.is-expanded svg {
+  transform: rotate(180deg);
+}
+
+.wbc-sub-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+}
+
+@keyframes wbc-sub-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(340%); }
+}
+
+.wbc-sub-progress-track {
+  position: relative;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--wb-modal-soft);
+  overflow: hidden;
+}
+
+.wbc-sub-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--wb-accent);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wbc-sub-progress-fill.is-done {
+  background: var(--wb-green);
+}
+
+.wbc-sub-progress-fill.is-indeterminate {
+  width: 32%;
+  background: linear-gradient(90deg, transparent, var(--wb-accent), transparent);
+  animation: wbc-sub-progress-slide 1.8s ease-in-out infinite;
+}
+
+@keyframes wbc-sub-spin {
+  to { transform: rotate(360deg); }
+}
+
+.wbc-sub-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 1.8px solid color-mix(in srgb, var(--wb-accent) 26%, transparent);
+  border-top-color: var(--wb-accent);
+  animation: wbc-sub-spin 0.85s linear infinite;
+  flex: 0 0 auto;
+}
+
+.wbc-sub-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--wb-faint);
+  flex: 0 0 auto;
+}
+
+.wbc-sub-dot.st-running {
+  background: var(--wb-green);
+  animation: wb-live-pulse 1.6s ease-in-out infinite;
+}
+
+.wbc-sub-dot.st-waiting { background: var(--wb-amber); }
+.wbc-sub-dot.st-error { background: var(--wb-red); }
+.wbc-sub-dot.st-done { background: var(--wb-green); }
+
+.wbc-sub-card-rows {
+  padding: 4px;
+  border-radius: 13px;
+  background: var(--wb-flyout-surface-bg, var(--wb-surface-2, var(--wb-modal-soft)));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wbc-sub-card-row {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
   gap: 8px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--wb-text);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: background-color 140ms ease;
+}
+
+.wbc-sub-card-row:hover {
+  background: var(--wb-card-bg);
+}
+
+.wbc-sub-row-badge {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  font-family: var(--mono, "IBM Plex Mono", monospace);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex: 0 0 20px;
+}
+
+.wbc-sub-card-row-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.wbc-sub-card-row-name {
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--wb-text);
+  white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wbc-sub-card-row-name.is-mono,
+.wbc-sub-card-row-sub.is-mono {
+  font-family: var(--mono, "IBM Plex Mono", monospace);
+}
+
+.wbc-sub-card-row-sub {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-sub-card-row-time {
+  font-family: var(--mono, "IBM Plex Mono", monospace);
+  font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-faint);
+  flex: 0 0 auto;
+}
+
+.wbc-sub-card-row-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+  font-weight: 560;
+  color: var(--wb-muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.wbc-sub-card-row-state.st-running { color: var(--wb-accent); }
+.wbc-sub-card-row-state.st-done { color: var(--wb-green); }
+.wbc-sub-card-row-state.st-waiting { color: var(--wb-amber); }
+.wbc-sub-card-row-state.st-error { color: var(--wb-red); }
+
+.wbc-sub-card-row-arrow {
+  display: inline-flex;
+  color: var(--wb-faint);
+  opacity: 0;
+  transform: translateX(-2px);
+  transition: opacity 140ms ease, transform 140ms ease;
+  flex: 0 0 auto;
+}
+
+.wbc-sub-card-row:hover .wbc-sub-card-row-arrow {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+/* Stacked overlapping avatars (inline card + split pane header). */
+.wbc-sub-avatar-stack {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.wbc-sub-avatar-pill {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid var(--wb-card-bg);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--mono, "IBM Plex Mono", monospace);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.wbc-sub-avatar-pill + .wbc-sub-avatar-pill {
+  margin-left: -7px;
+}
+
+.wbc-sub-avatar-stack.is-sm .wbc-sub-avatar-pill {
+  width: 20px;
+  height: 20px;
+  font-size: 8.5px;
+  border-color: var(--wb-flyout-surface-bg, var(--wb-card-bg));
+}
+
+.wbc-sub-avatar-stack.is-sm .wbc-sub-avatar-pill + .wbc-sub-avatar-pill {
+  margin-left: -6px;
+}
+
+.wbc-sub-avatar-pill.is-more {
+  background: var(--wb-modal-soft);
+  color: var(--wb-text);
+}
+
+/* Subagents Split Pane */
+.wbc-subagent-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   height: 100%;
   min-height: 0;
 }
 
-/* Single panel header — identity, roster summary, state, and close affordance. */
+.wbc-sub-pane-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-line) 72%, transparent);
+}
+
+.wbc-sub-pane-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wbc-sub-stack-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: opacity 140ms ease;
+}
+
+.wbc-sub-stack-btn:hover { opacity: 0.86; }
+
+.wbc-sub-pane-title {
+  font-size: calc(13.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 660;
+  color: var(--wb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-sub-pane-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.wbc-sub-view-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--wb-modal-soft);
+  border: 1px solid color-mix(in srgb, var(--wb-line) 65%, transparent);
+}
+
+.wbc-sub-view-tab {
+  border: 0;
+  border-radius: 7px;
+  padding: 3px 9px;
+  background: transparent;
+  color: var(--wb-muted);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.wbc-sub-view-tab.is-active {
+  background: var(--wb-accent);
+  color: #fff;
+}
+
+/* Collapsible member filter strip */
+.wbc-sub-roster-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-line) 65%, transparent);
+}
+
+.wbc-sub-roster-strip::-webkit-scrollbar { display: none; }
+
+.wbc-sub-roster-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--wb-modal-soft);
+  color: var(--wb-text);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 540;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.wbc-sub-roster-pill:hover {
+  background: var(--wb-modal-soft-hover);
+}
+
+.wbc-sub-roster-pill.is-active {
+  background: color-mix(in srgb, var(--wb-accent) 14%, transparent);
+  color: var(--wb-accent);
+}
+
+.wbc-sub-roster-pill.is-selected {
+  background: var(--wb-card-bg);
+  border-color: var(--wb-accent);
+}
+
+.wbc-sub-roster-role {
+  color: var(--wb-faint);
+  font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
+}
+
+/* Execution wait-for-all banner */
+.wbc-sub-exec-banner {
+  flex: 0 0 auto;
+  padding: 7px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-line) 65%, transparent);
+  color: var(--wb-muted);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+}
+
+/* Member spotlight drawer (discussion stream) */
+.wbc-sub-spotlight {
+  flex: 0 0 auto;
+  padding: 9px 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--wb-line) 72%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.wbc-sub-spotlight-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wbc-sub-spotlight-id {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+}
+
+.wbc-sub-spotlight-id b {
+  color: var(--wb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-sub-spotlight-acts {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.wbc-sub-spotlight-mention {
+  border: 0;
+  border-radius: 7px;
+  padding: 3px 8px;
+  background: color-mix(in srgb, var(--wb-accent) 14%, transparent);
+  color: var(--wb-accent);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 580;
+  cursor: pointer;
+}
+
+.wbc-sub-handle {
+  font-family: var(--mono, "IBM Plex Mono", monospace);
+  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-sub-role-badge,
+.wbc-sub-route-badge {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--wb-modal-soft);
+  color: var(--wb-muted);
+  font-size: calc(10px * var(--wb-ui-font-scale, 1));
+  font-weight: 560;
+  flex: 0 0 auto;
+}
+
+/* Member cards list (Discussion Members tab & Execution mode) */
+.wbc-sub-members-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 2px 14px;
+  scrollbar-width: thin;
+}
+
+.wbc-sub-member-card {
+  border-radius: 13px;
+  border: 1px solid var(--wb-line);
+  background: var(--wb-flyout-surface-bg, var(--wb-control-bg));
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.wbc-sub-member-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wbc-sub-member-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wbc-sub-member-title {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.wbc-sub-member-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wbc-sub-member-name-row b {
+  font-family: var(--mono, "IBM Plex Mono", monospace);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  font-weight: 660;
+  color: var(--wb-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbc-sub-member-metrics {
+  font-family: var(--mono, "IBM Plex Mono", monospace);
+  font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-faint);
+}
+
+.wbc-sub-member-card .wbc-subagent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.wbc-sub-prompt-box {
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--wb-line) 85%, transparent);
+  background: var(--wb-card-bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wbc-sub-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+}
+
+.wbc-sub-box-label {
+  font-family: var(--mono, "IBM Plex Mono", monospace);
+  color: var(--wb-faint);
+  font-weight: 620;
+}
+
+.wbc-sub-box-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.wbc-sub-box-muted-btn,
+.wbc-sub-box-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+  cursor: pointer;
+}
+
+.wbc-sub-box-muted-btn { color: var(--wb-muted); }
+.wbc-sub-box-muted-btn:hover { color: var(--wb-text); }
+.wbc-sub-box-link { color: var(--wb-accent); }
+.wbc-sub-box-link:hover { text-decoration: underline; }
+
+.wbc-sub-box-text {
+  color: var(--wb-text);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wbc-sub-output-md {
+  color: var(--wb-text);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  line-height: 1.55;
+}
+
+.wbc-sub-output-md > :first-child { margin-top: 0; }
+.wbc-sub-output-md > :last-child { margin-bottom: 0; }
+
+.is-clamp-2,
+.is-clamp-3 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.is-clamp-2 { -webkit-line-clamp: 2; }
+.is-clamp-3 { -webkit-line-clamp: 3; }
+
+.wbc-sub-error-box {
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--wb-red) 35%, transparent);
+  background: color-mix(in srgb, var(--wb-red) 9%, transparent);
+  color: var(--wb-red);
+  padding: 7px 10px;
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+/* Reused floating glass main composer inside Discussion split pane */
+.wbc-subagent-stream.has-composer {
+  padding-bottom: 136px;
+}
+
+.wbc-composer.wbc-sub-composer-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 4px 2px 2px;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.wbc-sub-composer-box {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wbc-sub-composer-input {
+  min-height: 38px;
+  max-height: 120px;
+}
+
+.wbc-sub-composer-error {
+  color: var(--wb-red);
+  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+}
+
+.wbc-sub-composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.wbc-sub-composer-targets {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wbc-sub-composer-targets::-webkit-scrollbar { display: none; }
+
+.wbc-sub-target-pill {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--wb-modal-soft);
+  color: var(--wb-muted);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 540;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.wbc-sub-target-pill:hover {
+  background: var(--wb-modal-soft-hover);
+  color: var(--wb-text);
+}
+
+.wbc-sub-target-pill.is-active {
+  background: color-mix(in srgb, var(--wb-accent) 15%, transparent);
+  color: var(--wb-accent);
+}
+
+.wbc-sub-send-btn {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+
+.wbc-sub-readonly-note {
+  flex: 0 0 auto;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--wb-modal-soft);
+  color: var(--wb-faint);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  text-align: center;
+}
+
+/* User bubbles in discussion stream */
+.wbc-subagent-msg.is-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  padding: 4px 0;
+}
+
+.wbc-subagent-user-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(10.5px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-faint);
+}
+
+.wbc-subagent-user-head b {
+  color: var(--wb-text);
+  font-weight: 640;
+}
+
+.wbc-subagent-bubble.is-user {
+  max-width: 86%;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--wb-modal-soft);
+  border-color: var(--wb-line);
+}
+
+/* Legacy single panel header retained for compatibility */
 .wbc-subagent-bar {
   flex: 0 0 auto;
   display: flex;

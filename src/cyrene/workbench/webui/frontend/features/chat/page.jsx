@@ -157,6 +157,39 @@ function wbcFloatingBrowserVisible(isActive, hasActiveBrowser, browserTabOpen, p
   return Boolean(isActive && hasActiveBrowser && !browserTabOpen && paneCardCount === 1);
 }
 
+function wbcIsVisibleComposerBox(box) {
+  if (!box || box.isConnected === false) return false;
+  if (typeof box.closest === "function" && box.closest(".workbench-stable-surface.is-hidden")) return false;
+  if (typeof box.getClientRects === "function" && box.getClientRects().length === 0) return false;
+  return true;
+}
+
+function wbcComposerFromDropNode(root, node) {
+  if (!node || typeof node.closest !== "function" || !root.contains(node)) return null;
+  var directBox = node.closest(".wbc-composer-box");
+  if (directBox && root.contains(directBox) && wbcIsVisibleComposerBox(directBox)) return directBox;
+  var pane = node.closest(".wbc-chat-split, .wbc-main");
+  var paneBox = pane && root.contains(pane) ? pane.querySelector(".wbc-composer-box") : null;
+  return wbcIsVisibleComposerBox(paneBox) ? paneBox : null;
+}
+
+function wbcResolveDropTargetComposer(root, dropEvent) {
+  if (!root || typeof root.querySelector !== "function") return null;
+  var canHitTest = Boolean(
+    dropEvent && typeof document !== "undefined" && typeof document.elementsFromPoint === "function"
+    && Number.isFinite(dropEvent.clientX) && Number.isFinite(dropEvent.clientY)
+  );
+  if (canHitTest) {
+    var nodes = document.elementsFromPoint(dropEvent.clientX, dropEvent.clientY) || [];
+    for (var i = 0; i < nodes.length; i += 1) {
+      var matched = wbcComposerFromDropNode(root, nodes[i]);
+      if (matched) return matched;
+    }
+  }
+  var primaryBox = root.querySelector(".wbc-main .wbc-composer-box") || root.querySelector(".wbc-composer-box");
+  return wbcIsVisibleComposerBox(primaryBox) ? primaryBox : null;
+}
+
 function WorkbenchChatPage({ active, project, modelOverride, railOverride, isolated, assistantBrowserRequest, onAssistantBrowserOpened, requestedChatId, requestedChatRevision, protectedChatId, renderConversation, companionRightPane, hideConversationPanel, workspaceContent, onActivateWorkspace, newChatRequestId, pinnedSessions, onActiveChatChange, onActiveChatIdChange, onChatsChange, onWorkspaceTabsChange, workspaceTabRequest, onWorkspaceTabRequestHandled, navCollapsed, onToggleNavCollapsed, collapseControl, moduleDock }) {
   workbenchServices.i18n().use();
   var dataStore = workbenchServices.data();
@@ -200,6 +233,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   var beginChatListRequest = requestSequencer.beginList;
   var isCurrentChatListRequest = requestSequencer.isCurrentList;
   var [activeChatId, setActiveChatId] = useWbcState("");
+  var [focusedSubagentId, setFocusedSubagentId] = useWbcState("");
   var pinnedPlacement = usePinnedAssistantCards(isActive, activeChatId);
   var { cards: pinnedCards, error: pinnedCardsError } = pinnedPlacement;
   var activeChatIdRef = useWbcRef("");
@@ -802,15 +836,24 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   // A topbar context-menu action can navigate to another conversation and
   // reveal one of its resources in the same operation.
   var pendingTopbarResourceRef = useWbcRef(null);
-  var chatFileDropActive = useWorkbenchFileDrop(function (files) {
+  var chatFileDropActive = useWorkbenchFileDrop(function (files, dropEvent) {
     try {
-      window.dispatchEvent(new CustomEvent("cyrene:add-chat-attachments", { detail: { files: files } }));
+      var targetComposer = wbcResolveDropTargetComposer(pageRef.current, dropEvent);
+      window.dispatchEvent(new CustomEvent("cyrene:add-chat-attachments", {
+        detail: {
+          files: files,
+          targetComposer: targetComposer,
+          targetChatId: targetComposer ? undefined : (activeChatIdRef.current || ""),
+          targetDraftNamespace: targetComposer ? undefined : (renderConversation ? "personal-assistant:" : ""),
+        },
+      }));
     } catch (e) {}
   }, !!(isActive && project));
 
   function pageResourceContext() {
     return {
       projectId: projectId, model: model, activeChatIdRef: activeChatIdRef,
+      chatCache: chatCache,
       setViewerFile: setViewerFile, setSideTab: setSideTab, setSideVisible: setSideVisible,
       setBrowserActiveByChat: setBrowserActiveByChat,
       setBrowserWindowModeByChat: setBrowserWindowModeByChat,
@@ -1095,6 +1138,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
     }
     var controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
     var requestOptions = controller ? { signal: controller.signal } : {};
+    setFocusedSubagentId("");
     var cachedSubagents = chatCache.subagents[activeChatId] || null;
     // Switching back to a recently viewed project paints its cached transcript
     // immediately. The requests below still refresh it in the background.
@@ -2001,6 +2045,14 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   var splitChatId = splitResource && splitResource.type === "chat" ? String(splitResource.payload || "") : "";
   var paneLayout = paneLayoutFor(activeChatId);
   var paneLayoutProjectionKey = JSON.stringify(paneLayout);
+  var subagentSplitOpen = splitSubagents || paneLayoutProjectionKey.indexOf('"kind":"subagents"') >= 0;
+  function applySubagentDataForChat(targetChatId, nextPayload) {
+    if (!nextPayload || typeof nextPayload !== "object") return;
+    if (targetChatId) chatCache.subagents[targetChatId] = nextPayload;
+    if (!targetChatId || activeChatIdRef.current === targetChatId) {
+      setSubagentData(nextPayload);
+    }
+  }
   var workspaceTabsProjectionKey = JSON.stringify(paneLayoutsByChat);
   var terminalTabsProjectionKey = terminals.map(function (terminal) {
     return String(terminal && terminal.id || "") + ":" + String(terminal && (terminal.displayTitle || terminal.title) || "");
@@ -2303,6 +2355,13 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
           if (side === "right") return openContentFromPaneCard(card, "file", file);
           openPaneContent("file", file, { sourceCardId: card.id });
         }} onOpenBoost={payload => openContentFromPaneCard(card, "boost", payload)}
+        subagentData={subagentData}
+        subagentSplitOpen={subagentSplitOpen}
+        onOpenSubagents={function (payload) {
+          var nextFocus = String(payload && payload.agentId || "");
+          setFocusedSubagentId(nextFocus);
+          openContentFromPaneCard(card, "subagents", true);
+        }}
         onOpenDroppedChat={function (chatId) {
           if ((chatsRef.current || []).some(function (item) {
             return String(item && item.id || "") === String(chatId || "");
@@ -2660,7 +2719,7 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         />;
       } else if (card.kind === "subagents") {
         content = <aside className="wbc-side-agent-split wbc-subagents-split" aria-label={wbcT("workbenchChat.subagents", "Subagents")}>
-          <div className="wbc-resource-split-body wbc-subagents-split-body"><WbcSubagentsTab data={subagentData} loading={subagentLoading} onSelectRound={function (roundId) { loadSubagents(paneOwnerChatId, roundId); }} onClose={close} /></div>
+          <div className="wbc-resource-split-body wbc-subagents-split-body"><WbcSubagentsTab data={subagentData} loading={subagentLoading} chatId={paneOwnerChatId} focusedAgentId={focusedSubagentId} onSelectRound={function (roundId) { loadSubagents(paneOwnerChatId, roundId); }} onDataChange={function (nextPayload) { applySubagentDataForChat(paneOwnerChatId, nextPayload); }} onClose={close} /></div>
         </aside>;
       } else if (card.kind === "terminal") {
         var TerminalPane = terminalModule.Pane;
@@ -2990,8 +3049,11 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
         open={splitSubagents}
         data={subagentData}
         loading={subagentLoading}
+        chatId={activeChatId}
+        focusedAgentId={focusedSubagentId}
         width={sideAgentSplitWidth}
         onSelectRound={function (roundId) { loadSubagents(activeChatId, roundId); }}
+        onDataChange={function (nextPayload) { applySubagentDataForChat(activeChatId, nextPayload); }}
         onResize={resizeSideAgentSplit}
         onClose={closeResourceSplit}
         splitSide={splitSide}

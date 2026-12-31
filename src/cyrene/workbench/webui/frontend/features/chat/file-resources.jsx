@@ -46,10 +46,9 @@ function wbcUnknownAgentActivity(event) {
 function wbcDownloadLink(file, overrides) {
   var url = file && file.url;
   if (!url) return null;
-  var baseClass = "wb-btn ghost";
   var extraClass = overrides && overrides.className;
   var attrs = {
-    className: extraClass ? baseClass + " " + extraClass : baseClass,
+    className: extraClass || "wb-btn ghost",
     href: url,
     download: (file.name && file.name.trim()) ? file.name : true,
     title: wbcT("workbenchChat.download", "Download"),

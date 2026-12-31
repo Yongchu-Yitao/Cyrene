@@ -89,6 +89,9 @@ function wbcSubagentStatusText(status) {
     resumed: wbcT("workbenchChat.subagent.status.resumed", "Resumed"),
     waiting: wbcT("workbenchChat.subagent.status.waiting", "Waiting"),
     done: wbcT("workbenchChat.subagent.status.done", "Done"),
+    incomplete: wbcT("workbenchChat.subagent.status.incomplete", "Partial"),
+    failed: wbcT("workbenchChat.subagent.status.failed", "Failed"),
+    cancelled: wbcT("workbenchChat.subagent.status.cancelled", "Cancelled"),
     timeout: wbcT("workbenchChat.subagent.status.timeout", "Timed out"),
   };
   return labels[key] || key || wbcT("workbenchChat.subagent.status.unknown", "Unknown");
@@ -97,8 +100,8 @@ function wbcSubagentStatusText(status) {
 function wbcSubagentStatusClass(status) {
   var key = String(status || "").trim().toLowerCase();
   if (key === "running" || key === "resumed") return "running";
-  if (key === "waiting") return "waiting";
-  if (key === "timeout") return "error";
+  if (key === "waiting" || key === "incomplete") return "waiting";
+  if (key === "timeout" || key === "failed" || key === "cancelled") return "error";
   return "done";
 }
 

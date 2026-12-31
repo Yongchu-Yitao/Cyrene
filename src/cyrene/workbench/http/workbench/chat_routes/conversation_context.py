@@ -35,6 +35,40 @@ def _register_context_read_routes(
             return _not_found(exc)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
+    @router.post("/api/workbench/chats/{chat_id}/subagents/messages")
+    async def api_workbench_chat_subagent_messages(chat_id: str, request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        content = body.get("content") if isinstance(body, dict) else ""
+        to = body.get("to") if isinstance(body, dict) else "all"
+        discussion_id = body.get("discussionId") if isinstance(body, dict) else ""
+        try:
+            payload = await context_queries.send_subagent_message(
+                chat_id,
+                content=str(content or ""),
+                to=str(to or "all"),
+                discussion_id=str(discussion_id or ""),
+            )
+        except ConversationNotFoundError as exc:
+            return _not_found(exc)
+        except ValueError as exc:
+            return localized_error_response(
+                str(exc) or "Invalid discussion message.",
+                "讨论消息内容或接收对象无效。",
+                400,
+                "invalid_subagent_message",
+            )
+        except ConversationContextUpdateError:
+            return localized_error_response(
+                "This discussion is no longer active. Send a message in the main chat to continue.",
+                "该讨论当前未在运行中，请在主对话中发送消息继续。",
+                409,
+                "subagent_discussion_inactive",
+            )
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
     @router.get("/api/workbench/chats/{chat_id}/context")
     async def api_workbench_chat_context(chat_id: str):
         """Project the Agent ContextTree into the overview panel."""

@@ -1948,7 +1948,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.1">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.2">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx"
     ).read_text(encoding="utf-8")
@@ -5076,7 +5076,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在进行的任务" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.1"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.2"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -8388,7 +8388,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.5.1" in index
+    assert "workbench.css?v=0.9.5.2" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8408,7 +8408,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.1"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.2"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8866,7 +8866,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.1"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.2"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8923,7 +8923,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.1"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.2"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -8934,16 +8934,17 @@ def test_workbench_chat_subagent_page_is_independent_and_localized():
 
     assert 'id: "subagents"' in source
     assert "function WbcSubagentsTab" in source
+    assert "function WbcSubagentsInlineCard" in source
     assert '"/subagents" + query' in source
     assert "AgentGroupChat" not in source
     assert ".wbc-subagent-page" in styles
-    assert ".agent-chat-" not in styles.split("/* Workbench-only subagent page.", 1)[1].split("/* 计划 tab", 1)[0]
+    assert ".agent-chat-" not in styles.split("/* Workbench-only subagent UI", 1)[1].split("/* 计划 tab", 1)[0]
     assert not classic_chat.exists()
 
-    subagent_view = source.split("function WbcSubagentsTab", 1)[1].split("// Prefer the durable chat plan.", 1)[0]
+    subagent_view = source.split("function WbcSubagentsTab", 1)[1].split("export { WbcSubagentsInlineCard", 1)[0]
     assert "activeRound.title" not in subagent_view
     assert 'wbcT("workbenchChat.subagent.roundNumber", "Round {n}"' in subagent_view
-    assert 'className="wbc-subagent-bar-actions"' in subagent_view
+    assert 'className="wbc-sub-pane-head-right"' in subagent_view
     assert 'onClose={onClose}' in subagent_view
 
     result = _run_workbench_i18n_js(
@@ -10835,7 +10836,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.1">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.2">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

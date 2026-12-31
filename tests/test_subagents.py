@@ -872,3 +872,508 @@ def test_inbox_dedup_survives_unread_counter_failure(tmp_path, monkeypatch):
         assert inbox.get_unread_count("main", session_id="chat") == 0
 
     run(scenario())
+
+
+def test_multiple_subagents_wait_for_all_and_wake_main_once_without_summary_child(
+    tmp_path,
+    monkeypatch,
+):
+    async def scenario() -> None:
+        monkeypatch.setattr(inbox, "INBOX_DIR", tmp_path / "inbox")
+        plugin_directory = tmp_path / "plugin_impl"
+        copy_subagent_pack(plugin_directory)
+        main_inbox_wakeups: list[str] = []
+        child_finish_delays = {"worker_a": 0.01, "worker_b": 0.06, "worker_c": 0.12}
+
+        async def model(arguments, context):
+            if context.data.get("model_call_kind") == "permission":
+                return allow()
+            agent_id = str(context.data.get("agent_id") or "main")
+            last = arguments["messages"][-1]
+            if agent_id != "main":
+                await asyncio.sleep(child_finish_delays.get(agent_id, 0.01))
+                return answer(f"evidence from {agent_id}")
+
+            if last["role"] == "user":
+                content = str(last["content"])
+                if content.split("\n\n", 1)[0] == "research three tracks":
+                    return {
+                        "content": "",
+                        "reasoning": "",
+                        "tool_calls": [
+                            {
+                                "id": f"spawn-{wid}",
+                                "name": "toolbox",
+                                "arguments": {
+                                    "operation": "invoke",
+                                    "name": "spawn_subagent",
+                                    "arguments": {"agent_id": wid, "task": f"task {wid}"},
+                                },
+                            }
+                            for wid in ("worker_a", "worker_b", "worker_c")
+                        ],
+                        "model": "fake",
+                    }
+                if "(result)" in content:
+                    main_inbox_wakeups.append(content)
+                    return answer("single final integrated answer")
+                raise AssertionError(content)
+
+            return answer("waiting for subagents")
+
+        session = AgentSession(
+            tmp_path / "data",
+            tmp_path / "workspace",
+            plugin_directory,
+            tree_id="multi-worker-chat",
+            registry=model_registry(model),
+            plugin_context_data={"session_id": "multi-worker-chat"},
+        )
+        bridge = WorkbenchSessionBridge(session)
+        published: list[dict] = []
+
+        async def publish(event: dict) -> None:
+            published.append(event)
+
+        try:
+            result = await bridge.submit_result(
+                "research three tracks",
+                run_id="round-multi",
+                publish=publish,
+            )
+            assert result.text == "single final integrated answer"
+            assert [
+                event["response"]
+                for event in published
+                if event["type"] == "reply_done"
+            ] == ["single final integrated answer"]
+            # Main must wake up exactly once with all 3 worker results together,
+            # and no redundant summary_* child may be spawned.
+            assert len(main_inbox_wakeups) == 1
+            for wid in ("worker_a", "worker_b", "worker_c"):
+                assert f"evidence from {wid}" in main_inbox_wakeups[0]
+
+            subagents = session.snapshot()["subagents"]["subagents"]
+            assert [item["agent_id"] for item in subagents] == [
+                "worker_a",
+                "worker_b",
+                "worker_c",
+            ]
+            assert all(item["status"] == "done" for item in subagents)
+            assert inbox.get_unread_count("main", session_id="multi-worker-chat") == 0
+        finally:
+            session.close()
+
+    run(scenario())
+
+
+def test_query_round_exposes_ready_for_delivery_and_waiting_note(tmp_path, monkeypatch):
+    async def scenario() -> None:
+        monkeypatch.setattr(inbox, "INBOX_DIR", tmp_path / "inbox")
+        plugin_directory = tmp_path / "plugin_impl"
+        copy_subagent_pack(plugin_directory)
+        fast_done = threading.Event()
+        release_slow = threading.Event()
+
+        async def model(arguments, context):
+            if context.data.get("model_call_kind") == "permission":
+                return allow()
+            agent_id = str(context.data.get("agent_id") or "main")
+            if agent_id == "main":
+                return answer("main reply")
+            if agent_id == "fast":
+                fast_done.set()
+                return answer("fast output")
+            await asyncio.to_thread(release_slow.wait, 5)
+            return answer("slow output")
+
+        session = AgentSession(
+            tmp_path / "data",
+            tmp_path / "workspace",
+            plugin_directory,
+            tree_id="query-live-chat",
+            registry=model_registry(model),
+            plugin_context_data={"session_id": "query-live-chat"},
+        )
+        manager = session.plugin_services["subagents"]
+        runtime = PluginRuntime(session.registry)
+        try:
+            session.submit("seed", run_id="live-round")
+            await session.drain()
+            await manager.spawn("main", "fast", "quick task")
+            await manager.spawn("main", "slow", "slow task")
+            assert await asyncio.to_thread(fast_done.wait, 2)
+            # Wait briefly for the fast child session to transition to idle.
+            deadline = asyncio.get_running_loop().time() + 2.0
+            while not manager._sessions["fast"].is_idle and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.01)
+
+            tool_ctx = PluginContext(
+                workspace=tmp_path / "workspace",
+                data={"agent_id": "main", "language": "en"},
+                services={"subagents": manager},
+            )
+            queried = await runtime.call(
+                "toolbox",
+                {"operation": "invoke", "name": "query_round", "arguments": {}},
+                tool_ctx,
+            )
+            payload = json.loads(queried.value["result"])
+            by_id = {item["agent_id"]: item for item in payload["subagents"]}
+            assert by_id["fast"].get("ready_for_delivery") is True
+            assert by_id["slow"].get("ready_for_delivery") is not True
+            assert "Stop polling" in payload.get("waiting_note", "")
+        finally:
+            release_slow.set()
+            await session.drain()
+            session.close()
+
+    run(scenario())
+
+
+def test_chat_run_forwards_subagent_events_to_global_sse_bus():
+    from cyrene.observability import debug
+    from cyrene.workbench.chat.chat_runs import ChatRun
+
+    async def scenario() -> None:
+        received: list[dict] = []
+        stream = debug.subscribe(session_id="chat-sse-1")
+
+        async def collect() -> None:
+            async for item in stream:
+                if item.get("type") == "heartbeat":
+                    continue
+                received.append(item)
+                if len(received) >= 2:
+                    break
+
+        task = asyncio.create_task(collect())
+        await asyncio.sleep(0)
+        try:
+            chat_run = ChatRun(
+                "chat-sse-1",
+                {"type": "ack", "runId": "run-sse-1", "chatId": "chat-sse-1"},
+            )
+            await chat_run.publish({
+                "type": "subagent_update",
+                "agent_id": "worker_a",
+                "status": "running",
+                "task": "check docs",
+            })
+            await chat_run.publish({
+                "type": "agent_comm",
+                "from": "worker_a",
+                "to": "worker_b",
+                "content": "found issue",
+            })
+            await asyncio.wait_for(task, timeout=2.0)
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await stream.aclose()
+
+        types = [(item.get("type"), item.get("session_id")) for item in received]
+        assert ("subagent_update", "chat-sse-1") in types
+        assert ("agent_comm", "chat-sse-1") in types
+
+    run(scenario())
+
+
+def test_discussion_idle_wait_does_not_exhaust_wall_time_and_batches_peer_messages(
+    tmp_path,
+    monkeypatch,
+):
+    from datetime import datetime, timedelta, timezone
+
+    async def scenario() -> None:
+        monkeypatch.setattr(inbox, "INBOX_DIR", tmp_path / "inbox")
+        plugin_directory = tmp_path / "plugin_impl"
+        copy_subagent_pack(plugin_directory)
+        peer_inbox_batches: dict[str, list[str]] = {"rt_host": [], "p1": [], "p2": []}
+        main_wakeups: list[str] = []
+
+        async def model(arguments, context):
+            if context.data.get("model_call_kind") == "permission":
+                return allow()
+            agent_id = str(context.data.get("agent_id") or "main")
+            last = arguments["messages"][-1]
+            if agent_id == "main":
+                content = str(last.get("content") or "")
+                if last["role"] == "user" and "(result)" in content:
+                    main_wakeups.append(content)
+                    return answer("discussion synthesis complete")
+                return answer("seeded")
+
+            if last["role"] == "user":
+                content = str(last.get("content") or "")
+                if "Message received through the agent inbox:" in content:
+                    peer_inbox_batches[agent_id].append(content)
+                    return answer(f"{agent_id} responded to batch")
+                return answer(f"{agent_id} opening")
+            return answer(f"{agent_id} done")
+
+        session = AgentSession(
+            tmp_path / "data",
+            tmp_path / "workspace",
+            plugin_directory,
+            tree_id="disc-idle-chat",
+            registry=model_registry(model),
+            plugin_context_data={"session_id": "disc-idle-chat"},
+        )
+        manager = session.plugin_services["subagents"]
+        try:
+            session.submit("seed", run_id="disc-round")
+            await session.drain()
+            await manager.spawn(
+                "main",
+                "rt_host",
+                "lead discussion",
+                mode="discussion",
+                role="moderator",
+                discussion_id="table-1",
+            )
+            await manager.spawn(
+                "main",
+                "p1",
+                "join discussion",
+                mode="discussion",
+                role="participant",
+                discussion_id="table-1",
+            )
+            await manager.spawn(
+                "main",
+                "p2",
+                "join discussion",
+                mode="discussion",
+                role="participant",
+                discussion_id="table-1",
+            )
+            # Wait for all three children to finish turn 1 and go idle.
+            for aid in ("rt_host", "p1", "p2"):
+                child = manager._sessions[aid]
+                deadline = asyncio.get_running_loop().time() + 5.0
+                while not child.is_idle and asyncio.get_running_loop().time() < deadline:
+                    await asyncio.sleep(0.01)
+
+            # Simulate 20 minutes of main-agent delay (well past 600s discussion wall limit)
+            # while children sat idle with two peer messages queued for rt_host.
+            twenty_min_ago = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
+            twenty_min_ago_ts = (datetime.now(timezone.utc) - timedelta(minutes=20)).timestamp()
+            with manager._lock:
+                for aid in ("rt_host", "p1", "p2"):
+                    manager._records[aid].lease_started_at = twenty_min_ago
+                    manager._idle_since[aid] = twenty_min_ago_ts
+            await manager.send("p1", "rt_host", "point from p1", effect_key="k1")
+            await manager.send("p2", "rt_host", "point from p2", effect_key="k2")
+
+            await asyncio.wait_for(session.drain(), timeout=10.0)
+
+            # rt_host must receive BOTH peer messages in ONE batch without timing out.
+            assert len(peer_inbox_batches["rt_host"]) == 1
+            assert "point from p1" in peer_inbox_batches["rt_host"][0]
+            assert "point from p2" in peer_inbox_batches["rt_host"][0]
+
+            records = {item["agent_id"]: item for item in manager.query()["subagents"]}
+            assert records["rt_host"]["status"] == "done"
+            assert records["p1"]["status"] == "done"
+            assert records["p2"]["status"] == "done"
+            # Main must be woken up exactly once with all 3 discussion results.
+            assert len(main_wakeups) == 1
+            for expected in ("rt_host responded to batch", "p1 opening", "p2 opening"):
+                assert expected in main_wakeups[0]
+        finally:
+            session.close()
+
+    run(scenario())
+
+
+def test_send_user_discussion_message_records_transcript_and_wakes_peers(tmp_path, monkeypatch):
+    async def scenario() -> None:
+        monkeypatch.setattr(inbox, "INBOX_DIR", tmp_path / "inbox")
+        plugin_directory = tmp_path / "plugin_impl"
+        copy_subagent_pack(plugin_directory)
+        received_by: dict[str, list[str]] = {"rt_host": [], "rt_p1": []}
+        events: list[dict] = []
+
+        async def model(arguments, context):
+            if context.data.get("model_call_kind") == "permission":
+                return allow()
+            agent_id = str(context.data.get("agent_id") or "main")
+            last = arguments["messages"][-1]
+            text = str(last.get("content") or "")
+            if agent_id == "main":
+                return answer("main ok")
+            if "[from user]" in text:
+                received_by[agent_id].append(text)
+                return answer(f"{agent_id} replied to user")
+            return answer(f"{agent_id} opening")
+
+        session = AgentSession(
+            tmp_path / "data",
+            tmp_path / "workspace",
+            plugin_directory,
+            tree_id="disc-user-join",
+            registry=model_registry(model),
+            plugin_context_data={
+                "session_id": "disc-user-join",
+                "runtime_event_writer": lambda payload: events.append(dict(payload)),
+            },
+        )
+        manager = session.plugin_services["subagents"]
+        try:
+            session.submit("seed", run_id="disc-join-round")
+            await session.drain()
+            await manager.spawn(
+                "main",
+                "rt_host",
+                "Host prompt",
+                mode="discussion",
+                role="moderator",
+                discussion_id="topic_live",
+            )
+            await manager.spawn(
+                "main",
+                "rt_p1",
+                "Participant prompt",
+                mode="discussion",
+                role="participant",
+                discussion_id="topic_live",
+            )
+            await session.drain()
+
+            # User posts directly into the discussion (to all participants).
+            sent = await manager.send_user_discussion_message(
+                "What about long-term trade impact?",
+                to="all",
+                discussion_id="topic_live",
+            )
+            assert sent["message"]["from"] == "user"
+            assert sent["message"]["to"] == "all"
+            assert sent["message"]["type"] == "user"
+            assert set(sent["delivered"]) == {"rt_host", "rt_p1"}
+
+            # Follow-up background drive wakes both participants cleanly.
+            deadline = asyncio.get_running_loop().time() + 5.0
+            while (
+                (not received_by["rt_host"] or not received_by["rt_p1"])
+                and asyncio.get_running_loop().time() < deadline
+            ):
+                await asyncio.sleep(0.02)
+
+            assert any("long-term trade impact" in item for item in received_by["rt_host"])
+            assert any("long-term trade impact" in item for item in received_by["rt_p1"])
+
+            snapshot = manager.query()
+            transcript = snapshot["discussions"][0]["transcript"]
+            user_entries = [m for m in transcript if m.get("from") == "user"]
+            assert len(user_entries) == 1
+            assert user_entries[0]["to"] == "all"
+            assert user_entries[0]["type"] == "user"
+            assert any(
+                e.get("type") == "agent_comm" and e.get("from") == "user" and e.get("to") == "all"
+                for e in events
+            )
+        finally:
+            session.close()
+
+    run(scenario())
+
+
+def test_conversation_context_subagents_collapses_broadcasts_and_projects_metadata():
+    from cyrene.workbench.chat.conversation_context_service import (
+        ConversationContextQueryService,
+    )
+
+    async def scenario() -> None:
+        service = object.__new__(ConversationContextQueryService)
+
+        async def _chat(chat_id: str):
+            return {"id": chat_id}
+
+        async def _agent_state(chat_id: str):
+            return {
+                "subagents": {
+                    "rt_host": {
+                        "task": "Moderate the discussion cleanly.",
+                        "status": "running",
+                        "mode": "discussion",
+                        "role": "moderator",
+                        "discussion_id": "maga_live",
+                        "round_id": "r1",
+                        "metrics": {"model_turns": 3, "tool_calls": 4, "messages": 2},
+                        "result": "",
+                    },
+                    "rt_p1": {
+                        "task": "Represent viewpoint 1.",
+                        "status": "waiting",
+                        "mode": "discussion",
+                        "role": "participant",
+                        "discussion_id": "maga_live",
+                        "round_id": "r1",
+                        "metrics": {"model_turns": 2, "tool_calls": 1, "messages": 1},
+                        "result": "summary",
+                    },
+                },
+                "subagentHistory": [],
+                "subagentDiscussions": {
+                    "maga_live": {
+                        "discussion_id": "maga_live",
+                        "round_id": "r1",
+                        "transcript": [
+                            {
+                                "id": "m1",
+                                "effect_key": "eff1:rt_p1",
+                                "from": "rt_host",
+                                "to": "rt_p1",
+                                "content": "Opening question to everyone",
+                                "type": "message",
+                                "round_id": "r1",
+                                "discussion_id": "maga_live",
+                                "created_at": "2026-12-31T14:00:00Z",
+                            },
+                            {
+                                "id": "m2",
+                                "effect_key": "eff1:rt_p2",
+                                "from": "rt_host",
+                                "to": "rt_p2",
+                                "content": "Opening question to everyone",
+                                "type": "message",
+                                "round_id": "r1",
+                                "discussion_id": "maga_live",
+                                "created_at": "2026-12-31T14:00:00Z",
+                            },
+                            {
+                                "id": "m3",
+                                "from": "user",
+                                "to": "all",
+                                "content": "Can I jump in?",
+                                "type": "user",
+                                "round_id": "r1",
+                                "discussion_id": "maga_live",
+                                "created_at": "2026-12-31T14:01:00Z",
+                            },
+                        ],
+                    }
+                },
+            }
+
+        service._chat = _chat
+        service._agent_state = _agent_state
+
+        payload = await service.subagents("chat-disc-proj", "")
+        assert payload["mode"] == "discussion"
+        assert payload["discussionId"] == "maga_live"
+        by_id = {agent["id"]: agent for agent in payload["agents"]}
+        assert by_id["rt_host"]["role"] == "moderator"
+        assert by_id["rt_host"]["metrics"]["turns"] == 3
+        assert by_id["rt_host"]["metrics"]["toolCalls"] == 4
+        # Broadcast copies m1/m2 collapsed into a single broadcast bubble!
+        assert len(payload["messages"]) == 2
+        assert payload["messages"][0]["type"] == "broadcast"
+        assert payload["messages"][0]["to"] == "all"
+        assert payload["messages"][0]["timestamp"] == "2026-12-31T14:00:00Z"
+        assert payload["messages"][1]["from"] == "user"
+        assert payload["messages"][1]["type"] == "user"
+
+    run(scenario())

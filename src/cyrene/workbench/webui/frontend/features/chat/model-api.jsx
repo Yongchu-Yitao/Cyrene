@@ -80,6 +80,10 @@ function unpackChatWindow(chat) {
       .then(payload => unpackChatWindow(payload.chat));
   }
 
+  function getChatNavigation(chatId, options) {
+    return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "/navigation", options);
+  }
+
   function getChatStatus(chatId) {
     return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "/status", { cache: "no-store" })
       .then(function (payload) { return payload.chat; });
@@ -93,10 +97,27 @@ function unpackChatWindow(chat) {
 
   function getSubagents(chatId, roundId, options) {
     if (!chatId) {
-      return Promise.resolve({ rounds: [], activeRoundId: "", agents: [], messages: [] });
+      return Promise.resolve({ rounds: [], activeRoundId: "", mode: "execution", discussionId: "", canSendMessage: false, agents: [], messages: [] });
     }
     var query = roundId ? ("?round_id=" + encodeURIComponent(roundId)) : "";
     return apiJson("/api/workbench/chats/" + encodeURIComponent(chatId) + "/subagents" + query, options);
+  }
+
+  function sendSubagentMessage(chatId, payload, options) {
+    if (!chatId) return Promise.reject(new Error("chatId is required"));
+    var body = {
+      content: String(payload && payload.content || ""),
+      to: String(payload && payload.to || "all"),
+      discussionId: String(payload && payload.discussionId || ""),
+    };
+    return apiJson(
+      "/api/workbench/chats/" + encodeURIComponent(chatId) + "/subagents/messages",
+      Object.assign({
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }, options || {})
+    );
   }
 
   function getChanges(chatId, options) {
@@ -574,9 +595,11 @@ function unpackChatWindow(chat) {
     getAgent: getAgent,
     getChat: getChat,
     getChatPage: getChatPage,
+    getChatNavigation: getChatNavigation,
     getChatStatus: getChatStatus,
     syncChat: syncChat,
     getSubagents: getSubagents,
+    sendSubagentMessage: sendSubagentMessage,
     getChanges: getChanges,
     getChangeDiff: getChangeDiff,
     getInbox: getInbox,

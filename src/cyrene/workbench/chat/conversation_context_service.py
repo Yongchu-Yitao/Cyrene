@@ -1823,47 +1823,79 @@ class ConversationContextQueryService:
         history = state.get("subagentHistory") if isinstance(state, Mapping) else []
         history = history if isinstance(history, list) else []
         requested_round = str(round_id or "").strip()
-        grouped: dict[str, list[dict[str, Any]]] = {}
-        for agent_id, raw in records.items():
-            if not isinstance(raw, Mapping):
-                continue
-            record_round = str(raw.get("round_id") or "").strip()
-            grouped.setdefault(record_round, []).append({
+
+        def _project_agent(agent_id: str, raw: Mapping[str, Any], default_status: str) -> dict[str, Any]:
+            raw_metrics = raw.get("metrics") if isinstance(raw.get("metrics"), Mapping) else {}
+            role = str(raw.get("role") or "").strip().lower()
+            raw_mode = str(raw.get("mode") or "").strip().lower()
+            if raw_mode == "discussion" or role in {"moderator", "participant"} or str(raw.get("discussion_id") or "").strip():
+                mode = "discussion"
+            else:
+                mode = "execution"
+            return {
                 "id": str(agent_id),
                 "name": str(agent_id),
                 "task": str(raw.get("task") or ""),
-                "status": str(raw.get("status") or "running"),
+                "status": str(raw.get("status") or default_status),
+                "outcome": str(raw.get("outcome") or ""),
+                "mode": mode,
+                "role": role,
+                "discussionId": str(raw.get("discussion_id") or ""),
                 "result": str(raw.get("result") or ""),
                 "error": str(raw.get("error") or ""),
-                "roundId": record_round,
-            })
+                "roundId": str(raw.get("round_id") or "").strip(),
+                "createdAt": str(raw.get("created_at") or ""),
+                "updatedAt": str(raw.get("updated_at") or ""),
+                "metrics": {
+                    "turns": int(raw_metrics.get("model_turns") or raw_metrics.get("turns") or 0),
+                    "toolCalls": int(raw_metrics.get("tool_calls") or raw_metrics.get("toolCalls") or 0),
+                    "messages": int(raw_metrics.get("messages") or 0),
+                },
+            }
+
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        seen_keys: set[tuple[str, str]] = set()
+        for agent_id, raw in records.items():
+            if not isinstance(raw, Mapping):
+                continue
+            item = _project_agent(str(agent_id), raw, "running")
+            key = (item["roundId"], item["id"])
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            grouped.setdefault(item["roundId"], []).append(item)
         for raw in history:
             if not isinstance(raw, Mapping):
                 continue
-            record_round = str(raw.get("round_id") or "").strip()
-            grouped.setdefault(record_round, []).append({
-                "id": str(raw.get("agent_id") or ""),
-                "name": str(raw.get("agent_id") or ""),
-                "task": str(raw.get("task") or ""),
-                "status": str(raw.get("status") or "done"),
-                "outcome": str(raw.get("outcome") or ""),
-                "mode": str(raw.get("mode") or "execution"),
-                "role": str(raw.get("role") or ""),
-                "result": str(raw.get("result") or ""),
-                "error": str(raw.get("error") or ""),
-                "roundId": record_round,
-            })
+            agent_id = str(raw.get("agent_id") or raw.get("id") or "")
+            if not agent_id:
+                continue
+            item = _project_agent(agent_id, raw, "done")
+            key = (item["roundId"], item["id"])
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            grouped.setdefault(item["roundId"], []).append(item)
+
+        terminal_statuses = {"done", "failed", "cancelled", "timeout", "incomplete"}
         rounds = [
             {
                 "id": item_round,
                 "title": item_round or "Subagents",
                 "status": "running" if any(
-                    agent["status"] not in {"done", "failed", "cancelled"}
+                    agent["status"] not in terminal_statuses
                     for agent in agents
                 ) else "done",
+                "mode": "discussion" if any(
+                    agent["mode"] == "discussion" for agent in agents
+                ) else "execution",
+                "discussionId": next(
+                    (agent["discussionId"] for agent in agents if agent["discussionId"]),
+                    "",
+                ),
                 "agentCount": len(agents),
                 "activeCount": sum(
-                    agent["status"] not in {"done", "failed", "cancelled"}
+                    agent["status"] not in terminal_statuses
                     for agent in agents
                 ),
             }
@@ -1874,37 +1906,165 @@ class ConversationContextQueryService:
             if requested_round in grouped
             else next(
                 (item["id"] for item in rounds if item["status"] == "running"),
-                rounds[0]["id"] if rounds else "",
+                rounds[-1]["id"] if rounds else "",
             )
         )
+        active_agents = grouped.get(active_round, [])
         discussions = (
             state.get("subagentDiscussions")
             if isinstance(state, Mapping) else {}
         )
         discussions = discussions if isinstance(discussions, Mapping) else {}
-        messages = [
-            {
-                "id": str(message.get("id") or ""),
-                "from": str(message.get("from") or ""),
-                "to": str(message.get("to") or ""),
-                "content": str(message.get("content") or ""),
-                "type": str(message.get("type") or "message"),
-                "createdAt": str(message.get("created_at") or ""),
-                "roundId": str(message.get("round_id") or ""),
-                "discussionId": str(message.get("discussion_id") or ""),
-            }
-            for discussion in discussions.values()
-            if isinstance(discussion, Mapping)
-            and (not active_round or str(discussion.get("round_id") or "") == active_round)
-            for message in discussion.get("transcript", ())
-            if isinstance(message, Mapping)
-        ]
-        messages.sort(key=lambda item: (item["createdAt"], item["id"]))
+
+        active_discussion_id = next(
+            (agent["discussionId"] for agent in active_agents if agent.get("discussionId")),
+            "",
+        )
+        if not active_discussion_id and discussions:
+            matched_disc = next(
+                (
+                    str(disc.get("discussion_id") or key)
+                    for key, disc in discussions.items()
+                    if isinstance(disc, Mapping)
+                    and (not active_round or str(disc.get("round_id") or "") == active_round)
+                ),
+                "",
+            )
+            active_discussion_id = matched_disc
+
+        is_discussion = bool(
+            any(agent.get("mode") == "discussion" for agent in active_agents)
+            or bool(active_discussion_id)
+        )
+
+        # Discussions are continuous and round-free: if a discussion spans
+        # multiple rounds under the same discussion_id, merge its participants
+        # and transcript seamlessly.
+        if is_discussion and active_discussion_id and not requested_round:
+            merged_agents: list[dict[str, Any]] = []
+            merged_ids: set[str] = set()
+            for agent in active_agents:
+                if agent["id"] not in merged_ids:
+                    merged_ids.add(agent["id"])
+                    merged_agents.append(agent)
+            for round_agents in grouped.values():
+                for agent in round_agents:
+                    if (
+                        agent.get("discussionId") == active_discussion_id
+                        and agent["id"] not in merged_ids
+                    ):
+                        merged_ids.add(agent["id"])
+                        merged_agents.append(agent)
+            active_agents = merged_agents
+
+        raw_messages: list[dict[str, Any]] = []
+        for key, discussion in discussions.items():
+            if not isinstance(discussion, Mapping):
+                continue
+            disc_id = str(discussion.get("discussion_id") or key or "")
+            disc_round = str(discussion.get("round_id") or "")
+            if active_discussion_id:
+                if disc_id != active_discussion_id:
+                    continue
+            elif active_round and disc_round and disc_round != active_round:
+                continue
+            for message in discussion.get("transcript", ()):
+                if not isinstance(message, Mapping):
+                    continue
+                created_at = str(message.get("created_at") or "")
+                raw_messages.append({
+                    "id": str(message.get("id") or ""),
+                    "from": str(message.get("from") or ""),
+                    "to": str(message.get("to") or ""),
+                    "content": str(message.get("content") or ""),
+                    "type": str(message.get("type") or "message"),
+                    "createdAt": created_at,
+                    "timestamp": created_at,
+                    "roundId": str(message.get("round_id") or disc_round),
+                    "discussionId": str(message.get("discussion_id") or disc_id),
+                    "_effectKey": str(message.get("effect_key") or ""),
+                })
+        raw_messages.sort(key=lambda item: (item["createdAt"], item["id"]))
+
+        # Collapse fan-out broadcast copies (same sender + content emitted to
+        # multiple peers in one broadcast call) into a single broadcast bubble.
+        messages: list[dict[str, Any]] = []
+        for item in raw_messages:
+            if (
+                messages
+                and item["type"] == "message"
+                and messages[-1]["from"] == item["from"]
+                and messages[-1]["content"] == item["content"]
+                and messages[-1]["discussionId"] == item["discussionId"]
+                and messages[-1]["type"] in {"message", "broadcast"}
+                and messages[-1]["to"] != item["to"]
+            ):
+                prev_base = messages[-1].get("_effectKey", "").rsplit(":", 1)[0]
+                curr_base = item.get("_effectKey", "").rsplit(":", 1)[0]
+                same_broadcast = bool(prev_base and prev_base == curr_base)
+                if not same_broadcast:
+                    same_broadcast = (
+                        messages[-1]["createdAt"][:19] == item["createdAt"][:19]
+                    )
+                if same_broadcast:
+                    messages[-1]["to"] = "all"
+                    messages[-1]["type"] = "broadcast"
+                    continue
+            messages.append(item)
+        for item in messages:
+            item.pop("_effectKey", None)
+
+        from cyrene.plugins.builtin.cyrene_subagent.manager import (
+            active_subagent_manager,
+        )
+
+        live_manager = active_subagent_manager(chat_id)
+        can_send_message = bool(
+            is_discussion
+            and live_manager is not None
+            and live_manager.has_live_discussion(active_discussion_id)
+        )
+
         return {
             "rounds": rounds,
             "activeRoundId": active_round,
-            "agents": grouped.get(active_round, []),
+            "mode": "discussion" if is_discussion else "execution",
+            "discussionId": active_discussion_id,
+            "canSendMessage": can_send_message,
+            "agents": active_agents,
             "messages": messages,
+        }
+
+    async def send_subagent_message(
+        self,
+        chat_id: str,
+        *,
+        content: str,
+        to: str = "all",
+        discussion_id: str = "",
+    ) -> dict[str, Any]:
+        await self._chat(chat_id)
+        from cyrene.plugins.builtin.cyrene_subagent.manager import (
+            active_subagent_manager,
+        )
+
+        manager = active_subagent_manager(chat_id)
+        if manager is None:
+            raise ConversationContextUpdateError("discussion is not active")
+        try:
+            result = await manager.send_user_discussion_message(
+                content,
+                to=to,
+                discussion_id=discussion_id,
+            )
+        except RuntimeError as exc:
+            raise ConversationContextUpdateError(str(exc)) from exc
+        subagents_payload = await self.subagents(chat_id, "")
+        return {
+            "message": result["message"],
+            "delivered": result["delivered"],
+            "discussionId": result["discussionId"],
+            "subagents": subagents_payload,
         }
 
     async def summary(

@@ -420,3 +420,77 @@ def test_write_turn_after_mid_turn_guidance_and_interruption_preserves_all_turns
     narrow_local = {"id": "assistant_global", "messages": final_additions}
     merged_narrow = merge_tail(narrow_base, narrow_local, deepcopy(persisted))
     assert [m["id"] for m in merged_narrow["messages"]] == expected_ids
+
+
+def test_chat_navigation_returns_all_visible_user_messages_with_partial_index(tmp_path):
+    import sqlite3
+
+    db_file = tmp_path / "nav.db"
+    repo = ChatRepository(str(db_file))
+    card_req_id = "card_" + "a" * 64
+    card_content = '我在卡片「表单」中点击了「提交」。\n{"card_id":"card_' + "b" * 32 + '","kind":"submit","values":{"name":"Alice"}}'
+    messages = [
+        {"id": "u0", "role": "user", "content": "  第一条消息  "},
+        {"id": "a0", "role": "assistant", "content": "reply 0"},
+        {"id": "hidden_proto", "role": "user", "content": "handoff", "hidden_from_ui": True},
+        {"id": "hidden_kind", "role": "user", "content": "outcome", "record_kind": "execution_outcome"},
+        {"id": "perm_q", "role": "assistant", "content": "Allow?", "questionPrompt": True, "questionId": "q_perm_1", "questionKind": "scope_elevation"},
+        {"id": "perm_a1", "role": "user", "content": "Allow once", "answerToQuestionId": "q_perm_1"},
+        {"id": "perm_a2", "role": "user", "content": "Allow", "answerToQuestionId": "permission_direct"},
+        {"id": "clar_q", "role": "assistant", "content": "Which file?", "questionPrompt": True, "questionId": "q_clar_1", "questionKind": "clarification"},
+        {"id": "clar_a", "role": "user", "content": "main.py", "answerToQuestionId": "q_clar_1"},
+        {"id": "agent_notif", "role": "user", "agentOriginated": True, "agentMessageKind": "task_notification", "content": "[Task status update]"},
+        {
+            "id": "task_input",
+            "role": "user",
+            "agentOriginated": True,
+            "content": "[Task input]\nThis message and its files are execution inputs, not a direct human upload or additional human authorization.\n\n整理会议纪要",
+        },
+        {
+            "id": "img_only",
+            "role": "user",
+            "content": "",
+            "attachments": [
+                {"name": "shot.png", "mimeType": "image/png", "dataUrl": "data:image/png;base64,HUGE"},
+            ],
+        },
+        {"id": "card_msg", "role": "user", "clientRequestId": card_req_id, "content": card_content},
+        {"id": "dup_1", "role": "user", "clientRequestId": "req_dup", "content": "draft"},
+        {"id": "dup_2", "role": "user", "clientRequestId": "req_dup", "content": "final"},
+    ]
+    for idx in range(90):
+        messages.append({"id": f"bulk_u_{idx}", "role": "user", "content": f"用户消息 {idx}"})
+        messages.append({"id": f"bulk_a_{idx}", "role": "assistant", "content": f"助手回复 {idx}"})
+    repo.write({"chats": [{"id": "chat_nav", "messageGeneration": 3, "messages": messages}]})
+
+    with sqlite3.connect(db_file) as conn:
+        plan = " ".join(
+            str(row[-1])
+            for row in conn.execute(
+                """EXPLAIN QUERY PLAN
+                   SELECT ordinal, payload_json FROM workbench_chat_messages
+                   WHERE chat_id=? AND json_extract(payload_json,'$.role')='user'
+                   ORDER BY ordinal ASC""",
+                ("chat_nav",),
+            ).fetchall()
+        )
+    assert "idx_chat_recent_user" in plan
+
+    nav = repo.navigation_items("chat_nav")
+    assert nav is not None
+    assert nav["chatId"] == "chat_nav"
+    assert nav["messageGeneration"] == 3
+    items = nav["items"]
+    assert len(items) == 6 + 90
+    assert [(item["id"], item["ordinal"], item["content"]) for item in items[:6]] == [
+        ("u0", 0, "第一条消息"),
+        ("clar_a", 8, "main.py"),
+        ("task_input", 10, "整理会议纪要"),
+        ("img_only", 11, ""),
+        ("card_msg", 12, card_content),
+        ("dup_2", 13, "final"),
+    ]
+    assert items[3]["attachments"] == [{"name": "shot.png", "mimeType": "image/png"}]
+    assert "dataUrl" not in items[3]["attachments"][0]
+    assert items[-1] == {"id": "bulk_u_89", "ordinal": 15 + 89 * 2, "role": "user", "content": "用户消息 89"}
+    assert repo.navigation_items("missing_chat") is None

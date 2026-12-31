@@ -131,6 +131,10 @@ class ChatRepository:
         from cyrene.workbench.persistence.history_window import chat_window
         return chat_window(self._database(), chat_id, limit, before, after)
 
+    def navigation_items(self, chat_id: str):
+        from cyrene.workbench.persistence.history_window import chat_navigation
+        return chat_navigation(self._database(), chat_id)
+
     def home_dialogue(self, chat_id: str):
         from cyrene.workbench.persistence.history_window import home_dialogue
         return home_dialogue(self._database(), chat_id)

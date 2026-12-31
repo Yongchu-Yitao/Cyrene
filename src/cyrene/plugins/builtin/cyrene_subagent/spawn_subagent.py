@@ -59,8 +59,13 @@ async def _tool_spawn_subagent(
     )
     return plugin_localized(
         context,
-        "Sub-agent '{agent_id}' started. Task: {task}",
-        "子 Agent '{agent_id}' 已启动。任务：{task}",
+        "Sub-agent '{agent_id}' started. Task: {task}\n"
+        "Do not poll or write the final answer yet: end your current turn once "
+        "delegation is done, and the runtime will wait for all active subagents "
+        "and wake you once with all results together.",
+        "子 Agent '{agent_id}' 已启动。任务：{task}\n"
+        "无需轮询，也不要提前给出最终回答：派发完子任务后结束当前轮即可，"
+        "系统会自动等待所有子 Agent 完成，并一次性把全部结果汇总唤醒你。",
         agent_id=agent_id,
         task=task[:80],
     )

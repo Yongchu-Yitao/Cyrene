@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -41,6 +42,8 @@ if TYPE_CHECKING:
     from cyrene.core.session import AgentSession, AgentSessionEvent
 
 
+logger = logging.getLogger(__name__)
+
 _PACK_ID = "cyrene_subagent"
 _AGENT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _MAIN_ALIASES = frozenset(
@@ -52,12 +55,16 @@ _ACTIVE_MANAGERS: weakref.WeakValueDictionary[str, Any] = weakref.WeakValueDicti
 
 def _select_inbox_batch(messages: list[dict[str, Any]], *, is_owner: bool) -> list[dict[str, Any]]:
     first = messages[0]
-    if not is_owner or len(messages) == 1 or str(first.get("type") or "") != "result":
+    first_type = str(first.get("type") or "")
+    if len(messages) == 1:
+        return [first]
+    batchable_type = "result" if is_owner else "message"
+    if first_type != batchable_type:
         return [first]
     round_id = str(first.get("round_id") or "")
     batch = [first]
     for msg in messages[1:]:
-        if str(msg.get("type") or "") != "result" or str(msg.get("round_id") or "") != round_id:
+        if str(msg.get("type") or "") != batchable_type or str(msg.get("round_id") or "") != round_id:
             break
         batch.append(msg)
     return batch
@@ -97,6 +104,9 @@ class SubagentManager:
         self._discussions: dict[str, DiscussionState] = self._load_discussions(pack_state.get("discussions"))
         self._sessions: dict[str, AgentSession] = {}
         self._unsubscribers: dict[str, Any] = {}
+        self._idle_since: dict[str, float] = {}
+        self._driving = False
+        self._followup_task: asyncio.Task[Any] | None = None
         try:
             self._event_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
@@ -246,15 +256,18 @@ class SubagentManager:
         digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
         return f"{kind}_{digest[:32]}"
 
-    async def _publish_runtime_event(self, event: Mapping[str, Any]) -> None:
-        self._event_loop = asyncio.get_running_loop()
+    def _runtime_event_writer(self) -> Any:
         raw = self.owner.plugin_context_data.get("run_context")
         run_context = raw if isinstance(raw, Mapping) else {}
-        writer = (
+        return (
             self.owner.plugin_services.get("runtime_events")
             or run_context.get("runtime_event_writer")
             or self.owner.plugin_context_data.get("runtime_event_writer")
         )
+
+    async def _publish_runtime_event(self, event: Mapping[str, Any]) -> None:
+        self._event_loop = asyncio.get_running_loop()
+        writer = self._runtime_event_writer()
         if not callable(writer):
             return
         result = writer(dict(event))
@@ -262,6 +275,19 @@ class SubagentManager:
             await result
 
     def _schedule_runtime_event(self, event: Mapping[str, Any]) -> None:
+        writer = self._runtime_event_writer()
+        if not callable(writer):
+            return
+        writer_loop = getattr(writer, "_loop", None)
+        if (
+            isinstance(writer_loop, asyncio.AbstractEventLoop)
+            and writer_loop.is_running()
+            and not writer_loop.is_closed()
+        ):
+            asyncio.run_coroutine_threadsafe(
+                self._publish_runtime_event(event), writer_loop
+            )
+            return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -430,6 +456,10 @@ class SubagentManager:
                 return
             if event.type == "session.state":
                 status = str(event.data.get("status") or "")
+                if status == "idle":
+                    self._idle_since.setdefault(agent_id, time.time())
+                elif status:
+                    self._idle_since.pop(agent_id, None)
                 if record.status in TERMINAL_STATUSES or record.status == "waiting":
                     return
                 if status:
@@ -521,6 +551,36 @@ class SubagentManager:
         except (TypeError, ValueError):
             return 0.0
 
+    @staticmethod
+    def _advance_lease_past_idle(
+        record: SubagentRecord,
+        idle_started_ts: float | None,
+    ) -> None:
+        """Exclude time a child spent idle waiting for inbox delivery."""
+        if idle_started_ts is None:
+            try:
+                idle_started_ts = datetime.fromisoformat(
+                    record.updated_at.replace("Z", "+00:00")
+                ).timestamp()
+            except (TypeError, ValueError):
+                return
+        idle_seconds = max(0.0, time.time() - idle_started_ts)
+        if idle_seconds <= 0.0:
+            return
+        try:
+            from datetime import timedelta
+
+            started = datetime.fromisoformat(
+                record.lease_started_at.replace("Z", "+00:00")
+            )
+            adjusted = started + timedelta(seconds=idle_seconds)
+            now_dt = datetime.fromisoformat(utc_now().replace("Z", "+00:00"))
+            if adjusted > now_dt:
+                adjusted = now_dt
+            record.lease_started_at = adjusted.isoformat()
+        except (TypeError, ValueError):
+            record.lease_started_at = utc_now()
+
     def _update_resource_finalization(self, record: SubagentRecord) -> None:
         if record.finalization_reason:
             return
@@ -601,6 +661,8 @@ class SubagentManager:
                 "Use send_agent_message for targeted peer coordination and broadcast "
                 "only when every peer needs the same new information. Do not send to "
                 "the main Agent; it collects your final response automatically. "
+                "Messages from `user` come directly from the human user participating "
+                "in the discussion—respond to them directly in the discussion. "
                 "Avoid greetings, acknowledgements, repeated claims, and empty status "
                 "updates."
                 f"{role_instructions}\n"
@@ -1103,6 +1165,7 @@ class SubagentManager:
                 self._persist()
         await self._publish_runtime_event({
             "type": "agent_comm",
+            "session_id": self.session_id,
             "from": sender,
             "to": target,
             "content": message,
@@ -1214,11 +1277,208 @@ class SubagentManager:
             "errors": errors,
         }
 
+    def has_live_discussion(self, discussion_id: str = "") -> bool:
+        requested = str(discussion_id or "").strip()
+        with self._lock:
+            if self._closed:
+                return False
+            for record in self._records.values():
+                if record.mode != DISCUSSION_MODE:
+                    continue
+                if requested and record.discussion_id != requested:
+                    continue
+                return True
+        return False
+
+    def _schedule_followup_drive(self) -> None:
+        with self._lock:
+            if self._closed or self._driving:
+                return
+            if self._followup_task is not None and not self._followup_task.done():
+                return
+            loop = self._event_loop
+            try:
+                running_loop = asyncio.get_running_loop()
+                loop = running_loop
+            except RuntimeError:
+                pass
+            if loop is None or loop.is_closed():
+                return
+
+            async def _run_followup() -> None:
+                try:
+                    await self.drive()
+                except Exception:
+                    logger.debug(
+                        "Follow-up discussion drive failed for session %s",
+                        self.session_id,
+                        exc_info=True,
+                    )
+
+            self._followup_task = loop.create_task(_run_followup())
+
+    async def send_user_discussion_message(
+        self,
+        content: str,
+        *,
+        to: str = "all",
+        discussion_id: str = "",
+    ) -> dict[str, Any]:
+        """Allow the human user to participate directly in a discussion room."""
+
+        message = str(content or "").strip()
+        if not message:
+            raise ValueError("content cannot be empty")
+        requested_target = str(to or "all").strip() or "all"
+        requested_discussion = str(discussion_id or "").strip()
+
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("subagent manager is closed")
+            discussion_records = [
+                record for record in self._records.values()
+                if record.mode == DISCUSSION_MODE
+                and (not requested_discussion or record.discussion_id == requested_discussion)
+            ]
+            if not discussion_records:
+                raise RuntimeError("no active discussion available")
+
+            resolved_discussion_id = requested_discussion
+            if not resolved_discussion_id:
+                active_record = next(
+                    (
+                        rec for rec in discussion_records
+                        if rec.status not in TERMINAL_STATUSES and rec.discussion_id
+                    ),
+                    None,
+                )
+                fallback_record = next(
+                    (rec for rec in discussion_records if rec.discussion_id),
+                    discussion_records[0],
+                )
+                resolved_discussion_id = (
+                    active_record.discussion_id
+                    if active_record is not None
+                    else fallback_record.discussion_id
+                )
+
+            peers = [
+                record for record in discussion_records
+                if not resolved_discussion_id
+                or record.discussion_id == resolved_discussion_id
+            ]
+            if not peers:
+                raise RuntimeError("no participants in target discussion")
+
+            if requested_target.lower() in {"all", "*"}:
+                normalized_to = "all"
+                target_records = sorted(peers, key=lambda rec: rec.agent_id)
+            else:
+                matched = next(
+                    (rec for rec in peers if rec.agent_id == requested_target),
+                    None,
+                )
+                if matched is None:
+                    raise ValueError(f"unknown discussion participant: {requested_target}")
+                normalized_to = matched.agent_id
+                target_records = [matched]
+
+            discussion_round_id = target_records[0].round_id
+            state = self._discussions.get(resolved_discussion_id)
+            if state is None and resolved_discussion_id:
+                state = DiscussionState(
+                    discussion_id=resolved_discussion_id,
+                    round_id=discussion_round_id,
+                )
+                self._discussions[resolved_discussion_id] = state
+
+        from cyrene.platform.inbox import send_message
+
+        delivered: list[str] = []
+        primary_message_id = ""
+        for record in target_records:
+            inbox_content = (
+                f"[User message to everyone in discussion {resolved_discussion_id}]\n{message}"
+                if normalized_to == "all" and resolved_discussion_id
+                else message
+            )
+            message_id = await send_message(
+                "user",
+                record.agent_id,
+                "message",
+                inbox_content,
+                round_id=record.round_id,
+                session_id=self.session_id,
+            )
+            if not message_id:
+                raise RuntimeError(f"failed to deliver user message to {record.agent_id}")
+            if not primary_message_id:
+                primary_message_id = message_id
+            delivered.append(record.agent_id)
+
+        now_iso = utc_now()
+        entry = {
+            "id": primary_message_id,
+            "from": "user",
+            "to": normalized_to,
+            "content": message,
+            "type": "user",
+            "round_id": discussion_round_id,
+            "discussion_id": resolved_discussion_id,
+            "created_at": now_iso,
+            "adds_information": True,
+        }
+        with self._lock:
+            state = self._discussions.get(resolved_discussion_id)
+            if state is not None:
+                state.no_new_info_rounds = 0
+                state.current_round_has_new_information = True
+                state.transcript.append(entry)
+        self._persist()
+        await self._publish_runtime_event({
+            "type": "agent_comm",
+            "session_id": self.session_id,
+            "from": "user",
+            "to": normalized_to,
+            "content": message,
+            "summary": message[:100].replace("\n", " "),
+            "msg_type": "user",
+            "round_id": discussion_round_id,
+            "discussion_id": resolved_discussion_id,
+            "timestamp": now_iso,
+        })
+        self._schedule_followup_drive()
+        return {
+            "message": {
+                "id": primary_message_id,
+                "from": "user",
+                "to": normalized_to,
+                "content": message,
+                "type": "user",
+                "createdAt": now_iso,
+                "timestamp": now_iso,
+                "roundId": discussion_round_id,
+                "discussionId": resolved_discussion_id,
+            },
+            "delivered": delivered,
+            "discussionId": resolved_discussion_id,
+        }
+
+    def _public_record(self, record: SubagentRecord) -> dict[str, Any]:
+        public = record.public_dict()
+        if record.status not in TERMINAL_STATUSES:
+            child = self._sessions.get(record.agent_id)
+            if child is not None and child.is_idle:
+                run_id = record.current_run_id or child.current_run_id or record.round_id
+                if child.final_output(run_id or None) is not None:
+                    public["ready_for_delivery"] = True
+        return public
+
     def query(self, round_id: str = "") -> Mapping[str, Any]:
         requested_round = str(round_id or "").strip()
         with self._lock:
             records = [
-                record.public_dict()
+                self._public_record(record)
                 for record in self._records.values()
                 if not requested_round or record.round_id == requested_round
             ]
@@ -1282,6 +1542,9 @@ class SubagentManager:
             with self._lock:
                 record = self._records[agent_id]
                 child_run_id = record.current_run_id or record.round_id
+                idle_started = self._idle_since.pop(agent_id, None)
+                if record.status not in TERMINAL_STATUSES and record.status != "waiting":
+                    self._advance_lease_past_idle(record, idle_started)
             run_id = str(message.get("round_id") or child_run_id or "")
         from cyrene.core.restore_decision import RunTerminatedError
 
@@ -1294,7 +1557,7 @@ class SubagentManager:
                     self.owner.permission_user_request
                     if (
                         agent_id == self.owner.agent_id
-                        or str(message.get("from") or "") == self.owner.agent_id
+                        or any(str(m.get("from") or "") == self.owner.agent_id for m in batch)
                     )
                     else session.permission_user_request
                 ),
@@ -1322,6 +1585,19 @@ class SubagentManager:
                     record.lease_started_at = utc_now()
                 record.touch()
             self._persist()
+            await self._publish_runtime_event({
+                "type": "subagent_update",
+                "session_id": self.session_id,
+                "runId": record.round_id,
+                "round_id": record.round_id,
+                "agent_id": record.agent_id,
+                "status": record.status,
+                "task": record.task,
+                "mode": record.mode,
+                "role": record.role,
+                "outcome": record.outcome,
+                "metrics": record.metrics.as_dict(),
+            })
         return True
 
     async def _deliver_child_inboxes(self) -> bool:
@@ -1510,7 +1786,17 @@ class SubagentManager:
         """Run children to safe turn boundaries and inject resulting main inbox."""
 
         with self._lock:
+            if self._driving:
+                return False
+            self._driving = True
             record_count = len(self._records)
+        try:
+            return await self._drive_loop(record_count)
+        finally:
+            with self._lock:
+                self._driving = False
+
+    async def _drive_loop(self, record_count: int) -> bool:
         max_cycles = (
             None
             if self.owner.max_model_calls is None
@@ -1546,9 +1832,6 @@ class SubagentManager:
             if await self._deliver_child_inboxes():
                 continue
             await self._report_finished_children()
-            await self._ensure_summary_subagents()
-            if await self._deliver_inbox(self.owner, self.owner.agent_id):
-                return True
 
             with self._lock:
                 active = any(
@@ -1557,6 +1840,8 @@ class SubagentManager:
                     for record in self._records.values()
                 )
             if not active:
+                if await self._deliver_inbox(self.owner, self.owner.agent_id):
+                    return True
                 return False
 
             # A restored record may not have opened before drive was entered.
@@ -1610,118 +1895,6 @@ class SubagentManager:
                         )
                 self._persist()
 
-    async def _ensure_summary_subagents(self) -> bool:
-        """Create one ordinary child session that synthesizes settled peer work."""
-
-        with self._lock:
-            rounds = sorted({
-                record.round_id for record in self._records.values()
-                if record.mode != SUMMARY_MODE and record.round_id
-            })
-        created = False
-        for round_id in rounds:
-            with self._lock:
-                peers = [
-                    record for record in self._records.values()
-                    if record.round_id == round_id and record.mode != SUMMARY_MODE
-                ]
-                existing_summary = any(
-                    record.round_id == round_id and record.mode == SUMMARY_MODE
-                    for record in self._records.values()
-                )
-            if (
-                len(peers) < 2
-                or existing_summary
-                or any(record.status not in TERMINAL_STATUSES for record in peers)
-            ):
-                continue
-            prompt = await self._summary_prompt(round_id, peers)
-            digest = hashlib.sha256(
-                f"{self.session_id}:{round_id}".encode("utf-8")
-            ).hexdigest()[:10]
-            agent_id = f"summary_{digest}"
-            record = SubagentRecord(
-                agent_id=agent_id,
-                tree_id=self._child_tree_id(agent_id),
-                task=prompt,
-                parent_agent_id=self.owner.agent_id,
-                round_id=round_id,
-                mode=SUMMARY_MODE,
-                current_run_id=round_id,
-                instruction_node_id=self._stable_node_id(
-                    "subagent_summary_instruction",
-                    self.session_id,
-                    round_id,
-                ),
-                authorization_request=self.owner.permission_user_request,
-                spawn_effect_key=f"summary:{round_id}",
-            )
-            with self._lock:
-                if agent_id in self._records:
-                    continue
-                self._records[agent_id] = record
-            self._persist()
-            child = self._open_session(record)
-            self._ensure_instruction(record, child)
-            created = True
-        return created
-
-    async def _summary_prompt(
-        self,
-        round_id: str,
-        peers: list[SubagentRecord],
-    ) -> str:
-        from cyrene.platform.inbox import read_messages
-
-        sections = [
-            "Synthesize the following completed subagent work into one parent-facing "
-            "answer. Preserve evidence, disagreements, partial/blocked outcomes, and "
-            "actionable conclusions. Do not invent missing facts."
-        ]
-        for record in peers:
-            transcript: list[str] = []
-            try:
-                for node in self.owner.store.get_subtree(
-                    record.tree_id,
-                    self.owner.store.get_tree(record.tree_id).root_id,
-                ):
-                    value = node.value if isinstance(node.value, Mapping) else {}
-                    role = str(value.get("role") or "")
-                    if role not in {"user", "assistant", "tool_results"}:
-                        continue
-                    content = str(value.get("content") or "").strip()
-                    if content:
-                        transcript.append(f"[{role}] {content[:4000]}")
-            except Exception:
-                transcript = []
-            sections.append(
-                f"\n## {record.agent_id}\n"
-                f"Task: {record.task}\n"
-                f"Outcome: {record.outcome or record.status}\n"
-                f"Result: {record.result or record.error}\n"
-                + "\n".join(transcript[-30:])
-            )
-        communications: list[str] = []
-        for record in peers:
-            messages = await read_messages(
-                record.agent_id,
-                mark_read=False,
-                session_id=self.session_id,
-            )
-            for message in messages:
-                if str(message.get("round_id") or "") != round_id:
-                    continue
-                communications.append(
-                    f"{message.get('from')} -> {record.agent_id}: "
-                    f"{str(message.get('content') or '')[:4000]}"
-                )
-        if communications:
-            sections.append("\n## Inter-agent inbox messages\n" + "\n".join(communications))
-        sections.append(
-            "\nWrite the integrated answer, then call quit with completion_status=completed."
-        )
-        return "\n".join(sections)
-
     async def _drain_child(self, session: AgentSession) -> None:
         with self._lock:
             record = self._records.get(session.agent_id)
@@ -1750,6 +1923,21 @@ class SubagentManager:
                     record.finalization_reason = "wall_time_exhausted"
                     record.touch()
             self._persist()
+            if record is not None:
+                await self._publish_runtime_event({
+                    "type": "subagent_update",
+                    "session_id": self.session_id,
+                    "runId": record.round_id,
+                    "round_id": record.round_id,
+                    "agent_id": record.agent_id,
+                    "status": record.status,
+                    "task": record.task,
+                    "mode": record.mode,
+                    "role": record.role,
+                    "outcome": record.outcome,
+                    "stop_reason": record.stop_reason,
+                    "metrics": record.metrics.as_dict(),
+                })
 
     def request_cancel_all(self, reason: str) -> None:
         with self._lock:
@@ -1779,6 +1967,29 @@ class SubagentManager:
         for agent_id, session in sessions:
             session.request_cancel(reason)
         self._persist()
+        for agent_id in active_ids:
+            with self._lock:
+                record = self._records.get(agent_id)
+                payload = (
+                    {
+                        "type": "subagent_update",
+                        "session_id": self.session_id,
+                        "runId": record.round_id,
+                        "round_id": record.round_id,
+                        "agent_id": record.agent_id,
+                        "status": record.status,
+                        "task": record.task,
+                        "mode": record.mode,
+                        "role": record.role,
+                        "outcome": record.outcome,
+                        "stop_reason": record.stop_reason,
+                        "metrics": record.metrics.as_dict(),
+                    }
+                    if record is not None
+                    else None
+                )
+            if payload is not None:
+                self._schedule_runtime_event(payload)
 
     async def cancel_all(self, reason: str) -> None:
         with self._lock:
@@ -1798,10 +2009,14 @@ class SubagentManager:
             if self._closed:
                 return
             self._closed = True
+            followup_task = self._followup_task
+            self._followup_task = None
             unsubscribers = tuple(self._unsubscribers.values())
             sessions = tuple(self._sessions.values())
             self._unsubscribers.clear()
             self._sessions.clear()
+        if followup_task is not None and not followup_task.done():
+            followup_task.cancel()
         for unsubscribe in unsubscribers:
             unsubscribe()
         for session in sessions:

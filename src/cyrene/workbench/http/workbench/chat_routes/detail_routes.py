@@ -233,6 +233,17 @@ def _register_chat_status_route(router, service):
         return {"chat": {key: chat.get(key) for key in ("id", "status", "runStatus", "pendingQuestion")}}
 
 
+def _register_chat_navigation_route(router, service):
+    @router.get("/api/workbench/chats/{chat_id}/navigation")
+    async def api_workbench_chat_navigation(chat_id: str):
+        navigation = await asyncio.to_thread(service.repository.navigation_items, chat_id)
+        if navigation is None:
+            return localized_error_response(
+                "Chat not found.", "未找到对话。", 404, "chat_not_found"
+            )
+        return navigation
+
+
 def _register_chat_plan_route(router, service, _routes):
     async def latest_file_plan(chat_id: str, chat: dict[str, Any]) -> dict[str, Any] | None:
         project = await asyncio.to_thread(
@@ -306,6 +317,7 @@ def _register_get_route(router: APIRouter, context: ChatRouteContext):
     _write_chats_store = service.repository.write
 
     _register_chat_status_route(router, service)
+    _register_chat_navigation_route(router, service)
     _register_chat_plan_route(router, service, _routes)
 
     @router.get("/api/workbench/chats/{chat_id}")
