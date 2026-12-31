@@ -3066,11 +3066,11 @@
     "query_round": {
       "en": {
         "name": "Query round",
-        "description": "Main agent only. List this session's subagents and status."
+        "description": "Main agent only. Inspect this session's subagents and status when needed. Do not poll in a loop waiting for completion—end your turn so the runtime can finish all subagents and deliver their results together."
       },
       "zh": {
         "name": "查询轮次",
-        "description": "列出当前会话子代理及其状态。"
+        "description": "仅主代理可用。需要时查看当前会话的子代理及状态。不要循环轮询等待完成；结束当前轮，由运行时等待全部子代理完成后统一投递结果。"
       }
     },
     "proactive.heartbeat": {
@@ -3306,11 +3306,11 @@
     "spawn_subagent": {
       "en": {
         "name": "Start subagent",
-        "description": "Main agent only. Spawn an independent execution worker or a bounded discussion participant. Workers have separate ContextTrees and share only the session-scoped agent inbox. Subagents cannot request permission elevation, so do not delegate out-of-workspace file access or privileged shell mutations to them."
+        "description": "Main agent only. Spawn an independent execution worker or a bounded discussion participant. Workers have separate ContextTrees and share only the session-scoped agent inbox. After spawning, yield your turn without polling, inspecting internal state files, or writing a premature final answer; in discussion mode, peer messages are only delivered once you yield, and the runtime wakes you once after all subagents finish. Subagents cannot request permission elevation, so do not delegate out-of-workspace file access or privileged shell mutations to them."
       },
       "zh": {
         "name": "启动子代理",
-        "description": "创建独立代理会话并交付指定子任务；子代理无权申请权限提升，不要把工作区外访问或提权 Shell 操作派给子代理。"
+        "description": "仅主代理可用。创建独立执行子代理或有界讨论成员。子代理使用独立上下文并通过当前会话的收件箱协作。创建后先结束当前轮，不要循环轮询、读取内部状态文件或提前输出最终结果；讨论消息会在让出当前轮后投递，全部子代理完成后统一汇总。子代理不能请求权限提升，不应向其委派工作区外文件访问或特权命令修改。"
       }
     },
     "submit_goal_result": {

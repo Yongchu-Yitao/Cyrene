@@ -1,6 +1,6 @@
 # 0.9.5.2 structural review
 
-Reviewed subagent discussion delivery, batching, completion and follow-up lifecycle; dedicated subagent UI; navigation index and paginated jumps; native attachment selection/upload with sender binding and expiry; composer targeting and preview controls. Preserve existing and new feature behavior. No additional local tests per user preference. Record exact reviewed scope growth below without changing global limits.
+Reviewed subagent discussion delivery, batching, completion and follow-up lifecycle; dedicated subagent UI; navigation index and paginated jumps; native attachment selection/upload with sender binding and expiry; composer targeting and preview controls. Preserve existing and new feature behavior. The user requested full local validation for this release; Python, WebUI, Electron and Android checks run together after implementation is complete. Record exact reviewed scope growth below without changing global limits.
 
 ## Reviewed Python scopes
 
@@ -43,3 +43,7 @@ Exact additions implement discussion/member/execution UI with explicit status ha
 - src/cyrene/workbench/webui/frontend/features/chat/subagents-ui.jsx::WbcSubagentBubble: decisions 20 → 52
 - src/cyrene/workbench/webui/frontend/shared/i18n/catalog-en.jsx: module_lines 4521 → 4559
 - src/cyrene/workbench/webui/frontend/shared/i18n/catalog-zh.jsx: module_lines 4521 → 4559
+
+## Local validation
+
+Full Python suite: 4485 passed, 3 skipped. WebUI: 681 passed. Electron: 195 passed. Android buildSrc tests, Python lint/structure, JavaScript structure, patch formatting and built WebUI browser-load smoke passed. Updated existing contracts for subagent projection and navigation, and synchronized English/Chinese tool descriptions; no behavior removed for validation.
