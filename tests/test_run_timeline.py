@@ -149,11 +149,13 @@ def test_group_duration_is_its_own_wall_clock_and_failure_does_not_remove_cards(
     from conftest import frontend_module_source
     source = frontend_module_source("features/chat/messages.jsx")
     helpers = "function wbcIsActivityMessage(" + source.split("function wbcIsActivityMessage(", 1)[1].split("// Read-only tool names", 1)[0]
+    helpers = frontend_module_source("features/chat/trace-timeline.mjs").split("export {", 1)[0] + "\n" + helpers
     script = f"""
 eval({json.dumps(helpers)});
 const activities = [0,1,2].map(i => ({{id:'a'+i, timelineVersion:1, activityCard:true,
   status:i===1?'failed':'completed', createdAt:'2026-01-01T00:00:0'+i+'Z',
-  startedAt:'2026-01-01T00:00:0'+i+'Z', endedAt:'2026-01-01T00:00:05Z', trace:[]}}));
+  startedAt:'2026-01-01T00:00:0'+i+'Z', endedAt:'2026-01-01T00:00:05Z',
+  trace:[{{kind:'tool',status:i===1?'failed':'completed'}}]}}));
 const grouped = wbcGroupConsecutiveActivityMessages(activities.concat([{{id:'m',content:'reply',processingDurationMs:90000}}]), null);
 process.stdout.write(JSON.stringify({{count:grouped[0].activities.length,duration:grouped[0].durationMs,active:grouped[0].active,next:grouped[1].id}}));
 """

@@ -1,11 +1,21 @@
+function wbcIsBlankReasoningText(text) {
+  return !String(text || "").replace(/[\s"'`“”‘’]/g, "");
+}
+
+function wbcDisplayReasoningText(text) {
+  var raw = String(text || "");
+  return wbcIsBlankReasoningText(raw) ? "" : raw;
+}
+
 function wbcNormalizeReasoningText(text) {
-  return String(text || "")
+  var normalized = String(text || "")
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map(function (line) { return line.trimEnd(); })
     .filter(function (line) { return !!line.trim(); })
     .join("\n")
     .trim();
+  return wbcIsBlankReasoningText(normalized) ? "" : normalized;
 }
 
 function wbcTraceTimelineItems(entries, reasoning) {
@@ -42,4 +52,4 @@ function wbcTraceTimelineItems(entries, reasoning) {
   return items;
 }
 
-export { wbcTraceTimelineItems };
+export { wbcDisplayReasoningText, wbcTraceTimelineItems };

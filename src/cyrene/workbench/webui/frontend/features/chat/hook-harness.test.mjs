@@ -52,6 +52,13 @@ export function harness(file, extras = {}) {
     dependencies.isPermissionQuestionKind = behaviorContext.module.exports.isPermissionQuestionKind;
     dependencies.isPermissionQuestion = behaviorContext.module.exports.isPermissionQuestion;
   }
+  if (!dependencies.wbcDisplayReasoningText) {
+    const timelineContext = {...context, module:{exports:{}}};
+    const timelineSrc = readFileSync(new URL("./trace-timeline.mjs", import.meta.url), "utf8");
+    vm.runInNewContext(transformSync(timelineSrc, {loader:"js", format:"cjs"}).code, timelineContext);
+    dependencies.wbcDisplayReasoningText = timelineContext.module.exports.wbcDisplayReasoningText;
+    if (!dependencies.wbcTraceTimelineItems) dependencies.wbcTraceTimelineItems = timelineContext.module.exports.wbcTraceTimelineItems;
+  }
   if (!dependencies.ensurePickerItems) {
     const pickerContext = {...context, module:{exports:{}}};
     const pickerSrc = readFileSync(new URL("./split-picker-helpers.mjs", import.meta.url), "utf8");

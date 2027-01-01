@@ -1951,7 +1951,7 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.5">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.6">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx"
     ).read_text(encoding="utf-8")
@@ -5026,7 +5026,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在进行的任务" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.5"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.6"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -7425,15 +7425,14 @@ def test_workbench_live_trace_keeps_each_llm_activity_independent():
     assert "useWbcState(0)" not in activity_card
     assert "setLockedHeight" not in activity_card
     assert "lockedTraceCount" not in activity_card
-    assert 'var hasReasoning = !!String(item.reasoning || "").trim();' in activity_card
+    assert 'var displayReasoning = wbcDisplayReasoningText(item.reasoning);' in activity_card
+    assert 'var hasReasoning = !!displayReasoning;' in activity_card
     assert "function wbcPhase1ProgressDetail(entries)" in chat
     assert 'var isCodexProvider = String(item.provider || "") === "codex_oauth";' in activity_card
     assert 'var visibleReasoning = !isCodexProvider && (hasReasoning || isPhase1) ? phase1Detail : "";' in activity_card
     assert "hasExpandableDetail" not in activity_card
     assert "toggleReasoning" not in activity_card
     assert 'provider: String(event.provider || activity.provider || "")' in chat
-    assert '!String(activity.reasoning || "").trim()' in chat
-    assert "!msg.runtimeActivityActive" in chat
     assert "activityEntries.length === 0" in chat
     assert "wbcRuntimeSegmentMessages(runtime).concat(wbcRuntimeTimelineMessages(runtime, { showReasoningPlaceholder }))" in chat
     assert "if (wbcIsActivityMessage(msg))" in chat
@@ -7448,6 +7447,8 @@ def test_workbench_live_trace_keeps_each_llm_activity_independent():
     history_renderer = chat.split("function wbcRenderHistoryMessage", 1)[1].split(
         "function WbcConversationTimeline", 1
     )[0]
+    assert 'var activityActive = msg.timelineVersion === 1 ? msg.status === "running" : !!msg.runtimeActivityActive;' in history_renderer
+    assert '!activityActive && activityEntries.length === 0 && !wbcDisplayReasoningText(activity.reasoning)' in history_renderer
     runtime_transcript = chat.split("function WbcRuntimeTranscript", 1)[1].split(
         "function WbcLiveMessage", 1
     )[0]
@@ -7514,6 +7515,7 @@ def test_workbench_groups_all_consecutive_activity_messages():
     grouping_source = "function wbcIsActivityMessage(" + source.split(
         "function wbcIsActivityMessage(", 1
     )[1].split("// Read-only tool names", 1)[0]
+    grouping_source = frontend_module_source("features/chat/trace-timeline.mjs").split("export {", 1)[0] + "\n" + grouping_source
     script = f"""
 eval({json.dumps(grouping_source)});
 const durable = [
@@ -7603,8 +7605,9 @@ def test_workbench_activity_group_has_live_and_completed_disclosure_states():
     trace_card = chat.split("function WbcTraceCard", 1)[1].split(
         "function WbcAssistantMessage", 1
     )[0]
-    assert 'if (!entries.length && !reasoningText.trim() && !live && !disclosureId) return null;' in trace_card
-    assert 'visible: message.timelineVersion === 1 || active || entries.length > 0 || hasReasoning' in chat
+    assert 'var reasoningText = wbcDisplayReasoningText(reasoning);' in trace_card
+    assert 'if (!entries.length && !reasoningText && !live && !disclosureId) return null;' in trace_card
+    assert 'visible: active || entries.length > 0 || hasReasoning || activity.llmPhase === "phase1"' in chat
     assert '"workbenchChat.activityGroup.running.command": "正在运行命令"' in i18n
     assert '"workbenchChat.activityGroup.running.reply": "正在生成回复"' in i18n
     assert '"workbenchChat.activityGroup.completedDuration": "已处理 {duration}"' in i18n
@@ -8344,7 +8347,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.5.5" in index
+    assert "workbench.css?v=0.9.5.6" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8364,7 +8367,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.5"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.6"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8800,7 +8803,7 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.5"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.6"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
@@ -8859,7 +8862,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.5"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.6"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -10656,7 +10659,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.5">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.6">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

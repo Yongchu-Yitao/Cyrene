@@ -647,3 +647,14 @@ test("runPaneSwapTransition clears data-pane-swapping if commit throws", () => {
   assert.throws(() => runPaneSwapTransition(root, () => { throw new Error("boom") }), /boom/)
   assert.equal(rootAttrs["data-pane-swapping"], undefined)
 })
+
+test("data-pane-swapping keeps the composer box opaque while backdrop-filter is suspended", () => {
+  const chatCss = readFileSync(new URL("./chat.css", import.meta.url), "utf8")
+  const composerSwapRule = chatCss.match(/\.wbc-page\[data-pane-swapping\]\s+:is\(\.wbc-composer-box\)\s*\{([^}]*)\}/)
+  assert.ok(composerSwapRule, "expected an explicit opaque background rule for .wbc-page[data-pane-swapping] :is(.wbc-composer-box)")
+  const body = composerSwapRule[1]
+  assert.match(body, /background\s*:/, "expected background declaration on swapping composer box")
+  assert.match(body, /--wbc-composer-glass-background/, "expected composer glass fill to be composited over an opaque backing")
+  assert.match(body, /--wbc-panel-surface/, "expected composer glass fill to composite over the card surface")
+  assert.match(body, /--wb-main-bg/, "expected an opaque bottom fallback canvas")
+})

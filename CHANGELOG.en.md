@@ -2,6 +2,20 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.5.6] - 2027-01-02
+
+### Features and interface updates
+
+#### 1. Conversation history and empty thinking cards
+
+- Fixed completed thinking cards containing only whitespace or empty quote placeholders appearing in conversations, reducing execution blocks with no meaningful content.
+- Aligned empty-content handling across live output, history, and expanded details. Meaningful thinking content and tool records appear in order, with execution status available for running tasks.
+- Filtering blank cards keeps adjacent execution records grouped together, reducing a single task round being split into multiple blocks by empty placeholders.
+
+#### 2. Split-pane transitions and composer display
+
+- Improved the composer background when opening, closing, or swapping split panes, reducing chat text showing sharply through the input during transitions and making transparency blend more consistently with the panel surface.
+
 ## [0.9.5.5] - 2027-01-02
 
 ### Features and interface updates

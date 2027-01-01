@@ -593,7 +593,7 @@ async def test_remote_devices_status_reports_live_online_and_offline_peers(tmp_p
     async def fake_check(device_id):
         if device_id == "dev_win":
             return {
-                "device_id": "dev_win", "display_name": "Desktop", "version": "0.9.5.5",
+                "device_id": "dev_win", "display_name": "Desktop", "version": "0.9.5.6",
                 "projects": [{"id": "p1", "name": "Cyrene", "workspace_path": r"C:\Work"}],
                 "file_transfer_capable": True, "task_eligible": True, "task_state": "online", "task_error": "",
             }
@@ -605,7 +605,7 @@ async def test_remote_devices_status_reports_live_online_and_offline_peers(tmp_p
     assert result["selected_work_device"]["device_id"] == "local"
     by_id = {item["device_id"]: item for item in result["devices"]}
     assert by_id["dev_win"]["online"] is True
-    assert by_id["dev_win"]["version"] == "0.9.5.5"
+    assert by_id["dev_win"]["version"] == "0.9.5.6"
     assert by_id["dev_win"]["file_transfer_capable"] is True
     assert by_id["dev_ubu"]["online"] is False
 
@@ -660,7 +660,7 @@ async def test_remote_work_device_chunked_large_file_transfer_and_task_files(tmp
         work_dev = {
             "device_id": peer_store.identity.device_id,
             "display_name": "Desktop",
-            "version": "0.9.5.5",
+            "version": "0.9.5.6",
             "features": {"assistant_tasks_v1": True, "task_file_transfer_v1": True},
             "projects": [{"id": "proj_remote", "name": "Work", "workspace_path": str(remote_ws)}],
         }

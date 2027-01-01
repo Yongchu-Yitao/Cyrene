@@ -1,5 +1,5 @@
 import { ConversationCardGroup } from "./conversation-card-group.jsx"
-import { wbcTraceTimelineItems } from "./trace-timeline.mjs"
+import { wbcDisplayReasoningText, wbcTraceTimelineItems } from "./trace-timeline.mjs"
 import { buildActivityGroupRunningSummary, buildTraceCollapsedSummary } from "./trace-presentation.mjs"
 import { WbcTraceDetailsList, WbcTraceSummaryButton } from "./trace-cards.jsx"
 import { WbcAssistantActionControls, WbcMessageCheckSlot, WbcUserMessageFooter, WbcUserMessageInlineEditor, useWbcMessageActions, wbcMessageRowInteractionProps } from "./message-actions.jsx"
@@ -750,7 +750,7 @@ function wbcActivityMessageView(message) {
   var active = !!message.runtimeActivityActive || (message.timelineVersion === 1 && message.status === "running") || (live && entries.some(function (entry) {
     return String(entry && entry.status || "").trim().toLowerCase() === "running";
   }));
-  var hasReasoning = !!String(activity.reasoning || "").trim();
+  var hasReasoning = !!wbcDisplayReasoningText(activity.reasoning);
   return {
     activity: activity,
     entries: entries,
@@ -759,7 +759,7 @@ function wbcActivityMessageView(message) {
     hasReplyText: !!message.runtimeActivityHasReplyText,
     // Visibility and liveness are separate: historical reasoning remains
     // readable, while only live entries are allowed to animate.
-    visible: message.timelineVersion === 1 || active || entries.length > 0 || hasReasoning,
+    visible: active || entries.length > 0 || hasReasoning || activity.llmPhase === "phase1",
   };
 }
 
@@ -1063,10 +1063,10 @@ function WbcTraceCard({ trace, live, running, label, reasoning, disclosureId, on
   var [expanded, setExpanded] = wbcUseDisclosure(disclosureId || "trace:" + wbcTraceDedupeKeyForDisclosure(trace));
   var detailsMountedRef = useWbcRef(expanded);
   if (expanded) detailsMountedRef.current = true;
-  var reasoningText = String(reasoning || "");
-  if (!entries.length && !reasoningText.trim() && !live && !disclosureId) return null;
+  var reasoningText = wbcDisplayReasoningText(reasoning);
+  if (!entries.length && !reasoningText && !live && !disclosureId) return null;
   var collapsedSummary = wbcTraceCollapsedSummary(entries, label, live);
-  var hasDetails = (entries.length > 0 && collapsedSummary.hasDetails !== false) || Boolean(reasoningText.trim());
+  var hasDetails = (entries.length > 0 && collapsedSummary.hasDetails !== false) || Boolean(reasoningText);
   var hasRunningEntries = Boolean(live) && entries.some(function (entry) {
     return String(entry?.status || "").trim().toLowerCase() === "running";
   });
@@ -1493,7 +1493,8 @@ function WbcLiveActivityCard({ activity, active, hasReplyText, live, onOpenFile 
   var entries = Array.isArray(item.progress) ? item.progress : [];
   var isPhase1 = String(item.llmPhase || "") === "phase1";
   var phase1Running = isPhase1 && active && String(item.llmStatus || "") !== "completed";
-  var phase1Preview = isPhase1 ? wbcPhase1ReasoningPreview(item.reasoning) : "";
+  var displayReasoning = wbcDisplayReasoningText(item.reasoning);
+  var phase1Preview = isPhase1 ? wbcPhase1ReasoningPreview(displayReasoning) : "";
   var visibleEntries = entries;
   if (isPhase1) {
     visibleEntries = [{
@@ -1505,10 +1506,10 @@ function WbcLiveActivityCard({ activity, active, hasReplyText, live, onOpenFile 
       status: phase1Running ? "running" : "completed",
     }].concat(entries);
   }
-  var hasReasoning = !!String(item.reasoning || "").trim();
+  var hasReasoning = !!displayReasoning;
   var isCodexProvider = String(item.provider || "") === "codex_oauth";
   var phase1Detail = hasReasoning
-    ? String(item.reasoning || "")
+    ? displayReasoning
     : wbcPhase1ProgressDetail(visibleEntries);
   var visibleReasoning = !isCodexProvider && (hasReasoning || isPhase1) ? phase1Detail : "";
 

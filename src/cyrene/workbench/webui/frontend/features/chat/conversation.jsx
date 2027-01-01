@@ -6,6 +6,7 @@ import { failureScope } from '../doctor/failure-scope.mjs'
 import { presentConversationMessages } from './message-presentation.mjs'
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 import { WBC_ICONS, WBC_SIDE_TAB_ICONS, useWbcCallback, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, useWbcState, wbcAttachmentTypeLabel, wbcBrowserAvoidancePlan, wbcBrowserPageTitle, wbcBrowserTabPickerPayload, wbcBrowserTabPickerToggleIsDebounced, wbcResetBrowserTabPickerDebounce, wbcSyncNativeTabPickerResult, wbcBrowserWindowTitle, wbcCapabilityEnabled, wbcCapabilityStatus, wbcChatAgent, wbcClampBrowserWindowFrame, wbcConversationTabAtPoint, wbcHasAgentCapabilitySnapshot, wbcHasChatDrag, wbcIsBuiltinAgent, wbcKeepBrowserWindowClearOfComposer, wbcLoadBrowserWindowFrame, wbcMergeChronologicalMessages, wbcNotifyBrowserLayoutChanged, wbcNotifyBrowserWindowInteraction, wbcNotifyResourceShelfPointerDrag, wbcSyncResourceShelfPointerDrag, wbcPointInsideResourceShelf, wbcReadChatDrag, wbcReconcileLiveUserMessages, wbcRuntimeSegmentMessages, wbcRuntimeTimelineMessages, wbcSaveBrowserWindowFrame, wbcT, wbcTraceDedupeKey } from "../../workbench-chat.jsx"
+import { wbcDisplayReasoningText } from "./trace-timeline.mjs"
 import { WbcActivityGroup, WbcActivityGroupBoundary, WbcAgentNotification, WbcAssistantMessage, WbcContinuationIndicator, WbcErrorNotice, WbcLiveActivityCard, WbcLiveMessage, WbcModelStatusMessage, WbcQuestionPrompt, WbcUserMessage, wbcGroupConsecutiveActivityMessages, wbcIsActivityMessage } from "./messages.jsx"
 import { WbcMessageActionsProvider } from "./message-actions.jsx"
 var WbcHistoryActivityGroup = WbcActivityGroupBoundary || WbcActivityGroup;
@@ -1345,12 +1346,13 @@ function wbcRenderHistoryMessage(msg, context) {
       progress: Array.isArray(msg.trace) ? msg.trace : [],
     };
     var activityEntries = Array.isArray(activity.progress) ? activity.progress : [];
-    if (msg.timelineVersion !== 1 && !msg.runtimeActivityActive && activityEntries.length === 0 && !String(activity.reasoning || "").trim()) return null;
+    var activityActive = msg.timelineVersion === 1 ? msg.status === "running" : !!msg.runtimeActivityActive;
+    if (!activityActive && activityEntries.length === 0 && !wbcDisplayReasoningText(activity.reasoning) && activity.llmPhase !== "phase1") return null;
     return (
       <WbcThreadItem key={renderKey} className={retryClearing ? "retry-clearing" : ""}>
         <WbcLiveActivityCard
           activity={activity}
-          active={msg.timelineVersion === 1 ? msg.status === "running" : !!msg.runtimeActivityActive}
+          active={activityActive}
           hasReplyText={!!msg.runtimeActivityHasReplyText}
           live={!!msg.runtimeActivity || msg.timelineVersion === 1 && msg.status === "running"}
           onOpenFile={historyOpenFile}

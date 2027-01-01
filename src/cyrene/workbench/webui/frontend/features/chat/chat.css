@@ -2973,6 +2973,16 @@ html.wbc-split-view-transition-closing::view-transition-new(wbc-displaced-conver
   background: linear-gradient(var(--wbc-panel-surface), var(--wbc-panel-surface)), var(--wb-main-bg);
 }
 
+/* Resolve the translucent composer fill over the card surface while live
+   backdrop sampling is suspended during split open/close/swap transitions.
+   Otherwise unblurred transcript content shows sharply through the input box. */
+.wbc-page[data-pane-swapping] :is(.wbc-composer-box) {
+  background:
+    linear-gradient(var(--wbc-composer-glass-background, var(--wb-card-bg)), var(--wbc-composer-glass-background, var(--wb-card-bg))),
+    linear-gradient(var(--wbc-panel-surface, var(--wb-surface)), var(--wbc-panel-surface, var(--wb-surface))),
+    var(--wb-main-bg, var(--wb-surface));
+}
+
 .wbc-pane-card[data-pane-swap-moving],
 .wbc-pane-swap-ghost {
   will-change: transform;

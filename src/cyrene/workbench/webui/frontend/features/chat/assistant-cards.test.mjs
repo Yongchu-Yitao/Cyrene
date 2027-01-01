@@ -84,8 +84,9 @@ test('conversation grouping keeps generated card outside collapsed tool groups',
   const vm = await import('node:vm');
   const { transformSync } = await import('esbuild');
   const React = await import('react');
+  const { wbcDisplayReasoningText } = await import('./trace-timeline.mjs');
   const source = readFileSync(new URL('./messages.jsx', import.meta.url), 'utf8');
-  const context = { React, module: { exports: {} }, require: () => ({ createDisclosureSubscriptions: () => new Map() }) };
+  const context = { React, module: { exports: {} }, require: () => ({ createDisclosureSubscriptions: () => new Map(), wbcDisplayReasoningText }) };
   vm.runInNewContext(transformSync(source, { loader: 'jsx', format: 'cjs' }).code, context);
   const messages = [0,1,2].map(i => ({ id: 'activity-' + i, role: 'assistant', activityCard: true, trace: i === 2 ? [entry] : [{ status: 'completed', text: 'Read' }] }));
   const grouped = context.module.exports.wbcGroupConsecutiveActivityMessages(projectInlineCards(messages), null);

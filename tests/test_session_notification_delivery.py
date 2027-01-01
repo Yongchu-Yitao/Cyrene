@@ -50,7 +50,9 @@ async def test_notice_arriving_during_remote_io_is_delivered_before_io_finishes(
         # This is a new completion during the remote wait, not a startup notice.
         await asyncio.to_thread(service.store.notify, "completion", "a", "local-result",
                                 {"owner_version": "0", "event": {"status": "completed"}})
-        await asyncio.wait_for(delivered.wait(), 2)
+        # I/O stays blocked until teardown, so ordering is the contract. Allow
+        # loaded runners time to schedule the independent notification worker.
+        await asyncio.wait_for(delivered.wait(), 10)
         await asyncio.gather(service.notify_tasks(), service.notify_tasks())
         assert calls == ["completion"]
         assert not service.store.notifications()

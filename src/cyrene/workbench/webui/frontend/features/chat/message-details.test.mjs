@@ -1,4 +1,5 @@
 import { createDisclosureSubscriptions } from './disclosure-subscriptions.mjs';
+import { wbcDisplayReasoningText } from './trace-timeline.mjs';
 import { buildActivityGroupRunningSummary, buildTraceCollapsedSummary } from './trace-presentation.mjs';
 import { buildTraceDetailModel } from './trace-detail.mjs';
 import test from 'node:test';
@@ -29,6 +30,7 @@ function mount(name, initialExpanded = false) {
   let expanded = initialExpanded, ref, count = 0;
   const baseDeps = {
     createDisclosureSubscriptions,
+    wbcDisplayReasoningText,
     buildActivityGroupRunningSummary,
     buildTraceCollapsedSummary,
     wbcTraceTimelineItems(entries, reasoning) {
