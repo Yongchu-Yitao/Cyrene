@@ -199,6 +199,26 @@ def register_skill_learning_routes(
             return JSONResponse(result, status_code=status)
         return result
 
+    @router.post("/api/skills-learning/evaluate-reminder")
+    async def api_evaluate_skill_reminder(request: Request):
+        try:
+            payload = await request.json()
+        except JSONDecodeError:
+            payload = {}
+        body = payload if isinstance(payload, dict) else {}
+        project_id = projects.project_id(str(body.get("project") or body.get("project_id") or ""))
+        result = await distiller.evaluate_reminder(
+            chat_id=str(body.get("chat_id") or ""),
+            message_id=str(body.get("message_id") or ""),
+            project_id=project_id,
+            user_messages=body.get("user_messages") if isinstance(body.get("user_messages"), list) else [],
+            tool_counts=body.get("tool_counts") if isinstance(body.get("tool_counts"), dict) else {},
+            failed_count=int(body.get("failed_count") or 0),
+            assistant_preview=str(body.get("assistant_preview") or ""),
+            language=app_language(),
+        )
+        return result
+
     @router.post("/api/skills-learning/save")
     async def api_save_skill_draft(request: Request):
         try:

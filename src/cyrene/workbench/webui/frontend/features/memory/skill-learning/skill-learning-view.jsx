@@ -377,6 +377,5 @@ export function SkillLearningWorkspace(props) {
   return h(React.Fragment, null,
     mainCol,
     h(SkillDetailPanel, { bundle: bundle, loading: bundleLoading, projectId: projectId, onUpdated: handleUpdated, onDeleted: handleDeleted, onRefine: function (target) { setModal({ mode: "refine", targetSkill: target }); } }),
-    menu && h("div", { className: "wb-mem-scrim", onClick: function () { setMenu(""); } }),
     modal && h(SkillDistillModal, { projectId: projectId, initialMode: modal.mode, targetSkill: modal.targetSkill, onClose: function () { setModal(null); }, onSaved: function (saved) { loadSkills().then(function () { if (saved && saved.id) { setSelectedId(saved.id); setBundle(saved); } }); } }));
 }

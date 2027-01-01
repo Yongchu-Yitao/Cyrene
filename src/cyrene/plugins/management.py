@@ -100,14 +100,30 @@ async def update_activation(
 async def delete_source(host: Any, source: Path):
     """Delete only a direct managed entry; callers resolve registered/failed identities."""
     from cyrene.plugins.native_tools import mark_builtin_plugin_deleted
+    from cyrene.plugins.trust import set_pack_trusted_capabilities
 
     root = Path(host.plugin_directory).resolve()
     source = source.resolve()
     if source.parent != root or source.name.startswith((".", "_")):
         raise ValueError("Plugin source is not a managed installed entry")
+    registry = getattr(host, "registry", None)
+    list_packs = getattr(registry, "list_packs", None)
+    pack_source = getattr(registry, "pack_source", None)
+    removed_pack_ids = (
+        [pack.id for pack in list_packs() if Path(pack_source(pack.id)).resolve() == source]
+        if source.is_dir() and callable(list_packs) and callable(pack_source)
+        else []
+    )
     mark_builtin_plugin_deleted(root, source.name)
-    if source.is_dir():
+    was_dir = source.is_dir()
+    if was_dir:
         shutil.rmtree(source)
     else:
         source.unlink()
+    if was_dir:
+        for pack_id in dict.fromkeys((*removed_pack_ids, source.name)):
+            try:
+                set_pack_trusted_capabilities(pack_id, [])
+            except Exception:
+                pass
     return await host.reload_user_plugins()

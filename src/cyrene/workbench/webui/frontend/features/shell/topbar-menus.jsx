@@ -33,9 +33,9 @@ export function useTopbarMenus({ compact, browserAvailable, onLoadSessionResourc
     event.stopPropagation();
     closeSessionPreview();
     var rect = event.currentTarget.getBoundingClientRect();
-    var width = Math.min(480, window.innerWidth - 16);
+    var width = Math.min(516, window.innerWidth - 16);
     var top = typeof readTopbarMenuTop === "function" ? readTopbarMenuTop(rect) : rect.bottom + 8;
-    var height = Math.min(500, Math.max(compact ? 0 : 180, window.innerHeight - top - 16));
+    var height = Math.min(540, Math.max(compact ? 0 : 180, window.innerHeight - top - 16));
     if (overflowCloseTimerRef.current) clearTimeout(overflowCloseTimerRef.current);
     overflowCloseTimerRef.current = 0;
     setSessionMenu(null);

@@ -339,7 +339,7 @@ Each entry in `metadata["frontend_views"]` supports:
 
 ### Elevated capabilities and runtime ESM `<PluginSlot>` (including floating `shell.overlay` widgets)
 
-Third-party packs declaring `ui_slots` (**Custom UI Components**), `theme_stylesheet` (**Custom Appearance Styles**), or `notification_interceptor` (**Manage App Notifications**) are **off by default** until explicitly enabled in Settings → Plugins (`PUT /api/plugins/packs/{pack_id}/trust`).
+Third-party packs declaring `ui_slots` (**Custom UI Components**), `theme_stylesheet` (**Custom Appearance Styles**), or `notification_interceptor` (**Manage App Notifications**) are **off by default**. Users can approve and activate them in one click via the native inline elevation card triggered automatically by `PluginInstall` (or on demand for installed packs via `PluginManager(action="grant_permissions", kind="pack", id="<pack_id>")`), and can also review or revoke them anytime in Settings → Plugins (`PUT /api/plugins/packs/{pack_id}/trust`).
 
 An ESM slot module (e.g. `ui/slots.mjs`) exports `register(sdk)` receiving the frozen `CyrenePluginSDK v1` (`sdk.React`, `sdk.ui.{Icon, PluginView, AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard}`, `sdk.assets.url(relPath)`, `sdk.audio.{playCue, playAsset, speak, stop, listCues}`, `sdk.composer.{getDraft, setDraft, insertText, attachChip, focus}`, `sdk.storage.{get, set, remove}`, `sdk.rpc.call`, `sdk.notifications`, `sdk.feedback`, `sdk.nav.open`, `sdk.events.subscribe`, `sdk.theme`, `sdk.i18n`, `sdk.getContext`) and returning `{ slots, dispose }` (including `shell.overlay`, `chat.composer.above`, `chat.composer.toolbar`, and more).
 

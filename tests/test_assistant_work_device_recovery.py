@@ -173,20 +173,109 @@ def test_remote_workspace_never_authorizes_local_file_and_switch_does_not_move_o
 
 
 @pytest.mark.asyncio
-async def test_failed_stop_does_not_revoke_model_but_confirmed_stop_does(tmp_path, monkeypatch):
+async def test_offline_stop_settles_locally_revokes_model_and_reconciles_on_reconnect(tmp_path, monkeypatch):
     host, repo, service = managed(tmp_path)
     service.store.save_remote_snapshot('task', {'status': 'running'})
     service.store.pause('task')
     stub_model(monkeypatch, service)
-    host.remote_call = AsyncMock(side_effect=transport.WorkDeviceUnavailable('four attempts failed'))
-    with pytest.raises(ConnectionError):
-        await host.stop('task')
-    assert (await transport.controller_model('peer', {'task_id': 'task', 'arguments': {'messages': []}}))['ok']
-    host.remote_call = AsyncMock(return_value={'ok': True, 'stopped': True})
-    host.refresh_task = AsyncMock()
-    await host.stop('task')
+    seen = {'peer': 't1'}
+    now = 100.0
+    monkeypatch.setattr(remote_host, 'monotonic', lambda: now)
+    monkeypatch.setattr(host, '_peer_last_seen', seen.get)
+
+    # First stop while offline settles locally instead of raising and stalling.
+    host.remote_call = AsyncMock(side_effect=transport.WorkDeviceUnavailable('请求超时'))
+    stopped = await host.stop('task')
+    assert stopped is False
+    assert host.status('task') == 'stopped'
+    assert repo.get('task')['workDeviceStopped'] is True
+    assert repo.get('task')['status'] == 'stopped'
+    assert host.cached('task')['remote_stop_pending'] is True
+    assert host.cached('task')['remote_stop_confirmed'] is False
+
+    # Model callbacks are immediately revoked once the user explicitly stopped the task.
     with pytest.raises(ValueError, match='stopped'):
         await transport.controller_model('peer', {'task_id': 'task', 'arguments': {'messages': []}})
+
+    # A second stop (e.g., Duplex preemption) returns immediately without redundant network retries.
+    host.remote_call.reset_mock()
+    assert await host.stop('task') is False
+    host.remote_call.assert_not_awaited()
+
+    # Background refresh while still offline backs off quietly and never re-notifies user.
+    now += 20.0
+    assert await host.refresh_remote(service) is True
+    assert service.store.notifications() == []
+    assert host.cached('task')['remote_stop_pending'] is True
+
+    # Once the peer reconnects, refresh_remote delivers tasks.stop and clears remote_stop_pending.
+    seen['peer'] = 't2'
+    host.remote_call = AsyncMock(return_value={'ok': True, 'stopped': True})
+    assert await host.refresh_remote(service) is False
+    host.remote_call.assert_awaited_once()
+    assert host.remote_call.call_args.args[1] == 'tasks.stop'
+    assert host.cached('task')['remote_stop_pending'] is False
+    assert host.cached('task')['remote_stop_confirmed'] is True
+    assert service.store.notifications() == []
+
+
+@pytest.mark.asyncio
+async def test_timeout_error_detail_is_never_empty(monkeypatch):
+    monkeypatch.setattr(transport.asyncio, 'sleep', AsyncMock())
+    async def bare_timeout():
+        raise TimeoutError()
+    with pytest.raises(transport.WorkDeviceUnavailable) as exc_info:
+        await transport.retry_task_request(bare_timeout, timeout=1, attempts=4)
+    msg = str(exc_info.value)
+    assert '3' in msg
+    assert msg.endswith('请求超时')
+    assert not msg.endswith('：')
+
+
+@pytest.mark.asyncio
+async def test_snapshot_etag_returns_unchanged_and_relaxes_polling_cadence(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.session_management.host import WorkbenchHost
+    host, repo, service = managed(tmp_path)
+    target = transport.remote_target('controller', 'task')
+    repo.chats[target] = {'id': target, 'projectId': 'project', 'remoteControllerDeviceId': 'controller',
+                         'assistantOwnerSessionId': 'controller:controller', 'updatedAt': 't1', 'messages': []}
+    run = SimpleNamespace(status='running', done=asyncio.Event())
+    port = host.port()
+    port.run_manager.get = lambda _: run
+    port.service.public_chat_full = lambda chat: chat
+    port.run_manager.conversation_runtime.context_checkpoint = lambda _: {'status': 'running', 'node_id': 'n1'}
+    port.agent_message_admitted = AsyncMock(return_value=False)
+    monkeypatch.setattr(WorkbenchHost, 'latest_result', lambda self, target, node=None: {'status': 'running', 'content': ''})
+    monkeypatch.setattr(WorkbenchHost, 'blocks', lambda *a: {'revision': 'rev1', 'blocks': []})
+    monkeypatch.setattr(WorkbenchHost, 'notification', lambda *a: None)
+    executor = SimpleNamespace(chat=port)
+
+    first = await transport.execute(executor, 'controller', 'tasks.snapshot', {'task_id': 'task'}, 'project')
+    assert first['snapshot_etag']
+    assert 'chat' in first
+    second = await transport.execute(
+        executor, 'controller', 'tasks.snapshot',
+        {'task_id': 'task', 'known_snapshot_etag': first['snapshot_etag']}, 'project',
+    )
+    assert second['unchanged'] is True
+    assert 'chat' not in second
+    assert 'blocks' not in second
+
+    # Controller adaptive polling relaxes cadence on consecutive unchanged snapshots and resets on activity.
+    now = 100.0
+    monkeypatch.setattr(remote_host, 'monotonic', lambda: now)
+    service.store.save_remote_snapshot('task', {'status': 'running', 'chat_id': target, 'snapshot_etag': first['snapshot_etag']})
+    host.remote_call = AsyncMock(return_value=second)
+    await host.refresh_remote(service)
+    assert host.next_refresh_delay() >= 2.0
+    # Calling refresh_remote before cadence elapses skips redundant network poll.
+    await host.refresh_remote(service)
+    assert host.remote_call.await_count == 1
+    # Model activity resets cadence back to 1.0s immediately.
+    host.note_remote_activity('task')
+    assert host.next_refresh_delay() == 1.0
+    await host.refresh_remote(service)
+    assert host.remote_call.await_count == 2
 
 
 @pytest.mark.asyncio

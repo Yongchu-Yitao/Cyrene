@@ -301,7 +301,7 @@ await context.notifications.send(
 
 ### 高级权限与运行时 ESM `<PluginSlot>`（含全局悬浮挂件 `shell.overlay`）
 
-声明 `ui_slots`（界面显示为「**自定义界面组件**」）、`theme_stylesheet`（界面显示为「**自定义外观样式**」）或 `notification_interceptor`（界面显示为「**管理应用内通知**」）的第三方插件包默认**未开启**，需用户在“设置 → 插件”中手动开启对应高级权限开关（`PUT /api/plugins/packs/{pack_id}/trust`）。
+声明 `ui_slots`（界面显示为「**自定义界面组件**」）、`theme_stylesheet`（界面显示为「**自定义外观样式**」）或 `notification_interceptor`（界面显示为「**管理应用内通知**」）的第三方插件包默认**未开启**。安装时 `PluginInstall` 会自动在对话内弹出原生提权审批卡片（已安装的包可通过 `PluginManager(action="grant_permissions", kind="pack", id="<pack_id>")` 弹出），用户点击允许后立即启用并生效，无需跳转设置页；后续也可随时在“设置 → 插件”中查看或关闭（`PUT /api/plugins/packs/{pack_id}/trust`）。
 
 ESM 槽位模块（例如 `ui/slots.mjs`）导出 `register(sdk)`，接收冻结的 `CyrenePluginSDK v1`（包含 `sdk.React`、`sdk.ui.{Icon, PluginView, AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard}`、`sdk.assets.url(relPath)`、`sdk.audio.{playCue, playAsset, speak, stop, listCues}`、`sdk.composer.{getDraft, setDraft, insertText, attachChip, focus}`、`sdk.storage.{get, set, remove}`、`sdk.rpc.call`、`sdk.notifications`、`sdk.feedback`、`sdk.nav.open`、`sdk.events.subscribe`、`sdk.theme`、`sdk.i18n`、`sdk.getContext`）并返回 `{ slots, dispose }`（支持 `shell.overlay`、`chat.composer.above`、`chat.composer.toolbar` 等位置）。
 

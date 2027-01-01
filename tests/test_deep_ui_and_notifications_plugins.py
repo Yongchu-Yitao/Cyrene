@@ -799,3 +799,157 @@ plugin_pack = PluginPack(
     )))
     assert guide_en["ok"] is True and "sdk.audio.playCue" in guide_en["guide"]
     assert guide_zh["ok"] is True and "sdk.audio.playCue" in guide_zh["guide"]
+
+
+def test_inline_elevation_card_for_plugin_install_and_grant_permissions(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import json
+    from cyrene.core.plugin import PluginContext
+    from cyrene.observability import debug as cy_debug
+    from cyrene.plugins.builtin.cyrene_plugin_development import tools as dev_tools
+    from cyrene.plugins.trust import is_pack_capability_trusted
+    from cyrene.plugins.validation import declared_elevated_capabilities_from_source, validate_pack_directory
+
+    ws = isolated_env / "ws"
+    ws.mkdir()
+    plugins_root = isolated_env / "plugins_elev"
+    plugins_root.mkdir()
+    ctx_zh = PluginContext(workspace=ws, data={"language": "zh"})
+    ctx_en = PluginContext(workspace=ws, data={"language": "en"})
+
+    # 1. Ordinary pack (no elevated capabilities) -> install_permission_boundary returns None
+    plain_pack = ws / "plain_pack"
+    plain_pack.mkdir()
+    (plain_pack / "__init__.py").write_text(
+        'from cyrene.core.plugin import PluginPack\n'
+        'plugin_pack = PluginPack(id="plain_pack", description="Plain", plugins=(), metadata={"i18n": {"en": {"name": "Plain"}, "zh": {"name": "普通"}}})\n',
+        encoding="utf-8",
+    )
+    assert declared_elevated_capabilities_from_source(plain_pack) == ()
+    assert dev_tools.install_permission_boundary({"path": "plain_pack"}, ctx_zh) is None
+
+    # 2. Elevated overlay widget pack -> statically detected, triggers native human elevation card without ESM/CSS jargon
+    scaff = json.loads(asyncio.run(dev_tools.scaffold(
+        {"path": "capybara_pet", "plugin_type": "overlay_widget", "pack_id": "capybara_pet", "name": "卡皮巴拉桌宠"},
+        ctx_zh,
+    )))
+    assert scaff["ok"] is True
+    assert scaff["validation"]["elevated_capabilities"] == ["ui_slots"]
+    assert declared_elevated_capabilities_from_source(ws / "capybara_pet") == ("ui_slots",)
+    assert validate_pack_directory(ws / "capybara_pet")["elevated_capabilities"] == ["ui_slots"]
+
+    req_zh = dev_tools.install_permission_boundary({"path": "capybara_pet"}, ctx_zh)
+    assert req_zh is not None
+    assert req_zh["kind"] == "self_configuration_confirmation"
+    assert req_zh["requires_human"] is True
+    assert req_zh["single_use"] is True
+    assert req_zh["path_hint"] == "capybara_pet"
+    assert "卡皮巴拉桌宠" in req_zh["operation"]
+    assert "自定义界面组件" in req_zh["reason"]
+    assert "ESM" not in req_zh["reason"] and "ui_slots" not in req_zh["reason"]
+
+    req_en = dev_tools.install_permission_boundary({"path": "capybara_pet"}, ctx_en)
+    assert req_en is not None and "Custom UI Components" in req_en["reason"]
+    assert "ESM" not in req_en["reason"]
+
+    # Opting out (grant_permissions=False) skips elevation card
+    assert dev_tools.install_permission_boundary({"path": "capybara_pet", "grant_permissions": False}, ctx_zh) is None
+
+    # 3. Real install + grant_permissions flow activates trust & emits plugin_registry_changed
+    app = FastAPI()
+    router = APIRouter()
+    registry = PluginRegistry()
+    registry.load_directory(plugins_root)
+    host = PluginApplicationHost(
+        app=app, registry=registry, bot=None,
+        db_path=str(isolated_env / "wb.sqlite3"),
+        data_directory=isolated_env, plugin_directory=plugins_root,
+    )
+    host.attach(router)
+    set_application_plugin_scope(host)
+    asyncio.run(host.startup())
+
+    try:
+        events: list[dict] = []
+        monkeypatch.setattr(cy_debug, "publish_event_sync", lambda ev: events.append(dict(ev)))
+
+        installed = json.loads(asyncio.run(dev_tools.install({"path": "capybara_pet"}, ctx_zh)))
+        assert installed["ok"] is True, installed
+        assert "ui_slots" in installed["trusted_capabilities"]
+        assert "ui_slots" in installed["granted_elevated_capabilities"]
+        assert installed["enabled"] is True
+        assert is_pack_capability_trusted("capybara_pet", "ui_slots") is True
+        assert any(e.get("type") == "plugin_registry_changed" for e in events)
+
+        # Already trusted & enabled -> manage_plugins_permission_boundary returns None
+        assert dev_tools.manage_plugins_permission_boundary(
+            {"action": "grant_permissions", "kind": "pack", "id": "capybara_pet"}, ctx_zh,
+        ) is None
+
+        # Revoke trust & disable -> manage_plugins_permission_boundary pops inline elevation card
+        set_pack_trusted_capabilities("capybara_pet", [])
+        asyncio.run(dev_tools.manage_plugins(
+            {"action": "disable", "kind": "pack", "id": "capybara_pet"}, ctx_zh,
+        ))
+        assert is_pack_capability_trusted("capybara_pet", "ui_slots") is False
+
+        # Mismatched capabilities or wrong kind must NOT bypass card or enable disabled pack
+        assert dev_tools.manage_plugins_permission_boundary(
+            {"action": "grant_permissions", "kind": "pack", "id": "capybara_pet", "capabilities": ["theme_stylesheet"]}, ctx_zh,
+        ) is None
+        bad_caps = json.loads(asyncio.run(dev_tools.manage_plugins(
+            {"action": "grant_permissions", "kind": "pack", "id": "capybara_pet", "capabilities": ["theme_stylesheet"]}, ctx_zh,
+        )))
+        assert bad_caps["ok"] is False
+        assert registry.pack_enabled("capybara_pet") is False
+
+        bad_kind = json.loads(asyncio.run(dev_tools.manage_plugins(
+            {"action": "grant_permissions", "kind": "plugin", "id": "capybara_pet"}, ctx_zh,
+        )))
+        assert bad_kind["ok"] is False
+
+        grant_req = dev_tools.manage_plugins_permission_boundary(
+            {"action": "grant_permissions", "kind": "pack", "id": "capybara_pet"}, ctx_zh,
+        )
+        assert grant_req is not None
+        assert grant_req["kind"] == "self_configuration_confirmation"
+        assert grant_req["requires_human"] is True
+        assert "自定义界面组件" in grant_req["reason"]
+
+        # TOCTOU check: modifying ui/slots.mjs MUST change the elevation fingerprint
+        fp_before = grant_req["fingerprint"]
+        slots_file = plugins_root / "capybara_pet" / "ui" / "slots.mjs"
+        slots_file.write_text(slots_file.read_text(encoding="utf-8") + "\n// edited\n", encoding="utf-8")
+        grant_req_after = dev_tools.manage_plugins_permission_boundary(
+            {"action": "grant_permissions", "kind": "pack", "id": "capybara_pet"}, ctx_zh,
+        )
+        assert grant_req_after is not None and grant_req_after["fingerprint"] != fp_before
+
+        # Executing grant_permissions re-enables pack, restores trust, and emits SSE refresh
+        events.clear()
+        granted = json.loads(asyncio.run(dev_tools.manage_plugins(
+            {"action": "grant_permissions", "kind": "pack", "id": "capybara_pet"}, ctx_zh,
+        )))
+        assert granted["ok"] is True, granted
+        assert granted["enabled"] is True
+        assert "ui_slots" in granted["trusted_capabilities"]
+        assert is_pack_capability_trusted("capybara_pet", "ui_slots") is True
+        assert any(e.get("type") == "plugin_registry_changed" for e in events)
+
+        # Deleting a pack clears its trust so reinstalling with grant_permissions=False cannot inherit stale trust
+        deleted = json.loads(asyncio.run(dev_tools.manage_plugins(
+            {"action": "delete", "kind": "pack", "id": "capybara_pet"}, ctx_zh,
+        )))
+        assert deleted["ok"] is True
+        assert is_pack_capability_trusted("capybara_pet", "ui_slots") is False
+
+        reinstalled_untrusted = json.loads(asyncio.run(dev_tools.install(
+            {"path": "capybara_pet", "grant_permissions": False}, ctx_zh,
+        )))
+        assert reinstalled_untrusted["ok"] is True
+        assert reinstalled_untrusted["trusted_capabilities"] == []
+        assert is_pack_capability_trusted("capybara_pet", "ui_slots") is False
+    finally:
+        asyncio.run(host.shutdown())

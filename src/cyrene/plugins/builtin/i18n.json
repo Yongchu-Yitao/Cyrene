@@ -3503,6 +3503,26 @@
         "description": "停止任务并暂停待处理的更新，保留任务证据和产物。"
       }
     },
+    "remote_devices_status": {
+      "en": {
+        "name": "Check remote devices",
+        "description": "Check live online status, Cyrene versions, shared workspaces, and file-transfer capability of all paired remote Cyrene devices."
+      },
+      "zh": {
+        "name": "查看远程设备状态",
+        "description": "实时查看所有已配对 Cyrene 远程设备的在线状态、版本号、共享工作区和大文件传输能力。"
+      }
+    },
+    "work_device_transfer": {
+      "en": {
+        "name": "Transfer file with work device",
+        "description": "Transfer a file (including large files up to 2 GiB) directly between this local controller and the currently selected remote work device's shared workspace using resumable SHA-256-verified chunks."
+      },
+      "zh": {
+        "name": "与工作设备互传文件",
+        "description": "通过支持断点续传和 SHA-256 校验的分块通道，在本机与当前选定的远程工作设备共享工作区之间直接上传或下载文件（支持最大 2 GiB 大文件）。"
+      }
+    },
     "card.create": {
       "en": {
         "name": "Create card",

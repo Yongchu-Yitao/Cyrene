@@ -193,6 +193,54 @@ class SessionManagementService:
             result.append(self.host.attachment(content, path.name))
         return result
 
+    def _prepare_files(self, paths, workspace, *, allow_large_remote=False):
+        if not allow_large_remote:
+            return self._files(paths, workspace), []
+        if len(paths) > 10:
+            raise ValueError("At most ten files can be attached")
+        from cyrene.plugins.remote_tasks import (
+            MAX_REMOTE_TRANSFER_BYTES,
+            stream_sha256_and_size,
+        )
+
+        attachments = []
+        remote_transfers = []
+        inline_total = 0
+        transfer_total = 0
+        for raw in paths:
+            path = Path(raw).expanduser()
+            if not path.is_absolute():
+                path = Path(workspace) / path
+            if not path.is_file():
+                raise ValueError(f"Attachment is not a file: {path}")
+            size = path.stat().st_size
+            if size <= 0:
+                raise ValueError("Attachments must be nonempty")
+            if size <= MAX_FILE_BYTES and inline_total + size <= MAX_FILE_BYTES:
+                with path.open("rb") as stream:
+                    content = stream.read(MAX_FILE_BYTES + 1)
+                if not content:
+                    raise ValueError("Attachments must be nonempty")
+                if len(content) <= MAX_FILE_BYTES and inline_total + len(content) <= MAX_FILE_BYTES:
+                    inline_total += len(content)
+                    attachments.append(self.host.attachment(content, path.name))
+                    continue
+            actual_size, sha256 = stream_sha256_and_size(path)
+            if actual_size <= 0:
+                raise ValueError("Attachments must be nonempty")
+            transfer_total += actual_size
+            if transfer_total > MAX_REMOTE_TRANSFER_BYTES:
+                raise ValueError("Remote file transfers must total at most 2 GiB")
+            remote_transfers.append(
+                {
+                    "local_path": str(path.resolve()),
+                    "name": path.name,
+                    "size": actual_size,
+                    "sha256": sha256,
+                }
+            )
+        return attachments, remote_transfers
+
     def export_path(self, owner, path):
         """Allow the assistant to deliver files from its own task workspaces."""
         resolved = Path(path).expanduser().resolve()
@@ -324,6 +372,15 @@ class SessionManagementService:
                 "cancelled_running_execution": bool(stopped),
                 "queued_messages_paused": self.store.pending_count(target),
             }
+            if hasattr(self.host, "remote") and self.host.remote(target):
+                snap = self.host.cached(target) if hasattr(self.host, "cached") else {}
+                result["remote_stop_confirmed"] = bool(snap.get("remote_stop_confirmed", True))
+                result["remote_stop_pending"] = bool(snap.get("remote_stop_pending", False))
+                if result["remote_stop_pending"]:
+                    result["note"] = (
+                        "远程工作设备当前离线，本地已停止跟踪并禁止该任务继续请求模型；"
+                        "待设备重新上线后将自动补发停止指令，远端进程的当前状态暂无法确认。"
+                    )
         else:
             raise ValueError("Unknown session operation")
         return result
@@ -337,13 +394,21 @@ class SessionManagementService:
             text = str(args.get("message") or "").strip()
             if len(text) > 60000 or (not text and not args.get("files")):
                 raise ValueError("Provide a message (at most 60000 characters) or files")
-            attachments = await asyncio.to_thread(self._files, args.get("files", []), workspace)
+            is_remote = bool(chat.get("workDevice"))
+            attachments, remote_transfers = await asyncio.to_thread(
+                self._prepare_files,
+                args.get("files", []),
+                workspace,
+                allow_large_remote=is_remote,
+            )
             checkpoint = await asyncio.to_thread(self.host.checkpoint, target)
             payload = {
                 "content": text,
                 "attachments": attachments,
                 "version": self.host.version(chat),
             }
+            if remote_transfers:
+                payload["remote_transfers"] = remote_transfers
             agent_message_kind = str(args.get("agent_message_kind") or "").strip()
             if agent_message_kind:
                 payload["agent_message_kind"] = agent_message_kind
@@ -400,6 +465,13 @@ class SessionManagementService:
                     "work_device": work_device(chat),
                     "device_matches_selection": work_device(chat)["device_id"] == selected["device_id"],
                     "device_error": chat.get("workDeviceError", ""),
+                    **(
+                        {"remote_stop_pending": True}
+                        if chat.get("workDevice")
+                        and hasattr(self.host, "cached")
+                        and self.host.cached(record["id"]).get("remote_stop_pending")
+                        else {}
+                    ),
                     "status": status,
                     "pending_messages": self.store.pending_count(record["id"]),
                     "delivery_error": self.store.delivery_error(record["id"]),
@@ -420,6 +492,150 @@ class SessionManagementService:
                 return await asyncio.to_thread(self._list, owner, sidebar=sidebar)
 
         return await self._on_owner(perform)
+
+    async def remote_devices_status(self, owner):
+        async def perform():
+            from cyrene.core.plugin import application_plugin_service
+            from cyrene.plugins.remote_tasks import check_task_device
+
+            owner_chat = await asyncio.to_thread(self.host.chat_metadata, owner)
+            selected = work_device(owner_chat)
+            selected_id = str(selected.get("device_id") or "local")
+            remote = application_plugin_service("remote")
+            if remote is None:
+                return {
+                    "remote_enabled": False,
+                    "selected_work_device": selected,
+                    "devices": [],
+                }
+            settings = await remote.projection.settings()
+            enabled = bool(settings.get("enabled"))
+            peers = [
+                peer
+                for peer in (settings.get("peers") or [])
+                if isinstance(peer, dict) and not str(peer.get("revoked_at") or "")
+            ]
+            if not peers:
+                return {
+                    "remote_enabled": enabled,
+                    "local_device_name": str(settings.get("device_name") or ""),
+                    "selected_work_device": selected,
+                    "devices": [],
+                }
+            probes = (
+                await asyncio.gather(*(check_task_device(str(peer["device_id"])) for peer in peers))
+                if enabled
+                else [
+                    {
+                        "device_id": str(peer["device_id"]),
+                        "task_eligible": False,
+                        "task_state": "offline",
+                        "task_error": "本机远程访问未开启",
+                    }
+                    for peer in peers
+                ]
+            )
+            devices = []
+            for peer, probe in zip(peers, probes):
+                device_id = str(peer.get("device_id") or "")
+                devices.append(
+                    {
+                        "device_id": device_id,
+                        "display_name": str(peer.get("display_name") or device_id),
+                        "selected": device_id == selected_id,
+                        "lan_address": str(peer.get("lan_address") or ""),
+                        "last_seen_at": str(peer.get("last_seen_at") or ""),
+                        "state": str(probe.get("task_state") or "offline"),
+                        "online": probe.get("task_state") == "online",
+                        "task_eligible": bool(probe.get("task_eligible")),
+                        "error": str(probe.get("task_error") or ""),
+                        "version": str(probe.get("version") or ""),
+                        "projects": list(probe.get("projects") or []),
+                        "shared_project_count": len(
+                            probe.get("projects")
+                            or peer.get("received_project_scopes")
+                            or []
+                        ),
+                        "file_transfer_capable": bool(probe.get("file_transfer_capable")),
+                    }
+                )
+            return {
+                "remote_enabled": enabled,
+                "local_device_name": str(settings.get("device_name") or ""),
+                "selected_work_device": selected,
+                "devices": devices,
+            }
+
+        if self.loop is not None and not self.loop.is_closed():
+            return await self._on_owner(perform)
+        return await perform()
+
+    async def transfer_work_device_file(self, owner, args, workspace):
+        async def perform():
+            from cyrene.plugins.remote_tasks import (
+                download_work_device_file,
+                upload_work_device_file,
+            )
+
+            owner_chat = await asyncio.to_thread(self.host.chat_metadata, owner)
+            if not owner_chat:
+                raise ValueError("Task owner no longer exists")
+            selected = work_device(owner_chat)
+            device = owner_chat.get("workDevice")
+            if not isinstance(device, dict) or not device.get("device_id") or device.get("device_id") == "local":
+                raise ValueError(
+                    "当前选定的工作设备是本机，无法执行远程文件传输；请先在助理顶部切换工作设备到目标远程设备。"
+                )
+            requested_device = str(args.get("device_id") or "").strip()
+            if requested_device and requested_device != str(device["device_id"]):
+                return {
+                    "status": "blocked",
+                    "reason": "work_device_mismatch",
+                    "selected_work_device": selected,
+                    "requested_device_id": requested_device,
+                    "message": (
+                        f"当前选定的工作设备是「{selected.get('display_name') or selected['device_id']}」，"
+                        f"与请求的设备 {requested_device} 不一致；请先切换工作设备或省略 device_id 使用当前选定设备。"
+                    ),
+                }
+            direction = str(args.get("direction") or "").strip().lower()
+            if direction not in {"upload", "download"}:
+                raise ValueError("direction must be 'upload' or 'download'")
+            raw_local = str(args.get("local_path") or "").strip()
+            raw_remote = str(args.get("remote_path") or "").strip()
+            if not raw_local or not raw_remote:
+                raise ValueError("local_path and remote_path are required")
+            local_path = Path(raw_local).expanduser()
+            if not local_path.is_absolute():
+                base_dir = Path(str(workspace or owner_chat.get("workspaceOverride") or "")).expanduser()
+                if not str(base_dir):
+                    raise ValueError("local_path must be absolute when no local workspace is active")
+                local_path = base_dir / local_path
+            project_id = str(args.get("project_id") or "").strip()
+            conflict_policy = str(
+                args.get("conflict_policy") or ("overwrite" if direction == "upload" else "fail")
+            ).strip().lower()
+            if direction == "upload":
+                return await upload_work_device_file(
+                    device,
+                    local_path,
+                    raw_remote,
+                    project_id=project_id,
+                    conflict_policy=conflict_policy,
+                )
+            if conflict_policy not in {"fail", "overwrite"}:
+                raise ValueError("download conflict_policy must be 'fail' or 'overwrite'")
+            return await download_work_device_file(
+                device,
+                raw_remote,
+                local_path,
+                project_id=project_id,
+                overwrite=(conflict_policy == "overwrite"),
+            )
+
+        if self.loop is not None and not self.loop.is_closed():
+            return await self._on_owner(perform)
+        return await perform()
 
     async def _inspect_latest_result(self, target, chat, args):
         snapshot = await asyncio.to_thread(self.host.latest_result, target, args.get("node_id"))

@@ -11,7 +11,6 @@ import { AssistantDuplexVoice, DuplexWaveIcon, wbcSetPluginViewDrag } from "../.
 import {
   wbCopyBrowserToChat,
   wbDeliverResourceToChat,
-  wbSplitOverflowSessions,
 } from "../session/activity.jsx"
 import { WorkbenchHelpCenter } from "./support.jsx"
 import { WorkbenchTopbarIsland } from "./topbar-island.jsx"
@@ -19,6 +18,7 @@ import { WorkbenchAvatarMenu } from "./topbar-account-menu.jsx"
 import { WorkbenchTopbarLeftCluster } from "./topbar-left-cluster.jsx"
 import { WorkbenchTopbarRuntimeDock } from "./topbar-runtime-dock.jsx"
 import { WorkbenchTopbarContextHost } from "./topbar-context-menu.jsx"
+import { WorkbenchTabCenter } from "./topbar-tab-center.jsx"
 import { openTopbarFileTabMenu, openTopbarPinnedMenu, topbarManagerPageProps, topbarSessionBrowserProps, topbarSessionFileProps } from "../../shared/file-context-menu/surface-helpers.jsx"
 var {
   useEffect: useWorkbenchEffect,
@@ -208,7 +208,6 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
   var tabs = candidates;
   var overflowTabs = candidates;
   var centerTabs = candidates;
-  var overflowGroups = wbSplitOverflowSessions(centerTabs);
   var resources = (Array.isArray(pinnedResources) ? pinnedResources : []).filter(function (resource) {
     return browserAvailable || !resource || resource.kind !== "browser";
   });
@@ -455,7 +454,7 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
       }));
       transfer.effectAllowed = "copyMove";
     } catch (e) {}
-    var dragVisual = event.currentTarget.closest(".workbench-session-tab, .workbench-session-overflow-group-items > button");
+    var dragVisual = event.currentTarget.closest(".workbench-session-tab, .workbench-tc-row, .workbench-tc-file-card");
     if (dragVisual) dragVisual.classList.add("dragging");
     if (event.currentTarget.closest(".workbench-session-overflow-menu")) {
       document.documentElement.classList.add("wbc-tab-center-drag-active");
@@ -463,7 +462,7 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
   }
   function finishTopbarTabDrag(event) {
     var dragVisual = event && event.currentTarget
-      ? event.currentTarget.closest(".workbench-session-tab, .workbench-session-overflow-group-items > button")
+      ? event.currentTarget.closest(".workbench-session-tab, .workbench-tc-row, .workbench-tc-file-card")
       : null;
     if (dragVisual) dragVisual.classList.remove("dragging");
     document.documentElement.classList.remove("wbc-tab-center-drag-active", "wbc-tab-center-external-drag");
@@ -620,51 +619,6 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
       tabId: String(page.tabId || ""),
       favicon: String(page.favicon || ""),
     });
-  }
-
-  function renderOverflowSession(item) {
-    var status = wbSessionStatusLabel(item.activity, t);
-    var detail = wbSessionActivityCopy(item.activity, t);
-    var kindLabel = topbarTabKindLabel(item);
-    return (
-      <button
-        key={item.kind + ":" + item.id}
-        type="button"
-        draggable="true"
-        role="menuitem"
-        className={"phase-" + String(item.activity.phase || "idle") + (item.pinned ? " pinned" : "")}
-        data-kind={item.kind}
-        aria-label={kindLabel + ": " + item.title + " · " + t("workbench.sessionTab.drag", "Drag to split")}
-        title={t("workbench.sessionTab.drag", "Drag to split")}
-        onDragStart={function (event) { startTopbarTabDrag(event, item); }}
-        onDragEnd={finishTopbarTabDrag}
-        onDragOver={function (event) { previewPinnedTabReorder(event, item); }}
-        onDragLeave={clearPinnedTabReorder}
-        onDrop={function (event) {
-          event.preventDefault();
-          clearPinnedTabReorder(event);
-          commitPinnedTabReorder(event, item);
-        }}
-        onContextMenu={function (event) {
-          handleOpenSessionMenu(event, item, item.activity || { phase: "idle" }, false);
-        }}
-        onClick={function () {
-          closeOverflowMenu();
-          if (onOpenSession) onOpenSession(item);
-        }}
-      >
-        <span className={"workbench-session-overflow-icon " + String(item.activity.phase || "idle")}>{item.kind === "chat"
-          ? <WorkbenchSessionStatusIcon phase={item.activity.phase} active={item.activity.isLive} />
-          : <WorkbenchTabKindIcon item={item} />}</span>
-        <span className="workbench-session-overflow-copy"><b title={item.title}>{item.title}</b><small>{item.kind === "chat"
-          ? (detail && detail !== status ? status + " · " + detail : status)
-          : [kindLabel, item.projectName].filter(Boolean).join(" · ")}</small></span>
-        <span
-          className="workbench-session-overflow-drag-handle"
-          aria-hidden="true"
-        />
-      </button>
-    );
   }
 
   function activeSessionIndex() {
@@ -974,47 +928,33 @@ function WorkbenchTopbar({ compact, projects, activeProject, activePage, activeC
     ), document.body)
     : null;
 
-  var overflowMenuPortal = overflowMenu && typeof ReactDOM !== "undefined"
-    ? ReactDOM.createPortal((
-      <div className={"workbench-session-menu-portal workbench-tab-center-portal" + (overflowMenu.closing ? " is-closing" : "")} style={overflowMenu.portalTheme}>
-        <div className="workbench-session-menu-scrim" onPointerDown={closeOverflowMenu} />
-        <div
-          className={"workbench-session-overflow-menu workbench-session-context-menu" + (overflowGroups.regular.length && overflowGroups.exceptional.length ? " split-scroll" : "") + (overflowMenu.closing ? " is-closing" : "")}
-          role="menu"
-          aria-label={t("workbench.sessionOverflow.title", "Tab Center")}
-          style={{
-            ...overflowMenu.portalTheme,
-            left: overflowMenu.left,
-            top: overflowMenu.top,
-            maxHeight: overflowMenu.height,
-            height: overflowGroups.regular.length && overflowGroups.exceptional.length
-              ? overflowMenu.height : undefined,
-          }}
-          onDragLeave={leaveTabCenterDragSurface}
-        >
-          <div className="workbench-session-overflow-head">
-            <b>{t("workbench.sessionOverflow.title", "Tab Center")}</b>
-            <small>{t("workbench.sessionOverflow.count", { count: centerTabs.length }, "{count} more")}</small>
-          </div>
-          <div className={"workbench-session-overflow-list" + (overflowGroups.regular.length ? " has-regular" : "") + (overflowGroups.exceptional.length ? " has-exceptions" : "")}>
-            {overflowGroups.exceptional.length ? (
-              <div className="workbench-session-overflow-group exceptional" role="group" aria-label={t("workbench.sessionOverflow.exceptions", "Exceptions")}>
-                <div className="workbench-session-overflow-group-head"><span>{t("workbench.sessionOverflow.exceptions", "Exceptions")}</span><small>{overflowGroups.exceptional.length}</small></div>
-                <div className="workbench-session-overflow-group-items">{overflowGroups.exceptional.map(renderOverflowSession)}</div>
-              </div>
-            ) : null}
-            {overflowGroups.regular.length && overflowGroups.exceptional.length ? <div className="workbench-session-overflow-divider" /> : null}
-            {overflowGroups.regular.length ? (
-              <div className="workbench-session-overflow-group" role="group" aria-label={t("workbench.sessionOverflow.other", "Other tabs")}>
-                <div className="workbench-session-overflow-group-head"><span>{t("workbench.sessionOverflow.other", "Other tabs")}</span><small>{overflowGroups.regular.length}</small></div>
-                <div className="workbench-session-overflow-group-items">{overflowGroups.regular.map(renderOverflowSession)}</div>
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </div>
-    ), document.body)
-    : null;
+  var overflowMenuPortal = (
+    <WorkbenchTabCenter
+      overflowMenu={overflowMenu}
+      centerTabs={centerTabs}
+      selectedTabKey={selectedTabKey}
+      activeChatId={activeChatId}
+      activeProject={activeProject}
+      pinnedResources={resources}
+      t={t}
+      closeOverflowMenu={closeOverflowMenu}
+      leaveTabCenterDragSurface={leaveTabCenterDragSurface}
+      onOpenSession={onOpenSession}
+      onOpenSessionResource={onOpenSessionResource}
+      onOpenPinnedResource={onOpenPinnedResource}
+      onTogglePinnedSession={onTogglePinnedSession}
+      onPinResource={onPinResource}
+      onUnpinResource={onUnpinResource}
+      startTopbarTabDrag={startTopbarTabDrag}
+      finishTopbarTabDrag={finishTopbarTabDrag}
+      previewPinnedTabReorder={previewPinnedTabReorder}
+      clearPinnedTabReorder={clearPinnedTabReorder}
+      commitPinnedTabReorder={commitPinnedTabReorder}
+      handleOpenSessionMenu={handleOpenSessionMenu}
+      topbarTabKindLabel={topbarTabKindLabel}
+      renderKindIcon={function (item) { return <WorkbenchTabKindIcon item={item} />; }}
+    />
+  );
 
   var resourceMenuPortal = resourceMenu && typeof ReactDOM !== "undefined"
     ? ReactDOM.createPortal((

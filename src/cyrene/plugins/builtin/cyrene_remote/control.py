@@ -148,6 +148,15 @@ DEFAULT_REMOTE_CAPABILITIES = (
     "settings:update",
 )
 REMOTE_PLUGIN_PACK_PREFIX = "pluginpack:"
+_LEGACY_TOOLPACK_PREFIX = "toolpack:"
+_LEGACY_REMOVED_CAPABILITIES = frozenset(
+    {
+        "task:read",
+        "task:create",
+        "task:dispatch",
+        "task:control",
+    }
+)
 _REMOTE_PLUGIN_PACK_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,99}$")
 _REMOTE_STORE_SUFFIX = ".remote-control"
 
@@ -194,6 +203,18 @@ def _valid_remote_grant(capability: str) -> bool:
     )
 
 
+def _is_legacy_remote_capability(capability: str) -> bool:
+    if capability in _LEGACY_REMOVED_CAPABILITIES:
+        return True
+    if not capability.startswith(_LEGACY_TOOLPACK_PREFIX):
+        return False
+    pack_id = capability.removeprefix(_LEGACY_TOOLPACK_PREFIX)
+    return (
+        pack_id not in {"cyrene_remote", "remote_tools"}
+        and bool(_REMOTE_PLUGIN_PACK_ID.fullmatch(pack_id))
+    )
+
+
 _COMMAND_CAPABILITIES = {
     "tasks.workspaces": "chat:create",
     "tasks.deliver": "chat:send",
@@ -202,6 +223,12 @@ _COMMAND_CAPABILITIES = {
     "tasks.release": "chat:create",
     "tasks.answer": "chat:guide",
     "tasks.model": "",
+    "tasks.file.begin": "chat:send",
+    "tasks.file.chunk": "chat:send",
+    "tasks.file.commit": "chat:send",
+    "tasks.file.abort": "chat:send",
+    "tasks.file.stat": "artifact:read",
+    "tasks.file.download": "artifact:read",
     "capabilities.read": "",
     "projects.list": "projects:list_shared",
     "chats.list": "chat:read",
@@ -322,6 +349,10 @@ _SIDE_EFFECT_COMMANDS = frozenset(
         "tasks.stop",
         "tasks.release",
         "tasks.answer",
+        "tasks.file.begin",
+        "tasks.file.chunk",
+        "tasks.file.commit",
+        "tasks.file.abort",
         "chats.create",
         "chats.update",
         "chats.delete",
@@ -610,6 +641,7 @@ _REQUIRED_REMOTE_TABLES = frozenset({
     "remote_audit_events",
     "remote_catalog_state",
     "remote_file_transfers",
+    "remote_pending_uploads",
     "remote_jobs",
 })
 
@@ -750,6 +782,7 @@ class RemoteControlStore:
                         "CREATE INDEX IF NOT EXISTS idx_remote_audit_events_created "
                         "ON remote_audit_events(created_at DESC)"
                     )
+                    self._migrate_legacy_peer_capabilities_locked(conn)
                     self._prune_audit_events_locked(conn)
                     identity = _remote_db_identity(self.remote_db_path)
                     if identity is not None:
@@ -830,6 +863,11 @@ class RemoteControlStore:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS remote_pending_uploads (
+                    manifest_key TEXT PRIMARY KEY,
+                    transfer_id TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS remote_file_transfers (
                     transfer_id TEXT PRIMARY KEY,
                     peer_device_id TEXT NOT NULL,
@@ -872,20 +910,16 @@ class RemoteControlStore:
                     singleton, enabled, relay_url, device_name, updated_at
                 ) VALUES (1, 0, ?, ?, ?)
                 """,
-                (
-                    DEFAULT_RELAY_URL,
-                    platform.node() or "Cyrene device",
-                    utc_iso(),
-                ),
+                (DEFAULT_RELAY_URL, platform.node() or "Cyrene device", utc_iso()),
             )
             conn.execute(
                 """
-                INSERT OR IGNORE INTO remote_catalog_state(
-                    singleton, revision, updated_at
-                ) VALUES (1, 1, ?)
+                INSERT OR IGNORE INTO remote_catalog_state(singleton, revision, updated_at)
+                VALUES (1, 1, ?)
                 """,
                 (utc_iso(),),
             )
+            self._migrate_legacy_peer_capabilities_locked(conn)
         identity = _remote_db_identity(self.remote_db_path)
         if identity is not None:
             with _INITIALIZED_REMOTE_DBS_LOCK:
@@ -977,12 +1011,66 @@ class RemoteControlStore:
         )
         return self.get_settings()
 
+    @classmethod
+    def _migrate_legacy_peer_capabilities_locked(cls, conn: sqlite3.Connection) -> None:
+        rows = conn.execute(
+            """
+            SELECT device_id, granted_capabilities_json, received_capabilities_json
+            FROM remote_peers
+            """
+        ).fetchall()
+        for row in rows:
+            try:
+                granted = json.loads(str(row["granted_capabilities_json"] or "[]"))
+                received = json.loads(str(row["received_capabilities_json"] or "[]"))
+            except (ValueError, TypeError):
+                continue
+            granted_legacy = isinstance(granted, list) and any(
+                _is_legacy_remote_capability(str(item)) for item in granted
+            )
+            received_legacy = isinstance(received, list) and any(
+                _is_legacy_remote_capability(str(item)) for item in received
+            )
+            if not granted_legacy and not received_legacy:
+                continue
+            new_granted = (
+                cls._normalize_capabilities(granted, allow_legacy=True, drop_unknown=True)
+                if granted_legacy and granted
+                else granted
+            )
+            new_received = (
+                cls._normalize_capabilities(received, allow_legacy=True, drop_unknown=True)
+                if received_legacy and received
+                else received
+            )
+            conn.execute(
+                """
+                UPDATE remote_peers
+                SET granted_capabilities_json = ?,
+                    received_capabilities_json = ?
+                WHERE device_id = ?
+                """,
+                (_json_dumps(new_granted), _json_dumps(new_received), str(row["device_id"])),
+            )
+
     @staticmethod
-    def _normalize_capabilities(values: list[str] | tuple[str, ...]) -> list[str]:
+    def _normalize_capabilities(
+        values: list[str] | tuple[str, ...],
+        *,
+        allow_legacy: bool = False,
+        drop_unknown: bool = False,
+    ) -> list[str]:
         normalized = sorted({str(item) for item in values if str(item)})
-        invalid = [item for item in normalized if not _valid_remote_grant(item)]
-        if invalid:
-            raise ValueError(f"unsupported remote capabilities: {', '.join(invalid)}")
+        if allow_legacy:
+            normalized = [
+                item for item in normalized if not _is_legacy_remote_capability(item)
+            ]
+        if drop_unknown:
+            normalized = [item for item in normalized if _valid_remote_grant(item)]
+        else:
+            invalid = [item for item in normalized if not _valid_remote_grant(item)]
+            if invalid:
+                raise ValueError(f"unsupported remote capabilities: {', '.join(invalid)}")
         return sorted(set(normalized) | BASE_REMOTE_CAPABILITIES)
 
     @staticmethod
@@ -1522,7 +1610,7 @@ class RemoteControlStore:
         capabilities: list[str],
         project_scopes: list[str],
     ) -> dict[str, Any]:
-        caps = self._normalize_capabilities(capabilities)
+        caps = self._normalize_capabilities(capabilities, allow_legacy=True)
         scopes = self._normalize_scopes(project_scopes)
         current = self.get_peer(device_id)
         if current is None:
@@ -1566,7 +1654,11 @@ class RemoteControlStore:
         capabilities: list[str],
         project_scopes: list[str],
     ) -> dict[str, Any]:
-        caps = self._normalize_capabilities(capabilities)
+        caps = self._normalize_capabilities(
+            capabilities,
+            allow_legacy=True,
+            drop_unknown=True,
+        )
         scopes = self._normalize_scopes(project_scopes)
         current = self.get_peer(device_id)
         if current is None:
@@ -2260,6 +2352,18 @@ RemoteCommandHandler = Callable[
 ]
 
 
+def _command_receipt_key(command: str, request: dict[str, Any]) -> str:
+    # Legacy clients may key read-only chunks. Keep file bytes out of durable receipts.
+    if command in {"tasks.file.download", "files.download"}:
+        return ""
+    return str(request.get("idempotency_key") or "")
+
+
+def _outbound_grants(store, peer):
+    raw = peer["granted_capabilities"]
+    return store._normalize_capabilities(raw, allow_legacy=True, drop_unknown=True) if raw else []
+
+
 class RemoteGateway:
     """Relay client that enforces local grants before invoking command handlers."""
 
@@ -2355,7 +2459,7 @@ class RemoteGateway:
             peer,
             kind="grant_update",
             payload={
-                "capabilities": peer["granted_capabilities"],
+                "capabilities": _outbound_grants(self.store, peer),
                 "project_scopes": peer["granted_project_scopes"],
                 "listener_port": int(
                     getattr(self.relay, "port", DIRECT_PAIRING_PORT)
@@ -2462,17 +2566,28 @@ class RemoteGateway:
                 future,
                 timeout=max(0.1, float(timeout)),
             )
-            self.store.audit(
-                "remote_command_completed",
-                peer_device_id=peer_device_id,
-                command=command,
-                outcome=(
-                    str(result.get("code") or "remote_error")
-                    if result.get("ok") is False
-                    else "ok"
-                ),
+            outcome = (
+                str(result.get("code") or "remote_error")
+                if result.get("ok") is False
+                else "ok"
             )
+            if str(command) != "tasks.snapshot" or outcome != "ok":
+                self.store.audit(
+                    "remote_command_completed",
+                    peer_device_id=peer_device_id,
+                    command=command,
+                    outcome=outcome,
+                )
             return result
+        except asyncio.CancelledError:
+            if str(command) != "tasks.snapshot":
+                self.store.audit(
+                    "remote_command_failed",
+                    peer_device_id=peer_device_id,
+                    command=command,
+                    outcome="CancelledError",
+                )
+            raise
         except Exception as exc:
             self.store.audit(
                 "remote_command_failed",
@@ -2646,7 +2761,7 @@ class RemoteGateway:
         request_id = str(request.get("request_id") or "")
         command = str(request.get("command") or "")
         project_id = str(request.get("project_id") or "")
-        idempotency_key = str(request.get("idempotency_key") or "")
+        idempotency_key = _command_receipt_key(command, request)
         command_payload = request.get("payload")
         if not isinstance(command_payload, dict):
             command_payload = {}
@@ -2745,13 +2860,15 @@ class RemoteGateway:
                         self.store.release_dedupe(sender, idempotency_key)
                     else:
                         self.store.store_dedupe_result(sender, idempotency_key, dedupe_payload, result)
-        self.store.audit(
-            "remote_command_completed",
-            peer_device_id=sender,
-            command=command,
-            outcome="ok" if result.get("ok", True) else "error",
-            detail={"request_id": request_id},
-        )
+        inbound_outcome = "ok" if result.get("ok", True) else "error"
+        if str(command) != "tasks.snapshot" or inbound_outcome != "ok":
+            self.store.audit(
+                "remote_command_completed",
+                peer_device_id=sender,
+                command=command,
+                outcome=inbound_outcome,
+                detail={"request_id": request_id},
+            )
         response = RemoteEnvelopeCodec.encode(
             identity=self.store.identity,
             peer=peer,
@@ -2760,7 +2877,7 @@ class RemoteGateway:
                 "request_id": request_id,
                 "result": result,
                 "grant": {
-                    "capabilities": peer["granted_capabilities"],
+                    "capabilities": _outbound_grants(self.store, peer),
                     "project_scopes": peer["granted_project_scopes"],
                     "listener_port": int(
                         getattr(self.relay, "port", DIRECT_PAIRING_PORT)

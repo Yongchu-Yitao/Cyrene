@@ -2442,3 +2442,158 @@ def test_mobile_run_contract_exposes_workbench_reasoning_and_tool_lifecycle():
     assert tool["tool_call_id"] == "call_1"
     assert tool["tool"] == "read_file"
     assert tool["args"] == {"path": "/workspace/app.py"}
+
+
+def test_legacy_remote_capabilities_migrate_and_sync_without_rejection(
+    monkeypatch, tmp_path
+):
+    import sqlite3
+    from cyrene.plugins.builtin.cyrene_remote.control import _INITIALIZED_REMOTE_DBS
+
+    monkeypatch.setenv("CYRENE_REMOTE_KEYRING", "0")
+    db_a = tmp_path / "controller.sqlite3"
+    db_b = tmp_path / "peer.sqlite3"
+    controller = RemoteControlStore(str(db_a))
+    peer = RemoteControlStore(str(db_b))
+    controller.update_settings(enabled=True, relay_url="", device_name="Mac")
+    peer.update_settings(enabled=True, relay_url="", device_name="Desktop")
+
+    invitation = peer.create_pairing_invitation(project_scopes=["project_1"])
+    accepted = controller.accept_pairing_invitation(invitation["invitation"])
+    peer.complete_pairing_response(accepted["response"])
+    peer_id = peer.identity.device_id
+
+    # Inject legacy 0.9.2.0-era capabilities directly into SQLite as existed on disk.
+    legacy_granted = json.dumps([
+        "chat:read", "chat:send", "task:control", "task:create", "task:dispatch", "task:read",
+    ])
+    legacy_received = json.dumps([
+        "chat:read", "chat:send", "task:control", "task:create", "task:dispatch", "task:read",
+        "toolpack:code_tools", "toolpack:browser_tools", "workspace_file:write",
+    ])
+    with sqlite3.connect(str(controller.remote_db_path)) as conn:
+        conn.execute(
+            "UPDATE remote_peers SET granted_capabilities_json = ?, received_capabilities_json = ?, lan_address = ? WHERE device_id = ?",
+            (legacy_granted, legacy_received, "100.100.8.4:37841", peer_id),
+        )
+    _INITIALIZED_REMOTE_DBS.clear()
+
+    reopened = RemoteControlStore(str(db_a))
+    migrated = reopened.get_peer(peer_id)
+    assert migrated is not None
+    assert "task:control" not in migrated["granted_capabilities"]
+    assert "goal:control" in migrated["granted_capabilities"]
+    assert "toolpack:code_tools" not in migrated["received_capabilities"]
+    assert "workspace_file:write" in migrated["received_capabilities"]
+
+    # Settings UI saving legacy cached capabilities must succeed rather than HTTP 400.
+    updated = reopened.update_peer_grant(
+        peer_id,
+        capabilities=["chat:read", "task:control", "task:create", "task:dispatch", "task:read"],
+        project_scopes=["project_local"],
+    )
+    assert updated["granted_project_scopes"] == ["project_local"]
+    assert "task:control" not in updated["granted_capabilities"]
+    with pytest.raises(ValueError, match="unsupported remote capabilities"):
+        reopened.update_peer_grant(
+            peer_id,
+            capabilities=["pluginpack:cyrene_remote"],
+            project_scopes=["project_local"],
+        )
+
+    # Inbound grant_update from an older peer containing legacy + future capabilities must sync cleanly.
+    async def run_sync():
+        relay = InMemoryRemoteRelay()
+        gw_c = RemoteGateway(reopened, relay, lambda *_a: asyncio.sleep(0, result={"ok": True}))
+        gw_p = RemoteGateway(peer, relay, lambda *_a: asyncio.sleep(0, result={"ok": True}))
+        await gw_c.start()
+        await gw_p.start()
+        try:
+            # Let startup _grant_sync_loop settle before sending the simulated legacy peer grant_update.
+            await asyncio.sleep(0.05)
+            await gw_p._send_peer_state(
+                peer.get_peer(reopened.identity.device_id),
+                kind="grant_update",
+                payload={
+                    "capabilities": [
+                        "chat:read", "chat:send", "task:control", "task:read",
+                        "toolpack:code_tools", "workspace_file:write", "future:cap_v2",
+                        "pluginpack:cyrene_remote",
+                    ],
+                    "project_scopes": ["project_1", "project_2"],
+                    "listener_port": 37849,
+                },
+            )
+            await asyncio.sleep(0.05)
+        finally:
+            await gw_c.stop()
+            await gw_p.stop()
+
+    asyncio.run(run_sync())
+    synced = reopened.get_peer(peer_id)
+    assert synced["received_project_scopes"] == ["project_1", "project_2"]
+    assert "workspace_file:write" in synced["received_capabilities"]
+    assert "task:control" not in synced["received_capabilities"]
+    assert "pluginpack:cyrene_remote" not in synced["received_capabilities"]
+    assert synced["lan_address"].endswith(":37849")
+    events = reopened.list_audit_events(limit=50)
+    assert not any(ev["event_type"] == "peer_grant_sync_rejected" for ev in events)
+
+
+def test_cancelled_request_records_audit_failure_and_snapshot_skips_ok_audit(
+    paired_stores,
+):
+    async def scenario():
+        target = paired_stores["target"]
+        controller = paired_stores["controller"]
+        relay = InMemoryRemoteRelay()
+
+        async def target_handler(_peer_id, command, _payload, _project_id):
+            if command == "chats.list":
+                await asyncio.sleep(5)
+                return {"ok": True}
+            return {"ok": True, "status": "running"}
+
+        target_gw = RemoteGateway(target, relay, target_handler)
+        controller_gw = RemoteGateway(controller, relay, lambda *_a: asyncio.sleep(0, result={"ok": True}))
+        await target_gw.start()
+        await controller_gw.start()
+        try:
+            # Routine tasks.snapshot ok should not spam remote_audit_events on either side.
+            snap = await controller_gw.request(
+                target.identity.device_id,
+                command="tasks.snapshot",
+                project_id="project_1",
+                payload={"task_id": "t1"},
+            )
+            assert snap["ok"] is True
+            assert not any(
+                ev["command"] == "tasks.snapshot"
+                for ev in controller.list_audit_events(limit=50)
+            )
+            assert not any(
+                ev["command"] == "tasks.snapshot"
+                for ev in target.list_audit_events(limit=50)
+            )
+
+            # Cancelling via asyncio.wait_for must record remote_command_failed instead of dangling pending.
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    controller_gw.request(
+                        target.identity.device_id,
+                        command="chats.list",
+                        project_id="project_1",
+                    ),
+                    timeout=0.05,
+                )
+            failed = [
+                ev
+                for ev in controller.list_audit_events(limit=50)
+                if ev["command"] == "chats.list" and ev["event_type"] == "remote_command_failed"
+            ]
+            assert failed and failed[0]["outcome"] == "CancelledError"
+        finally:
+            await controller_gw.stop()
+            await target_gw.stop()
+
+    asyncio.run(scenario())

@@ -2,6 +2,50 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.5.4] - 2027-01-01
+
+### Features and interface updates
+
+#### 1. Tab Center and related files
+
+- Reorganized Tab Center into Overview, Tabs, and Files views for active, attention-needed, failed, pinned, and recently opened content. Tabs can be filtered by state, with failed tasks in a collapsible section.
+- Tab entries show project, activity, and relative time, with refined icons, selected states, pin controls, and drag handles to make returning to the right conversation easier.
+- Added recent related files collected from conversation outputs, attachments, open files, and pinned resources. Switch between Related and All recent and inspect file type, source conversation, and time.
+- Open, pin, or drag files into the workspace, or cite them in the current chat input. Identical paths are distinguished by workspace, with current-chat files prioritized to avoid merging files from different projects or opening the wrong content.
+- Cross-chat citations read the file from its source workspace and turn it into a sendable attachment before adding it to the target draft. Failures show clear feedback rather than reusing the source path in a different workspace.
+- Refined Tab Center width, sections, scrolling, file cards, and narrow-window layouts, aligning colors, borders, and interaction feedback across light and dark themes.
+
+#### 2. Remote work devices and file transfers
+
+- The assistant can inspect paired devices' online status, Cyrene versions, shared workspaces, and transfer capabilities while recognizing the selected work device. Requests to use another device point to the assistant header's device selector.
+- Upload and download large files directly between this controller and the selected remote device's shared workspace, up to 2 GiB in total per transfer operation. Interrupted transfers can resume and file integrity is verified, reducing repeated downloads and copying.
+- Starting or updating remote tasks can automatically transfer large inputs to the shared workspace and provide usable paths to the executing task. Smaller files remain attachments. Upload conflicts can be skipped, renamed, or overwritten; downloads avoid overwriting by default.
+- Large transfers allocate distinct destinations for identical and Chinese filenames. Repeated uploads recheck remote state, recover from lost acknowledgements, and allow a fresh transfer after a conflict is resolved.
+- Queued files are checked again for size and content before delivery, reporting changes clearly. Downloads recheck the destination at completion to avoid accidentally replacing a same-named file created during the transfer.
+- Stopping an offline remote task can settle locally without waiting indefinitely for a connection. The stop is reconciled when the device reconnects, distinguishing retries from new stop operations to reduce stopped tasks appearing active again, old operations affecting new tasks, or continued model use.
+- Reduced repeated queries and transfers when remote task content is unchanged, restoring timely updates after new activity. Added clearer timeout details and improved compatibility with older pairings and downloading clients, cancellation records, and recovery across multiple devices.
+
+#### 3. Skill reminders and extraction workflow
+
+- Save as skill reminders first filter the current task and then assess whether it contains a reusable workflow, with a short reason when appropriate. Reduced reminders for ordinary questions, simple operations, automated messages, existing skill invocations, and unsuccessful tasks.
+- Reminders focus on the latest completed reply, retaining dismissal and cooldown behavior. Conversation or task changes cancel stale evaluations to reduce repeated requests, old reminders, and flicker.
+- Reorganized source selection, generation, and draft review in the extraction dialog, adding progress descriptions for reading the trajectory, distilling steps, and generating a draft. Generation can be cancelled; completed drafts remain editable before saving and enabling.
+- Drafts more clearly show trigger conditions, manual invocation, and where to manage saved skills. Refined titles, footers, controls, input areas, narrow-window layouts, and reminder colors, sizing, and hover feedback.
+- Memory and skill toolbar menus close on outside clicks or Escape, reducing overlay interference. Memory details use a simpler summary while retaining common edit actions and reducing repeated content.
+
+#### 4. Plugin permissions and custom interfaces
+
+- Installing a plugin that needs advanced permissions can show their purpose directly in chat and offer Allow and enable. Approval activates the plugin immediately. Installed plugins can also request approval in chat without locating individual settings toggles.
+- Permission explanations use Custom UI Components, Custom Appearance Styles, and Manage App Notifications, with continued management in Settings. Deleting a plugin clears its grants to avoid retaining old permissions after reinstallation.
+- Fixed custom plugin components that could fail to load under page restrictions. Loading errors show clearer feedback, including notifications for floating components, and retry reloads the component to reduce enabled plugins appearing absent.
+- Updated plugin development, installation, and permission guidance to align in-chat approval with settings management.
+
+#### 5. Windows typography and interface details
+
+- Improved Chinese and monospaced text on Windows screens at lower scaling, adjusting font choices, sizing, and weight in buttons, tabs, menus, notices, and the browser tab picker to reduce heavy or blurred small text.
+- Adjusted settled split-pane animations and some translucent effects to reduce lingering transforms affecting text after panels and windows stop moving.
+- Removed hover shadows from the sidebar Show all button while preserving background, border, and state feedback, aligning related styling across light and dark themes.
+
 ## [0.9.5.3] - 2027-01-01
 
 ### Features and interface updates

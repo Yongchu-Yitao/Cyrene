@@ -360,6 +360,11 @@ _PLUGIN_STATUS_CACHE_LOCK = threading.Lock()
 _PLUGIN_STATUS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 
 
+def invalidate_plugin_status_cache() -> None:
+    with _PLUGIN_STATUS_CACHE_LOCK:
+        _PLUGIN_STATUS_CACHE.clear()
+
+
 def _directory_cache_token(root: Path) -> tuple[int, int] | None:
     try:
         dir_mtime = root.stat().st_mtime_ns
@@ -788,15 +793,9 @@ def register_plugin_routes(
             if pack is None:
                 raise LookupError("plugin pack not found")
             set_pack_trusted_capabilities(pack_id, body["capabilities"])
-            with _PLUGIN_STATUS_CACHE_LOCK:
-                _PLUGIN_STATUS_CACHE.clear()
-            rev = host.bump_state_revision()
-            try:
-                from cyrene.observability.debug import publish_event_sync
+            from cyrene.plugins.trust import notify_plugin_trust_changed
 
-                publish_event_sync({"type": "plugin_registry_changed", "revision": rev})
-            except Exception:
-                pass
+            notify_plugin_trust_changed(host)
         except LookupError:
             return localized_error_response(
                 "Plugin pack not found.",

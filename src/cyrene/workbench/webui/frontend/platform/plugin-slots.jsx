@@ -28,9 +28,22 @@ function setSafeModeActive(enabled) {
   catch (error) {}
 }
 
+function resolveRuntimeModuleUrl(url) {
+  var raw = String(url || "").trim();
+  if (!raw) return "";
+  if (/^(?:https?:|data:|blob:|\/)/i.test(raw)) return raw;
+  if (typeof window !== "undefined" && window.location && window.location.href) {
+    try { return new URL(raw, window.location.href).href; } catch (error) {}
+  }
+  return raw;
+}
+
 function runtimeDynamicImport(url) {
-  // Construct native import() dynamically so esbuild keeps it as a runtime URL load.
-  return new Function("u", "return import(u)")(url);
+  // Keep the specifier non-literal so esbuild leaves it as a runtime URL load.
+  // A plain native import() needs no eval and therefore stays inside the SPA
+  // shell's `script-src 'self'` CSP (new Function() would be blocked silently).
+  var specifier = resolveRuntimeModuleUrl(url);
+  return import(specifier);
 }
 
 function buildEsmModuleUrl(packId, entry, revision) {
@@ -60,6 +73,15 @@ function hydrateSlotRecord(mod, packId, record) {
   record.userDispose = typeof reg.dispose === "function" ? reg.dispose : null;
   record.status = "ready";
   return record;
+}
+
+function listEntriesForSlot(slotName) {
+  if (isSafeModeActive()) return [];
+  var snap = PluginFrontendService.snapshot();
+  var all = Array.isArray(snap && snap.workbenchUiSlots) ? snap.workbenchUiSlots : [];
+  return all.filter(function (item) {
+    return item && item.trusted === true && Array.isArray(item.slots) && item.slots.indexOf(slotName) >= 0;
+  }).sort(function (a, b) { return Number(a.order || 100) - Number(b.order || 100); });
 }
 
 function createPluginSlotRegistry(importer) {
@@ -122,8 +144,12 @@ function createPluginSlotRegistry(importer) {
       emit();
       return record;
     }).catch(function (err) {
+      console.error("Cyrene PluginSlot load failed [" + key + "]:", err);
       record.status = "error";
       record.error = err;
+      if (Array.isArray(contrib.slots) && contrib.slots.indexOf("shell.overlay") >= 0) {
+        notifyOverlaySlotError(contrib, record);
+      }
       emit();
       return record;
     });
@@ -131,18 +157,21 @@ function createPluginSlotRegistry(importer) {
     return record.promise;
   }
 
-  function listEntriesForSlot(slotName) {
-    if (isSafeModeActive()) return [];
-    var snap = PluginFrontendService.snapshot();
-    var all = Array.isArray(snap && snap.workbenchUiSlots) ? snap.workbenchUiSlots : [];
-    return all.filter(function (item) {
-      return item && item.trusted === true && Array.isArray(item.slots) && item.slots.indexOf(slotName) >= 0;
-    }).sort(function (a, b) { return Number(a.order || 100) - Number(b.order || 100); });
+  function retrySlotContribution(contrib) {
+    var key = String(contrib.pack_id) + "::" + String(contrib.entry);
+    var existing = moduleCache.get(key);
+    if (existing) {
+      disposeSlotRecord(existing);
+      moduleCache.delete(key);
+    }
+    revisionCounter += 1;
+    return loadSlotContribution(contrib);
   }
 
   return {
     listEntriesForSlot: listEntriesForSlot,
     loadSlotContribution: loadSlotContribution,
+    retrySlotContribution: retrySlotContribution,
     getRecord: function (c) { return moduleCache.get(String(c.pack_id) + "::" + String(c.entry)) || null; },
     disposePackSlots: disposePackSlots,
     reconcileWithRegistry: reconcileWithRegistry,
@@ -155,6 +184,27 @@ function createPluginSlotRegistry(importer) {
 }
 
 var PluginSlotRegistry = createPluginSlotRegistry();
+
+function readSlotErrorLabels() {
+  try {
+    var i18n = workbenchServices.i18n();
+    return {
+      label: i18n.t("plugins.slot.error", null, "A custom plugin component failed to display"),
+      retryLabel: i18n.t("plugins.slot.retry", null, "Retry"),
+    };
+  } catch (e) {
+    return { label: "A custom plugin component failed to display", retryLabel: "Retry" };
+  }
+}
+
+function notifyOverlaySlotError(entry, rec) {
+  if (!rec || rec.notified) return;
+  rec.notified = true;
+  try {
+    var labels = readSlotErrorLabels();
+    workbenchServices.feedback().showToast(labels.label + " (" + String(entry.pack_id || "") + ")", "error");
+  } catch (e) {}
+}
 
 class PluginSlotErrorBoundary extends React.Component {
   constructor(props) {
@@ -170,20 +220,11 @@ class PluginSlotErrorBoundary extends React.Component {
   render() {
     if (this.state.hasError) {
       var retry = () => { this.setState({ hasError: false, message: "" }); };
-      var label = "";
-      var retryLabel = "";
-      try {
-        var i18n = workbenchServices.i18n();
-        label = i18n.t("plugins.slot.error", null, "Plugin UI slot failed to render");
-        retryLabel = i18n.t("plugins.slot.retry", null, "Retry");
-      } catch (e) {
-        label = "Plugin UI slot failed to render";
-        retryLabel = "Retry";
-      }
+      var labels = readSlotErrorLabels();
       return (
         <div className="wb-plugin-slot-error" role="alert">
-          <span>{label}</span>
-          <button type="button" className="wb-btn ghost" onClick={retry}>{retryLabel}</button>
+          <span>{labels.label}</span>
+          <button type="button" className="wb-btn ghost" onClick={retry}>{labels.retryLabel}</button>
         </div>
       );
     }
@@ -217,7 +258,18 @@ function PluginSlot({ name, context, fallback }) {
 
   var rendered = entries.map(function (entry) {
     var rec = PluginSlotRegistry.getRecord(entry);
-    if (!rec || rec.status !== "ready") return null;
+    if (!rec) return null;
+    if (rec.status === "error") {
+      if (name === "shell.overlay") return null;
+      var labels = readSlotErrorLabels();
+      return (
+        <div key={entry.id + ":" + name + ":err"} className="wb-plugin-slot-error" role="alert">
+          <span>{labels.label}</span>
+          <button type="button" className="wb-btn ghost" onClick={function () { PluginSlotRegistry.retrySlotContribution(entry); }}>{labels.retryLabel}</button>
+        </div>
+      );
+    }
+    if (rec.status !== "ready") return null;
     var Comp = rec.slots[name];
     if (typeof Comp !== "function") return null;
     var key = entry.id + ":" + name;
@@ -241,7 +293,7 @@ function PluginSafeModeBanner({ t }) {
   if (!active) return null;
   return (
     <div className="wb-plugin-safe-mode-banner" role="status">
-      <span>{t("plugins.safeMode.banner", "Plugin UI Safe Mode is active. Elevated UI slots are paused.")}</span>
+      <span>{t("plugins.safeMode.banner", "Plugin Safe Mode is active. Custom plugin UI components are paused.")}</span>
       <button type="button" className="wb-btn ghost" onClick={function () { setSafeModeActive(false); }}>
         {t("plugins.safeMode.exit", "Exit Safe Mode")}
       </button>
@@ -271,5 +323,7 @@ export {
   PluginSlotsService,
   createPluginSlotRegistry,
   isSafeModeActive,
+  resolveRuntimeModuleUrl,
+  runtimeDynamicImport,
   setSafeModeActive,
 }

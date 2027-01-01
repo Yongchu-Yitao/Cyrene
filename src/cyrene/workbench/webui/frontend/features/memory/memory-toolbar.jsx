@@ -2,6 +2,28 @@
 // Mirrors Knowledge Base's single-row 44px / 15px command island.
 
 var h = React.createElement;
+var useEffect = React.useEffect;
+var useRef = React.useRef;
+
+function useMenuOutsideDismiss(open, rootRef, onClose) {
+  useEffect(function () {
+    if (!open || typeof document === "undefined") return undefined;
+    function onPointerDown(event) {
+      var node = rootRef.current;
+      if (node && event.target && node.contains(event.target)) return;
+      onClose();
+    }
+    function onKeyDown(event) {
+      if (event.key === "Escape") onClose();
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return function () {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, rootRef, onClose]);
+}
 
 function memIcon(props, children) {
   return h("svg", Object.assign({
@@ -93,6 +115,8 @@ function IslandSearchField(props) {
 
 export function MemoryCommandIsland(props) {
   var t = props.t;
+  var controlsRef = useRef(null);
+  useMenuOutsideDismiss(Boolean(props.menu), controlsRef, function () { props.onMenu(""); });
   return h("div", { className: "wb-workbench-filterbar wb-mem-toolbar" },
     h("div", { className: "wb-mem-command-island" },
       h(IslandSearchField, {
@@ -101,7 +125,7 @@ export function MemoryCommandIsland(props) {
         clearLabel: t("memory.clearSearch", "Clear search"),
       }),
       h("span", { className: "wb-mem-island-sep", "aria-hidden": "true" }),
-      h("div", { className: "wb-workbench-toolbar-controls wb-mem-tools" },
+      h("div", { ref: controlsRef, className: "wb-workbench-toolbar-controls wb-mem-tools" },
         h(MemoryIslandDropdown, {
           id: "type", label: props.typeLabel, options: props.typeOptions, value: props.activeCat,
           highlightActive: true, open: props.menu === "type",
@@ -157,6 +181,8 @@ function SkillCreateMenu(props) {
 
 export function SkillCommandIsland(props) {
   var t = props.t;
+  var controlsRef = useRef(null);
+  useMenuOutsideDismiss(Boolean(props.menu), controlsRef, function () { props.onMenu(""); });
   var activeOpt = props.filterItems.find(function (it) { return it.id === props.filter; }) || props.filterItems[0];
   return h("div", { className: "wb-workbench-filterbar wb-mem-toolbar wb-skill-toolbar" },
     h("div", { className: "wb-mem-command-island" },
@@ -176,7 +202,7 @@ export function SkillCommandIsland(props) {
         clearLabel: t("memory.clearSearch", "Clear search"),
       }),
       h("span", { className: "wb-mem-island-sep", "aria-hidden": "true" }),
-      h("div", { className: "wb-workbench-toolbar-controls wb-mem-tools" },
+      h("div", { ref: controlsRef, className: "wb-workbench-toolbar-controls wb-mem-tools" },
         h(MemoryIslandDropdown, {
           id: "skill-filter",
           label: activeOpt ? activeOpt.label : "",

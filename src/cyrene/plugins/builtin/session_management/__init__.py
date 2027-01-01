@@ -21,6 +21,8 @@ TASK_OPERATIONS = {
     "task_update": "session_send_message",
     "task_stop": "session_stop",
     "task_answer_question": "session_answer_question",
+    "remote_devices_status": "session_remote_devices",
+    "work_device_transfer": "session_transfer_file",
 }
 # Temporarily unregistered; retain the implementation and durable operation mapping.
 _DISABLED_TOOL_NAMES = frozenset({"task_organize"})
@@ -31,7 +33,11 @@ FILES = {
     "type": "array",
     "maxItems": 10,
     "items": {"type": "string", "minLength": 1},
-    "description": "Local file paths. Sends immutable managed attachments; nonempty files, 20 MiB total maximum.",
+    "description": (
+        "Local file paths (max 10). Files up to 20 MiB total are sent as managed attachments; "
+        "for remote work-device tasks, larger files (up to 2 GiB total) are automatically streamed "
+        "in resumable SHA-256-verified chunks into the remote shared workspace."
+    ),
 }
 MESSAGE = {"type": "string", "maxLength": 60000}
 BLOCKS = {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": True, "items": ID}
@@ -95,6 +101,10 @@ def _tool(name, description, properties, required=(), read_only=False):
             service = context.services["session_management"]
             if name == "session_list":
                 result = await service.list(owner)
+            elif name == "session_remote_devices":
+                result = await service.remote_devices_status(owner)
+            elif name == "session_transfer_file":
+                result = await service.transfer_work_device_file(owner, internal, context.workspace)
             elif name == "session_context_blocks":
                 result = await service.blocks(owner, internal)
             elif name == "session_load_context_blocks":
@@ -120,6 +130,18 @@ def _tool(name, description, properties, required=(), read_only=False):
 
             detail = str(exc) or "Invalid task arguments."
             raise PluginInputValidationError(detail, path="arguments", reason=detail) from exc
+        except (ConnectionError, TimeoutError) as exc:
+            from cyrene.core.plugin.plugin import PluginExecutionError, PluginFailure
+
+            detail = str(exc).strip() or ("工作设备请求超时。" if isinstance(exc, TimeoutError) else "工作设备连接失败。")
+            raise PluginExecutionError(
+                PluginFailure(
+                    error_code="work_device_connection",
+                    message=detail,
+                    retryable=False,
+                    retry_scope="new_run",
+                )
+            ) from exc
         return task_result(result)
 
     return Plugin(
@@ -247,6 +269,53 @@ plugin_pack = PluginPack(
               {"session_id": ID, "question_id": ID, "answer": {"type": "string", "minLength": 1, "maxLength": 60000}},
               ["session_id", "question_id", "answer"]),
         _tool("session_stop", "Stop a task and pause pending updates; preserve its evidence and artifacts.", {"session_id": ID}, ["session_id"]),
+        _tool(
+            "session_remote_devices",
+            "Check live online status, Cyrene versions, shared workspaces, and file-transfer capability of all paired remote Cyrene devices.",
+            {},
+            read_only=True,
+        ),
+        _tool(
+            "session_transfer_file",
+            "Transfer a file (including large files up to 2 GiB) directly between this local controller and the currently selected remote work device's shared workspace using resumable SHA-256-verified chunks.",
+            {
+                "direction": {
+                    "type": "string",
+                    "enum": ["upload", "download"],
+                    "description": "upload sends local_path from this controller to remote_path on the selected remote work device; download pulls remote_path to local_path.",
+                },
+                "local_path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "description": "Local file path on this controller (absolute or relative to the assistant workspace).",
+                },
+                "remote_path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "description": "Remote file path inside the selected work device's shared workspace (relative or absolute within that shared workspace).",
+                },
+                "conflict_policy": {
+                    "type": "string",
+                    "enum": ["fail", "skip", "rename", "overwrite"],
+                    "description": "How to handle an existing destination file (default: overwrite for upload, fail for download; download accepts fail or overwrite).",
+                },
+                "project_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160,
+                    "description": "Optional shared project ID on the remote work device when multiple workspaces are shared.",
+                },
+                "device_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160,
+                    "description": "Optional device ID guard; must match the currently selected remote work device.",
+                },
+            },
+            ["direction", "local_path", "remote_path"],
+        ),
     ) if tool.name not in _DISABLED_TOOL_NAMES),
     setup=setup,
     application_setup=application_setup,

@@ -1163,6 +1163,8 @@ class RemoteCommandExecutor:
         scope_id: str,
         root: Path,
         payload: dict[str, Any],
+        *,
+        allow_overwrite: bool = False,
     ) -> dict[str, Any]:
         return await self._remote_files.execute_scoped(
             peer_device_id,
@@ -1170,6 +1172,7 @@ class RemoteCommandExecutor:
             scope_id,
             root,
             payload,
+            allow_overwrite=allow_overwrite,
         )
 
     async def __call__(
@@ -1209,6 +1212,7 @@ class RemoteCommandExecutor:
                 "remote_plugin_packs": list(remote_plugin_pack_ids()),
                 "features": {
                     "assistant_tasks_v1": True,
+                    "task_file_transfer_v1": True,
                     "workspace_files_v1": True,
                     "remote_jobs_v1": True,
                     "remote_authorization_v1": True,

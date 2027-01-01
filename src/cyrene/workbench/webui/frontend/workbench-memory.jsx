@@ -301,12 +301,7 @@ import { MemoryCommandIsland } from "./features/memory/memory-toolbar.jsx"
     var tabs = memoryDetailTabs(m, related, historyEvents, t);
 
     var detailBody = h("div", { className: "wb-mem-detail-scroll" },
-      h("div", { className: "wb-mem-detail-hero" },
-        h("span", { className: "wb-mem-ico " + meta.tone }, catIcon(m.category, 18)),
-        h("p", null, m.content),
-        h("div", { className: "wb-mem-hero-actions" },
-          h("button", { type: "button", className: "wb-mem-iconbtn", title: t("common.edit", "Edit"), onClick: function () { props.onEdit(m); } },
-            svg({ width: 15, height: 15 }, h("path", { d: "M12 20h9" }), h("path", { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" }))))),
+      h("p", { className: "wb-mem-detail-summary" }, m.content),
       h("div", { className: "wb-mem-meta" },
         MetaRow({ label: t("memory.type", "Type"), children: h(Chip, { tone: meta.tone }, catLabel(m.category, t)) }),
         MetaRow({ label: t("memory.tags", "Tags"), children: h("div", { className: "wb-mem-tagwrap" },
@@ -765,7 +760,6 @@ import { MemoryCommandIsland } from "./features/memory/memory-toolbar.jsx"
               onDelete: handleDelete,
               onToggleStale: handleToggleStale,
             })),
-      menu && h("div", { className: "wb-mem-scrim", onClick: function () { setMenu(""); } }),
       contextMenu && h("div", { className: "wb-item-context-layer" },
         h("div", { className: "wb-item-context-scrim", onPointerDown: function () { setContextMenu(null); } }),
         h("div", {

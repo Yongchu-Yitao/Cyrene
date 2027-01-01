@@ -833,7 +833,8 @@ const BROWSER_TAB_PICKER_HTML = `<!doctype html>
   .favicon svg { width: 15px; height: 15px; }
   @media (max-resolution: 1.5dppx) {
     html[data-platform="win32"] body { font-family: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI", sans-serif; font-weight: 400; }
-    html[data-platform="win32"] .meta b, html[data-platform="win32"] .head strong { font-weight: 600; }
+    html[data-platform="win32"] .head, html[data-platform="win32"] .head strong, html[data-platform="win32"] .meta b { font-size: 13px; font-weight: 400; }
+    html[data-platform="win32"] .count, html[data-platform="win32"] .meta small { font-size: 12px; font-weight: 400; }
   }
   @keyframes picker-in { from { opacity: 0; transform: translate3d(0,-8px,0) scale(.985); } to { opacity: 1; transform: translate3d(0,0,0) scale(1); } }
   @keyframes picker-out { from { opacity: 1; transform: translate3d(0,0,0) scale(1); } to { opacity: 0; transform: translate3d(0,-6px,0) scale(.985); } }

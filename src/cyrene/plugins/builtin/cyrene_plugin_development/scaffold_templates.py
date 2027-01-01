@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import html
 import time
+from pathlib import Path
 from typing import Any
 
+from cyrene.core.plugin import PluginContext, application_plugin_scope
 from cyrene.plugins.management import pack_status
+from cyrene.plugins.native_runtime import plugin_language, resolve_workspace_path
+from cyrene.plugins.trust import (
+    build_plugin_elevation_request,
+    grant_pack_permissions,
+    pack_declared_elevated_capabilities,
+    pack_trusted_capabilities,
+    set_pack_trusted_capabilities,
+)
+from cyrene.plugins.validation import (
+    declared_elevated_capabilities_from_source,
+    validate_pack_directory,
+)
 
 EXTRA_SCAFFOLD_TYPES = (
     "overlay_widget",
@@ -459,6 +475,191 @@ async def call_pack_rpc(
         }
 
 
+def _pack_display_name(pack: Any, lang: str) -> str:
+    meta = getattr(pack, "metadata", None)
+    i18n = meta.get("i18n") if isinstance(meta, dict) else None
+    if isinstance(i18n, dict):
+        loc = i18n.get(lang) or i18n.get("en") or {}
+        if isinstance(loc, dict) and loc.get("name"):
+            return str(loc["name"]).strip()
+    return str(getattr(pack, "id", "") or "")
+
+
+def _extract_pack_meta_name(tree: ast.AST, lang: str) -> str:
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, (ast.Name, ast.Attribute)):
+            continue
+        cname = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+        if cname != "PluginPack":
+            continue
+        meta_kw = next((kw for kw in node.keywords if kw.arg == "metadata"), None)
+        if meta_kw is None:
+            continue
+        meta = ast.literal_eval(meta_kw.value)
+        i18n = meta.get("i18n") if isinstance(meta, dict) else None
+        loc = (i18n.get(lang) or i18n.get("en") or {}) if isinstance(i18n, dict) else {}
+        if isinstance(loc, dict) and loc.get("name"):
+            return str(loc["name"]).strip()
+    return ""
+
+
+def _source_display_name(source: Path, pack_id: str, lang: str) -> str:
+    init_file = source / "__init__.py"
+    if not init_file.is_file():
+        return pack_id
+    try:
+        return _extract_pack_meta_name(ast.parse(init_file.read_text(encoding="utf-8")), lang) or pack_id
+    except Exception:
+        return pack_id
+
+
+def _pack_content_digest(root: Path) -> str:
+    """Hash all non-hidden pack files (.py/.mjs/.js/.css/.html/assets) to bind elevation to exact payload."""
+    if not root.exists():
+        return str(root)
+    digest = hashlib.sha256()
+    if root.is_file():
+        digest.update(root.read_bytes())
+        return digest.hexdigest()
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if "__pycache__" in rel.parts or any(part.startswith(".") for part in rel.parts) or not path.is_file():
+            continue
+        digest.update(rel.as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            continue
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def install_permission_boundary(
+    arguments: dict[str, Any],
+    context: PluginContext,
+) -> dict[str, Any] | None:
+    """Trigger an inline elevation card when installing a pack with advanced permissions."""
+    if arguments.get("grant_permissions", True) is False:
+        return None
+    try:
+        source = resolve_workspace_path(str(arguments.get("path") or ""), context)
+    except Exception:
+        return None
+    if not source.is_dir():
+        return None
+    validation = validate_pack_directory(source)
+    if not validation.get("ok"):
+        return None
+    elevated = declared_elevated_capabilities_from_source(source)
+    if not elevated:
+        return None
+    pack_id = str(validation.get("pack_id") or source.name)
+    host = application_plugin_scope()
+    if host is not None and (Path(host.plugin_directory) / pack_id).exists():
+        return None
+    lang = "zh" if plugin_language(context) == "zh" else "en"
+    display_name = _source_display_name(source, pack_id, lang)
+    return build_plugin_elevation_request(
+        pack_id, display_name, elevated, language=lang, mode="install", fingerprint_seed=_pack_content_digest(source),
+    )
+
+
+def _resolve_requested_pack_caps(pack: Any, raw_caps: Any) -> list[str]:
+    declared = list(pack_declared_elevated_capabilities(pack))
+    if not isinstance(raw_caps, list) or not raw_caps:
+        return declared
+    return [str(c).strip() for c in raw_caps if str(c).strip() in declared]
+
+
+def manage_plugins_permission_boundary(
+    arguments: dict[str, Any],
+    context: PluginContext,
+) -> dict[str, Any] | None:
+    """Trigger an inline elevation card when granting advanced permissions to an installed pack."""
+    if str(arguments.get("action") or "").strip().lower() != "grant_permissions":
+        return None
+    kind = str(arguments.get("kind") or "pack").strip().lower()
+    if kind not in {"", "pack"}:
+        return None
+    pack_id = str(arguments.get("id") or "").strip()
+    host = application_plugin_scope()
+    if not pack_id or host is None:
+        return None
+    pack = next((p for p in host.registry.list_packs() if p.id == pack_id), None)
+    if pack is None:
+        return None
+    target_caps = _resolve_requested_pack_caps(pack, arguments.get("capabilities"))
+    if not target_caps:
+        return None
+    already_trusted = set(pack_trusted_capabilities(pack_id))
+    pending = [c for c in target_caps if c not in already_trusted]
+    if not pending and host.registry.pack_enabled(pack_id):
+        return None
+    lang = "zh" if plugin_language(context) == "zh" else "en"
+    source_str = str(host.registry.pack_source(pack_id) or pack_id)
+    sig = _pack_content_digest(Path(source_str)) if Path(source_str).exists() else source_str
+    return build_plugin_elevation_request(
+        pack_id,
+        _pack_display_name(pack, lang),
+        pending or target_caps,
+        language=lang,
+        mode="grant",
+        fingerprint_seed=sig,
+    )
+
+
+async def apply_install_permissions(
+    host: Any,
+    source: Path,
+    result: dict[str, Any],
+    *,
+    grant_permissions: bool,
+) -> dict[str, Any]:
+    """Attach permission metadata and grant statically-reviewed capabilities after install."""
+    if not result.get("ok") or result.get("source_type") != "pack" or host is None:
+        return result
+    pack_id = str(result.get("identity") or "")
+    pack = next((p for p in host.registry.list_packs() if p.id == pack_id), None)
+    if pack is None:
+        return result
+    runtime_declared = pack_declared_elevated_capabilities(pack)
+    if not runtime_declared:
+        return result
+    static_declared = set(declared_elevated_capabilities_from_source(source))
+    if grant_permissions:
+        matched = [c for c in runtime_declared if c in static_declared]
+        perm_info = await grant_pack_permissions(host, pack_id, matched, enable_pack=True)
+        return {**result, **pack_status(host.registry, pack, host), **perm_info}
+    set_pack_trusted_capabilities(pack_id, [])
+    return {
+        **result,
+        "elevated_capabilities": list(runtime_declared),
+        "trusted_capabilities": [],
+        "untrusted_elevated_capabilities": list(runtime_declared),
+    }
+
+
+def append_update_permission_status(host: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Report any untrusted advanced permissions declared after a pack update."""
+    if not result.get("ok") or host is None:
+        return result
+    pack_id = str(result.get("identity") or result.get("id") or "")
+    pack = next((p for p in host.registry.list_packs() if p.id == pack_id), None)
+    if pack is None:
+        return result
+    declared = list(pack_declared_elevated_capabilities(pack))
+    if not declared:
+        return result
+    trusted = list(pack_trusted_capabilities(pack_id))
+    return {
+        **result,
+        "elevated_capabilities": declared,
+        "trusted_capabilities": trusted,
+        "pending_elevated_capabilities": sorted(set(declared) - set(trusted)),
+    }
+
+
 async def dispatch_runtime_manage_action(
     action: str,
     host: Any,
@@ -475,13 +676,38 @@ async def dispatch_runtime_manage_action(
             arguments.get("args"),
             str(arguments.get("project_id") or ""),
         )
+    if action == "grant_permissions":
+        kind = str(arguments.get("kind") or "pack").strip().lower()
+        if kind not in {"", "pack"}:
+            return {"ok": False, "error": "action=grant_permissions only supports kind=pack"}
+        if not identity:
+            return {"ok": False, "error": "id is required for action=grant_permissions"}
+        pack = next((p for p in host.registry.list_packs() if p.id == identity), None)
+        if pack is None:
+            return {"ok": False, "error": f"PluginPack not found: {identity}"}
+        target_caps = _resolve_requested_pack_caps(pack, arguments.get("capabilities"))
+        if not target_caps:
+            return {"ok": False, "error": "No matching declared advanced permissions for this pack"}
+        perm_info = await grant_pack_permissions(host, identity, target_caps, enable_pack=True)
+        return {
+            "ok": True,
+            "action": "grant_permissions",
+            "kind": "pack",
+            "id": identity,
+            **pack_status(host.registry, pack, host),
+            **perm_info,
+        }
     return None
 
 
 __all__ = [
     "EXTRA_SCAFFOLD_TYPES",
+    "append_update_permission_status",
+    "apply_install_permissions",
     "build_extra_scaffold_files",
     "call_pack_rpc",
     "dispatch_runtime_manage_action",
     "inspect_pack_runtime",
+    "install_permission_boundary",
+    "manage_plugins_permission_boundary",
 ]

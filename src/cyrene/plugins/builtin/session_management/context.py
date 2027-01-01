@@ -232,6 +232,44 @@ def setup_assistant_context_anchor(context):
                               root_only=True, failure_policy="open")
 
 
+def _paired_remote_devices(selected_device_id):
+    """Build a cache-stable summary of paired remote devices (no ticking timestamps or keys)."""
+    try:
+        from cyrene.core.plugin import application_plugin_service
+        from cyrene.plugins.remote_tasks import TASK_GRANTS
+
+        remote = application_plugin_service("remote")
+        store = getattr(remote, "store", None)
+        if store is None:
+            return []
+        peers = store.list_peers()
+    except Exception:
+        return []
+    devices = []
+    for peer in sorted(peers, key=lambda item: str(item.get("device_id") or "")):
+        device_id = str(peer.get("device_id") or "").strip()
+        if not device_id or str(peer.get("revoked_at") or ""):
+            continue
+        received_caps = set(peer.get("received_capabilities") or ())
+        received_scopes = list(peer.get("received_project_scopes") or ())
+        task_capable = TASK_GRANTS.issubset(received_caps) and bool(received_scopes)
+        file_transfer_capable = task_capable or (
+            {"workspace_file:metadata", "workspace_file:read", "workspace_file:write"}.issubset(received_caps)
+            and bool(received_scopes)
+        )
+        devices.append(
+            {
+                "device_id": device_id,
+                "display_name": str(peer.get("display_name") or device_id),
+                "selected": device_id == selected_device_id,
+                "shared_project_count": len(received_scopes),
+                "task_capable": task_capable,
+                "file_transfer_capable": file_transfer_capable,
+            }
+        )
+    return devices
+
+
 def setup_work_device_context(context):
     service = context.services.get("session_management")
     if service is None or not context.data.get("personal_assistant"):
@@ -240,9 +278,20 @@ def setup_work_device_context(context):
     async def mount(event):
         owner = str(context.data.get("session_id") or context.tree_id)
         device = (service.host.chat_metadata(owner) or {}).get("workDevice")
+        selected = dict(device) if isinstance(device, dict) and device.get("device_id") else {"device_id": "local"}
+        selected_id = str(selected.get("device_id") or "local")
+        paired = _paired_remote_devices(selected_id)
+        snapshot_doc = dict(selected)
+        if paired:
+            snapshot_doc["paired_devices"] = paired
         content = ("[Assistant work device]\nYou run on the controller (local) device. "
                    "New task_start tasks run on the selected work device below, using your controller model configuration. "
                    "Use workspace_path from that device's shared workspaces; local paths do not exist there. "
+                   "If paired_devices is present, those remote Cyrene devices are already paired with this controller; "
+                   "you cannot switch the selected work device yourself — when the user wants work executed on a different paired device, "
+                   "briefly ask them to switch the Work Device in the assistant header menu instead of probing SSH/SMB/RDP or asking them to attach devices via Add Context. "
+                   "Use remote_devices_status to inspect live online status, Cyrene versions, and shared workspaces of paired devices. "
+                   "When the selected work device is remote, task_start/task_update files (up to 2 GiB) and work_device_transfer stream large files directly between this controller and the remote shared workspace with resumable SHA-256 verification — prefer transferring local files directly over re-downloading them on the remote device. "
                    "Existing tasks stay on their original device after selection changes. "
                    "If task_update or task_answer_question returns work_device_mismatch, the operation was not accepted. "
                    "Use task_start to create a new task on the currently selected device, with a workspace path on that device. "
@@ -250,7 +299,7 @@ def setup_work_device_context(context):
                    "You may inspect old evidence for context; check running or unknown old execution before arranging duplicate work. "
                    "Task conversation and returned results are saved locally; workspace files remain on the execution device. "
                    "If the transport reports an unavailable device after three retries, promptly use ask_user to ask what to do. Do not silently switch devices or retry execution before the user decides. Disconnection does not confirm that the remote task stopped.\n" +
-                   json.dumps(device or {"device_id": "local"}, ensure_ascii=False))
+                   json.dumps(snapshot_doc, ensure_ascii=False))
         previous = latest_path_value(context.tree, context.tree_id, event.payload["node_id"],
                                      role="context", context_kind="assistant_work_device") or {}
         if previous.get("content") == content:

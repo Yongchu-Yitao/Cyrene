@@ -139,6 +139,8 @@ _WORKBENCH_SHELL_SOURCE_FILES = (
     "features/session/tabs-controller.jsx",
     "features/layout/right-panel-resizer.jsx",
     "features/shell/topbar.jsx",
+    "features/shell/topbar-tab-center.jsx",
+    "features/shell/tab-center-files.mjs",
     "features/shell/topbar-island.jsx",
     "features/shell/topbar-notifications.jsx",
     "features/shell/topbar-account-menu.jsx",

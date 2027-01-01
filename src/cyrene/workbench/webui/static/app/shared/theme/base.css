@@ -98,6 +98,11 @@ html[data-theme="light"] {
 @media (max-resolution: 1.5dppx) {
   html[data-platform="win32"] {
     --sans: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    --mono: "Cascadia Mono", "Consolas", "IBM Plex Mono", ui-monospace, monospace;
+  }
+
+  html[data-platform="win32"] body {
+    font-weight: 400;
   }
 }
 

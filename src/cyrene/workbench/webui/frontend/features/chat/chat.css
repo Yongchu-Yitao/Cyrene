@@ -1311,9 +1311,7 @@ span.wbc-chat-group-toggle {
   border-color: color-mix(in srgb, var(--wb-accent) 24%, transparent);
   background: color-mix(in srgb, var(--wb-accent) 10%, var(--wb-card-bg));
   color: var(--wb-accent-strong, var(--wb-text));
-  box-shadow:
-    0 4px 14px color-mix(in srgb, var(--wb-accent) 12%, rgba(15, 23, 42, .05)),
-    0 1px 2px rgba(15, 23, 42, .04);
+  box-shadow: none;
   transform: translateY(-1px);
 }
 
@@ -1341,9 +1339,7 @@ html[data-theme="dark"] .wbc-rail-show-all {
 html[data-theme="dark"] .wbc-rail-show-all:hover {
   border-color: color-mix(in srgb, var(--wb-accent) 34%, transparent);
   background: color-mix(in srgb, var(--wb-accent) 16%, var(--wbc-panel-surface, #17181c));
-  box-shadow:
-    0 4px 14px color-mix(in srgb, var(--wb-accent) 18%, rgba(0, 0, 0, .32)),
-    inset 0 1px 0 rgba(255, 255, 255, .08);
+  box-shadow: none;
 }
 
 .wbc-rail-show-all-label {
@@ -2396,7 +2392,7 @@ html[data-theme="dark"] .wbc-rail-show-all:hover {
 @keyframes wbc-pane-card-settle {
   0% { opacity: 0; transform: translate3d(0, 10px, 0); }
   72% { opacity: 1; transform: translate3d(0, -1px, 0); }
-  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+  100% { opacity: 1; transform: none; }
 }
 
 /* A side split is born from a horizontal drop target, so its first movement
@@ -5212,42 +5208,87 @@ html[data-platform="darwin"] .wbc-browser-split.maximized .wbc-side-agent-split-
   display: none;
 }
 
-/* Lightweight non-intrusive "Save as skill" reminder pill on complex turns */
+/* Lightweight borderless theme-tinted "Save as skill" reminder pill (Option A) */
 .wbc-skill-reminder-pill {
   display: inline-flex;
   align-items: center;
-  margin-left: 4px;
+  height: 22px;
+  margin-left: 2px;
+  padding: 0 3px 0 9px;
   border-radius: 999px;
-  border: 1px solid var(--wb-active-border);
-  background: color-mix(in srgb, var(--wb-accent) 8%, var(--wb-card-bg));
-  overflow: hidden;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--wb-accent) 10%, transparent);
   font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  box-sizing: border-box;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.wbc-skill-reminder-pill:hover,
+.wbc-skill-reminder-pill:focus-within {
+  border-color: color-mix(in srgb, var(--wb-accent) 34%, transparent);
+  background: color-mix(in srgb, var(--wb-accent) 15%, transparent);
 }
 .wbc-skill-reminder-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   border: 0;
   background: transparent;
   color: var(--wb-accent);
-  font-weight: 560;
-  padding: 2px 8px;
+  font-size: inherit;
+  font-weight: 540;
+  line-height: 1;
+  padding: 0 6px 0 0;
   cursor: pointer;
-  line-height: 1.4;
+  transition: padding-right 140ms ease;
 }
-.wbc-skill-reminder-btn:hover {
-  background: color-mix(in srgb, var(--wb-accent) 12%, transparent);
+.wbc-skill-reminder-pill:hover .wbc-skill-reminder-btn,
+.wbc-skill-reminder-pill:focus-within .wbc-skill-reminder-btn {
+  padding-right: 3px;
 }
 .wbc-skill-reminder-dismiss {
+  width: 0;
+  height: 16px;
+  overflow: hidden;
+  opacity: 0;
   border: 0;
-  border-left: 1px solid var(--wb-line);
+  border-radius: 999px;
   background: transparent;
-  color: var(--wb-faint);
-  padding: 2px 6px;
+  color: color-mix(in srgb, var(--wb-accent) 72%, var(--wb-faint));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  line-height: 1;
+  padding: 0;
   cursor: pointer;
-  line-height: 1.4;
+  transition: width 140ms ease, opacity 140ms ease, background-color 120ms ease, color 120ms ease;
+}
+.wbc-skill-reminder-pill:hover .wbc-skill-reminder-dismiss,
+.wbc-skill-reminder-pill:focus-within .wbc-skill-reminder-dismiss {
+  width: 16px;
+  opacity: 0.85;
 }
 .wbc-skill-reminder-dismiss:hover {
-  color: var(--wb-text);
-  background: var(--wb-control-hover-bg);
+  opacity: 1;
+  background: color-mix(in srgb, var(--wb-accent) 18%, transparent);
+  color: var(--wb-accent);
+}
+@media (hover: none) {
+  .wbc-skill-reminder-btn {
+    padding-right: 3px;
+  }
+  .wbc-skill-reminder-dismiss {
+    width: 16px;
+    opacity: 0.78;
+  }
+}
+
+/* Keep the split-pane card's top grip (z-index: 1202) operable while the
+   in-card SkillDistillModal scrim is open. */
+.wbc-pane-card .wb-mem-modal-scrim {
+  z-index: 1200;
+  padding: 42px 16px 16px;
+}
+.wbc-pane-card .wb-skill-distill-modal {
+  width: min(760px, 100%);
+  max-height: 100%;
 }

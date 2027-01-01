@@ -122,6 +122,7 @@ function buildMessageActionsContext(opts) {
     canSaveSkill: Boolean(opts.canSaveSkill),
     onRequestSaveSkill: opts.onRequestSaveSkill,
     isSkillReminderEligible: opts.isSkillReminderEligible,
+    getSkillReminderReason: opts.getSkillReminderReason,
     onDismissSkillReminder: opts.onDismissSkillReminder,
     afterCount: function (id) {
       var idx = order.ids.indexOf(String(id || ""));
@@ -202,6 +203,7 @@ function useWbcMessageActionsController({
       toggleSelect, enterSelectMode, requestDelete, order, onForkFromMessage, onAskSelection,
       onRequestSaveSkill: skillReminder.onRequestSaveSkill,
       isSkillReminderEligible: skillReminder.isSkillReminderEligible,
+      getSkillReminderReason: skillReminder.getSkillReminderReason,
       onDismissSkillReminder: skillReminder.onDismissSkillReminder,
       selectAll: function () { setSelectedList(order.ids.slice()); },
       clearSelection: function () { setSelectedList([]); },
@@ -536,44 +538,46 @@ function WbcAssistantVoiceButton({ msg, voiceSnapshot, BrowserIcon, onSpeak }) {
   );
 }
 
+function WbcSkillReminderPill({ msg, actions }) {
+  if (!actions || typeof actions.isSkillReminderEligible !== "function" || !actions.isSkillReminderEligible(msg)) return null;
+  var reason = typeof actions.getSkillReminderReason === "function" ? actions.getSkillReminderReason(msg) : "";
+  var title = reason || wbcT("memory.skillLearning.saveAsSkillHint", "Distill this workflow into a reusable SKILL.md");
+  return (
+    <span className="wbc-skill-reminder-pill">
+      <button type="button" className="wbc-skill-reminder-btn" onClick={function () { actions.onRequestSaveSkill(msg); }} title={title}>
+        <span>{wbcT("memory.skillLearning.saveAsSkill", "Save as skill")}</span>
+      </button>
+      <button
+        type="button"
+        className="wbc-skill-reminder-dismiss"
+        onClick={function () { actions.onDismissSkillReminder(msg.id); }}
+        title={wbcT("common.dismiss", "Dismiss")}
+        aria-label={wbcT("common.dismiss", "Dismiss")}
+      >
+        ×
+      </button>
+    </span>
+  );
+}
+
 function WbcAssistantActionControls({ copied, msg, onCopy, onRetryMessage, voiceSnapshot, BrowserIcon, onSpeak, actions }) {
   var copyTitle = copied ? wbcT("workbenchChat.msg.copied", "Copied") : wbcT("workbenchChat.copy", "Copy");
-  var showSkillPill = Boolean(actions && typeof actions.isSkillReminderEligible === "function" && actions.isSkillReminderEligible(msg));
   return (
-    <span className="wbc-msg-actions">
-      <WbcAssistantVoiceButton msg={msg} voiceSnapshot={voiceSnapshot} BrowserIcon={BrowserIcon} onSpeak={onSpeak} />
-      <button type="button" className={"wbc-msg-action" + (copied ? " is-ok" : "")} onClick={onCopy} title={copyTitle}>
-        {copied ? WBC_ICONS.check : WBC_ICONS.copy}
-      </button>
-      {onRetryMessage ? (
-        <button type="button" data-tour="chat_retry" className="wbc-msg-action" onClick={function () { onRetryMessage(msg.id); }} title={wbcT("workbenchChat.regenerate", "Regenerate")}>
-          {WBC_ICONS.retry}
+    <>
+      <WbcSkillReminderPill msg={msg} actions={actions} />
+      <span className="wbc-msg-actions">
+        <WbcAssistantVoiceButton msg={msg} voiceSnapshot={voiceSnapshot} BrowserIcon={BrowserIcon} onSpeak={onSpeak} />
+        <button type="button" className={"wbc-msg-action" + (copied ? " is-ok" : "")} onClick={onCopy} title={copyTitle}>
+          {copied ? WBC_ICONS.check : WBC_ICONS.copy}
         </button>
-      ) : null}
-      <WbcMessageExtraControls msg={msg} role="assistant" onCopy={onCopy} actions={actions} />
-      {showSkillPill ? (
-        <span className="wbc-skill-reminder-pill">
-          <button
-            type="button"
-            className="wbc-skill-reminder-btn"
-            onClick={function () { actions.onRequestSaveSkill(msg); }}
-            title={wbcT("memory.skillLearning.saveAsSkillHint", "Distill this workflow into a reusable SKILL.md")}
-          >
-            {SKILL_SPARKLE_ICON}
-            <span>{wbcT("memory.skillLearning.saveAsSkill", "Save as skill")}</span>
+        {onRetryMessage ? (
+          <button type="button" data-tour="chat_retry" className="wbc-msg-action" onClick={function () { onRetryMessage(msg.id); }} title={wbcT("workbenchChat.regenerate", "Regenerate")}>
+            {WBC_ICONS.retry}
           </button>
-          <button
-            type="button"
-            className="wbc-skill-reminder-dismiss"
-            onClick={function () { actions.onDismissSkillReminder(msg.id); }}
-            title={wbcT("common.dismiss", "Dismiss")}
-            aria-label={wbcT("common.dismiss", "Dismiss")}
-          >
-            ×
-          </button>
-        </span>
-      ) : null}
-    </span>
+        ) : null}
+        <WbcMessageExtraControls msg={msg} role="assistant" onCopy={onCopy} actions={actions} />
+      </span>
+    </>
   );
 }
 

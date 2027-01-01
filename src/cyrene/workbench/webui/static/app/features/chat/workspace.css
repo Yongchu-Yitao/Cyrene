@@ -99,73 +99,279 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars.is-conversation-boar
 }
 
 /* Windows 1080p / low-DPI typography ---------------------------------------
-   Fractional variable-font weights look soft under DirectWrite at DPR 1–1.5.
-   Quantize the UI type ramp to Regular, Semibold, and Bold without changing
-   any font size, spacing, or macOS/HiDPI presentation. */
+   Microsoft YaHei UI ships only 290/400/700 weights on Windows (no 500/600),
+   so CSS font-weight 600 maps CJK glyphs to heavy 700 Bold, which clogs and
+   blurs at 12–14px on 100%–150% 1080p panels. Keep small UI chrome (rail rows,
+   buttons, tabs, labels, portals) at crisp 400 Regular, reserve Bold for large
+   headings and Markdown emphasis, snap key text sizes to integer CSS pixels,
+   and drop redundant backdrop-filter / backface-visibility layers so Chromium
+   preserves DirectWrite ClearType LCD subpixel antialiasing. macOS, Linux, and
+   HiDPI (> 1.5dppx) displays remain untouched. */
 @media (max-resolution: 1.5dppx) {
+  @keyframes wbc-pane-card-settle-from-right-win {
+    0% { opacity: 0; transform: translate3d(20px, 0, 0); }
+    68% { opacity: 1; transform: translate3d(-2px, 0, 0); }
+    100% { opacity: 1; transform: none; }
+  }
+
   html[data-platform="win32"] :where(
     .workbench-shell,
     .wbq-shell,
     .workbench-confirm-modal,
-    .workbench-toast-host
+    .workbench-toast-host,
+    .wb-item-context-menu,
+    .wb-card-menu,
+    .wb-lib-context-menu,
+    .wb-mcfg-context-menu,
+    .wbc-menu,
+    .wbc-msg-popover
   ),
   html[data-platform="win32"] :where(
     .workbench-shell,
     .wbq-shell,
     .workbench-confirm-modal,
-    .workbench-toast-host
-  ) * {
+    .workbench-toast-host,
+    .wb-item-context-menu,
+    .wb-card-menu,
+    .wb-lib-context-menu,
+    .wb-mcfg-context-menu,
+    .wbc-menu,
+    .wbc-msg-popover
+  ) :not(.katex, .katex *) {
     font-weight: 400 !important;
   }
 
-  html[data-platform="win32"] :where(
-    .workbench-shell,
-    .wbq-shell,
-    .workbench-confirm-modal,
-    .workbench-toast-host
-  ) :where(
-    h3, h4, h5, h6,
-    strong, b,
-    button, [role="button"],
-    [aria-selected="true"],
-    .selected, .active, .current
-  ),
-  html[data-platform="win32"] :where(
-    .workbench-shell,
-    .wbq-shell,
-    .workbench-confirm-modal,
-    .workbench-toast-host
-  ) :where(strong, b) * {
+  /* Pure-Latin brand wordmark uses Segoe UI Variable's native 600 Semibold. */
+  html[data-platform="win32"] .workbench-shell .workbench-brand strong {
     font-weight: 600 !important;
   }
 
+  /* Keep Bold only where glyph size or document semantics justify 700 weight. */
   html[data-platform="win32"] :where(
     .workbench-shell,
     .wbq-shell,
-    .workbench-confirm-modal,
-    .workbench-toast-host
-  ) :where(
-    h3, h4, h5, h6,
-    button, [role="button"],
-    [aria-selected="true"],
-    .selected, .active, .current
-  ) * {
-    font-weight: 600 !important;
-  }
-
-  html[data-platform="win32"] :where(
-    .workbench-shell,
-    .wbq-shell,
-    .workbench-confirm-modal,
-    .workbench-toast-host
+    .workbench-confirm-modal
   ) :where(h1, h2),
   html[data-platform="win32"] :where(
     .workbench-shell,
     .wbq-shell,
-    .workbench-confirm-modal,
-    .workbench-toast-host
-  ) :where(h1, h2) * {
+    .workbench-confirm-modal
+  ) :where(h1, h2) :not(.katex, .katex *),
+  html[data-platform="win32"] :where(
+    .markdown,
+    .wb-lib-markdown
+  ) :where(h1, h2, h3, strong, b),
+  html[data-platform="win32"] :where(
+    .markdown,
+    .wb-lib-markdown
+  ) :where(h1, h2, h3, strong, b) :not(.katex, .katex *) {
     font-weight: 700 !important;
+  }
+
+  /* Snap primary UI and transcript sizes to whole pixels (with matching
+     specificity so component-specific button overrides stay intact) so
+     DirectWrite aligns stems cleanly on 100% 1080p pixel grids. */
+  :where(html[data-platform="win32"]) .workbench-shell :where(button, input, textarea, select),
+  :where(html[data-platform="win32"]) :where(.workbench-confirm-modal, .workbench-toast-host, .wbq-shell) :where(button, input, textarea, select) {
+    font-size: round(nearest, calc(14px * var(--wb-ui-font-scale, 1)), 1px) !important;
+  }
+
+  :where(html[data-platform="win32"]) :is(
+    .wb-item-context-menu button,
+    .wb-card-menu button,
+    .wb-lib-context-menu button,
+    .wb-mcfg-context-menu button,
+    .wbc-menu button,
+    .workbench-top-project-actions button,
+    .wbc-msg-popover .wbc-msg-menu-item
+  ) {
+    font-size: round(nearest, calc(var(--wb-context-menu-font-size, 12.5px) * var(--wb-ui-font-scale, 1)), 1px) !important;
+  }
+
+  :where(html[data-platform="win32"]) .workbench-shell :where(
+    .workbench-brand strong,
+    .workbench-session-tab-title,
+    .workbench-add-btn,
+    .workbench-nav-button,
+    .workbench-project-meta b,
+    .workbench-conversation-status,
+    .workbench-account-name,
+    .workbench-side-section h3,
+    .workbench-side-section p,
+    .settings-overlay-tab,
+    .wb-section-block-head b,
+    .wb-label,
+    .wb-shortcut-info b,
+    .workbench-icon-btn,
+    .workbench-toast-msg,
+    .workbench-confirm-body,
+    .wb-btn,
+    .wb-seg-btn,
+    .wb-card-head,
+    .wb-agent-body,
+    .wb-brief-row p,
+    .wb-running-stage,
+    .wb-mode-item-label,
+    .wbp-status,
+    .wbp-summary-actions,
+    .wbc-message,
+    .wbc-message-body,
+    .wbc-composer textarea,
+    .wbc-title,
+    .wbc-tabs button,
+    .wbq-target-title,
+    .wbq-picker-title,
+    .wbq-send-error
+  ),
+  :where(html[data-platform="win32"]) :where(.workbench-confirm-modal, .workbench-toast-host, .wbq-shell) :where(
+    .wb-btn,
+    .wb-seg-btn,
+    .wbc-message,
+    .wbc-message-body,
+    .wbc-composer textarea,
+    .wbq-target-title,
+    .wbq-picker-title,
+    .wbq-send-error
+  ) {
+    font-size: round(nearest, calc(14px * var(--wb-ui-font-scale, 1)), 1px) !important;
+  }
+
+  :where(html[data-platform="win32"]) .workbench-shell :where(
+    .workbench-brand span,
+    .workbench-project-meta small,
+    .workbench-account small,
+    .workbench-muted,
+    .wb-section-title p,
+    .wb-section-block-head small,
+    .wb-label small,
+    .wb-input.mono,
+    .wb-hint,
+    .wb-shortcut-info small,
+    .wb-shortcut-keys kbd,
+    .wb-hint-label,
+    .wb-risk,
+    .wb-progress-badge,
+    .wb-kv,
+    .wb-live-line,
+    .wb-log-body,
+    .wb-mode-item-desc,
+    .wb-accept-state,
+    .wb-budget-stat-label,
+    .wb-budget-model-name,
+    .wb-budget-model-stats dt,
+    .wbq-target-label,
+    .wbq-picker-meta,
+    .wbq-screenshot-status,
+    .wbq-permission
+  ),
+  :where(html[data-platform="win32"]) :where(.workbench-confirm-modal, .workbench-toast-host, .wbq-shell) :where(
+    small,
+    .wbq-target-label,
+    .wbq-picker-meta,
+    .wbq-screenshot-status,
+    .wbq-permission
+  ) {
+    font-size: max(12px, round(nearest, calc(12px * var(--wb-ui-font-scale, 1)), 1px)) !important;
+  }
+
+  :where(html[data-platform="win32"]) .workbench-shell :where(
+    .wb-section-title h3,
+    .wb-goal-loop-head h2,
+    .wb-budget-stat-value,
+    .settings-content h2
+  ) {
+    font-size: round(nearest, calc(20px * var(--wb-ui-font-scale, 1)), 1px) !important;
+  }
+
+  html[data-platform="win32"] .wbc-rail-section-label b {
+    font-size: max(12px, round(nearest, calc(12px * var(--wb-ui-font-scale, 1)), 1px));
+  }
+
+  html[data-platform="win32"] .wbc-chat-card-top b {
+    font-size: round(nearest, calc(13.5px * var(--wb-ui-font-scale, 1)), 1px);
+  }
+
+  html[data-platform="win32"] .wbc-rail .wbc-chat-card-top b {
+    font-size: round(nearest, calc(13px * var(--wb-ui-font-scale, 1)), 1px);
+  }
+
+  html[data-platform="win32"] .wbc-rail .wbc-chat-card-time,
+  html[data-platform="win32"] .wbc-rail .wbc-chat-card-status {
+    font-size: max(12px, round(nearest, calc(10.5px * var(--wb-ui-font-scale, 1)), 1px));
+  }
+
+  html[data-platform="win32"] .wbc-msg-body {
+    font-size: round(nearest, calc(13.5px * var(--wb-ui-font-scale, 1)), 1px);
+  }
+
+  html[data-platform="win32"] :is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) :is(pre, code) {
+    font-size: round(nearest, calc(12.5px * var(--wb-ui-font-scale, 1)), 1px);
+  }
+
+  html[data-platform="win32"] :is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) :is(h1, h2, h3) {
+    font-size: round(nearest, calc(14.5px * var(--wb-ui-font-scale, 1)), 1px);
+  }
+
+  html[data-platform="win32"] :is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) table {
+    font-size: round(nearest, calc(13px * var(--wb-ui-font-scale, 1)), 1px);
+  }
+
+  html[data-platform="win32"] :is(.wbc-msg-body.markdown, .wbc-msg-body > .markdown) th {
+    font-size: max(12px, round(nearest, calc(12px * var(--wb-ui-font-scale, 1)), 1px));
+  }
+
+  /* Restore ClearType LCD subpixel antialiasing on primary text surfaces by
+     removing redundant compositor promotion and translucent glass fills. */
+  html[data-platform="win32"] :is(
+    .wbc-pane-card,
+    .workbench-grid.integrated-sidebars .workbench-integrated-rail,
+    .wbc-rail::before,
+    .wbc-panel-accordion-surface,
+    .wbc-detached-pane-titlebar,
+    .wbc-rail-show-all
+  ) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  html[data-platform="win32"] .wbc-pane-card,
+  html[data-platform="win32"] .workbench-stable-surface.has-page-enter-motion.is-active :is(
+    .wb-sched-main,
+    .wb-lib-main,
+    .wb-mem-main,
+    .workbench-conversation-board,
+    .workbench-main
+  ) {
+    backface-visibility: visible;
+  }
+
+  html[data-platform="win32"] .wbc-pane-layout.split > .wbc-pane-column.right > .wbc-pane-card {
+    animation-name: wbc-pane-card-settle-from-right-win;
+  }
+
+  html[data-platform="win32"] .wbc-thread-stage,
+  html[data-platform="win32"] .wbc-main > .wbc-composer {
+    will-change: auto;
+  }
+
+  html[data-platform="win32"] .wbc-pane-card .wbc-thread {
+    background: var(--wbc-panel-surface, var(--wb-card-bg));
+  }
+
+  html[data-platform="win32"] .wbq-shell .wbc-thread {
+    background: var(--wb-modal-bg, var(--wb-bg));
+  }
+
+  html[data-platform="win32"] .wbc-composer-box {
+    background: var(--wb-card-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  html[data-theme="dark"][data-platform="win32"] .wbc-side-card {
+    background: var(--wbc-panel-surface, var(--wb-card-bg));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 /* Performance mode is deliberately renderer-wide: portal surfaces, browser

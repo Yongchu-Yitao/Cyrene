@@ -443,40 +443,34 @@ def test_session_tab_context_menu_supports_pinning_resources_and_removal():
     assert 'resource.type === "file"' in chat
 
 
-def test_tab_center_supports_grid_cards_context_actions_and_dragging():
+def test_tab_center_supports_segmented_list_recent_files_context_actions_and_dragging():
     shell = workbench_shell_source()
     css = workbench_style_source()
     pane_drop = _frontend_source("features/chat/pane-drop-controller.jsx")
+    tab_center = _frontend_source("features/shell/topbar-tab-center.jsx")
 
-    assert 'className="workbench-session-overflow-drag-handle"' in shell
+    assert 'className="workbench-session-overflow-drag-handle"' in tab_center
     assert "WORKBENCH_TOPBAR_TAB_DRAG_MIME" in shell
     assert "onReorderPinnedSession" in shell
     assert "onMovePinnedSession" in shell
-    assert "handleOpenSessionMenu(event, item, item.activity" in shell
-    overflow_card = shell.split("function renderOverflowSession", 1)[1].split(
-        "function activeSessionIndex", 1
-    )[0]
-    assert 'className="workbench-session-overflow-copy"' in overflow_card
-    assert "<b title={item.title}>{item.title}</b>" in overflow_card
-    assert 'className="workbench-session-overflow-drag-handle"' in overflow_card
-    assert overflow_card.index('onClick={function () {') < overflow_card.index(
-        'className="workbench-session-overflow-drag-handle"'
-    )
-    assert "startTopbarTabDrag(event, item)" in overflow_card
+    assert "handleOpenSessionMenu(event, item, activity, false)" in tab_center
+    assert 'className="workbench-session-overflow-copy"' in tab_center
+    assert "<b title={item.title}>{item.title}</b>" in tab_center
+    assert "startTopbarTabDrag(event, item)" in tab_center
     assert 'item.kind === "plugin-view"' in shell
     assert "wbcSetPluginViewDrag(event, item.payload || {})" in shell
-    assert "commitPinnedTabReorder(event, item)" in overflow_card
-    overflow_portal = shell.split("var overflowMenuPortal", 1)[1].split(
-        "var resourceMenuPortal", 1
-    )[0]
-    assert overflow_portal.index("overflowGroups.exceptional.map") < overflow_portal.index(
-        "overflowGroups.regular.map"
-    )
+    assert "commitPinnedTabReorder(event, item)" in tab_center
+    assert "TabCenterFileStrip" in tab_center
+    assert "TabCenterFilesView" in tab_center
+    assert "TabCenterFailedSection" in tab_center
+    assert "workbench-tc-seg" in tab_center
+    assert "workbench-tc-failed-drawer" in tab_center
+    assert "workbench-session-overflow-divider" not in tab_center
+    assert "<input" not in tab_center
     assert 'resource.kind === "conversation"' in pane_drop
     assert 'wbcHasPluginViewDrag(event)' in pane_drop
-    grid = css.split(".workbench-session-overflow-group-items {", 1)[1].split("}", 1)[0]
-    assert "display: grid" in grid
-    assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in grid
+    assert ".workbench-tc-list {" in css
+    assert ".workbench-tc-file-strip {" in css
     topbar_css = css.split(".workbench-topbar {", 1)[1].split("}", 1)[0]
     assert "grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr)" in topbar_css
     overflow_opener = shell.split("function openOverflowMenu", 1)[1].split(
@@ -590,32 +584,16 @@ def test_topbar_activity_controls_hover_preview_and_overflow_are_separate():
     assert 'id="workbench-session-activity-preview"' in shell
     assert "workbench-island-pin-sat" in shell
     assert "overflowMenuPortal" in shell
+    assert "WorkbenchTabCenter" in shell
     assert "wbSplitOverflowSessions" in shell
     assert 't("workbench.sessionOverflow.title", "Tab Center")' in shell
-    assert 't("workbench.sessionOverflow.other", "Other tabs")' in shell
-    assert 't("workbench.sessionOverflow.exceptions", "Exceptions")' in shell
-    assert 'className="workbench-session-overflow-divider"' in shell
-    assert shell.count('className="workbench-session-overflow-group-items"') == 2
-    assert "has-regular" in shell
-    assert "has-exceptions" in shell
-    assert '" split-scroll"' in shell
-    assert ".workbench-session-overflow-menu.split-scroll" in css
-    assert ".workbench-session-overflow-group-items" in css
-    group_items_css = css.split(".workbench-session-overflow-group-items {", 1)[1].split("}", 1)[0]
-    assert "display: grid" in group_items_css
-    assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in group_items_css
-    assert "overflow-y: auto" in group_items_css
-    assert "scrollbar-width: none" in group_items_css
-    overflow_list_css = css.split(".workbench-session-overflow-list {", 1)[1].split("}", 1)[0]
-    assert "overflow: hidden" in overflow_list_css
-    exceptional_css = css.split(
-        ".workbench-session-overflow-list.has-regular.has-exceptions .workbench-session-overflow-group.exceptional {",
-        1,
-    )[1].split("}", 1)[0]
-    assert "min-height: 0" in exceptional_css
-    assert "max-height: min(54%, 300px)" in exceptional_css
-    assert "flex: 0 1 auto" in exceptional_css
-    assert ".workbench-session-overflow-group-items::-webkit-scrollbar" in css
+    assert 't("workbench.tabCenter.recentFiles", "Recent related files")' in shell
+    assert 't("workbench.tabCenter.failedTasks", "Failed tasks")' in shell
+    assert ".workbench-tc-body {" in css
+    body_css = css.split(".workbench-tc-body {", 1)[1].split("}", 1)[0]
+    assert "overflow-y: auto" in body_css
+    assert "scrollbar-width: none" in body_css
+    assert ".workbench-tc-body::-webkit-scrollbar" in css
     assert "window.innerHeight - top - 16" in shell
     assert ".workbench-session-activity-preview" in css
     assert ".workbench-session-overflow-menu" in css

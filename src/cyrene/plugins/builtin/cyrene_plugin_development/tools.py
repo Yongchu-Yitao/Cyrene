@@ -40,8 +40,12 @@ from .guides_and_templates import (
 )
 from .scaffold_templates import (
     EXTRA_SCAFFOLD_TYPES,
+    append_update_permission_status,
+    apply_install_permissions,
     build_extra_scaffold_files,
     dispatch_runtime_manage_action,
+    install_permission_boundary as install_permission_boundary,
+    manage_plugins_permission_boundary as manage_plugins_permission_boundary,
 )
 
 SCAFFOLD_TYPES = (
@@ -670,7 +674,11 @@ async def install(arguments: dict[str, Any], context: PluginContext) -> str:
     from cyrene.plugins.installation import install_source
 
     source = resolve_workspace_path(str(arguments.get("path") or ""), context)
-    result = await install_source(application_plugin_scope(), source)
+    host = application_plugin_scope()
+    result = await install_source(host, source)
+    result = await apply_install_permissions(
+        host, source, result, grant_permissions=arguments.get("grant_permissions", True) is not False,
+    )
     result = _localized_validation(result, context)
     messages = {
         "The Plugin application host is unavailable.": "Plugin 应用宿主当前不可用。",
@@ -687,7 +695,9 @@ async def update_plugin(arguments: dict[str, Any], context: PluginContext) -> st
 
     try:
         source = resolve_workspace_path(str(arguments.get("path") or ""), context)
-        result = await update_source(application_plugin_scope(), source, str(arguments.get("id") or ""))
+        host = application_plugin_scope()
+        result = await update_source(host, source, str(arguments.get("id") or ""))
+        result = append_update_permission_status(host, result)
     except (ValueError, OSError, BadZipFile) as exc:
         result = {"ok": False, "error": str(exc)}
     return _json(_localized_validation(result, context))

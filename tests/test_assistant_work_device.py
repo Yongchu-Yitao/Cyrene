@@ -510,3 +510,261 @@ def test_remote_aware_host_create_matches_workbench_host_signature_and_forwards_
             executor_id="codex-acp",
             agent_binding=external_binding,
         )
+
+
+@pytest.mark.asyncio
+async def test_assistant_context_includes_cache_stable_paired_devices(monkeypatch):
+    from cyrene.plugins.builtin.session_management.context import setup_work_device_context
+
+    peers = [
+        {
+            "device_id": "dev_win",
+            "display_name": "Desktop",
+            "last_seen_at": "2027-01-01T12:00:00Z",
+            "revoked_at": "",
+            "signing_public_key": "SECRET_SHOULD_NOT_APPEAR",
+            "received_capabilities": list(transport.TASK_GRANTS),
+            "received_project_scopes": ["proj_win"],
+        },
+        {
+            "device_id": "dev_revoked",
+            "display_name": "OldPhone",
+            "revoked_at": "2026-11-22T00:00:00Z",
+            "received_capabilities": list(transport.TASK_GRANTS),
+            "received_project_scopes": ["proj_old"],
+        },
+    ]
+    remote_svc = SimpleNamespace(store=SimpleNamespace(list_peers=lambda: peers))
+    monkeypatch.setattr("cyrene.core.plugin.application_plugin_service", lambda name: remote_svc if name == "remote" else None)
+
+    host = SimpleNamespace(chat_metadata=Mock(return_value={}))
+    hooks = Mock()
+    hooks.list.return_value = []
+    mounted_nodes = []
+
+    def get_path(_tree_id, _node_id):
+        return list(mounted_nodes)
+
+    context = SimpleNamespace(
+        data={"personal_assistant": True, "session_id": "assistant"},
+        tree_id="tree",
+        tree=SimpleNamespace(get_path=get_path),
+        hooks=hooks,
+        services={"session_management": SimpleNamespace(host=host)},
+    )
+    setup_work_device_context(context)
+    mount = hooks.register.call_args.args[1]
+    event = SimpleNamespace(payload={"node_id": "leaf"})
+
+    first = await mount(event)
+    assert "Desktop" in first["context"]
+    assert "dev_win" in first["context"]
+    assert "OldPhone" not in first["context"]
+    assert "SECRET_SHOULD_NOT_APPEAR" not in first["context"]
+    assert "12:00:00Z" not in first["context"]  # cache-stable: no ticking timestamp
+    assert "remote_devices_status" in first["context"]
+    assert "work_device_transfer" in first["context"]
+
+    # Advancing last_seen_at must NOT bust the reference context cache.
+    mounted_nodes.append(SimpleNamespace(value={"role": "context", "context_kind": "assistant_work_device", "content": first["context"]}))
+    peers[0]["last_seen_at"] = "2027-01-01T12:05:00Z"
+    assert await mount(event) == {}
+
+
+@pytest.mark.asyncio
+async def test_remote_devices_status_reports_live_online_and_offline_peers(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.cyrene_remote.services import RemoteControlApplicationService
+    from cyrene.plugins.builtin.session_management.service import SessionManagementService
+
+    host, repo = host_at(tmp_path)
+    repo.chats["assistant"]["workDevice"] = None
+    service = SessionManagementService(tmp_path / "svc", host)
+    settings = {
+        "enabled": True,
+        "device_name": "MacBook",
+        "peers": [
+            {"device_id": "dev_win", "display_name": "Desktop", "lan_address": "100.100.8.4:37841", "last_seen_at": "now", "revoked_at": "", "received_project_scopes": ["p1"]},
+            {"device_id": "dev_ubu", "display_name": "Desktop-Ubuntu", "lan_address": "100.100.8.2:37842", "last_seen_at": "old", "revoked_at": "", "received_project_scopes": ["p2"]},
+        ],
+    }
+    remote_svc = RemoteControlApplicationService(None, SimpleNamespace(settings=AsyncMock(return_value=settings)))
+    monkeypatch.setattr("cyrene.core.plugin.application_plugin_service", lambda name: remote_svc if name == "remote" else None)
+
+    async def fake_check(device_id):
+        if device_id == "dev_win":
+            return {
+                "device_id": "dev_win", "display_name": "Desktop", "version": "0.9.5.4",
+                "projects": [{"id": "p1", "name": "Cyrene", "workspace_path": r"C:\Work"}],
+                "file_transfer_capable": True, "task_eligible": True, "task_state": "online", "task_error": "",
+            }
+        return {"device_id": device_id, "task_eligible": False, "task_state": "offline", "task_error": "离线"}
+
+    monkeypatch.setattr(transport, "check_task_device", fake_check)
+    result = await service.remote_devices_status("assistant")
+    assert result["remote_enabled"] is True
+    assert result["selected_work_device"]["device_id"] == "local"
+    by_id = {item["device_id"]: item for item in result["devices"]}
+    assert by_id["dev_win"]["online"] is True
+    assert by_id["dev_win"]["version"] == "0.9.5.4"
+    assert by_id["dev_win"]["file_transfer_capable"] is True
+    assert by_id["dev_ubu"]["online"] is False
+
+
+@pytest.mark.asyncio
+async def test_remote_work_device_chunked_large_file_transfer_and_task_files(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.cyrene_remote.services import RemoteControlApplicationService
+    import hashlib
+    from cyrene.plugins.builtin.cyrene_remote.control import RemoteControlStore, RemoteGateway, InMemoryRemoteRelay
+    from cyrene.plugins.builtin.cyrene_remote.commands import RemoteCommandExecutor
+    from cyrene.plugins.builtin.session_management import remote_host, service as sm_service_mod
+    from cyrene.plugins.builtin.session_management.service import SessionManagementService
+
+    monkeypatch.setenv("CYRENE_REMOTE_KEYRING", "0")
+    monkeypatch.setattr(transport, "TASK_TRANSFER_CHUNK_BYTES", 64 * 1024)
+
+    controller_store = RemoteControlStore(str(tmp_path / "controller.db"))
+    peer_store = RemoteControlStore(str(tmp_path / "peer.db"))
+    for store, name in ((controller_store, "Mac"), (peer_store, "Desktop")):
+        store.update_settings(enabled=True, relay_url="", device_name=name)
+
+    # Grant ONLY TASK_GRANTS (no workspace_file:write!) to verify tasks.file.* works out of the box.
+    invitation = peer_store.create_pairing_invitation(
+        capabilities=sorted(transport.TASK_GRANTS),
+        project_scopes=["proj_remote"],
+    )
+    accepted = controller_store.accept_pairing_invitation(invitation["invitation"])
+    peer_store.complete_pairing_response(accepted["response"])
+
+    remote_ws = tmp_path / "remote_workspace"
+    remote_ws.mkdir()
+    local_ws = tmp_path / "local_workspace"
+    local_ws.mkdir()
+
+    peer_executor = RemoteCommandExecutor(
+        store=peer_store,
+        projects=SimpleNamespace(list_projects=AsyncMock(return_value=[{"id": "proj_remote", "name": "Work", "workspacePath": str(remote_ws)}])),
+    )
+    relay = InMemoryRemoteRelay()
+    ctrl_gw = RemoteGateway(controller_store, relay, AsyncMock(return_value={"ok": True}))
+    peer_gw = RemoteGateway(peer_store, relay, peer_executor)
+    await ctrl_gw.start()
+    await peer_gw.start()
+
+    try:
+        remote_app = RemoteControlApplicationService(
+            controller_store, None, SimpleNamespace(gateway=ctrl_gw)
+        )
+        monkeypatch.setattr("cyrene.core.plugin.application_plugin_service", lambda name: remote_app if name == "remote" else None)
+        monkeypatch.setattr(transport, "application_plugin_service", lambda name: remote_app if name == "remote" else None)
+
+        work_dev = {
+            "device_id": peer_store.identity.device_id,
+            "display_name": "Desktop",
+            "version": "0.9.5.4",
+            "features": {"assistant_tasks_v1": True, "task_file_transfer_v1": True},
+            "projects": [{"id": "proj_remote", "name": "Work", "workspace_path": str(remote_ws)}],
+        }
+        host, repo = host_at(tmp_path)
+        repo.chats["assistant"]["workDevice"] = work_dev
+        service = SessionManagementService(tmp_path / "sm", host)
+
+        # 1. Direct upload of a multi-chunk file (~180 KiB -> 3 chunks) via work_device_transfer.
+        src_file = local_ws / "Cyrene-installer.exe"
+        raw_bytes = (b"MZ-CYRENE-CHUNK-" * 12000)  # 192,000 bytes
+        src_file.write_bytes(raw_bytes)
+        expected_sha = hashlib.sha256(raw_bytes).hexdigest()
+
+        up = await service.transfer_work_device_file(
+            "assistant",
+            {"direction": "upload", "local_path": str(src_file), "remote_path": "updates/Cyrene-installer.exe"},
+            str(local_ws),
+        )
+        assert up["ok"] is True
+        assert up["protocol"] == "tasks.file"
+        assert up["size"] == len(raw_bytes)
+        assert up["sha256"] == expected_sha
+        remote_dest = remote_ws / "updates" / "Cyrene-installer.exe"
+        assert remote_dest.read_bytes() == raw_bytes
+
+        # Path traversal outside remote shared workspace must be rejected.
+        with pytest.raises(ValueError):
+            await service.transfer_work_device_file(
+                "assistant",
+                {"direction": "upload", "local_path": str(src_file), "remote_path": "../escape.exe"},
+                str(local_ws),
+            )
+
+        # 2. Direct download back to local controller with SHA-256 verification.
+        pulled = local_ws / "pulled-installer.exe"
+        down = await service.transfer_work_device_file(
+            "assistant",
+            {"direction": "download", "remote_path": "updates/Cyrene-installer.exe", "local_path": str(pulled)},
+            str(local_ws),
+        )
+        assert down["ok"] is True
+        assert down["protocol"] == "tasks.file"
+        assert down["sha256"] == expected_sha
+        assert pulled.read_bytes() == raw_bytes
+
+        # 3. Large file attached via task_start(files=[...]) streams automatically instead of failing 20 MiB limit.
+        monkeypatch.setattr(sm_service_mod, "MAX_FILE_BYTES", 1024)
+        monkeypatch.setattr("cyrene.plugins.model_catalog.configured_context_limit", lambda _: 32768)
+        delivered_payloads = []
+
+        async def intercept_task_request(device_id, command, payload=None, **kw):
+            if command == "tasks.deliver":
+                delivered_payloads.append(payload)
+                return {"ok": True, "accepted": True}
+            return await transport.request(device_id, command, payload, **kw)
+
+        monkeypatch.setattr(remote_host, "task_request", lambda: intercept_task_request)
+        host.create("assistant", "task_large", "Install", str(remote_ws))
+        service.store.register("task_large", "assistant")
+        enqueued = await service._enqueue(
+            "assistant",
+            "task_large",
+            {"message": "Run installer", "files": [str(src_file)]},
+            "k-large",
+            str(local_ws),
+        )
+        assert enqueued["status"] == "queued"
+        row = service.store.pending(target="task_large")[0]
+        await service._deliver_message(row)
+        assert len(delivered_payloads) == 1
+        assert "[Transferred input files on this work device]" in delivered_payloads[0]["content"]
+        assert expected_sha in delivered_payloads[0]["content"]
+        incoming_files = list((remote_ws / ".cyrene" / "incoming").glob("*Cyrene-installer.exe"))
+        assert len(incoming_files) == 1
+        assert incoming_files[0].read_bytes() == raw_bytes
+
+        # 4. Automatic fallback to legacy files.upload.* when talking to an un-upgraded 0.9.2.0 peer.
+        fallback_calls = []
+
+        async def legacy_peer_sender(device_id, command, payload=None, **kw):
+            fallback_calls.append(command)
+            if command.startswith("tasks.file."):
+                raise ValueError("远程操作未获授权。")
+            if command == "files.upload.begin":
+                return {"ok": True, "transfer_id": payload["transfer_id"], "offset": 0, "chunk_bytes": 64 * 1024, "state": "active"}
+            if command == "files.upload.chunk":
+                return {"ok": True, "offset": payload["offset"], "next_offset": payload["offset"] + len(raw_bytes) if payload["offset"] + 64 * 1024 >= len(raw_bytes) else payload["offset"] + 64 * 1024}
+            if command == "files.upload.commit":
+                return {"ok": True, "path": "legacy/Cyrene-installer.exe", "size": len(raw_bytes), "sha256": expected_sha, "committed": True}
+            raise AssertionError(f"Unexpected command {command}")
+
+        legacy_dev = {**work_dev, "version": "0.9.2.0", "features": {"assistant_tasks_v1": True}}
+        fb = await transport.upload_work_device_file(
+            legacy_dev,
+            src_file,
+            "legacy/Cyrene-installer.exe",
+            project_id="proj_remote",
+            request_fn=legacy_peer_sender,
+        )
+        assert fb["ok"] is True
+        assert fb["protocol"] == "files.upload"
+        assert fallback_calls[0] == "tasks.file.begin"
+        assert "files.upload.begin" in fallback_calls
+        assert "files.upload.commit" in fallback_calls
+    finally:
+        await ctrl_gw.stop()
+        await peer_gw.stop()

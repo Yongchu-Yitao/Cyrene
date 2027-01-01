@@ -524,6 +524,47 @@ test("user-facing permission labels avoid ESM/CSS jargon and composer bridge sup
   unregister()
 })
 
+test("plugin-slots avoids eval/new Function, normalizes relative URLs, logs errors, and supports retry", async () => {
+  const src = fs.readFileSync(path.join(FRONTEND_ROOT, "platform/plugin-slots.jsx"), "utf8")
+  const compiled = transformSync(src, { loader: "jsx", legalComments: "none" }).code
+  assert.equal(/new\s+Function\s*\(|\beval\s*\(/.test(compiled), false, "plugin-slots.jsx must not use eval/new Function (blocked by CSP)")
+  const chunksDir = path.join(FRONTEND_ROOT, "../static/app/compiled/chunks")
+  if (fs.existsSync(chunksDir)) {
+    const offending = fs.readdirSync(chunksDir).filter((f) => /^workbench-app-.*\.js$/.test(f)).filter((f) => /new\s+Function\s*\(/.test(fs.readFileSync(path.join(chunksDir, f), "utf8")))
+    assert.deepEqual(offending, [], "compiled workbench-app chunk must not contain new Function()")
+  }
+
+  const errors = []
+  let attempts = 0
+  const slotsMod = loadModule("platform/plugin-slots.jsx", {
+    "../shared/runtime/services.jsx": { workbenchServices: { i18n: () => ({ t: (_k, _p, f) => f }), feedback: () => ({ showToast: () => {} }) } },
+    "./plugins.jsx": { PluginFrontendService: { snapshot: () => ({ workbenchUiSlots: [] }), subscribe: () => () => {} } },
+    "./plugin-sdk.jsx": { createPluginSdk: () => ({ sdk: {}, dispose: () => {} }) },
+  }, {
+    console: { error: (...args) => errors.push(args.join(" ")) },
+    window: { CyreneUI: { register: (_n, s) => s }, location: { href: "http://127.0.0.1:4242/chat", search: "" } },
+    URL,
+  })
+
+  assert.equal(slotsMod.resolveRuntimeModuleUrl("/api/plugins/packs/p/esm/ui/slots.mjs?v=1"), "/api/plugins/packs/p/esm/ui/slots.mjs?v=1")
+  assert.equal(slotsMod.resolveRuntimeModuleUrl("ui/slots.mjs"), "http://127.0.0.1:4242/ui/slots.mjs")
+  assert.equal(slotsMod.resolveRuntimeModuleUrl("data:text/javascript,export%20const%20x=1"), "data:text/javascript,export%20const%20x=1")
+
+  const reg = slotsMod.createPluginSlotRegistry(async () => {
+    attempts += 1
+    if (attempts === 1) throw new Error("syntax boom")
+    return { register: () => ({ slots: { "chat.composer.above": () => "ok" } }) }
+  })
+  const entry = { id: "p/pet", pack_id: "p", entry: "ui/slots.mjs", slots: ["chat.composer.above"], trusted: true }
+  const first = await reg.loadSlotContribution(entry)
+  assert.equal(first.status, "error")
+  assert.ok(errors.some((line) => line.includes("Cyrene PluginSlot load failed") && line.includes("p::ui/slots.mjs")))
+
+  const retried = await reg.retrySlotContribution(entry)
+  assert.equal(retried.status, "ready")
+  assert.equal(attempts, 2)
+})
+
 test("pending speech cannot resume after stop, SDK disposal, mute or replacement", async () => {
   const requests = []
   const played = []

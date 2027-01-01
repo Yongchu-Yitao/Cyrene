@@ -186,6 +186,12 @@ test("Schedule and Memory share the T3 command island, 18px/16px surfaces, calm 
   const toolbarZ = Number(memoryCss.match(/\.wb-mem-toolbar\s*\{[^}]*z-index:\s*(\d+);/)[1]);
   const scrimZ = Number(memoryCss.match(/\.wb-mem-scrim\s*\{[^}]*z-index:\s*(\d+);/)[1]);
   assert.ok(toolbarZ > scrimZ, `expected .wb-mem-toolbar z-index (${toolbarZ}) > .wb-mem-scrim (${scrimZ})`);
+  // Page-enter animation on .wb-mem-main MUST NOT pin a permanent transform stacking context,
+  // and command-island menus dismiss on outside pointerdown rather than a sibling scrim covering .wb-mem-main.
+  assert.match(shellCss, /wbc-pane-card-settle 360ms cubic-bezier\(\.22, 1\.16, \.36, 1\) backwards;/);
+  assert.match(memoryToolbarJsx, /useMenuOutsideDismiss/);
+  assert.doesNotMatch(skillViewJsx, /wb-mem-scrim/);
+  assert.doesNotMatch(memoryJsx, /wb-mem-scrim/);
 
   // Project memory rail button matches sibling collapse control (32px, 9px radius, hairline border, card-bg 58%)
   assert.match(shellCss, /\.workbench-shell \.workbench-grid\.integrated-sidebars \.wb-mem-project-memory-btn\s*\{[^}]*height:\s*var\(--wb-rail-toolbar-control-size,\s*32px\);[^}]*border:\s*1px solid color-mix\(in srgb, var\(--wb-line-2\) 72%, transparent\);[^}]*border-radius:\s*9px;/);

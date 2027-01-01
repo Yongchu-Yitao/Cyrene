@@ -2662,8 +2662,8 @@ html[data-theme="dark"] .wb-detail-accordion-item.expanded .wb-detail-accordion-
   gap: 8px 11px;
 }
 .wb-mem-detail-hero > .wb-mem-ico { grid-column: 1; grid-row: 1; }
+.wb-mem-detail-summary,
 .wb-mem-detail-hero p {
-  grid-column: 1 / -1; grid-row: 2;
   min-width: 0; margin: 0;
   font-size: calc(14px * var(--wb-ui-font-scale, 1)); line-height: 1.6; font-weight: 560; color: var(--wb-text);
   white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
@@ -3424,61 +3424,177 @@ html[data-theme="dark"] .wb-detail-accordion-item.expanded .wb-detail-accordion-
   gap: 8px;
 }
 .wb-skill-loading-box p { margin: 0; font-size: calc(12.5px * var(--wb-ui-font-scale, 1)); color: var(--wb-muted); }
+.wb-skill-loading-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.wb-skill-step-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-weight: 550;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--wb-modal-field-bg);
+  border: 1px solid var(--wb-modal-field-border);
+  color: var(--wb-faint);
+}
+.wb-skill-step-chip.is-done {
+  color: var(--wb-mem-green, #1f9d57);
+  border-color: color-mix(in srgb, var(--wb-mem-green, #1f9d57) 34%, transparent);
+}
+.wb-skill-step-chip.is-now {
+  color: var(--wb-accent);
+  border-color: color-mix(in srgb, var(--wb-accent) 36%, transparent);
+  background: color-mix(in srgb, var(--wb-accent) 8%, var(--wb-modal-field-bg));
+}
+@keyframes wb-skill-shimmer {
+  0% { background-position: -240px 0; }
+  100% { background-position: 240px 0; }
+}
+.wb-skill-skel-card {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wb-skill-skel {
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--wb-modal-soft) 25%, var(--wb-modal-soft-hover) 50%, var(--wb-modal-soft) 75%);
+  background-size: 480px 100%;
+  animation: wb-skill-shimmer 1.4s infinite linear;
+}
+.wb-skill-skel.is-title { height: 16px; width: 38%; }
+.wb-skill-skel.is-block { height: 38px; width: 100%; border-radius: 8px; }
+.wb-skill-skel.is-line { height: 12px; width: 100%; }
+.wb-skill-skel.is-line.is-med { width: 88%; }
+.wb-skill-skel.is-line.is-short { width: 64%; }
+@media (prefers-reduced-motion: reduce) {
+  .wb-skill-skel { animation: none; }
+}
 .wb-skill-draft-meta {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.45fr) minmax(190px, 1fr);
   gap: 10px;
+  align-items: end;
 }
 @media (max-width: 640px) {
   .wb-skill-draft-meta { grid-template-columns: 1fr; }
 }
-.wb-skill-draft-tabs { margin-top: 4px; }
-.wb-skill-diff-box { display: flex; flex-direction: column; gap: 8px; }
-.wb-skill-diff-summary {
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--wb-modal-field-bg);
-  border: 1px solid var(--wb-line);
-  font-size: calc(12px * var(--wb-ui-font-scale, 1));
-  color: var(--wb-muted);
+.wb-skill-slug-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: -4px;
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-faint);
 }
-.wb-skill-diff-lines {
-  max-height: 280px;
-  overflow: auto;
-  padding: 8px;
-  border-radius: 10px;
-  border: 1px solid var(--wb-line);
-  background: var(--wb-card-bg);
+.wb-skill-slug-strip > label {
+  font-size: inherit;
+  font-weight: 560;
+  color: var(--wb-faint);
+  margin: 0;
+}
+.wb-modal-surface input.wb-skill-slug-input {
+  width: 190px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border-color: transparent;
+  background: var(--wb-modal-soft);
+  color: var(--wb-muted);
   font-family: var(--mono, ui-monospace, monospace);
   font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+}
+.wb-modal-surface input.wb-skill-slug-input:hover,
+.wb-modal-surface input.wb-skill-slug-input:focus {
+  background: var(--wb-modal-field-bg);
+  border-color: color-mix(in srgb, var(--wb-accent) 45%, var(--wb-modal-field-border));
+  color: var(--wb-text);
+}
+.wb-skill-slug-hint { color: var(--wb-faint); }
+.wb-skill-draft-tabs { margin-top: 2px; }
+.wb-skill-preview-card {
+  border: 1px solid var(--wb-modal-field-border);
+  border-radius: 12px;
+  background: var(--wb-modal-field-bg);
+  overflow: hidden;
+}
+.wb-skill-md-preview.is-unified {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 14px 16px 16px;
+  max-height: 270px;
+  overflow-y: auto;
+}
+.wb-modal-surface textarea.wb-skill-code-editor.is-embedded {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  min-height: 225px;
+}
+.wb-skill-file-tabs.is-card-head {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--wb-line);
+}
+.wb-skill-diff-note {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--wb-line);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-muted);
   line-height: 1.5;
 }
-.wb-skill-diff-line { white-space: pre-wrap; padding: 1px 6px; border-radius: 4px; color: var(--wb-muted); }
+.wb-skill-diff-lines {
+  max-height: 270px;
+  overflow: auto;
+  padding: 8px 0;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  line-height: 1.6;
+}
+.wb-skill-diff-line { white-space: pre-wrap; padding: 1px 12px; color: var(--wb-muted); }
 .wb-skill-diff-line.is-add {
   color: var(--wb-text);
-  background: color-mix(in srgb, var(--wb-mem-green, #1f9d57) 14%, transparent);
+  background: color-mix(in srgb, var(--wb-mem-green, #1f9d57) 13%, transparent);
   border-left: 2px solid var(--wb-mem-green, #1f9d57);
+}
+.wb-skill-diff-line.is-del {
+  color: var(--wb-faint);
+  background: color-mix(in srgb, var(--wb-red, #d14343) 10%, transparent);
+  border-left: 2px solid var(--wb-red, #d14343);
+  text-decoration: line-through;
 }
 .wb-skill-regen-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 4px;
 }
 .wb-skill-regen-bar input {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 7px 10px;
-  border-radius: 9px;
+}
+.wb-skill-regen-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  height: 36px;
   border: 1px solid var(--wb-modal-field-border);
   background: var(--wb-modal-field-bg);
   color: var(--wb-text);
-  font-size: calc(12.5px * var(--wb-ui-font-scale, 1));
 }
-.wb-skill-modal-foot-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
+.wb-skill-regen-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--wb-accent) 44%, var(--wb-modal-field-border));
+  color: var(--wb-accent);
+}
+.wb-skill-foot-hint {
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  color: var(--wb-faint);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

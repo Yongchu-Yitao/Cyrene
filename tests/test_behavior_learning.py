@@ -663,3 +663,86 @@ def test_skill_trajectory_respects_json_budget_and_reports_only_used_rounds(monk
     assert sent == [f"r{i}" for i in range(12)]
     assert result["draft"]["learned_from"]["round_ids"] == sent
     assert result["draft"]["validation_warnings"]
+
+
+def test_evaluate_skill_reminder_endpoint_caches_and_fails_closed(tmp_path):
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from cyrene.plugins.builtin.cyrene_skills import skills
+    from cyrene.plugins.builtin.cyrene_skills.distiller import SkillDistiller, TrajectoryReader
+    from cyrene.plugins.builtin.cyrene_skills.routes import (
+        ProjectScopeResolver,
+        register_skill_learning_routes,
+    )
+
+    skills.configure_skills_storage(tmp_path / "skills")
+    skills.save_managed_skill(
+        skill_md="---\nname: existing-ppt\ndescription: Make PPTs\n---\n# PPT",
+        skill_id="existing-ppt",
+        scope="project",
+        project_id="project_1",
+        origin="learned",
+    )
+
+    calls: list[dict] = []
+
+    async def fake_secondary(_system: str, user_prompt: str) -> str:
+        payload = json.loads(user_prompt)
+        calls.append(payload)
+        if payload.get("assistant_reply_preview", "").startswith("CRASH"):
+            raise RuntimeError("secondary model offline")
+        return json.dumps({
+            "suggest": True,
+            "reason": "包含补丁应用与 delivery 打包流程",
+        }, ensure_ascii=False)
+
+    reader = TrajectoryReader(tmp_path / "chat.sqlite")
+    distiller = SkillDistiller(reader, reminder_model_caller=fake_secondary)
+    app = FastAPI()
+    router = APIRouter()
+    register_skill_learning_routes(
+        router,
+        projects=ProjectScopeResolver(lambda raw: "project_1" if raw == "default" else None),
+        trajectory_reader=reader,
+        distiller=distiller,
+    )
+    app.include_router(router)
+    client = TestClient(app)
+
+    req_body = {
+        "chat_id": "chat_rem_1",
+        "message_id": "msg_rem_1",
+        "project_id": "default",
+        "user_messages": ["帮我把这个补丁 apply 并更新 delivery 里的 app"],
+        "tool_counts": {"Bash": 6, "toolbox": 1},
+        "failed_count": 0,
+        "assistant_preview": "补丁已应用，delivery 中的 app 已重新构建更新完成。",
+    }
+    first = client.post("/api/skills-learning/evaluate-reminder", json=req_body)
+    assert first.status_code == 200
+    assert first.json()["suggest"] is True
+    assert first.json()["cached"] is False
+    assert "delivery" in first.json()["reason"]
+    assert len(calls) == 1
+    assert any("existing-ppt" in s for s in calls[0]["existing_skills"])
+
+    # Second identical call hits backend LRU cache with zero extra LLM call
+    second = client.post("/api/skills-learning/evaluate-reminder", json=req_body)
+    assert second.status_code == 200
+    assert second.json()["suggest"] is True
+    assert second.json()["cached"] is True
+    assert len(calls) == 1
+
+    # Model errors fail closed without breaking chat UI
+    fail_resp = client.post("/api/skills-learning/evaluate-reminder", json={
+        "chat_id": "chat_rem_2",
+        "message_id": "msg_rem_2",
+        "project_id": "default",
+        "user_messages": ["test failure"],
+        "tool_counts": {"Bash": 4},
+        "assistant_preview": "CRASH trigger error",
+    })
+    assert fail_resp.status_code == 200
+    assert fail_resp.json()["suggest"] is False
+    assert fail_resp.json()["reason"] == ""

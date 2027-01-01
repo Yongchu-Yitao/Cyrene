@@ -41,9 +41,9 @@ def test_font_assets_are_preloaded_hashed_and_copied_to_static_output():
     build_script = (ROOT / "src/cyrene/workbench/webui/build-jsx.mjs").read_text(encoding="utf-8")
     base_css = (FRONTEND / "shared/theme/base.css").read_text(encoding="utf-8")
 
-    assert 'href="assets/fonts/manrope-variable.woff2?v=0.9.5.3" as="font"' in index
+    assert 'href="assets/fonts/manrope-variable.woff2?v=0.9.5.4" as="font"' in index
     assert 'assets/fonts/noto-sans-sc-variable.woff2' not in index
-    assert 'href="fonts.css?v=0.9.5.3"' in index
+    assert 'href="fonts.css?v=0.9.5.4"' in index
     assert "document.fonts.load('560 16px \"Manrope\"'" in index
     assert "document.fonts.load('560 16px \"Noto Sans SC\"'" not in index
     assert "font-size: 34px" in index
@@ -77,6 +77,7 @@ def test_low_dpi_windows_uses_native_hinted_fonts_and_quantized_weights():
     assert "@media (max-resolution: 1.5dppx)" in base_css
     assert 'html[data-platform="win32"]' in base_css
     assert '--sans: "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI"' in base_css
+    assert '--mono: "Cascadia Mono", "Consolas", "IBM Plex Mono"' in base_css
 
     low_dpi = workbench_css.split(
         "/* Windows 1080p / low-DPI typography", 1
@@ -85,11 +86,17 @@ def test_low_dpi_windows_uses_native_hinted_fonts_and_quantized_weights():
     )[0]
     assert 'html[data-platform="win32"]' in low_dpi
     assert "font-weight: 400 !important;" in low_dpi
-    assert "font-weight: 600 !important;" in low_dpi
     assert "font-weight: 700 !important;" in low_dpi
-    assert "font-size:" not in low_dpi
+    # Small Windows UI chrome (rail cards, buttons, tabs) must stay 400 Regular
+    # because Microsoft YaHei UI lacks a 600 weight and promotes 600 to 700 Bold.
+    assert '[role="button"]' not in low_dpi
+    assert ".markdown" in low_dpi
+    assert "round(nearest," in low_dpi
+    assert "backface-visibility: visible;" in low_dpi
+    assert "backdrop-filter: none;" in low_dpi
 
     assert main.count("@media (max-resolution: 1.5dppx)") == 1
     assert main.count('"Segoe UI Variable", "Microsoft YaHei UI"') == 1
+    assert 'html[data-platform="win32"] .head, html[data-platform="win32"] .head strong, html[data-platform="win32"] .meta b { font-size: 13px; font-weight: 400; }' in main
     assert main.count("new URLSearchParams(location.search).get('platform')") == 1
     assert main.count("?platform=${encodeURIComponent(process.platform)}") == 1

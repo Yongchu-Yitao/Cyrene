@@ -190,6 +190,8 @@ class RemoteWorkspaceFiles:
         scope_id: str,
         root: Path,
         payload: dict[str, Any],
+        *,
+        allow_overwrite: bool = False,
     ) -> dict[str, Any]:
         """Reuse the hardened transfer engine for a host-owned sandbox Scope."""
 
@@ -203,6 +205,7 @@ class RemoteWorkspaceFiles:
             str(scope_id),
             resolved,
             dict(payload or {}),
+            allow_overwrite=allow_overwrite,
         )
 
     async def _execute_at_root(
@@ -212,6 +215,8 @@ class RemoteWorkspaceFiles:
         project_id: str,
         root: Path,
         payload: dict[str, Any],
+        *,
+        allow_overwrite: bool = False,
     ) -> dict[str, Any]:
         operation = command.removeprefix("files.")
         peer = self.store.get_peer(peer_device_id)
@@ -223,7 +228,7 @@ class RemoteWorkspaceFiles:
         ) or (
             operation in {"copy", "move"} and bool(payload.get("overwrite"))
         )
-        if overwrite_requested and "workspace_file:overwrite" not in granted:
+        if overwrite_requested and not allow_overwrite and "workspace_file:overwrite" not in granted:
             raise PermissionError("remote file overwrite is not granted")
         if operation in {"read", "download"}:
             return await asyncio.to_thread(self._read, root, payload)

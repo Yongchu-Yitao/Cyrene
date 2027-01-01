@@ -1194,7 +1194,7 @@
     "decisions": 44
   },
   "src/cyrene/plugins/builtin/cyrene_remote/commands.py": {
-    "module_lines": 2919
+    "module_lines": 2923
   },
   "src/cyrene/plugins/builtin/cyrene_remote/commands.py::RemoteCommandExecutor": {
     "methods": 41
@@ -1219,20 +1219,21 @@
     "decisions": 21
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py": {
-    "module_lines": 2797
+    "module_lines": 2921
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteControlStore": {
-    "methods": 41
+    "methods": 42
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteControlStore._initialize": {
-    "lines": 164
+    "lines": 166
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteControlStore.complete_pairing_response": {
     "decisions": 22
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteGateway._handle_command": {
-    "lines": 138,
-    "nesting": 6
+    "lines": 148,
+    "nesting": 6,
+    "decisions": 23
   },
   "src/cyrene/plugins/builtin/cyrene_remote/control.py::RemoteGateway._receive": {
     "lines": 109,
@@ -1270,8 +1271,8 @@
     "decisions": 21
   },
   "src/cyrene/plugins/builtin/cyrene_remote/task_execution.py::execute": {
-    "decisions": 54,
-    "lines": 103
+    "decisions": 73,
+    "lines": 153
   },
   "src/cyrene/plugins/builtin/cyrene_remote/task_execution.py::release_cache": {
     "decisions": 22
@@ -1280,7 +1281,7 @@
     "decisions": 26
   },
   "src/cyrene/plugins/builtin/cyrene_remote/workspace.py::RemoteWorkspaceFiles._execute_at_root": {
-    "decisions": 31
+    "decisions": 32
   },
   "src/cyrene/plugins/builtin/cyrene_remote/workspace.py::RemoteWorkspaceFiles._sync_diff": {
     "decisions": 21
@@ -1445,7 +1446,7 @@
     "decisions": 29
   },
   "src/cyrene/plugins/builtin/session_management/remote_host.py::RemoteAwareHost.refresh_task": {
-    "decisions": 25
+    "decisions": 37
   },
   "src/cyrene/plugins/builtin/session_management/store.py::Store": {
     "methods": 33
@@ -1885,7 +1886,7 @@
     "methods": 38
   },
   "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService": {
-    "methods": 39
+    "methods": 42
   },
   "src/cyrene/core/context/body.py::sync_bodies": {
     "decisions": 24
@@ -2299,7 +2300,7 @@
     "decisions": 22
   },
   "src/cyrene/plugins/builtin/session_management/__init__.py::_tool.handler": {
-    "nesting": 6
+    "nesting": 8
   },
   "src/cyrene/plugins/builtin/session_management/context.py::setup_assistant_context_anchor": {
     "lines": 121
@@ -2566,7 +2567,7 @@
     "decisions": 69
   },
   "src/cyrene/plugins/builtin/cyrene_skills/routes.py::register_skill_learning_routes": {
-    "lines": 186
+    "lines": 206
   },
   "src/cyrene/plugins/builtin/cyrene_skills/save_skill.py::_tool_save_skill": {
     "decisions": 23
@@ -2593,5 +2594,50 @@
   },
   "src/cyrene/workbench/http/workbench/file_actions.py::_attach_macos_icons": {
     "nesting": 6
+  },
+  "src/cyrene/plugins/builtin/cyrene_remote/task_execution.py::resolve_remote_workspace_target": {
+    "decisions": 34
+  },
+  "src/cyrene/plugins/builtin/cyrene_remote/task_execution.py::upload_work_device_file": {
+    "lines": 179,
+    "decisions": 29
+  },
+  "src/cyrene/plugins/builtin/cyrene_remote/task_execution.py::download_work_device_file": {
+    "lines": 172,
+    "decisions": 45
+  },
+  "src/cyrene/plugins/builtin/cyrene_skills/distiller.py": {
+    "module_lines": 1057
+  },
+  "src/cyrene/plugins/builtin/cyrene_skills/distiller.py::SkillDistiller.evaluate_reminder": {
+    "lines": 110
+  },
+  "src/cyrene/plugins/builtin/cyrene_skills/distiller.py::SkillDistiller.evaluate_reminder._run": {
+    "decisions": 22
+  },
+  "src/cyrene/plugins/builtin/session_management/remote_host.py::RemoteAwareHost.deliver": {
+    "decisions": 21
+  },
+  "src/cyrene/plugins/builtin/session_management/remote_host.py::RemoteAwareHost.refresh_remote": {
+    "lines": 118
+  },
+  "src/cyrene/plugins/builtin/session_management/remote_host.py::RemoteAwareHost.refresh_remote.refresh": {
+    "lines": 105,
+    "decisions": 26
+  },
+  "src/cyrene/plugins/builtin/session_management/service.py": {
+    "module_lines": 1009
+  },
+  "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService._command_existing": {
+    "nesting": 6
+  },
+  "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService._list": {
+    "decisions": 23
+  },
+  "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService.remote_devices_status.perform": {
+    "decisions": 24
+  },
+  "src/cyrene/plugins/builtin/session_management/service.py::SessionManagementService.transfer_work_device_file.perform": {
+    "decisions": 23
   }
 }

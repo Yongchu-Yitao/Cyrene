@@ -135,6 +135,14 @@ class RemoteControlApplicationService:
         from .task_execution import describe_device
         return await describe_device(device)
 
+    async def upload_work_device_file(self, *args, **kwargs):
+        from .task_execution import upload_work_device_file
+        return await upload_work_device_file(*args, **kwargs)
+
+    async def download_work_device_file(self, *args, **kwargs):
+        from .task_execution import download_work_device_file
+        return await download_work_device_file(*args, **kwargs)
+
     @property
     def peer_transport(self) -> Any | None:
         """Return the live peer transport owned by this Plugin generation.

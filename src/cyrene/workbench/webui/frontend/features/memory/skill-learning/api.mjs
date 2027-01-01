@@ -67,3 +67,12 @@ export function saveSkillDraft(payload) {
     body: JSON.stringify(payload || {}),
   }).then(jsonOrThrow);
 }
+
+export function evaluateSkillReminder(payload, signal) {
+  return fetch("/api/skills-learning/evaluate-reminder", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload || {}),
+    signal: signal,
+  }).then(jsonOrThrow);
+}

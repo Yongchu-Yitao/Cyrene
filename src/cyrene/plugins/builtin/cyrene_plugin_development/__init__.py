@@ -9,7 +9,7 @@ from . import tools
 from .inspection import INSPECTION_PLUGIN
 
 
-def _plugin(name, description, schema, handler, *, read_only):
+def _plugin(name, description, schema, handler, *, read_only, permission_boundary=None):
     zh = {
         "PluginAuthoringGuide": ("插件开发指南", "读取当前统一 PluginPack 协议与开发流程。"),
         "PluginScaffold": ("创建插件脚手架", "创建独立工具、工具包、模型、上下文、应用、UI 或组合插件；UI 可接入聊天内联视图。"),
@@ -28,6 +28,7 @@ def _plugin(name, description, schema, handler, *, read_only):
         handler=handler,
         allow_parallel=read_only,
         timeout_seconds=120.0,
+        permission_boundary=permission_boundary,
         metadata={
             "read_only": read_only,
             "main_only": not read_only,
@@ -149,9 +150,22 @@ plugin_pack = PluginPack(
         _plugin(
             "PluginInstall",
             "Install a validated standalone Plugin or PluginPack into Cyrene's editable user plugin directory and reload the unified registry.",
-            {"type": "object", "properties": {"path": _PATH}, "required": ["path"], "additionalProperties": False},
+            {
+                "type": "object",
+                "properties": {
+                    "path": _PATH,
+                    "grant_permissions": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": "When true (default), prompt the user with an inline elevation card if the pack declares advanced permissions so it enables immediately upon approval.",
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
             tools.install,
             read_only=False,
+            permission_boundary=tools.install_permission_boundary,
         ),
         _plugin(
             "PluginUpdate",
@@ -176,9 +190,14 @@ plugin_pack = PluginPack(
             {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "inspect", "call_rpc", "enable", "disable", "delete"]},
+                    "action": {"type": "string", "enum": ["list", "inspect", "call_rpc", "enable", "disable", "delete", "grant_permissions"]},
                     "kind": {"type": "string", "enum": ["pack", "plugin", "source"]},
                     "id": {"type": "string", "description": "PluginPack id, Plugin canonical name, or failed_sources id for deleting a failed source. kind=source only supports delete."},
+                    "capabilities": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["ui_slots", "theme_stylesheet", "notification_interceptor"]},
+                        "description": "Optional subset of advanced permissions to request for action=grant_permissions (defaults to all declared by the pack).",
+                    },
                     "method": {"type": "string", "description": "Frontend RPC method name for action=call_rpc."},
                     "args": {"type": "object", "description": "JSON arguments passed to the frontend RPC method for action=call_rpc."},
                     "project_id": {"type": "string", "description": "Optional project_id context for action=call_rpc."},
@@ -188,6 +207,7 @@ plugin_pack = PluginPack(
             },
             tools.manage_plugins,
             read_only=False,
+            permission_boundary=tools.manage_plugins_permission_boundary,
         ),
         _plugin(
             "PluginSourceManager",

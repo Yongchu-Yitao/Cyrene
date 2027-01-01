@@ -50,7 +50,7 @@
   .workbench-conversation-board,
   .workbench-main
 ) {
-  animation: wbc-pane-card-settle 360ms cubic-bezier(.22, 1.16, .36, 1) both;
+  animation: wbc-pane-card-settle 360ms cubic-bezier(.22, 1.16, .36, 1) backwards;
   backface-visibility: hidden;
 }
 

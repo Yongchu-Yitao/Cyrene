@@ -5,6 +5,7 @@ import { MESSAGE_TRANSLATIONS } from "./message-translations.mjs"
 import { CONVERSATION_PANEL_TRANSLATIONS } from "./conversation-panel-translations.mjs"
 import { LIBRARY_PANEL_TRANSLATIONS } from "./library-panel-translations.mjs"
 import { PLUGIN_UI_TRANSLATIONS } from "./plugin-ui-translations.mjs"
+import { TAB_CENTER_TRANSLATIONS } from "./tab-center-translations.mjs"
 
 // Search & tutorial strings kept separate from the main Workbench catalog.
 const ADDITIONAL_TRANSLATIONS = {
@@ -16,6 +17,7 @@ const ADDITIONAL_TRANSLATIONS = {
     ...CONVERSATION_PANEL_TRANSLATIONS.en,
     ...LIBRARY_PANEL_TRANSLATIONS.en,
     ...PLUGIN_UI_TRANSLATIONS.en,
+    ...TAB_CENTER_TRANSLATIONS.en,
     "chat.diff.title": "Diff",
     "chat.diff.loading": "Loading diff...",
     "chat.diff.noDifferences": "No differences",
@@ -101,6 +103,7 @@ const ADDITIONAL_TRANSLATIONS = {
     ...CONVERSATION_PANEL_TRANSLATIONS.zh,
     ...LIBRARY_PANEL_TRANSLATIONS.zh,
     ...PLUGIN_UI_TRANSLATIONS.zh,
+    ...TAB_CENTER_TRANSLATIONS.zh,
     "chat.diff.title": "差异",
     "chat.diff.loading": "正在加载差异...",
     "chat.diff.noDifferences": "没有差异",

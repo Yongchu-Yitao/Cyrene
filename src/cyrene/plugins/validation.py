@@ -398,25 +398,56 @@ def validate_pack_directory(root: Path) -> dict[str, Any]:
     model_count = sum(
         1 for item in plugin_calls if str(_literal_keyword(item, "kind", "tool")) == "model"
     )
-    has_setup = bool(call and any(keyword.arg == "setup" for keyword in call.keywords))
-    has_application = bool(
-        call and any(keyword.arg == "application_setup" for keyword in call.keywords)
-    )
+    has_setup = bool(call and any(k.arg == "setup" for k in call.keywords))
+    has_application = bool(call and any(k.arg == "application_setup" for k in call.keywords))
     return {
-        "ok": not errors,
-        "installable": not errors,
-        "path": str(root),
-        "source_type": "pack",
-        "pack_id": pack_id,
-        "tool_count": tool_count,
-        "model_count": model_count,
-        "has_context_setup": has_setup,
-        "has_application_setup": has_application,
-        "frontend_view_count": len(view_ids),
-        "project_tool_count": len(tool_ids),
-        "errors": errors,
-        "warnings": warnings,
+        "ok": not errors, "installable": not errors, "path": str(root), "source_type": "pack",
+        "pack_id": pack_id, "tool_count": tool_count, "model_count": model_count,
+        "has_context_setup": has_setup, "has_application_setup": has_application,
+        "frontend_view_count": len(view_ids), "project_tool_count": len(tool_ids),
+        "elevated_capabilities": sorted({c for t in trees.values() for c in _scan_elevated_in_tree(t)}),
+        "errors": errors, "warnings": warnings,
     }
+
+
+def _elevated_cap_from_call(node: ast.Call, consts: dict[str, ast.AST]) -> str:
+    name = _constructor_name(node)
+    if name == "WorkbenchUiSlotContribution":
+        return "ui_slots"
+    if name == "NotificationInterceptorContribution":
+        return "notification_interceptor"
+    if name == "WorkbenchThemeContribution":
+        return "theme_stylesheet" if str(_literal_keyword(node, "stylesheet", "", consts) or "").strip() else ""
+    if name == "ExtensionContribution" and node.args:
+        pt = getattr(node.args[0], "id", getattr(node.args[0], "attr", ""))
+        return {"WORKBENCH_UI_SLOT": "ui_slots", "NOTIFICATION_INTERCEPTOR": "notification_interceptor"}.get(pt, "")
+    return ""
+
+
+def _scan_elevated_in_tree(tree: ast.AST) -> set[str]:
+    consts = _collect_module_constants(tree)
+    return {
+        cap
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and (cap := _elevated_cap_from_call(node, consts))
+    }
+
+
+def declared_elevated_capabilities_from_source(source: Path) -> tuple[str, ...]:
+    """Statically detect elevated capabilities declared by a pack directory without importing it."""
+    root = source.resolve()
+    if not root.is_dir() or not (root / "__init__.py").is_file():
+        return ()
+    found: set[str] = set()
+    for py_file in sorted(root.rglob("*.py")):
+        if "__pycache__" in py_file.parts:
+            continue
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        except (OSError, UnicodeError, SyntaxError):
+            continue
+        found.update(_scan_elevated_in_tree(tree))
+    return tuple(sorted(found))
 
 
 def validate_plugin_source(source: Path) -> dict[str, Any]:

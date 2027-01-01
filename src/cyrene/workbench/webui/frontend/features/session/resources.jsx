@@ -120,4 +120,72 @@ function loadSessionTabResources(item) {
 
 loadSessionTabResources.peek = peekSessionTabResources;
 
-export { loadSessionTabBrowserPreview, loadSessionTabResources, peekSessionTabResources }
+var chatFileIndexCache = new Map();
+var CHAT_FILE_INDEX_CACHE_TTL = 30000;
+var CHAT_FILE_INDEX_CACHE_LIMIT = 24;
+
+function pruneChatFileIndexCache(now) {
+  var current = now || Date.now();
+  chatFileIndexCache.forEach(function (entry, key) {
+    if (!entry || (!entry.promise && entry.updatedAt && current - entry.updatedAt >= CHAT_FILE_INDEX_CACHE_TTL)) {
+      chatFileIndexCache.delete(key);
+    }
+  });
+  while (chatFileIndexCache.size > CHAT_FILE_INDEX_CACHE_LIMIT) {
+    var oldestKey = chatFileIndexCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    var oldest = chatFileIndexCache.get(oldestKey);
+    if (oldest && oldest.promise) break;
+    chatFileIndexCache.delete(oldestKey);
+  }
+}
+
+function peekChatFileIndex(chatId) {
+  var key = String(chatId || "");
+  if (!key) return null;
+  var entry = chatFileIndexCache.get(key);
+  if (!entry) return null;
+  if (!entry.promise && entry.updatedAt && Date.now() - entry.updatedAt >= CHAT_FILE_INDEX_CACHE_TTL) {
+    chatFileIndexCache.delete(key);
+    return null;
+  }
+  return entry.value || null;
+}
+
+function loadChatFileIndex(chatId) {
+  var key = String(chatId || "");
+  if (!key) return Promise.resolve(null);
+  var now = Date.now();
+  pruneChatFileIndexCache(now);
+  var cached = chatFileIndexCache.get(key);
+  if (cached && cached.promise) return cached.promise;
+  if (cached && cached.value && now - cached.updatedAt < CHAT_FILE_INDEX_CACHE_TTL) {
+    return Promise.resolve(cached.value);
+  }
+  var promise = workbenchServices.api()
+    .json("/api/workbench/chats/" + encodeURIComponent(key) + "/resources", { toast: false })
+    .then(function (payload) {
+      var chat = payload && payload.chat ? payload.chat : null;
+      chatFileIndexCache.set(key, { value: chat, updatedAt: Date.now(), promise: null });
+      pruneChatFileIndexCache();
+      return chat;
+    })
+    .catch(function () {
+      chatFileIndexCache.delete(key);
+      return cached && cached.value || null;
+    });
+  chatFileIndexCache.set(key, {
+    value: cached && cached.value || null,
+    updatedAt: cached && cached.updatedAt || 0,
+    promise: promise,
+  });
+  return promise;
+}
+
+export {
+  loadChatFileIndex,
+  loadSessionTabBrowserPreview,
+  loadSessionTabResources,
+  peekChatFileIndex,
+  peekSessionTabResources,
+}

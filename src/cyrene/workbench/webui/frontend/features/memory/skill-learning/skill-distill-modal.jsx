@@ -1,5 +1,5 @@
 import { workbenchServices } from "../../../shared/runtime/services.jsx"
-import { MemoryModalHeader } from "../memory-modal.jsx"
+import { WbModalHeader } from "../../../shared/feedback/modal-parts.jsx"
 import {
   generateSkillDraft,
   listChatRoundsForSkills,
@@ -17,16 +17,46 @@ function useSkillT() {
   return function (key, fallback, params) { return i18n.t(key, params || null, fallback); };
 }
 
-function renderMarkdownHtml(md) {
-  var stripped = String(md || "").replace(/^---[\s\S]*?---\s*/, "");
-  return workbenchServices.markdown().renderRich(stripped);
+function SkillBadgeIcon() {
+  return h("svg", {
+    viewBox: "0 0 24 24", width: 16, height: 16, fill: "none",
+    stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true",
+  }, h("path", { d: "M12 3.6 14 9.4 20 11l-6 1.6L12 18l-2-5.4L4 11l6-1.6Z" }));
+}
+
+function parseFrontmatterDescription(md) {
+  var match = String(md || "").match(/^---\s*\n([\s\S]*?)\n---/);
+  if (!match) return "";
+  var line = match[1].split("\n").find(function (l) { return /^\s*description\s*:/i.test(l); });
+  if (!line) return "";
+  return line.replace(/^\s*description\s*:\s*/i, "").trim().replace(/^["']|["']$/g, "");
+}
+
+function renderDraftPreviewHtml(draft, triggerHeading) {
+  var raw = String((draft && draft.skill_md) || "");
+  var desc = parseFrontmatterDescription(raw) || String((draft && draft.description) || "").trim();
+  var body = raw.replace(/^---[\s\S]*?---\s*/, "").trim();
+  var source = body;
+  if (desc && body.indexOf(desc) < 0) {
+    source = "### " + triggerHeading + "\n\n" + desc + (body ? "\n\n" + body : "");
+  }
+  return workbenchServices.markdown().renderRich(source);
 }
 
 function buildLineDiff(oldText, newText) {
-  var oldSet = new Set(String(oldText || "").split("\n"));
-  return String(newText || "").split("\n").map(function (line, index) {
-    return { key: index, line: line, added: Boolean(line.trim()) && !oldSet.has(line) };
+  var oldLines = String(oldText || "").split("\n");
+  var newLines = String(newText || "").split("\n");
+  var oldSet = new Set(oldLines);
+  var newSet = new Set(newLines);
+  var rows = [];
+  oldLines.forEach(function (line, index) {
+    if (line.trim() && !newSet.has(line)) rows.push({ key: "d-" + index, line: line, kind: "del" });
   });
+  newLines.forEach(function (line, index) {
+    var added = Boolean(line.trim()) && !oldSet.has(line);
+    rows.push({ key: "n-" + index, line: line, kind: added ? "add" : "ctx" });
+  });
+  return rows;
 }
 
 function formatShortTime(value) {
@@ -107,46 +137,61 @@ function DistillChatPicker({ t, chats, chatsLoading, selectedChatId, setSelected
 }
 
 function DistillDraftMeta({ t, draft, mode, projectId, onUpdateField }) {
-  return h("div", { className: "wb-skill-draft-meta" },
-    h("div", { className: "wb-modal-field" },
-      h("label", { className: "wb-modal-label", htmlFor: "wb-skill-draft-name" }, t("memory.skillLearning.skillName", "Skill name")),
-      h("input", { id: "wb-skill-draft-name", value: draft.name || "", onChange: function (e) { onUpdateField("name", e.target.value); } })),
-    h("div", { className: "wb-modal-field" },
-      h("label", { className: "wb-modal-label", htmlFor: "wb-skill-draft-id" }, t("memory.skillLearning.skillId", "Skill ID")),
-      h("input", { id: "wb-skill-draft-id", value: draft.id || "", readOnly: mode === "refine", onChange: function (e) { onUpdateField("id", e.target.value); } })),
-    h("div", { className: "wb-modal-field" },
-      h("label", { className: "wb-modal-label" }, t("memory.skillLearning.scope", "Scope")),
-      h("div", { className: "wb-modal-seg" },
-        h("button", { type: "button", className: (draft.scope || "project") === "project" ? "on" : "", disabled: !projectId, onClick: function () { onUpdateField("scope", "project"); } }, t("memory.skillLearning.scopeProject", "This project")),
-        h("button", { type: "button", className: draft.scope === "global" ? "on" : "", onClick: function () { onUpdateField("scope", "global"); } }, t("memory.skillLearning.scopeGlobal", "Global")))));
+  var slug = String(draft.id || "").trim();
+  return h(React.Fragment, null,
+    h("div", { className: "wb-skill-draft-meta" },
+      h("div", { className: "wb-modal-field" },
+        h("label", { className: "wb-modal-label", htmlFor: "wb-skill-draft-name" }, t("memory.skillLearning.skillName", "Skill name")),
+        h("input", { id: "wb-skill-draft-name", value: draft.name || "", onChange: function (e) { onUpdateField("name", e.target.value); } })),
+      h("div", { className: "wb-modal-field" },
+        h("label", { className: "wb-modal-label" }, t("memory.skillLearning.scope", "Scope")),
+        h("div", { className: "wb-modal-seg" },
+          h("button", { type: "button", className: (draft.scope || "project") === "project" ? "on" : "", disabled: !projectId, onClick: function () { onUpdateField("scope", "project"); } }, t("memory.skillLearning.scopeProject", "This project")),
+          h("button", { type: "button", className: draft.scope === "global" ? "on" : "", onClick: function () { onUpdateField("scope", "global"); } }, t("memory.skillLearning.scopeGlobal", "Global"))))),
+    h("div", { className: "wb-skill-slug-strip" },
+      h("label", { htmlFor: "wb-skill-draft-id" }, t("memory.skillLearning.skillId", "Skill ID")),
+      h("input", {
+        id: "wb-skill-draft-id", className: "wb-skill-slug-input", value: draft.id || "",
+        readOnly: mode === "refine", onChange: function (e) { onUpdateField("id", e.target.value); },
+      }),
+      slug && h("span", { className: "wb-skill-slug-hint" },
+        t("memory.skillLearning.slashHint", "· invoke manually with /{id}", { id: slug }))));
 }
 
-function DistillDraftBody({ draft, draftTab, files, activeScriptIdx, setActiveScriptIdx, onUpdateField, onUpdateFile }) {
+function DistillDraftBody({ t, draft, draftTab, files, activeScriptIdx, setActiveScriptIdx, onUpdateField, onUpdateFile }) {
   if (draftTab === "diff") {
-    return h("div", { className: "wb-skill-diff-box" },
-      draft.change_summary && h("p", { className: "wb-skill-diff-summary" }, draft.change_summary),
+    return h("div", { className: "wb-skill-preview-card" },
+      draft.change_summary && h("div", { className: "wb-skill-diff-note" }, draft.change_summary),
       h("div", { className: "wb-skill-diff-lines" }, buildLineDiff(draft.old_skill_md, draft.skill_md).map(function (row) {
-        return h("div", { key: row.key, className: "wb-skill-diff-line" + (row.added ? " is-add" : "") }, (row.added ? "+ " : "  ") + row.line);
+        var prefix = row.kind === "add" ? "+ " : (row.kind === "del" ? "- " : "  ");
+        var cls = "wb-skill-diff-line" + (row.kind === "add" ? " is-add" : (row.kind === "del" ? " is-del" : ""));
+        return h("div", { key: row.key, className: cls }, prefix + row.line);
       })));
   }
   if (draftTab === "source") {
-    return h("textarea", {
-      className: "wb-skill-code-editor", rows: 13, value: draft.skill_md || "",
-      onChange: function (e) { onUpdateField("skill_md", e.target.value); },
-    });
+    return h("div", { className: "wb-skill-preview-card" },
+      h("textarea", {
+        className: "wb-skill-code-editor is-embedded", rows: 13, value: draft.skill_md || "",
+        onChange: function (e) { onUpdateField("skill_md", e.target.value); },
+      }));
   }
   if (draftTab === "scripts" && files.length > 0) {
     var active = files[activeScriptIdx] || files[0];
-    return h("div", { className: "wb-skill-files-editor" },
-      h("div", { className: "wb-skill-file-tabs" }, files.map(function (file, idx) {
+    return h("div", { className: "wb-skill-preview-card" },
+      h("div", { className: "wb-skill-file-tabs is-card-head" }, files.map(function (file, idx) {
         return h("button", { key: file.path, type: "button", className: "wb-mem-tool" + (idx === activeScriptIdx ? " on" : ""), onClick: function () { setActiveScriptIdx(idx); } }, file.path);
       })),
       h("textarea", {
-        className: "wb-skill-code-editor", rows: 10, value: (active && active.content) || "",
+        className: "wb-skill-code-editor is-embedded", rows: 10, value: (active && active.content) || "",
         onChange: function (e) { onUpdateFile(activeScriptIdx, e.target.value); },
       }));
   }
-  return h("div", { className: "wb-skill-md-preview markdown", dangerouslySetInnerHTML: { __html: renderMarkdownHtml(draft.skill_md) } });
+  var triggerHeading = t("memory.skillLearning.triggerSection", "When to use");
+  return h("div", { className: "wb-skill-preview-card" },
+    h("div", {
+      className: "wb-skill-md-preview is-unified markdown",
+      dangerouslySetInnerHTML: { __html: renderDraftPreviewHtml(draft, triggerHeading) },
+    }));
 }
 
 function DistillDraftTabs({ t, mode, draft, files, draftTab, setDraftTab }) {
@@ -167,7 +212,7 @@ function DistillDraftReview({ t, draft, mode, projectId, draftTab, setDraftTab, 
     h(DistillDraftMeta, { t: t, draft: draft, mode: mode, projectId: projectId, onUpdateField: onUpdateField }),
     warnings.length > 0 && h("div", { className: "wb-mem-error inline" }, warnings.map(function (w, i) { return h("div", { key: i }, w.path + ": " + w.warning); })),
     h(DistillDraftTabs, { t: t, mode: mode, draft: draft, files: files, draftTab: draftTab, setDraftTab: setDraftTab }),
-    h(DistillDraftBody, { draft: draft, draftTab: draftTab, files: files, activeScriptIdx: activeScriptIdx, setActiveScriptIdx: setActiveScriptIdx, onUpdateField: onUpdateField, onUpdateFile: onUpdateFile }),
+    h(DistillDraftBody, { t: t, draft: draft, draftTab: draftTab, files: files, activeScriptIdx: activeScriptIdx, setActiveScriptIdx: setActiveScriptIdx, onUpdateField: onUpdateField, onUpdateFile: onUpdateFile }),
     h("div", { className: "wb-skill-regen-bar" },
       h("input", {
         type: "text", value: regenFeedback,
@@ -175,9 +220,23 @@ function DistillDraftReview({ t, draft, mode, projectId, draftTab, setDraftTab, 
         onChange: function (e) { setRegenFeedback(e.target.value); },
       }),
       h("button", {
-        type: "button", className: "wb-btn ghost", disabled: generating || saving,
+        type: "button", className: "wb-btn wb-skill-regen-btn", disabled: generating || saving,
         onClick: function () { onRegenerate(regenFeedback || "Refine and improve clarity."); },
       }, t("memory.skillLearning.regenerate", "Regenerate"))));
+}
+
+function DistillLoadingState({ t }) {
+  return h("div", { className: "wb-modal-surface wb-skill-loading-surface" },
+    h("div", { className: "wb-skill-loading-steps" },
+      h("span", { className: "wb-skill-step-chip is-done" }, "✓ " + t("memory.skillLearning.stepRead", "Reading trajectory")),
+      h("span", { className: "wb-skill-step-chip is-now" }, "◌ " + t("memory.skillLearning.stepDistill", "Distilling & redacting")),
+      h("span", { className: "wb-skill-step-chip" }, t("memory.skillLearning.stepDraft", "Generating SKILL.md"))),
+    h("div", { className: "wb-skill-preview-card wb-skill-skel-card" },
+      h("div", { className: "wb-skill-skel is-title" }),
+      h("div", { className: "wb-skill-skel is-block" }),
+      h("div", { className: "wb-skill-skel is-line" }),
+      h("div", { className: "wb-skill-skel is-line is-med" }),
+      h("div", { className: "wb-skill-skel is-line is-short" })));
 }
 
 function useChatRoundsSource(enabled, projectId, selectedChatId, setSelectedChatId, includeTextOnly, setSelectedRoundIds, setError) {
@@ -239,12 +298,19 @@ function buildDraftRequest(form, mode, projectId, targetSkill, extraFeedback, dr
   };
 }
 
-function resolveModalTitle(t, mode, targetSkill) {
+function resolveModalTitle(t, mode, targetSkill, generating) {
+  if (generating) return t("memory.skillLearning.generatingTitle", "Distilling skill");
   if (mode === "refine" && targetSkill) {
     return t("memory.skillLearning.refineTitle", "Refine skill: {name}", { name: targetSkill.name || targetSkill.id });
   }
   if (mode === "from_prompt") return t("memory.skillLearning.createFromPromptTitle", "Create skill from description");
   return t("memory.skillLearning.distillFromChatTitle", "Distill skill from conversation");
+}
+
+function resolveModalSubtitle(t, step, generating, draft) {
+  if (generating) return t("memory.skillLearning.generatingHint", "Redacting credentials, structuring reusable steps, and checking script syntax.");
+  if (step === 2 && draft) return t("memory.skillLearning.reviewSubtitle", "Review or adjust before saving and enabling");
+  return t("memory.skillLearning.step1Subtitle", "Distill from conversation rounds or describe a workflow directly");
 }
 
 function canProceedFromStep1(mode, form) {
@@ -262,17 +328,40 @@ function useBrowserOverlayLock() {
   }, []);
 }
 
-function DistillFooter({ t, step, autoStart, saving, generating, canGenerate, hasDraft, onBack, onClose, onGenerate, onSave }) {
-  return h("div", { className: "wb-modal-foot" },
-    step === 2 && !autoStart
-      ? h("button", { type: "button", className: "wb-btn ghost", disabled: saving, onClick: onBack }, t("memory.skillLearning.back", "Back"))
-      : null,
-    h("div", { className: "wb-skill-modal-foot-right" },
-      h("button", { type: "button", className: "wb-btn ghost", disabled: saving, onClick: onClose }, t("common.cancel", "Cancel")),
-      step === 1
-        ? h("button", { type: "button", className: "wb-btn primary", disabled: !canGenerate || generating, onClick: onGenerate }, t("memory.skillLearning.generateDraft", "Generate draft"))
-        : h("button", { type: "button", className: "wb-btn primary", disabled: generating || saving || !hasDraft, onClick: onSave },
-            saving ? t("common.saving", "Saving…") : t("memory.skillLearning.saveSkill", "Save & enable"))));
+function resolveFooterHint(t, step, generating, hasDraft) {
+  if (generating) return t("memory.skillLearning.generatingFootHint", "Generating draft — you can cancel anytime");
+  if (step === 2 && hasDraft) return t("memory.skillLearning.reviewFootHint", "Active immediately; manage anytime in Memory → Skill Learning");
+  return t("memory.skillLearning.step1FootHint", "On-demand distillation with primary model");
+}
+
+function resolveFooterPrimary({ t, step, saving, generating, canGenerate, hasDraft, onGenerate, onSave }) {
+  if (step === 1) {
+    return {
+      label: t("memory.skillLearning.generateDraft", "Generate draft"),
+      disabled: !canGenerate || generating,
+      onClick: onGenerate,
+    };
+  }
+  return {
+    label: saving ? t("common.saving", "Saving…") : t("memory.skillLearning.saveSkill", "Save & enable"),
+    disabled: generating || saving || !hasDraft,
+    onClick: onSave,
+  };
+}
+
+function DistillFooter(props) {
+  var t = props.t;
+  var showBack = props.step === 2 && !props.autoStart;
+  var primary = resolveFooterPrimary(props);
+  var leftNode = showBack
+    ? h("button", { type: "button", className: "wb-btn ghost", disabled: props.saving, onClick: props.onBack }, t("memory.skillLearning.back", "Back"))
+    : h("span", { className: "wb-skill-foot-hint" }, resolveFooterHint(t, props.step, props.generating, props.hasDraft));
+
+  return h("div", { className: "wb-modal-foot is-between" },
+    leftNode,
+    h("div", { className: "wb-modal-foot-actions" },
+      h("button", { type: "button", className: "wb-btn ghost", disabled: props.saving, onClick: props.onClose }, t("common.cancel", "Cancel")),
+      h("button", { type: "button", className: "wb-btn primary", disabled: primary.disabled, onClick: primary.onClick }, primary.label)));
 }
 
 function DistillStepContent({ t, step, mode, targetSkill, projectId, form, patchForm, picker, toggleRound, ui, patchUi, setMode, onUpdateField, onUpdateFile, onRegenerate }) {
@@ -291,11 +380,7 @@ function DistillStepContent({ t, step, mode, targetSkill, projectId, form, patch
             selectedRoundIds: form.selectedRoundIds, toggleRound: toggleRound, instruction: form.instruction, setInstruction: function (v) { patchForm({ instruction: v }); },
           }));
   }
-  if (ui.generating) {
-    return h("div", { className: "wb-modal-surface wb-skill-loading-box" },
-      h("b", null, t("memory.skillLearning.generating", "Distilling SKILL.md draft with primary model…")),
-      h("p", null, t("memory.skillLearning.generatingHint", "Redacting credentials, structuring reusable steps, and checking script syntax.")));
-  }
+  if (ui.generating) return h(DistillLoadingState, { t: t });
   if (ui.draft) {
     return h(DistillDraftReview, {
       t: t, draft: ui.draft, mode: mode, projectId: projectId, draftTab: ui.draftTab,
@@ -416,7 +501,14 @@ export function SkillDistillModal(props) {
 
   return h("div", { className: "wb-mem-modal-scrim", onMouseDown: function (e) { if (e.target === e.currentTarget && !ctrl.ui.saving) ctrl.handleClose(); } },
     h("div", { className: "wb-mem-modal wb-skill-distill-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "wb-skill-distill-title", onKeyDown: function (e) { if (e.key === "Escape" && !ctrl.ui.saving) ctrl.handleClose(); } },
-      h(MemoryModalHeader, { titleId: "wb-skill-distill-title", title: resolveModalTitle(t, ctrl.mode, ctrl.targetSkill), closeLabel: t("common.close", "Close"), onClose: ctrl.handleClose }),
+      h(WbModalHeader, {
+        titleId: "wb-skill-distill-title",
+        title: resolveModalTitle(t, ctrl.mode, ctrl.targetSkill, ctrl.ui.generating),
+        subtitle: resolveModalSubtitle(t, ctrl.step, ctrl.ui.generating, ctrl.ui.draft),
+        icon: h(SkillBadgeIcon),
+        closeLabel: t("common.close", "Close"),
+        onClose: ctrl.handleClose,
+      }),
       h("div", { className: "wb-modal-body wb-skill-distill-body" },
         ctrl.ui.error && h("div", { className: "wb-mem-error inline" }, ctrl.ui.error),
         h(DistillStepContent, {
