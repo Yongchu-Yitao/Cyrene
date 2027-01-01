@@ -10,3 +10,13 @@ Includes the latest completed plugin UI review: scaffold mount selection and set
 - Python lint, compilation and structure checks: passed.
 - JavaScript structure/complexity, generated frontend build and patch formatting: passed.
 - No complexity or dependency baseline expansion; no application behavior changed for validation.
+
+## Requested republication
+
+The user requested inclusion of a new context-detail spacing fix while the initial release was still building. Cancelled the old workflow and temporarily drafted that incomplete release. The additional change gives collapsible detail contents horizontal breathing room without changing behavior. Full local validation and CI will run again before moving the version tag and replacing all platform packages.
+
+### Republication local validation
+
+- Full Python suite after the additional style fix: 4,518 passed, 3 skipped.
+- WebUI: 710 passed; Electron: 196 passed; Android buildSrc version tests: passed.
+- Lint, compilation, Python/JavaScript structure, build and formatting checks: passed.

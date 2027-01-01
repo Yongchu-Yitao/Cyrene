@@ -25,6 +25,7 @@
 #### 3. Conversation menus and content display
 
 - Fixed opening a message menu lifting an entire long message above the composer, conversation navigation, or floating browser. Scrolled content remains behind these floating areas while the menu stays usable.
+- Adjusted horizontal spacing in collapsible context details to reduce clipping along the edges of expanded content.
 - Disabled action-area transitions while a message menu is open, reducing flicker, stacking changes, and unstable menu display.
 
 ## [0.9.5.4] - 2027-01-01
