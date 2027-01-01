@@ -40,6 +40,7 @@ from cyrene.workbench.core_adapter.hook_listing import (
 )
 from cyrene.localization import localized
 from cyrene.workbench.http.errors import localized_error_response
+from cyrene.workbench.http.plugin_slots import register_plugin_slot_routes
 
 logger = logging.getLogger(__name__)
 
@@ -663,6 +664,7 @@ def register_plugin_routes(
     configure_hook_override_provider(runtime_hook_override)
     configure_hook_action_provider(runtime_hook_action)
     _register_workbench_entry_routes(router, host)
+    register_plugin_slot_routes(router, host)
 
     @router.get("/api/hooks")
     async def api_list_hooks():
@@ -754,30 +756,6 @@ def register_plugin_routes(
                     f"connect-src {connect_src}"
                 ),
             },
-        )
-
-    @router.get("/api/plugins/packs/{pack_id}/esm/{asset_path:path}")
-    async def api_plugin_esm_asset(pack_id: str, asset_path: str):
-        try:
-            target = host.frontend_esm_path(pack_id, asset_path)
-        except PermissionError:
-            return localized_error_response(
-                "This plugin pack is not trusted to run elevated UI slot modules.",
-                "该插件包未获授权运行高级 UI 插槽模块。",
-                403,
-                "plugin_ui_slot_untrusted",
-            )
-        except (OSError, PluginRegistryError, ValueError):
-            return localized_error_response(
-                "Plugin ESM module not found.",
-                "未找到插件 ESM 模块。",
-                404,
-                "plugin_esm_asset_not_found",
-            )
-        return FileResponse(
-            target,
-            media_type="application/javascript; charset=utf-8",
-            headers={"Cache-Control": "no-cache"},
         )
 
     @router.put("/api/plugins/packs/{pack_id}/trust")

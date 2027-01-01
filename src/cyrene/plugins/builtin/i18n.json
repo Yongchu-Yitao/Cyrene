@@ -344,11 +344,11 @@
     "cyrene_plugin_development": {
       "en": {
         "name": "Plugin development",
-        "description": "Scaffold, validate, install, reload, manage, and edit Cyrene Plugins and PluginPacks, including standalone tools, providers, application integrations, source files, and Hooks."
+        "description": "Authoring guide and lifecycle tools for Cyrene Plugins, PluginPacks, and UI customizations (themes, UI slots/widgets, topbar islands, full-page modules, settings pages, notifications, tools, model providers, hooks, and application integrations). Call PluginAuthoringGuide first when asked about UI customization capabilities or before creating a plugin."
       },
       "zh": {
         "name": "插件开发",
-        "description": "创建脚手架、验证、安装、重载、管理和编辑 Cyrene Plugin 与 PluginPack，包括独立工具、Provider、应用集成、源码文件与 Hook。"
+        "description": "Cyrene 插件与界面自定义（主题、界面槽位/挂件、顶栏岛、设置页、通知、工具、Hook）的开发指南与全生命周期工具。"
       }
     },
     "cyrene_proactive": {
@@ -1446,11 +1446,11 @@
     "PluginAuthoringGuide": {
       "en": {
         "name": "Read plugin authoring guide",
-        "description": "Load the unified Cyrene PluginPack authoring, chat inline view, Workbench pane, and RPC contract."
+        "description": "Load the unified Cyrene PluginPack authoring, UI customization, chat inline view, Workbench pane, and RPC contract. Supports fetching one topic or multiple topics in a single call."
       },
       "zh": {
         "name": "读取插件开发规范",
-        "description": "加载统一的 Cyrene PluginPack 编写、聊天内联视图、Workbench 分屏与 RPC 契约。"
+        "description": "加载统一的 Cyrene PluginPack 编写、界面自定义、聊天内联视图、Workbench 分屏与 RPC 契约，支持单次批量读取多个专题。"
       }
     },
     "HookManager": {
@@ -1596,11 +1596,11 @@
     "PluginScaffold": {
       "en": {
         "name": "Scaffold plugin",
-        "description": "Create any supported Plugin source: standalone tool, tool pack, model Provider, context Hook, application service, sandboxed UI with optional chat inline views, or a full composable pack."
+        "description": "Create any supported Plugin source: standalone tool, tool pack, model Provider, context Hook, application service, sandboxed UI with optional chat inline views, UI slot widget (custom slots), theme pack, workbench page, or a full composable pack."
       },
       "zh": {
         "name": "创建插件骨架",
-        "description": "创建独立工具、工具包、模型、上下文、应用、UI 或组合插件；UI 可接入聊天内联视图。"
+        "description": "创建独立工具、工具包、模型、上下文、应用、UI、自定义槽位挂件、主题包、全屏页或组合插件，可选内置设置页与聊天内联视图。"
       }
     },
     "PluginValidate": {

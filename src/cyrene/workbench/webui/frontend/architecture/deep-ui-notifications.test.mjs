@@ -671,3 +671,209 @@ test("sandbox draft commands target one split and restore focus after closing it
   cleanups.pop()()
   assert.equal(bridge.getComposerDraft(), "a extra")
 })
+
+test("plugin slots inspectSlots reports load/render/missing errors, untrusted/safe-mode, and mounted geometry", async () => {
+  const store = new Map()
+  const reported = []
+  const snapHolder = {
+    workbenchUiSlots: [
+      { id: "p/ok", pack_id: "p", entry: "ui/ok.mjs", slots: ["chat.composer.above"], trusted: true, order: 1 },
+      { id: "p/bad", pack_id: "p", entry: "ui/bad.mjs", slots: ["shell.overlay"], trusted: true, order: 2 },
+      { id: "p/miss", pack_id: "p", entry: "ui/miss.mjs", slots: ["topbar.left"], trusted: true, order: 3 },
+      { id: "p/untrusted", pack_id: "p", entry: "ui/u.mjs", slots: ["topbar.right"], trusted: false, order: 4 },
+    ],
+  }
+  const sdkMod = loadModule("platform/plugin-sdk.jsx", {
+    "../shared/overlay/anchored-popover.jsx": { AnchoredPopoverPortal: () => null, useAnchoredPopover: () => ({}), useBrowserOverlayGuard: () => {} },
+    "../shared/icons/icon-registry.jsx": { WorkbenchIcon: () => null, resolvePackAssetUrl: (p, a) => `/api/plugins/packs/${p}/assets/${a}` },
+    "../shared/iframe/sandbox-bridge.jsx": { isAllowedPluginEventTopic: () => true },
+    "./composer-bridge.mjs": { getComposerDraft: () => "", setComposerDraft: () => true, insertComposerText: () => true, attachComposerChip: () => true, focusComposer: () => true },
+    "../shared/runtime/services.jsx": {
+      workbenchServices: {
+        events: () => ({ subscribe: () => () => {} }),
+        theme: () => ({ getSnapshot: () => ({}), subscribe: () => () => {} }),
+        notifications: () => ({ sendFromPlugin: () => Promise.resolve({}) }),
+        feedback: () => ({ showToast: () => {}, confirmModal: () => Promise.resolve(true) }),
+        navigation: () => ({ navigate: () => true }),
+        i18n: () => ({ t: (k, _p, f) => f || k }),
+      },
+    },
+    "./plugins.jsx": { PluginFrontendService: { call: () => Promise.resolve({}) }, PluginView: () => null },
+  }, {
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+  })
+
+  const fakeBox = { getBoundingClientRect: () => ({ left: 80, top: 660, right: 920, bottom: 740, width: 840, height: 80 }) }
+  const fakePetChild = {
+    getBoundingClientRect: () => ({ left: 450, top: 571, right: 590, bottom: 660, width: 140, height: 89 }),
+  }
+  const fakeEnd = {}
+  const fakeRoot = {
+    tagName: "DIV",
+    className: "cpb-slot",
+    nextElementSibling: fakeEnd,
+    getBoundingClientRect: () => ({ left: 80, top: 626, right: 920, bottom: 660, width: 840, height: 34 }),
+    querySelectorAll: () => [fakePetChild],
+    closest: (sel) => (sel === ".wbc-composer" ? { querySelector: (s) => (s === ".wbc-composer-box" ? fakeBox : null) } : null),
+  }
+  const fakeStart = { nextElementSibling: fakeRoot }
+
+  const slotsMod = loadModule("platform/plugin-slots.jsx", {
+    "../shared/runtime/services.jsx": { workbenchServices: {} },
+    "./plugins.jsx": { PluginFrontendService: { snapshot: () => snapHolder, subscribe: () => () => {} } },
+    "./plugin-sdk.jsx": sdkMod,
+  }, {
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    window: {
+      innerWidth: 1200,
+      innerHeight: 800,
+      location: { search: "" },
+      getComputedStyle: () => ({ position: "relative", zIndex: "2", overflow: "visible", pointerEvents: "none", opacity: "1", display: "block", visibility: "visible", animationName: "none" }),
+      dispatchEvent: () => {},
+    },
+  })
+
+  const reg = slotsMod.createPluginSlotRegistry(
+    async (url) => {
+      if (url.includes("bad.mjs")) throw new EvalError("CSP blocked eval")
+      if (url.includes("miss.mjs")) return { register: () => ({ slots: { "wrong.slot": () => null } }) }
+      return { register: () => ({ slots: { "chat.composer.above": () => "pet" } }) }
+    },
+    { reportDiagnostic: (packId, payload) => reported.push({ packId, payload }) },
+  )
+
+  await reg.loadSlotContribution(snapHolder.workbenchUiSlots[0])
+  await reg.loadSlotContribution(snapHolder.workbenchUiSlots[1])
+  await reg.loadSlotContribution(snapHolder.workbenchUiSlots[2])
+
+  const inst = { packId: "p", entry: "ui/ok.mjs", slotName: "chat.composer.above", startRef: { current: fakeStart }, endRef: { current: fakeEnd } }
+  reg.registerMountedInstance(inst)
+
+  const snap = plain(reg.inspectSlots("p"))
+  assert.equal(snap.ok, true)
+  assert.equal(snap.safe_mode, false)
+  const byEntry = Object.fromEntries(snap.slots.map((s) => [s.entry, s]))
+  assert.equal(byEntry["ui/ok.mjs"].status, "ready")
+  assert.equal(byEntry["ui/ok.mjs"].mounted_count, 1)
+  assert.equal(byEntry["ui/ok.mjs"].instances[0].visible, true)
+  assert.equal(byEntry["ui/ok.mjs"].instances[0].visual_rect.height, 89)
+  assert.equal(byEntry["ui/ok.mjs"].instances[0].anchor.gap_bottom_to_anchor_top, 0)
+
+  assert.equal(byEntry["ui/bad.mjs"].status, "load_error")
+  assert.equal(byEntry["ui/bad.mjs"].error.name, "EvalError")
+  assert.equal(byEntry["ui/miss.mjs"].status, "missing_slot_export")
+  assert.equal(byEntry["ui/u.mjs"].status, "untrusted")
+
+  // Passive reports were sent for load_error and missing_slot_export
+  assert.equal(reported.some((r) => r.payload.status === "load_error" && r.payload.error.name === "EvalError"), true)
+  assert.equal(reported.some((r) => r.payload.status === "missing_slot_export"), true)
+
+  // Render error overrides ready status
+  reg.recordRenderError("p", "ui/ok.mjs", "chat.composer.above", new TypeError("boom"))
+  const afterErr = plain(reg.inspectSlots("p")).slots.find((s) => s.entry === "ui/ok.mjs")
+  assert.equal(afterErr.status, "render_error")
+  assert.equal(afterErr.error.name, "TypeError")
+  reg.clearRenderError("p", "ui/ok.mjs", "chat.composer.above")
+  assert.equal(plain(reg.inspectSlots("p")).slots.find((s) => s.entry === "ui/ok.mjs").status, "ready")
+  reg.unregisterMountedInstance(inst)
+})
+
+function slotHarness() {
+  const item = { id: "p/widget", pack_id: "p", entry: "ui/slots.mjs", slots: ["shell.overlay"], trusted: true, revision: "v1" }
+  const snap = { workbenchUiSlots: [item] }
+  const service = { snapshot: () => snap, subscribe: () => () => {} }
+  const mod = loadModule("platform/plugin-slots.jsx", {
+    "./plugins.jsx": { PluginFrontendService: service },
+    "./plugin-sdk.jsx": { createPluginSdk: () => ({ sdk: {}, dispose() {} }) },
+  })
+  return { item, snap, service, mod }
+}
+
+test("a same-path widget update invalidates the entry and its relative imports but a refresh does not", async () => {
+  const { item, snap, mod } = slotHarness()
+  const urls = [], disposed = [], reports = []
+  const reg = mod.createPluginSlotRegistry(async url => {
+    urls.push(url)
+    const version = urls.length
+    return { register: () => ({ slots: { "shell.overlay": () => version }, dispose: () => disposed.push(version) }) }
+  }, { reportDiagnostic: (_, payload) => reports.push(payload) })
+  await reg.loadSlotContribution(item)
+  reg.reconcileWithRegistry(snap)
+  await reg.loadSlotContribution({ ...item })
+  assert.equal(urls.length, 1)
+  reg.recordRenderError("p", item.entry, "shell.overlay", new Error("v1 failed"))
+  const next = { ...item, revision: "v2" }
+  snap.workbenchUiSlots = [next]
+  reg.reconcileWithRegistry(snap)
+  assert.deepEqual(disposed, [1])
+  assert.equal(reg.inspectSlots("p").slots[0].status, "not_loaded")
+  const record = await reg.loadSlotContribution(next)
+  assert.equal(record.slots["shell.overlay"](), 2)
+  const relative = url => new URL("./impl.mjs", "https://example.org" + url).href
+  assert.notEqual(relative(urls[0]), relative(urls[1]))
+  assert.equal(reg.inspectSlots("p").slots[0].revision, "v2")
+  assert.equal(reports.at(-1).revision, "v2")
+  assert.equal(reports.at(-1).status, "ready")
+})
+
+test("a superseded import cannot register, publish diagnostics or replace its successor", async () => {
+  const { item, snap, mod } = slotHarness()
+  const reports = []
+  let finish, staleRegistrations = 0
+  const reg = mod.createPluginSlotRegistry(url => url.includes("/v1/")
+    ? new Promise(resolve => { finish = resolve })
+    : {register: () => ({slots: {"shell.overlay": () => "new"}})},
+    {reportDiagnostic: (_, payload) => reports.push(payload.revision)})
+  const pending = reg.loadSlotContribution(item)
+  const next = { ...item, revision: "v2" }
+  snap.workbenchUiSlots = [next]
+  reg.reconcileWithRegistry(snap)
+  await reg.loadSlotContribution(next)
+  finish({ register() { staleRegistrations++ } })
+  await pending
+  assert.equal(staleRegistrations, 0)
+  assert.deepEqual(reports, ["v2"])
+  assert.equal(reg.getRecord(next).slots["shell.overlay"](), "new")
+})
+
+test("re-enabling a recovered widget clears passive render and missing-export errors", async () => {
+  const { item, snap, mod } = slotHarness()
+  let missing = true
+  const reports = []
+  const reg = mod.createPluginSlotRegistry(async () => ({
+    register: () => ({ slots: missing ? {} : { "shell.overlay": () => null } }),
+  }), { reportDiagnostic: (_, payload) => reports.push([payload.slot, payload.status]) })
+  await reg.loadSlotContribution(item)
+  assert.deepEqual(reports.at(-1), ["shell.overlay", "missing_slot_export"])
+  missing = false
+  for (const expected of ["missing_slot_export", "render_error"]) {
+    assert.equal(reg.inspectSlots("p").slots[0].status, expected)
+    reg.reconcileWithRegistry({ workbenchUiSlots: [] })
+    reg.reconcileWithRegistry(snap)
+    await reg.loadSlotContribution(item)
+    assert.deepEqual(reports.at(-1), ["", "ready"])
+    assert.equal(reg.inspectSlots("p").slots[0].status, "ready")
+    if (expected === "missing_slot_export") reg.recordRenderError("p", item.entry, "shell.overlay", new Error("boom"))
+  }
+})
+
+test("inspection refreshes stale snapshots and never labels the previous revision current", async () => {
+  const { item, snap, service, mod } = slotHarness()
+  const next = { ...item, revision: "v2" }
+  let refreshes = 0
+  service.refresh = async () => { if (++refreshes === 2) snap.workbenchUiSlots = [next] }
+  const live = await mod.PluginSlotsService.inspectSlots("p", [next])
+  assert.equal(live.slots[0].revision, "v2")
+  assert.equal(live.slots[0].status, "not_loaded")
+  const stale = await mod.PluginSlotsService.inspectSlots("p", [item])
+  assert.equal(stale.ok, false)
+  assert.equal(stale.error, "slot_revision_mismatch")
+})

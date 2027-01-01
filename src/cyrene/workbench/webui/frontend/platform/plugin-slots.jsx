@@ -5,8 +5,161 @@ import { workbenchServices } from "../shared/runtime/services.jsx"
 import { PluginFrontendService } from "./plugins.jsx"
 import { createPluginSdk } from "./plugin-sdk.jsx"
 
-var { useEffect: useSlotEffect, useState: useSlotState } = React;
+var { useEffect: useSlotEffect, useRef: useSlotRef, useState: useSlotState } = React;
 var SAFE_MODE_STORAGE_KEY = "cyrene-plugin-safe-mode";
+
+function clampText(value, limit) {
+  var text = String(value || "").trim();
+  if (text.length > limit) return text.slice(0, limit - 1) + "…";
+  return text;
+}
+
+function serializeSlotError(err, phase) {
+  if (!err) return null;
+  if (typeof err === "string") {
+    return { phase: phase || "unknown", name: "Error", message: clampText(err, 400), stack: "" };
+  }
+  return {
+    phase: phase || "unknown",
+    name: clampText(err.name || "Error", 120),
+    message: clampText(err.message || String(err), 400),
+    stack: clampText(err.stack || "", 1200),
+  };
+}
+
+function roundCoord(value) {
+  var num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 10) / 10;
+}
+
+function rectToObj(r) {
+  if (!r) return null;
+  return {
+    x: roundCoord(r.left),
+    y: roundCoord(r.top),
+    width: roundCoord(r.width),
+    height: roundCoord(r.height),
+    top: roundCoord(r.top),
+    left: roundCoord(r.left),
+    right: roundCoord(r.right),
+    bottom: roundCoord(r.bottom),
+  };
+}
+
+function isFullViewportPointerNoneWrapper(rect, cs) {
+  if (typeof window === "undefined" || !rect || !cs) return false;
+  return (
+    cs.position === "fixed"
+    && cs.pointerEvents === "none"
+    && rect.width >= window.innerWidth - 4
+    && rect.height >= window.innerHeight - 4
+  );
+}
+
+function slotStyle(el) {
+  return typeof window === "undefined" ? null : window.getComputedStyle?.(el);
+}
+
+function styleHidden(cs) {
+  return cs && (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0);
+}
+
+function visibleBounds(el) {
+  var rect = el.getBoundingClientRect?.();
+  var cs = slotStyle(el);
+  if (!rect || rect.width <= 0 || rect.height <= 0 || styleHidden(cs)) return null;
+  return isFullViewportPointerNoneWrapper(rect, cs) ? null : rect;
+}
+
+function computeVisualRect(elements) {
+  var boxes = [];
+  for (var root of elements) {
+    if (styleHidden(slotStyle(root))) continue;
+    boxes.push(visibleBounds(root));
+    var children = root.querySelectorAll?.("*") || [];
+    for (var i = 0; i < Math.min(24, children.length); i++) boxes.push(visibleBounds(children[i]));
+  }
+  boxes = boxes.filter(Boolean);
+  if (!boxes.length) return null;
+  var left = Math.min(...boxes.map(r => r.left));
+  var top = Math.min(...boxes.map(r => r.top));
+  var right = Math.max(...boxes.map(r => r.right));
+  var bottom = Math.max(...boxes.map(r => r.bottom));
+  return rectToObj({ left, top, right, bottom, width: right - left, height: bottom - top });
+}
+
+function measureSlotAnchor(rootEl, slotName, visualRect) {
+  if (!rootEl) return null;
+  if (slotName === "chat.composer.above" || slotName === "chat.composer.toolbar") {
+    var composer = typeof rootEl.closest === "function" ? rootEl.closest(".wbc-composer") : null;
+    var box = composer && typeof composer.querySelector === "function"
+      ? composer.querySelector(".wbc-composer-box")
+      : null;
+    if (box && typeof box.getBoundingClientRect === "function") {
+      var anchorRect = rectToObj(box.getBoundingClientRect());
+      return {
+        selector: ".wbc-composer-box",
+        rect: anchorRect,
+        gap_bottom_to_anchor_top: visualRect ? roundCoord(anchorRect.top - visualRect.bottom) : null,
+      };
+    }
+  }
+  if (slotName === "shell.overlay" && typeof window !== "undefined") {
+    return {
+      selector: "viewport",
+      width: Number(window.innerWidth || 0),
+      height: Number(window.innerHeight || 0),
+    };
+  }
+  return null;
+}
+
+function slotStyleSummary(cs) {
+  if (!cs) return null;
+  var keys = ["position", "zIndex", "overflow", "pointerEvents", "opacity", "display", "animationName"];
+  return Object.fromEntries(keys.map(key => [key, cs[key] || ""]));
+}
+
+function measureMountedInstance(inst) {
+  var startNode = inst.startRef.current;
+  var endNode = inst.endRef.current;
+  if (!startNode || !endNode) return null;
+  var elements = [];
+  for (var node = startNode.nextElementSibling; node && node !== endNode; node = node.nextElementSibling) {
+    elements.push(node);
+  }
+  if (!elements.length) return { rendered_elements: 0, visible: false, rect: null, visual_rect: null };
+  var rootEl = elements[0];
+  var visualRect = computeVisualRect(elements);
+  var out = {
+    rendered_elements: elements.length,
+    tag: String(rootEl.tagName || "").toLowerCase(),
+    class_name: clampText(typeof rootEl.className === "string" ? rootEl.className : "", 120),
+    visible: Boolean(visualRect),
+    rect: rectToObj(rootEl.getBoundingClientRect?.()),
+    visual_rect: visualRect,
+    style: slotStyleSummary(slotStyle(rootEl)),
+  };
+  var anchor = measureSlotAnchor(rootEl, inst.slotName, visualRect);
+  if (anchor) out.anchor = anchor;
+  return out;
+}
+
+// Keep failure and recovery reports in order even on a slow connection.
+var pendingReports = new Map();
+function defaultDiagnosticReporter(packId, payload) {
+  var path = "/api/plugins/packs/" + encodeURIComponent(packId) + "/slot-diagnostics";
+  var key = packId + "::" + payload.entry;
+  var previous = pendingReports.get(key) || Promise.resolve();
+  var pending = previous.then(() => workbenchServices.api().json(path, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload), toast: false,
+  })).catch(() => {}).finally(() => {
+    if (pendingReports.get(key) === pending) pendingReports.delete(key);
+  });
+  pendingReports.set(key, pending);
+}
 
 function isSafeModeActive() {
   if (typeof window === "undefined") return false;
@@ -46,11 +199,12 @@ function runtimeDynamicImport(url) {
   return import(specifier);
 }
 
-function buildEsmModuleUrl(packId, entry, revision) {
-  var parts = String(entry || "").replace(/\\/g, "/").split("/").filter(Boolean);
-  return "/api/plugins/packs/" + encodeURIComponent(packId) + "/esm/"
-    + parts.map(encodeURIComponent).join("/")
-    + "?v=" + encodeURIComponent(String(revision || 1));
+function buildEsmModuleUrl(contrib, attempt) {
+  var parts = contrib.entry.replace(/\\/g, "/").split("/").filter(Boolean);
+  // A versioned directory also invalidates relative static imports.
+  var base = contrib.revision ? "/esm-v/" + encodeURIComponent(contrib.revision) + "/" : "/esm/";
+  return "/api/plugins/packs/" + encodeURIComponent(contrib.pack_id) + base
+    + parts.map(encodeURIComponent).join("/") + "?v=" + attempt;
 }
 
 function disposeSlotRecord(record) {
@@ -84,102 +238,177 @@ function listEntriesForSlot(slotName) {
   }).sort(function (a, b) { return Number(a.order || 100) - Number(b.order || 100); });
 }
 
-function createPluginSlotRegistry(importer) {
-  var loadModule = importer || runtimeDynamicImport;
-  var moduleCache = new Map();
-  var listeners = [];
-  var revisionCounter = 1;
+function slotKey(item) {
+  return item.pack_id + "::" + item.entry;
+}
+
+function slotProblem(contrib, slot, record, safeMode) {
+  if (safeMode) return { status: "safe_mode" };
+  if (!contrib.trusted) return { status: "untrusted" };
+  if (!record) return { status: "not_loaded" };
+  if (record.status === "error") return { status: "load_error", error: record.error };
+  if (record.status === "loading") return { status: "loading" };
+  if (record.errors.has(slot)) return { status: "render_error", error: record.errors.get(slot) };
+  if (typeof record.slots[slot] !== "function") {
+    return { status: "missing_slot_export", error: {
+      phase: "register", name: "MissingSlotExport",
+      message: "register(sdk).slots did not export a component for slot: " + slot, stack: "",
+    } };
+  }
+  return { status: "ready" };
+}
+
+function inspectRegistry(packId, getRecord, mounted) {
+  var safeMode = isSafeModeActive();
+  var results = [];
+  for (var item of PluginFrontendService.snapshot().workbenchUiSlots || []) {
+    if (packId && item.pack_id !== packId) continue;
+    var record = getRecord(item);
+    for (var slot of item.slots) {
+      var state = slotProblem(item, slot, record, safeMode);
+      var instances = Array.from(mounted)
+        .filter(inst => inst.packId === item.pack_id && inst.entry === item.entry && inst.slotName === slot)
+        .map(measureMountedInstance).filter(Boolean);
+      results.push({
+        id: item.id, pack_id: item.pack_id, entry: item.entry, slot, trusted: item.trusted === true,
+        revision: item.revision || "", status: state.status, error: state.error || null,
+        url: record?.url || "", exported_slots: Object.keys(record?.slots || {}),
+        mounted_count: instances.length, instances,
+      });
+    }
+  }
+  return { ok: true, safe_mode: safeMode, slots: results };
+}
+
+function createSlotDiagnostics(cache, report) {
+  function post(record, slot, status, error = null) {
+    try {
+      report(record.packId, {
+        entry: record.entry, revision: record.revision, slot, status, error,
+        url: record.url, exported_slots: Object.keys(record.slots), safe_mode: isSafeModeActive(),
+      });
+    } catch (e) {}
+  }
+
+  function registered(item, record) {
+    // A fresh module supersedes all errors, including slot-specific reports
+    // left behind by another page load or a disable/enable cycle.
+    post(record, "", "ready");
+    for (var slot of item.slots) {
+      var state = slotProblem(item, slot, record, false);
+      if (state.error) post(record, slot, state.status, state.error);
+    }
+  }
+
+  function recordRenderError(packId, entry, slot, err) {
+    var record = cache.get(packId + "::" + entry);
+    if (!record) return;
+    var error = serializeSlotError(err, "render");
+    if (record.errors.get(slot)?.message === error?.message && record.errors.has(slot)) return;
+    record.errors.set(slot, error);
+    post(record, slot, "render_error", error);
+  }
+
+  function clearRenderError(packId, entry, slot) {
+    var record = cache.get(packId + "::" + entry);
+    if (record?.errors.delete(slot)) post(record, slot, "ready");
+  }
+
+  return { registered, recordRenderError, clearRenderError,
+    failed: record => post(record, "", "load_error", record.error) };
+}
+
+async function importSlot(item, record, cache, load, diagnostics, emit) {
+  var key = slotKey(item);
+  try {
+    var mod = await load(record.url);
+    if (cache.get(key) !== record) return record;
+    hydrateSlotRecord(mod, item.pack_id, record);
+    diagnostics.registered(item, record);
+  } catch (err) {
+    if (cache.get(key) !== record) return record;
+    console.error("Cyrene PluginSlot load failed [" + key + "]:", err);
+    record.status = "error";
+    record.error = serializeSlotError(err, "load");
+    diagnostics.failed(record);
+    if (item.slots.includes("shell.overlay")) notifyOverlaySlotError(item, record);
+  }
+  emit();
+  return record;
+}
+
+function createPluginSlotRegistry(importer, options) {
+  var load = importer || runtimeDynamicImport;
+  var cache = new Map();
+  var diagnostics = createSlotDiagnostics(cache, options?.reportDiagnostic || defaultDiagnosticReporter);
+  var mounted = new Set();
+  var listeners = new Set();
+  var attempt = 1;
   var subscribed = false;
 
   function emit() {
-    listeners.slice().forEach(function (fn) { try { fn(); } catch (e) {} });
+    listeners.forEach(fn => { try { fn(); } catch (e) {} });
   }
 
-  function disposePackSlots(packId) {
-    var removed = false;
-    Array.from(moduleCache.keys()).forEach(function (key) {
-      var rec = moduleCache.get(key);
-      if (rec && rec.packId === packId) {
-        disposeSlotRecord(rec);
-        moduleCache.delete(key);
-        removed = true;
-      }
-    });
-    if (removed) emit();
+  function removeWhere(matches) {
+    var changed = false;
+    for (var [key, record] of cache) {
+      if (!matches(record, key)) continue;
+      cache.delete(key);
+      disposeSlotRecord(record);
+      changed = true;
+    }
+    if (changed) { attempt++; emit(); }
   }
 
   function reconcileWithRegistry(snap) {
-    var activeKeys = new Set();
-    var list = Array.isArray(snap && snap.workbenchUiSlots) ? snap.workbenchUiSlots : [];
-    list.forEach(function (item) {
-      if (item && item.trusted) activeKeys.add(String(item.pack_id) + "::" + String(item.entry));
-    });
-    var changed = false;
-    Array.from(moduleCache.keys()).forEach(function (key) {
-      if (!activeKeys.has(key)) {
-        disposeSlotRecord(moduleCache.get(key));
-        moduleCache.delete(key);
-        changed = true;
-      }
-    });
-    if (changed) { revisionCounter += 1; emit(); }
+    var active = new Map();
+    for (var item of snap?.workbenchUiSlots || []) {
+      if (item.trusted) active.set(slotKey(item), item.revision || "");
+    }
+    removeWhere((record, key) => active.get(key) !== record.revision);
   }
 
-  function ensureSubscribed() {
-    if (subscribed) return;
-    subscribed = true;
-    try {
-      PluginFrontendService.subscribe(function (snap) { reconcileWithRegistry(snap); emit(); });
-    } catch (error) {}
+  function getRecord(item) {
+    var rec = cache.get(slotKey(item));
+    return rec && rec.revision === (item.revision || "") ? rec : null;
   }
 
-  function loadSlotContribution(contrib) {
-    var key = String(contrib.pack_id) + "::" + String(contrib.entry);
-    var existing = moduleCache.get(key);
+  function loadSlotContribution(item) {
+    var key = slotKey(item);
+    var existing = getRecord(item);
     if (existing) return existing.promise;
-    var url = buildEsmModuleUrl(contrib.pack_id, contrib.entry, revisionCounter);
-    var record = { packId: contrib.pack_id, status: "loading", slots: {}, userDispose: null, sdkDispose: null, error: null, promise: null };
-    record.promise = Promise.resolve().then(function () { return loadModule(url); }).then(function (mod) {
-      hydrateSlotRecord(mod, contrib.pack_id, record);
-      emit();
-      return record;
-    }).catch(function (err) {
-      console.error("Cyrene PluginSlot load failed [" + key + "]:", err);
-      record.status = "error";
-      record.error = err;
-      if (Array.isArray(contrib.slots) && contrib.slots.indexOf("shell.overlay") >= 0) {
-        notifyOverlaySlotError(contrib, record);
-      }
-      emit();
-      return record;
-    });
-    moduleCache.set(key, record);
+    if (cache.has(key)) removeWhere((_, k) => k === key);
+    var record = {
+      packId: item.pack_id, entry: item.entry, revision: item.revision || "",
+      url: buildEsmModuleUrl(item, attempt), status: "loading", slots: {}, errors: new Map(),
+    };
+    cache.set(key, record);
+    record.promise = importSlot(item, record, cache, load, diagnostics, emit);
     return record.promise;
   }
 
-  function retrySlotContribution(contrib) {
-    var key = String(contrib.pack_id) + "::" + String(contrib.entry);
-    var existing = moduleCache.get(key);
-    if (existing) {
-      disposeSlotRecord(existing);
-      moduleCache.delete(key);
+  function subscribe(fn) {
+    if (!subscribed) {
+      subscribed = true;
+      PluginFrontendService.subscribe(snap => { reconcileWithRegistry(snap); emit(); });
     }
-    revisionCounter += 1;
-    return loadSlotContribution(contrib);
+    listeners.add(fn);
+    return () => listeners.delete(fn);
   }
 
   return {
-    listEntriesForSlot: listEntriesForSlot,
-    loadSlotContribution: loadSlotContribution,
-    retrySlotContribution: retrySlotContribution,
-    getRecord: function (c) { return moduleCache.get(String(c.pack_id) + "::" + String(c.entry)) || null; },
-    disposePackSlots: disposePackSlots,
-    reconcileWithRegistry: reconcileWithRegistry,
-    subscribe: function (fn) {
-      ensureSubscribed();
-      listeners.push(fn);
-      return function () { listeners = listeners.filter(function (item) { return item !== fn; }); };
+    listEntriesForSlot, loadSlotContribution, getRecord, reconcileWithRegistry, subscribe,
+    retrySlotContribution(item) {
+      removeWhere((_, key) => key === slotKey(item));
+      return loadSlotContribution(item);
     },
+    recordRenderError: diagnostics.recordRenderError,
+    clearRenderError: diagnostics.clearRenderError,
+    registerMountedInstance: inst => mounted.add(inst),
+    unregisterMountedInstance: inst => mounted.delete(inst),
+    inspectSlots: packId => inspectRegistry(packId, getRecord, mounted),
+    disposePackSlots: packId => removeWhere(record => record.packId === packId),
   };
 }
 
@@ -216,10 +445,18 @@ class PluginSlotErrorBoundary extends React.Component {
   }
   componentDidCatch(error) {
     console.error("Cyrene PluginSlot error [" + String(this.props.slotId || "") + "]:", error);
+    if (typeof this.props.onRenderError === "function") {
+      try { this.props.onRenderError(error); } catch (e) {}
+    }
   }
   render() {
     if (this.state.hasError) {
-      var retry = () => { this.setState({ hasError: false, message: "" }); };
+      var retry = () => {
+        if (typeof this.props.onRetry === "function") {
+          try { this.props.onRetry(); } catch (e) {}
+        }
+        this.setState({ hasError: false, message: "" });
+      };
       var labels = readSlotErrorLabels();
       return (
         <div className="wb-plugin-slot-error" role="alert">
@@ -230,6 +467,50 @@ class PluginSlotErrorBoundary extends React.Component {
     }
     return this.props.children;
   }
+}
+
+function PluginSlotInstance({ entry, slotName, slotKey, Comp, context }) {
+  var startRef = useSlotRef(null);
+  var endRef = useSlotRef(null);
+
+  useSlotEffect(function () {
+    var inst = {
+      packId: entry.pack_id,
+      entry: entry.entry,
+      slotName: slotName,
+      startRef: startRef,
+      endRef: endRef,
+    };
+    PluginSlotRegistry.registerMountedInstance(inst);
+    return function () {
+      PluginSlotRegistry.unregisterMountedInstance(inst);
+    };
+  }, [entry.pack_id, entry.entry, slotName]);
+
+  return (
+    <>
+      <span
+        ref={startRef}
+        hidden
+        aria-hidden="true"
+        data-cyrene-slot-anchor="start"
+        data-pack-id={entry.pack_id}
+        data-slot-name={slotName}
+      />
+      <PluginSlotErrorBoundary
+        slotId={slotKey}
+        onRenderError={function (err) {
+          PluginSlotRegistry.recordRenderError(entry.pack_id, entry.entry, slotName, err);
+        }}
+        onRetry={function () {
+          PluginSlotRegistry.clearRenderError(entry.pack_id, entry.entry, slotName);
+        }}
+      >
+        <Comp context={context || {}} slotName={slotName} />
+      </PluginSlotErrorBoundary>
+      <span ref={endRef} hidden aria-hidden="true" data-cyrene-slot-anchor="end" />
+    </>
+  );
 }
 
 function PluginSlot({ name, context, fallback }) {
@@ -247,7 +528,7 @@ function PluginSlot({ name, context, fallback }) {
   }, []);
 
   var entries = safeMode ? [] : PluginSlotRegistry.listEntriesForSlot(name);
-  var entryKey = entries.map(function (e) { return e.pack_id + ":" + e.entry; }).join("|");
+  var entryKey = entries.map(function (e) { return slotKey(e) + ":" + (e.revision || ""); }).join("|");
 
   useSlotEffect(function () {
     if (safeMode || !entries.length) return;
@@ -272,11 +553,16 @@ function PluginSlot({ name, context, fallback }) {
     if (rec.status !== "ready") return null;
     var Comp = rec.slots[name];
     if (typeof Comp !== "function") return null;
-    var key = entry.id + ":" + name;
+    var key = entry.id + ":" + name + ":" + rec.url;
     return (
-      <PluginSlotErrorBoundary key={key} slotId={key}>
-        <Comp context={context || {}} slotName={name} />
-      </PluginSlotErrorBoundary>
+      <PluginSlotInstance
+        key={key}
+        entry={entry}
+        slotName={name}
+        slotKey={key}
+        Comp={Comp}
+        context={context}
+      />
     );
   }).filter(Boolean);
 
@@ -301,11 +587,39 @@ function PluginSafeModeBanner({ t }) {
   );
 }
 
+function matchesExpectedSlots(packId, expected) {
+  var actual = PluginFrontendService.snapshot().workbenchUiSlots.filter(item => item.pack_id === packId);
+  return actual.length === expected.length && expected.every(target => actual.some(item =>
+    item.id === target.id && item.entry === target.entry && item.revision === target.revision && item.trusted === target.trusted
+    && JSON.stringify(item.slots) === JSON.stringify(target.slots)));
+}
+
+async function inspectLiveSlots(packId, expected) {
+  if (!expected?.length) return PluginSlotRegistry.inspectSlots(packId);
+  // A registry event may be racing an earlier refresh, which the service coalesces.
+  for (var i = 0; i < 2 && !matchesExpectedSlots(packId, expected); i++) {
+    await PluginFrontendService.refresh();
+  }
+  if (!matchesExpectedSlots(packId, expected)) return { ok: false, error: "slot_revision_mismatch" };
+  // Only mounted hosts initiate imports. Hidden pages can legitimately stay not_loaded.
+  var started = Date.now();
+  do {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (!matchesExpectedSlots(packId, expected)) return { ok: false, error: "slot_revision_mismatch" };
+    var snapshot = PluginSlotRegistry.inspectSlots(packId);
+    var awaitingMount = snapshot.slots.some(s => s.status === "not_loaded" || (s.status === "ready" && !s.mounted_count));
+    if (awaitingMount && Date.now() - started < 150) continue;
+    if (!snapshot.slots.some(s => s.status === "loading")) break;
+  } while (Date.now() - started < 900);
+  return snapshot;
+}
+
 var PluginSlotsService = {
   PluginSlot: PluginSlot,
   PluginSlotErrorBoundary: PluginSlotErrorBoundary,
   PluginSafeModeBanner: PluginSafeModeBanner,
   hasEntriesForSlot: function (name) { return PluginSlotRegistry.listEntriesForSlot(name).length > 0; },
+  inspectSlots: inspectLiveSlots,
   isSafeMode: isSafeModeActive,
   setSafeMode: setSafeModeActive,
   createRegistry: createPluginSlotRegistry,

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from cyrene.core.plugin.extensions import SETUP_SYNC_ERROR
+from cyrene.plugins.slot_validation import validate_slot_module
 
 LEGACY_PROTOCOL_ERROR = "Legacy plugin.json protocol is unsupported; migrate to Plugin / PluginPack using PluginAuthoringGuide."
 
@@ -232,6 +233,35 @@ def _setup_errors(trees: dict[Path, ast.AST]) -> list[str]:
     return list(dict.fromkeys(errors))
 
 
+def _slot_entry(value: ast.AST, consts: dict[str, ast.AST]) -> str | None:
+    if isinstance(value, ast.Name):
+        value = consts.get(value.id, value)
+    if not isinstance(value, ast.Call) or _constructor_name(value) != "WorkbenchUiSlotContribution":
+        return None
+    entry = _literal_keyword(value, "entry", None, consts)
+    if entry is None and len(value.args) > 1:
+        try:
+            entry = _eval_ast_literal(value.args[1], consts)
+        except (TypeError, ValueError):
+            return None
+    return entry.replace("\\", "/").strip() if isinstance(entry, str) else None
+
+
+def _validate_ui_slot_entries(root: Path, trees: dict[Path, ast.AST], warnings: list[str]) -> list[str]:
+    entries: set[str] = set()
+    for tree in trees.values():
+        consts = _collect_module_constants(tree)
+        # Ignore constructors used only to validate inputs or generate examples.
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or _constructor_name(node) != "ExtensionContribution":
+                continue
+            for value in [*node.args, *(kw.value for kw in node.keywords)]:
+                entry = _slot_entry(value, consts)
+                if entry is not None:
+                    entries.add(entry)
+    return [err for entry in sorted(entries) if (err := validate_slot_module(root, entry, warnings))]
+
+
 def validate_pack_directory(root: Path) -> dict[str, Any]:
     root = root.resolve()
     errors: list[str] = []
@@ -248,6 +278,7 @@ def validate_pack_directory(root: Path) -> dict[str, Any]:
         except (OSError, UnicodeError, SyntaxError) as exc:
             errors.append(f"{source.relative_to(root)}: {exc}")
     errors.extend(_setup_errors(trees))
+    errors.extend(_validate_ui_slot_entries(root, trees, warnings))
     tree = trees.get(initializer)
     call = _find_pack_call(tree) if tree is not None else None
     if call is None:

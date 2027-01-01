@@ -2,6 +2,31 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.5.5] - 2027-01-02
+
+### Features and interface updates
+
+#### 1. Plugin creation and settings
+
+- Interface plugins can target global floating widgets, sidebars, areas above or inside the composer toolbar, before or after messages, and notification areas. Creation offers only locations that can display independently, reducing plugins that are created successfully but never appear while preserving existing plugin compatibility.
+- Widgets, application plugins, inline interfaces, complete packs, and workbench pages can include a plugin settings page, bringing enable switches and configuration into application settings.
+- Settings switches for newly created widgets control visibility immediately and update open interfaces without reinstalling or restarting the application.
+- Plugin authoring guidance can return several related topics in one request, with expanded explanations of interface customization, settings pages, display locations, and troubleshooting.
+- Installation checks interface plugin entry points and dependencies, clearly reporting missing files, obvious syntax issues, or invalid entries. Fixed valid plugins being incorrectly rejected.
+
+#### 2. Plugin updates, loading, and troubleshooting
+
+- Editing or reloading a plugin refreshes its interface using the latest content, including changes in related files, reducing stale components and retries that still load an older version.
+- Improved coordination between updates, disabling, permission changes, and asynchronous loading. Outdated components are cleaned up and stale load results no longer replace newer state, reducing duplicates, lingering state, and updates that appear ineffective.
+- Inspecting a plugin in chat can read its actual component state from open application windows, distinguishing missing permission, safe mode, not-yet-displayed components, load failures, and render failures when investigating an enabled plugin that is not visible.
+- Diagnostics include whether components are displayed or hidden and where they appear, alongside recent loading and rendering errors. Existing reports remain available when an interface cannot be reached, reducing reliance on the enabled state alone.
+- Recovery, reloads, and updates clear outdated errors, with separate state for each display location. Improved retry recovery and current-version identification to prevent stale errors affecting diagnosis.
+
+#### 3. Conversation menus and content display
+
+- Fixed opening a message menu lifting an entire long message above the composer, conversation navigation, or floating browser. Scrolled content remains behind these floating areas while the menu stays usable.
+- Disabled action-area transitions while a message menu is open, reducing flicker, stacking changes, and unstable menu display.
+
 ## [0.9.5.4] - 2027-01-01
 
 ### Features and interface updates

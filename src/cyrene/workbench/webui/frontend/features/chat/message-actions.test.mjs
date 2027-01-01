@@ -193,3 +193,21 @@ test("wbcMessageRowInteractionProps opens context menu at cursor and yields on l
   assert.match(ctxHtml, /left:310px/);
   assert.match(ctxHtml, /top:420px/);
 });
+
+test("opening a message menu does not elevate the message row above the floating composer", () => {
+  const css = readFileSync(new URL("./conversation.css", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    css,
+    /\.wbc-thread-item:has\(\.wbc-msg-row-shell\.is-menu-open\)\s*\{[^}]*z-index\s*:/,
+    "thread item must not lift its z-index above the floating composer when a message menu is open",
+  );
+  const rowOpenBlock = css.match(/\.wbc-msg-row-shell\.is-menu-open\s*\{([^}]*)\}/);
+  assert.ok(rowOpenBlock, ".wbc-msg-row-shell.is-menu-open rule should exist for highlight styling");
+  assert.doesNotMatch(
+    rowOpenBlock[1],
+    /z-index\s*:/,
+    "row shell must not create a stacking context above the floating composer when a message menu is open",
+  );
+  assert.match(css, /\.wbc-msg-popover\s*\{[^}]*z-index:\s*60;/);
+  assert.match(css, /\.wbc-msg-popover\.is-context\s*\{[^}]*z-index:\s*10151;/);
+});

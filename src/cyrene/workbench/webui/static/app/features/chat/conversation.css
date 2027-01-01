@@ -1525,11 +1525,12 @@ html[data-theme="dark"] .wbc-browser-window.maximized .wbc-browser-window-action
   align-self: stretch;
 }
 
-.wbc-thread-item:has(.wbc-msg-row-shell.is-menu-open) {
-  position: relative;
-  z-index: 30;
-}
-
+/* Do not raise the thread item or row shell's z-index when a message menu is
+   open: .wbc-composer (24), .wbc-conversation-nav (20) and the floating PiP
+   browser (26) intentionally float above the scrolled transcript. Leaving the
+   row without a stacking context keeps long messages clipped behind the
+   composer while allowing both the portaled context menu (10151) and inline
+   .wbc-msg-popover (60) to paint above sibling rows and the composer. */
 .wbc-thread-item > .wbc-msg-row-shell {
   align-self: stretch;
 }
@@ -1557,7 +1558,6 @@ html[data-theme="dark"] .wbc-browser-window.maximized .wbc-browser-window-action
 }
 
 .wbc-msg-row-shell.is-menu-open {
-  z-index: 30;
   background: color-mix(in srgb, var(--wb-text) 4%, transparent);
 }
 
@@ -2928,6 +2928,10 @@ button.wbc-attach-file:focus-visible {
 .wbc-msg-row-shell .wbc-msg-actions:has(.is-speaking) {
   opacity: 1;
   pointer-events: auto;
+}
+
+.wbc-msg-actions:has(> .wbc-msg-popover) {
+  transition: none;
 }
 
 .wbc-msg-row-shell.is-selecting .wbc-msg-actions {

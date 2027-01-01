@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,7 @@ from .ui_contributions import (
     WORKBENCH_SETTINGS_PAGE,
     WORKBENCH_THEME,
     WORKBENCH_UI_SLOT,
+    serialize_workbench_ui_slot,
 )
 
 ICON_ASSET_EXTENSIONS = frozenset({
@@ -36,6 +39,39 @@ AUDIO_ASSET_EXTENSIONS = frozenset({
 AUDIO_ASSET_ROOTS = frozenset({"assets", "sounds", "audio", "ui"})
 MAX_AUDIO_ASSET_BYTES = 10 * 1024 * 1024
 ESM_ASSET_EXTENSIONS = frozenset({".mjs", ".js"})
+
+
+@lru_cache(maxsize=128)
+def esm_revision(source: str) -> str:
+    """Version the entire local module graph once per registry reload."""
+    root = Path(source).resolve()
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.suffix.lower() not in ESM_ASSET_EXTENSIONS or not path.is_file():
+            continue
+        try:
+            if not path.resolve().is_relative_to(root):
+                continue
+            with path.open("rb") as stream:
+                content = hashlib.file_digest(stream, "sha256").digest()
+        except OSError:
+            # A missing asset should produce a slot load error, not break the shell.
+            continue
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(content)
+    return digest.hexdigest()[:20]
+
+
+def workbench_ui_slots(registry: Any, pack: Any) -> list[dict[str, Any]]:
+    slots = pack.extensions.values(WORKBENCH_UI_SLOT)
+    if not slots:
+        return []
+    version = esm_revision(registry.pack_source(pack.id))
+    trusted = is_pack_capability_trusted(pack.id, "ui_slots")
+    return [
+        {**serialize_workbench_ui_slot(pack, slot, trusted=trusted), "revision": version}
+        for slot in slots
+    ]
 
 
 def _is_elevated_asset_blocked(pack: Any, pack_id: str, rel_norm: str) -> bool:

@@ -2,19 +2,40 @@
 
 from __future__ import annotations
 
-from .scaffold_templates import EXTRA_SCAFFOLD_TYPES, build_extra_scaffold_files
+from .scaffold_templates import EXTRA_SCAFFOLD_TYPES, SCAFFOLD_UI_SLOTS, build_extra_scaffold_files
+
+_WIDGET_SLOTS = ", ".join(f"`{slot}`" for slot in SCAFFOLD_UI_SLOTS)
 
 GUIDE_TOPICS = (
-    "overview",
-    "overlay_widget",
-    "ui_slots",
-    "runtime_observer",
-    "notifications",
-    "audio",
-    "plugin_view_v2",
-    "themes_settings",
-    "topbar_islands",
+    "overview", "overlay_widget", "ui_slots", "runtime_observer", "notifications",
+    "audio", "plugin_view_v2", "themes_settings", "topbar_islands",
 )
+
+_SETTINGS_EXAMPLE = """from cyrene.platform import settings_store
+from cyrene.platform.settings_service import PluginSettingsContribution, plugin_setting_spec
+
+SETTINGS_TAB_ID = f"plugin:{PACK_ID}/preferences"
+
+context.provide(
+    f"{PACK_ID}.settings",
+    PluginSettingsContribution(
+        specs=(
+            plugin_setting_spec(
+                f"{PACK_ID}_enabled", "boolean", True,
+                namespace="runtime", tab=SETTINGS_TAB_ID,
+                ui={"label": "Enabled", "i18n": {"zh": {"label": "启用"}}},
+            ),
+            plugin_setting_spec(
+                f"{PACK_ID}_threshold", "integer", 5,
+                namespace="runtime", tab=SETTINGS_TAB_ID,
+                minimum=1, maximum=100,
+                ui={"widget": "slider", "label": "Threshold", "i18n": {"zh": {"label": "阈值"}}},
+            ),
+        ),
+    ),
+)
+
+"""
 
 _TOPICS_EN: dict[str, str] = {
     "overlay_widget": """# Floating Overlay Widget / Desktop Pet Guide (`WORKBENCH_UI_SLOT` + `shell.overlay`)
@@ -103,8 +124,8 @@ export function register(sdk) {
     "ui_slots": """# Elevated Runtime ESM `<PluginSlot>` & `CyrenePluginSDK v1`
 
 ## Valid Slot Names (`WorkbenchUiSlotContribution.slots`)
-- Static slots: `shell.overlay`, `topbar.left`, `topbar.right`, `sidebar.rail.top`, `sidebar.rail.bottom`, `chat.composer.above`, `chat.composer.toolbar`, `chat.message.before`, `chat.message.footer`, `notification.panel.header`, `notification.card.extra`.
-- Dynamic prefixes: `page.<id>`, `settings.<id>`, `surface.<id>`, `markdown.<id>`, `tool.<id>`, `message.<id>`.
+- Standalone scaffold slots: """ + _WIDGET_SLOTS + """.
+- Dynamic slots require a matching contribution: `page.<id>`, `settings.<id>`, `markdown.<id>`, `tool_result.<id>`.
 
 ## Frozen `CyrenePluginSDK v1` API
 - `sdk.sdkVersion` (`1`), `sdk.packId`, `sdk.React`, `sdk.ReactDOM`
@@ -143,6 +164,9 @@ Every `PluginApplicationContext` exposes `context.runtime` (`PluginRuntimeObserv
 - `context.runtime.recent_events(limit=50, event_types=None)` -> list[dict] (safe events only)
 - `context.runtime.subscribe_events(callback, event_types=None)` -> `unsubscribe()` (call inside `on_startup`; auto-cleaned on pack stop/reload)
 - `context.runtime.publish_plugin_event(topic, payload)` -> bool: pushes `{"type": "plugin.<pack_id>.<topic>", "pack_id": ..., "topic": ..., "payload": ...}` directly to all subscribed `PluginView` iframes and ESM `<PluginSlot>` components over SSE!
+
+## Safe Event Types (`event_types` whitelist)
+`notification`, `notification_changed`, `notification_toast`, `plugin_registry_changed`, `plugin_topbar_island_update`, `settings_changed`, `workspace_changes`, `workbench_chat_changed`, `plan`, `plan_progress`, `phase_transition`, `subagent_update`, plus `plugin.<pack_id>.*`.
 """,
     "notifications": """# Unified Notification System (`context.notifications` + Extension Points)
 
@@ -238,11 +262,37 @@ Always check `voice is None` and degrade gracefully when voice is not configured
 """,
     "themes_settings": """# Themes (`WORKBENCH_THEME`) & Dynamic Settings Pages (`WORKBENCH_SETTINGS_PAGE`)
 
-- `WORKBENCH_THEME` (`WorkbenchThemeContribution`):
-  `id`, `title`, `description`, `appearance="both"|"dark"|"light"`, `tokens={"dark": {...}, "light": {...}}` (safe CSS custom properties only, no `url()`/`@import`), `fonts=({"family": "...", "asset": "assets/font.woff2"},)`, `background={"dark": {"asset": "assets/bg.webp", "opacity": 0.2, "blur_px": 4}}`, `code_theme`, `preview_swatches=("#0b1220", ...)`, optional elevated `stylesheet="ui/theme.css"` (requires `theme_stylesheet` trust).
-- `WORKBENCH_SETTINGS_PAGE` (`WorkbenchSettingsPageContribution`):
-  `id`, `title`, `description`, `icon_name`, `order`, optional `view` or `slot_id`.
-  Register schema fields in `application_setup` via `context.provide(f"{PACK_ID}.settings", PluginSettingsContribution(specs=(plugin_setting_spec("my_key", "integer", 5, namespace="runtime", tab=f"plugin:{PACK_ID}/prefs", minimum=1, maximum=100, ui={"widget": "slider", "label": "Threshold"}),)))` to auto-generate a native Settings form.
+## Theme Pack (`WORKBENCH_THEME`)
+- `from cyrene.plugins import WORKBENCH_THEME, WorkbenchThemeContribution`
+- Fields: `id`, `title`, `description`, `appearance="both"|"dark"|"light"`, `tokens={"dark": {...}, "light": {...}}` (safe CSS custom properties only, no `url()`/`@import`), `fonts=({"family": "...", "asset": "assets/font.woff2"},)`, `background={"dark": {"asset": "assets/bg.webp", "opacity": 0.2, "blur_px": 4}}`, `code_theme`, `preview_swatches=("#0b1220", ...)`, optional elevated `stylesheet="ui/theme.css"` (requires `theme_stylesheet` trust).
+
+## Plugin Settings Page (`WORKBENCH_SETTINGS_PAGE`) + Native Schema Form
+Pass `include_settings=True` to `PluginScaffold` to generate this wiring automatically.
+
+1. In `__init__.py` (`PluginPack.contributions`):
+```python
+from cyrene.core.plugin import ExtensionContribution
+from cyrene.plugins import WORKBENCH_SETTINGS_PAGE, WorkbenchSettingsPageContribution
+
+ExtensionContribution(
+    WORKBENCH_SETTINGS_PAGE,
+    WorkbenchSettingsPageContribution(
+        id="preferences",
+        title="My Plugin",
+        description="Plugin settings",
+        icon_name="settings",  # or any built-in Workbench icon name
+        order=50,
+        i18n={"en": {"title": "My Plugin"}, "zh": {"title": "我的插件"}},
+    ),
+)
+```
+2. In `application.py` (`setup_application`):
+```python
+""" + _SETTINGS_EXAMPLE + """# Read persisted values anywhere in backend handlers:
+enabled = bool(settings_store.get(f"{PACK_ID}_enabled", True))
+# React to live changes in on_startup:
+context.runtime.subscribe_events(on_settings_changed, event_types=("settings_changed",))
+```
 """,
     "topbar_islands": """# Topbar Plugin Islands (`metadata["topbar_islands"]`)
 
@@ -339,8 +389,8 @@ export function register(sdk) {
     "ui_slots": """# 高级运行时 ESM `<PluginSlot>` 与 `CyrenePluginSDK v1`
 
 ## 全部可用槽位名（`WorkbenchUiSlotContribution.slots`）
-- 固定槽位：`shell.overlay`（主界面全局透明悬浮层，适合挂件/桌宠/HUD）、`topbar.left`、`topbar.right`、`sidebar.rail.top`、`sidebar.rail.bottom`、`chat.composer.above`（输入框上方扩展条）、`chat.composer.toolbar`（输入框工具栏）、`chat.message.before`、`chat.message.footer`、`notification.panel.header`、`notification.card.extra`。
-- 动态前缀：`page.<id>`、`settings.<id>`、`surface.<id>`、`markdown.<id>`、`tool.<id>`、`message.<id>`。
+- 脚手架可独立挂载的槽位为 """ + _WIDGET_SLOTS + """。
+- 动态槽位需配套声明页面或渲染器，包括 `page.<id>`、`settings.<id>`、`markdown.<id>`、`tool_result.<id>`。
 
 ## 冻结 `CyrenePluginSDK v1` 全部接口
 - `sdk.sdkVersion`（`1`）、`sdk.packId`、`sdk.React`、`sdk.ReactDOM`
@@ -376,6 +426,9 @@ export function register(sdk) {
 - `context.runtime.recent_events(limit=50, event_types=None)`：返回近期安全运行时事件。
 - `context.runtime.subscribe_events(callback, event_types=None)`：在 `on_startup` 中订阅实时安全事件（返回 `unsubscribe()`，插件停用/热重载自动清理）。
 - `context.runtime.publish_plugin_event(topic, payload)`：通过现有 SSE 总线直接向前端 `PluginView` iframe 与 `<PluginSlot>` 推送 `plugin.<pack_id>.<topic>` 事件，无需高频轮询！
+
+## 安全事件白名单（`event_types` 可订阅）
+`notification`、`notification_changed`、`notification_toast`、`plugin_registry_changed`、`plugin_topbar_island_update`、`settings_changed`、`workspace_changes`、`workbench_chat_changed`、`plan`、`plan_progress`、`phase_transition`、`subagent_update`，以及 `plugin.<pack_id>.*`。
 """,
     "notifications": """# 统一通知系统（`context.notifications` 与通知扩展点）
 
@@ -471,10 +524,37 @@ await bridge.audio.stop();
 """,
     "themes_settings": """# 主题包（`WORKBENCH_THEME`）与专属设置页（`WORKBENCH_SETTINGS_PAGE`）
 
-- `WORKBENCH_THEME`（`WorkbenchThemeContribution`）：
-  声明 `id`、`title`、`description`、`appearance="both"|"dark"|"light"`、`tokens={"dark": {...}, "light": {...}}`（仅允许安全 CSS 变量值，禁止 `url()`/`@import`）、`fonts`、`background`、`code_theme`、`preview_swatches`，可选高级 `stylesheet="ui/theme.css"`（需 `theme_stylesheet` 信任）。
-- `WORKBENCH_SETTINGS_PAGE`（`WorkbenchSettingsPageContribution`）：
-  在设置侧栏新增独立页；在 `application_setup` 中通过 `context.provide(f"{PACK_ID}.settings", PluginSettingsContribution(specs=(plugin_setting_spec("my_key", "integer", 5, namespace="runtime", tab=f"plugin:{PACK_ID}/prefs", minimum=1, maximum=100, ui={"widget": "slider", "label": "阈值"}),)))` 即可自动渲染原生设置表单，也可嵌入 `view` 或 `slot_id`。
+## 主题包（`WORKBENCH_THEME`）
+- `from cyrene.plugins import WORKBENCH_THEME, WorkbenchThemeContribution`
+- 字段：`id`、`title`、`description`、`appearance="both"|"dark"|"light"`、`tokens={"dark": {...}, "light": {...}}`（仅允许安全 CSS 变量值，禁止 `url()`/`@import`）、`fonts`、`background`、`code_theme`、`preview_swatches`，可选高级 `stylesheet="ui/theme.css"`（需 `theme_stylesheet` 信任）。
+
+## 插件专属设置页（`WORKBENCH_SETTINGS_PAGE`）+ 原生表单
+调用 `PluginScaffold` 时传 `include_settings=True` 可自动生成以下完整骨架：
+
+1. 在 `__init__.py` 的 `PluginPack.contributions` 中注册设置页：
+```python
+from cyrene.core.plugin import ExtensionContribution
+from cyrene.plugins import WORKBENCH_SETTINGS_PAGE, WorkbenchSettingsPageContribution
+
+ExtensionContribution(
+    WORKBENCH_SETTINGS_PAGE,
+    WorkbenchSettingsPageContribution(
+        id="preferences",
+        title="My Plugin",
+        description="插件设置",
+        icon_name="settings",  # 支持任意内置工作台 icon_name
+        order=50,
+        i18n={"en": {"title": "My Plugin"}, "zh": {"title": "我的插件"}},
+    ),
+)
+```
+2. 在 `application.py` 的 `setup_application` 中注册字段并读取/响应变更：
+```python
+""" + _SETTINGS_EXAMPLE + """# 后端读取当前设置值：
+enabled = bool(settings_store.get(f"{PACK_ID}_enabled", True))
+# 在 on_startup 中监听设置变更并推送前端：
+context.runtime.subscribe_events(on_settings_changed, event_types=("settings_changed",))
+```
 """,
     "topbar_islands": """# 顶栏插件岛（`metadata["topbar_islands"]`）
 
@@ -496,16 +576,13 @@ AUTHORING_GUIDE = """# Create a Cyrene Plugin
 
 ## Fast path
 
-1. Call `PluginScaffold` with a new workspace path, `pack_id`, display `name`, and one type below.
-2. Use `Read` / `Write` to edit generated workspace files. Use `PluginSourceManager` only for installed source files.
-3. Call `PluginValidate`; fix every reported error.
-4. Call `PluginInstall`. Use `PluginManager` to check or change the installed activation state.
-   Check loaded/enabled separately: installation preserves existing activation switches.
-   other_failures belong to other sources. PluginManager list reports application_running,
-   restart_required and setup/startup errors; enabled alone does not mean operational.
-   A failed installation remains editable through PluginSourceManager; use failed_sources
-   from PluginManager list and delete with kind="source", id=<listed id> before reinstalling.
-5. Verify the installed contribution according to its type below. Static validation or a
+1. Call `PluginScaffold` with a new workspace path, `pack_id`, display `name`, and one type below (pass `ui_slots=[...]` on `overlay_widget` for a supported standalone slot, and `include_settings=True` to wire a native settings page automatically).
+2. Use `Read` / `Write` / `Edit` to edit generated workspace files—batch multiple changes to the same file via `Edit(edits=[...])` and issue independent file reads/writes in parallel. Use `PluginSourceManager` only for installed source files.
+3. Use `PluginInstall` for new packs or `PluginUpdate` for edits. Both validate Python and slot entries, check local ESM exports when Node.js is available, and return runtime details. Check warnings and `ui_slot_runtime.live_available` before treating the slot snapshot as verified.
+   - **Do NOT waste turns** running extra `Bash` `node --check` / `python -m py_compile` commands, calling `PluginValidate` right before `PluginUpdate`, or following a successful `PluginInstall`/`PluginUpdate` with an immediate redundant `PluginManager(action="inspect")` unless you need to re-check after a later UI interaction.
+   - Check `loaded`/`enabled`/`ui_slot_runtime` directly from the returned payload. If `ui_slot_runtime.slots` reports `load_error`, `render_error`, `missing_slot_export`, or misaligned `anchor.gap_bottom_to_anchor_top`, fix it directly from that diagnostic—**do NOT spawn Playwright probe scripts** to inspect slots or DOM alignment.
+   - Use `PluginValidate` standalone only when checking a draft without installing yet. Use `PluginManager` (`list`, `inspect`, `call_rpc`, `grant_permissions`, `enable`, `disable`, `delete`) for runtime management. A failed installation remains editable through `PluginSourceManager`; delete `failed_sources` entries with `kind="source", id=<listed id>` before reinstalling.
+4. Verify the installed contribution according to its type below. Static validation or a
    Python script with FakeContext does not prove host integration. Report load failures,
    unverified behavior, and required restart explicitly.
 
@@ -544,7 +621,7 @@ If asynchronous application initialization is necessary, register it with `conte
 | Rich notifications / progress / action buttons | `context.notifications` + `NOTIFICATION_CATEGORY`/`CHANNEL`/`INTERCEPTOR` | `PluginAuthoringGuide(topic="notifications")` |
 | Sound cues / custom SFX / TTS voice playback | `sdk.audio`, `host_capabilities: ("audio",)`, `context.notifications.send(..., sound=...)`, backend `context.services["voice"]` | `PluginAuthoringGuide(topic="audio")` |
 
-Call `PluginAuthoringGuide({"topic": "<name>"})` for copy-pasteable templates (`overlay_widget`, `ui_slots`, `runtime_observer`, `notifications`, `audio`, `plugin_view_v2`, `themes_settings`, `topbar_islands`).
+Call `PluginAuthoringGuide({"topics": ["ui_slots", "themes_settings", ...]})` (or single `topic`) to load all needed templates in one call (`overlay_widget`, `ui_slots`, `runtime_observer`, `notifications`, `audio`, `plugin_view_v2`, `themes_settings`, `topbar_islands`).
 Use `PluginManager({"action": "inspect", "id": "<pack_id>"})` and `PluginManager({"action": "call_rpc", "id": "<pack_id>", "method": "...", "args": {}})` to verify running state, live island states, trust flags, and frontend RPC directly in one call.
 
 Generated pack files are intentionally small: `tool.py` exposes `TOOL_PLUGIN`, `model.py`
@@ -718,15 +795,13 @@ AUTHORING_GUIDE_ZH = """# 创建 Cyrene 插件
 
 ## 最短流程
 
-1. 调用 `PluginScaffold`，提供新的工作区路径、`pack_id`、显示名称和下列一种类型。
-2. 用 `Read` / `Write` 编辑工作区生成文件；`PluginSourceManager` 仅用于已安装的源码。
-3. 调用 `PluginValidate`，修复全部错误。
-4. 调用 `PluginInstall`；用 `PluginManager` 检查或修改安装后的启用状态。
-   分别检查 loaded/enabled，安装会保留原有启停设置；other_failures 属于其他源码。
-   PluginManager list 返回 application_running、restart_required 和 setup/startup 错误，
-   enabled 不等于实际运行。失败安装可通过 PluginSourceManager 修复；需要重装时，从
-   PluginManager list 的 failed_sources 获取 id，以 kind="source" 删除该条目后再安装。
-5. 按下方贡献类型验收。静态校验或 FakeContext 脚本不等于宿主集成成功；
+1. 调用 `PluginScaffold`，提供新的工作区路径、`pack_id`、显示名称和下列一种类型（`overlay_widget` 可通过 `ui_slots=[...]` 指定支持独立挂载的槽位，带应用后端的包可传 `include_settings=True` 一键生成原生设置页骨架）。
+2. 用 `Read` / `Write` / `Edit` 编辑工作区生成文件——同一文件多处修改请用 `Edit(edits=[...])` 原子批量提交，独立的多文件读写尽量并行发出；`PluginSourceManager` 仅用于已安装的源码。
+3. 新装调用 `PluginInstall`，迭代调用 `PluginUpdate`。两者均检查 Python 和槽位入口，在 Node.js 可用时静态检查本地 ESM 导出，并返回运行状态。请检查警告与 `ui_slot_runtime.live_available` 后再判断是否已完成实时验证。
+   - **禁止浪费轮次**：不要再额外用 `Bash` 跑 `node --check` / `python -m py_compile`，不要每次 `PluginUpdate` 前都先调一次 `PluginValidate`，也不要在 `PluginInstall`/`PluginUpdate` 成功后立刻重复调 `PluginManager(action="inspect")`（仅在后续需要二次查看状态时再调）。
+   - 直接看返回中的 `loaded`、`enabled` 与 `ui_slot_runtime`；若槽位报错或错位，根据 `ui_slot_runtime.slots[].error` 和 `instances[].anchor` 定位修复，**不要手写 Playwright 探测脚本**反复冷启动浏览器查 DOM。
+   - 仅在不准备安装时单独调用 `PluginValidate`。失败安装可通过 `PluginSourceManager` 修复，重装前先从 `PluginManager(action="list")` 的 `failed_sources` 获取 id 并以 `kind="source"` 删除。
+4. 按下方贡献类型验收。静态校验或 FakeContext 脚本不等于宿主集成成功；
    如实报告加载失败、尚未验证的行为和需要重启的状态。
 
 不要使用废弃的 `activate(context)` 入口、创建 `plugin.json`，也不要写入废弃的 `custom-tools/.cyrene-tool-index.json`。独立文件必须导出 `plugin`；插件包目录必须从 `__init__.py`
@@ -763,7 +838,7 @@ setup 只注册服务和准备状态。确需异步应用初始化时，通过 `
 | 富通知 / 进度条 / 交互按钮 / 外部渠道 | `context.notifications` + `NOTIFICATION_CATEGORY`/`CHANNEL`/`INTERCEPTOR` | `PluginAuthoringGuide(topic="notifications")` |
 | 音效提示 / 自定义音频 / 语音朗读（TTS） | `sdk.audio`、`host_capabilities: ("audio",)`、`context.notifications.send(..., sound=...)`、后端 `context.services["voice"]` | `PluginAuthoringGuide(topic="audio")` |
 
-需要某个能力的完整代码模板与字段清单时，调用 `PluginAuthoringGuide({"topic": "<专题名>"})`（可选：`overlay_widget`、`ui_slots`、`runtime_observer`、`notifications`、`audio`、`plugin_view_v2`、`themes_settings`、`topbar_islands`）。
+需要多个能力的模板与字段清单时，直接一次调用 `PluginAuthoringGuide({"topics": ["ui_slots", "themes_settings", ...]})`（或单个 `topic`）批量拉取（可选：`overlay_widget`、`ui_slots`、`runtime_observer`、`notifications`、`audio`、`plugin_view_v2`、`themes_settings`、`topbar_islands`）。
 验收时直接调用 `PluginManager({"action": "inspect", "id": "<pack_id>"})` 查看注册与实时顶栏岛/槽位状态，调用 `PluginManager({"action": "call_rpc", "id": "<pack_id>", "method": "...", "args": {}})` 直接测试后端前端 RPC，无需翻日志或截屏绕路。
 
 生成文件保持精简：`tool.py` 导出 `TOOL_PLUGIN`，`model.py` 导出 `MODEL_PLUGIN`，

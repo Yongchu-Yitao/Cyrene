@@ -146,6 +146,9 @@ def test_example_deep_ui_pack_validates_and_runs_end_to_end(isolated_env: Path):
         assert asset_resp.status_code == 200
         assert "connect-src https://api.example.com" in asset_resp.headers["content-security-policy"]
 
+        revision = next(s["revision"] for s in status["workbench_ui_slots"] if s["pack_id"] == pack_id)
+        versioned = f"/api/plugins/packs/{pack_id}/esm-v/{revision}/ui/slots.mjs"
+        assert client.get(versioned).status_code == 403
         # Untrusted ESM slot & stylesheet are blocked by default
         assert client.get(f"/api/plugins/packs/{pack_id}/esm/ui/slots.mjs").status_code == 403
         assert client.get(f"/api/plugins/packs/{pack_id}/assets/ui/theme.css").status_code == 404
@@ -156,6 +159,8 @@ def test_example_deep_ui_pack_validates_and_runs_end_to_end(isolated_env: Path):
             json={"capabilities": ["ui_slots", "theme_stylesheet", "notification_interceptor"]},
         )
         assert trust_resp.status_code == 200
+        assert client.get(versioned).status_code == 200
+        assert client.get(versioned.replace(revision, "old")).status_code == 404
         assert client.get(f"/api/plugins/packs/{pack_id}/esm/ui/slots.mjs").status_code == 200
         assert client.get(f"/api/plugins/packs/{pack_id}/assets/ui/theme.css").status_code == 200
 
@@ -953,3 +958,422 @@ def test_inline_elevation_card_for_plugin_install_and_grant_permissions(
         assert is_pack_capability_trusted("capybara_pet", "ui_slots") is False
     finally:
         asyncio.run(host.shutdown())
+
+
+def test_plugin_slot_diagnostics_endpoint_and_live_inspect(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):
+    """Passive frontend slot error reporting + live ui_surface inspection feed PluginManager(inspect)."""
+    import json
+    from cyrene.core.plugin import PluginContext
+    from cyrene.plugins import WORKBENCH_UI_SLOT
+    from cyrene.plugins.builtin.cyrene_plugin_development import tools as dev_tools
+    from cyrene.plugins.slot_diagnostics import clear_all_slot_diagnostics
+    from cyrene.workbench.ui import ui_surface
+
+    clear_all_slot_diagnostics()
+    pack_dir = isolated_env / "packs" / "pet_slot"
+    (pack_dir / "ui").mkdir(parents=True)
+    (pack_dir / "ui" / "slots.mjs").write_text("export function register() { return { slots: {} }; }\n", encoding="utf-8")
+
+    pack = PluginPack(
+        id="pet_slot",
+        description="Slot diagnostics test pack",
+        plugins=(),
+        contributions=(
+            ExtensionContribution(
+                WORKBENCH_UI_SLOT,
+                WorkbenchUiSlotContribution(
+                    id="pet",
+                    entry="ui/slots.mjs",
+                    slots=("chat.composer.above",),
+                ),
+            ),
+        ),
+    )
+    app = FastAPI()
+    router = APIRouter()
+    registry = PluginRegistry()
+    registry.register_pack(pack, source=str(pack_dir))
+    host = PluginApplicationHost(
+        app=app,
+        registry=registry,
+        bot=None,
+        db_path=str(isolated_env / "wb.sqlite3"),
+        data_directory=isolated_env / "data",
+        plugin_directory=isolated_env / "packs",
+    )
+    host.attach(router)
+    set_application_plugin_scope(host)
+    register_plugin_routes(router, host)
+    app.include_router(router)
+    client = TestClient(app)
+    set_pack_trusted_capabilities("pet_slot", ["ui_slots"])
+    asyncio.run(host.startup())
+
+    try:
+        # 1. Passive error report is stored and exposed in PluginManager(inspect) when no live surface is open
+        resp = client.post(
+            "/api/plugins/packs/pet_slot/slot-diagnostics",
+            json={
+                "entry": "ui/slots.mjs",
+                "slot": "",
+                "status": "load_error",
+                "url": "/api/plugins/packs/pet_slot/esm/ui/slots.mjs?v=1",
+                "error": {"phase": "load", "name": "EvalError", "message": "Refused to evaluate string as JS"},
+            },
+        )
+        assert resp.status_code == 200 and resp.json()["ok"] is True
+
+        ctx = PluginContext(workspace=isolated_env, data={"ui_instance_id": "surface-test-1"})
+        monkeypatch.setattr(ui_surface, "list_active_instance_ids", lambda: [])
+
+        async def _no_surface(instance_id, method, args, *, timeout=8.0):
+            return {"ok": False, "error": "no_current_surface"}
+
+        monkeypatch.setattr(ui_surface, "request", _no_surface)
+        inspected = json.loads(asyncio.run(dev_tools.manage_plugins(
+            {"action": "inspect", "kind": "pack", "id": "pet_slot"}, ctx,
+        )))
+        assert inspected["ok"] is True
+        assert inspected["workbench_ui_slots"][0]["trusted"] is True
+        assert inspected["workbench_ui_slots"][0]["revision"]
+        slot_rt = inspected["ui_slot_runtime"]
+        assert slot_rt["live_available"] is False
+        assert slot_rt["source"] == "reported_only"
+        assert len(slot_rt["reported_errors"]) == 1
+        assert slot_rt["reported_errors"][0]["error"]["name"] == "EvalError"
+
+        # 2. Live surface response returns exact mounted geometry & anchor gap
+        async def _live_surface(instance_id, method, args, *, timeout=8.0):
+            assert instance_id == "surface-test-1"
+            assert method == "plugin.slots.inspect"
+            assert args["packId"] == "pet_slot"
+            assert args["expected"][0]["revision"] == inspected["workbench_ui_slots"][0]["revision"]
+            return {
+                "ok": True,
+                "safe_mode": False,
+                "slots": [
+                    {
+                        "id": "pet_slot/pet",
+                        "revision": args["expected"][0]["revision"],
+                        "pack_id": "pet_slot",
+                        "entry": "ui/slots.mjs",
+                        "slot": "chat.composer.above",
+                        "trusted": True,
+                        "status": "ready",
+                        "exported_slots": ["chat.composer.above"],
+                        "error": None,
+                        "mounted_count": 1,
+                        "instances": [
+                            {
+                                "visible": True,
+                                "rect": {"x": 450, "y": 600, "width": 140, "height": 34},
+                                "visual_rect": {"x": 450, "y": 545, "width": 140, "height": 89, "bottom": 634},
+                                "anchor": {"selector": ".wbc-composer-box", "gap_bottom_to_anchor_top": 0.0},
+                            }
+                        ],
+                    }
+                ],
+            }
+
+        monkeypatch.setattr(ui_surface, "request", _live_surface)
+        inspected_live = json.loads(asyncio.run(dev_tools.manage_plugins(
+            {"action": "inspect", "kind": "pack", "id": "pet_slot"}, ctx,
+        )))
+        live_rt = inspected_live["ui_slot_runtime"]
+        assert live_rt["live_available"] is True, live_rt
+        assert live_rt["source"] == "live_surface"
+        assert live_rt["slots"][0]["status"] == "ready"
+        assert live_rt["slots"][0]["instances"][0]["anchor"]["gap_bottom_to_anchor_top"] == 0.0
+
+        async def stale_surface(*args, **kwargs):
+            return {"ok": True, "slots": [{"status": "ready", "revision": "old"}]}
+
+        monkeypatch.setattr(ui_surface, "request", stale_surface)
+        stale = json.loads(asyncio.run(dev_tools.manage_plugins({"action": "inspect", "id": "pet_slot"}, ctx)))
+        assert stale["ui_slot_runtime"]["live_available"] is False
+        assert stale["ui_slot_runtime"]["surface_error"] == "slot_revision_mismatch"
+        ignored = client.post("/api/plugins/packs/pet_slot/slot-diagnostics", json={
+            "revision": "old", "status": "ready", "entry": "ui/slots.mjs",
+        })
+        assert ignored.json()["ignored"] is True
+
+        # 3. Reporting status=ready clears prior passive errors for that entry
+        cleared = client.post(
+            "/api/plugins/packs/pet_slot/slot-diagnostics",
+            json={"entry": "ui/slots.mjs", "slot": "", "status": "ready", "error": None},
+        )
+        assert cleared.status_code == 200 and cleared.json()["diagnostic"]["cleared"] is True
+
+        # 4. Unknown pack returns 404
+        missing = client.post("/api/plugins/packs/no_such_pack/slot-diagnostics", json={"status": "load_error"})
+        assert missing.status_code == 404
+    finally:
+        clear_all_slot_diagnostics()
+        asyncio.run(host.shutdown())
+
+
+def test_validation_checks_ui_slot_js_syntax_and_install_update_embed_inspect(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """PluginValidate/Install/Update catch JS syntax & missing register() and embed live inspect."""
+    import json
+    import shutil
+    from cyrene.core.plugin import PluginContext
+    from cyrene.plugins.builtin.cyrene_plugin_development import tools as dev_tools
+    from cyrene.workbench.ui import ui_surface
+
+    workspace = isolated_env / "ws"
+    workspace.mkdir()
+    plugins_root = isolated_env / "installed"
+    plugins_root.mkdir()
+    ctx = PluginContext(workspace=workspace, data={"language": "zh"})
+
+    # Scaffold overlay_widget pack
+    scaffolded = json.loads(asyncio.run(dev_tools.scaffold({
+        "path": "pet_fast",
+        "plugin_type": "overlay_widget",
+        "pack_id": "pet_fast",
+        "name": "Fast Pet",
+    }, ctx)))
+    assert scaffolded["ok"] is True
+
+    slots_path = workspace / "pet_fast" / "ui" / "slots.mjs"
+    original_js = slots_path.read_text(encoding="utf-8")
+
+    # 1. Missing register() export is rejected statically
+    slots_path.write_text("export function wrongName() { return {}; }\n", encoding="utf-8")
+    missing_export = validate_pack_directory(workspace / "pet_fast")
+    assert missing_export["ok"] is False
+    assert any("must export register(sdk)" in e for e in missing_export["errors"])
+
+    # 2. Node parses the module without executing plugin code.
+    if shutil.which("node"):
+        slots_path.write_text("export function register(sdk) { const x = ; }\n", encoding="utf-8")
+        bad_syntax = validate_pack_directory(workspace / "pet_fast")
+        assert bad_syntax["ok"] is False
+        assert any("syntax error" in e.lower() for e in bad_syntax["errors"])
+
+    # 3. Restore valid JS -> install & update embed runtime inspect snapshot in 1 step
+    slots_path.write_text(original_js, encoding="utf-8")
+    assert validate_pack_directory(workspace / "pet_fast")["ok"] is True
+
+    app = FastAPI()
+    router = APIRouter()
+    registry = PluginRegistry()
+    registry.load_directory(plugins_root)
+    host = PluginApplicationHost(
+        app=app, registry=registry, bot=None,
+        db_path=str(isolated_env / "wb.sqlite3"),
+        data_directory=isolated_env, plugin_directory=plugins_root,
+    )
+    host.attach(router)
+    set_application_plugin_scope(host)
+    asyncio.run(host.startup())
+    monkeypatch.setattr(ui_surface, "list_active_instance_ids", lambda: [])
+
+    try:
+        installed = json.loads(asyncio.run(dev_tools.install({"path": "pet_fast"}, ctx)))
+        assert installed["ok"] is True, installed
+        assert "workbench_ui_slots" in installed
+        assert len(installed["workbench_ui_slots"]) == 1
+        assert "ui_slot_runtime" in installed
+        assert "frontend_methods" in installed
+
+        # Iterative edit + single PluginUpdate returns updated inspect snapshot directly
+        slots_path.write_text(original_js + "\n// v2\n", encoding="utf-8")
+        updated = json.loads(asyncio.run(dev_tools.update_plugin(
+            {"id": "pet_fast", "path": "pet_fast"}, ctx,
+        )))
+        assert updated["ok"] is True, updated
+        assert "workbench_ui_slots" in updated
+        assert "ui_slot_runtime" in updated
+        v2 = updated["workbench_ui_slots"][0]["revision"]
+        assert installed["workbench_ui_slots"][0]["revision"] != v2
+        # Relative imports must have new URLs even when the entry is unchanged.
+        (slots_path.parent / "helper.mjs").write_text("export const title = 'v3';", encoding="utf-8")
+        updated_again = json.loads(asyncio.run(dev_tools.update_plugin({"id": "pet_fast", "path": "pet_fast"}, ctx)))
+        assert updated_again["workbench_ui_slots"][0]["revision"] != v2
+    finally:
+        asyncio.run(host.shutdown())
+
+
+def test_scaffold_custom_ui_slots_settings_and_batch_authoring_guide(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """PluginScaffold supports custom ui_slots & include_settings; PluginAuthoringGuide batches topics."""
+    import json
+    from cyrene.core.plugin import PluginContext
+    from cyrene.plugins.builtin.cyrene_plugin_development import tools as dev_tools
+    from cyrene.workbench.ui import ui_surface
+
+    ws = isolated_env / "ws"
+    ws.mkdir()
+    plugins_root = isolated_env / "installed"
+    plugins_root.mkdir()
+    ctx = PluginContext(workspace=ws, data={"language": "zh"})
+
+    # 1. Batch PluginAuthoringGuide topics fetch
+    batch = json.loads(asyncio.run(dev_tools.authoring_guide(
+        {"topics": ["ui_slots", "themes_settings", "runtime_observer"]}, ctx,
+    )))
+    assert batch["ok"] is True
+    assert batch["topics"] == ["ui_slots", "themes_settings", "runtime_observer"]
+    assert "settings_store.get" in batch["guides"]["themes_settings"]
+    assert "settings_changed" in batch["guides"]["runtime_observer"]
+
+    bad_batch = json.loads(asyncio.run(dev_tools.authoring_guide({"topics": ["ui_slots", "nope"]}, ctx)))
+    assert bad_batch["ok"] is False
+
+    # 2. Invalid ui_slot rejected immediately
+    bad_slot = json.loads(asyncio.run(dev_tools.scaffold({
+        "path": "bad_slot",
+        "plugin_type": "overlay_widget",
+        "pack_id": "bad_slot",
+        "name": "Bad Slot",
+        "ui_slots": ["nonexistent.slot"],
+    }, ctx)))
+    assert bad_slot["ok"] is False
+
+    for reserved in ("topbar.left", "chat.message.after", "chat.right_panel", "page.demo"):
+        rejected = json.loads(asyncio.run(dev_tools.scaffold({
+            "path": "reserved", "plugin_type": "overlay_widget", "pack_id": "reserved",
+            "name": "Reserved", "ui_slots": [reserved],
+        }, ctx)))
+        assert not rejected["ok"] and "shell.overlay" in rejected["error"]
+        assert not (ws / "reserved").exists()
+
+    # 3. Custom ui_slots + include_settings scaffolds, validates, installs, and exposes settings & slots
+    scaff = json.loads(asyncio.run(dev_tools.scaffold({
+        "path": "custom_slot_pack",
+        "plugin_type": "overlay_widget",
+        "pack_id": "custom_slot_pack",
+        "name": "Custom Slot",
+        "ui_slots": ["chat.composer.above", "sidebar.rail.top"],
+        "include_settings": True,
+    }, ctx)))
+    assert scaff["ok"] is True, scaff
+
+    # 4. include_settings on ui_plugin also scaffolds & validates cleanly
+    ui_scaff = json.loads(asyncio.run(dev_tools.scaffold({
+        "path": "ui_with_settings",
+        "plugin_type": "ui_plugin",
+        "pack_id": "ui_with_settings",
+        "name": "UI With Settings",
+        "include_settings": True,
+    }, ctx)))
+    assert ui_scaff["ok"] is True, ui_scaff
+
+    app = FastAPI()
+    router = APIRouter()
+    registry = PluginRegistry()
+    registry.load_directory(plugins_root)
+    host = PluginApplicationHost(
+        app=app, registry=registry, bot=None,
+        db_path=str(isolated_env / "wb.sqlite3"),
+        data_directory=isolated_env, plugin_directory=plugins_root,
+    )
+    host.attach(router)
+    set_application_plugin_scope(host)
+    asyncio.run(host.startup())
+    monkeypatch.setattr(ui_surface, "list_active_instance_ids", lambda: [])
+
+    try:
+        installed = json.loads(asyncio.run(dev_tools.install({"path": "custom_slot_pack"}, ctx)))
+        assert installed["ok"] is True, installed
+        assert installed["workbench_ui_slots"][0]["slots"] == ["chat.composer.above", "sidebar.rail.top"]
+        assert len(installed["workbench_settings_pages"]) == 1
+        assert "get_config" in installed["frontend_methods"]
+        rpc_res = json.loads(asyncio.run(dev_tools.manage_plugins({
+            "action": "call_rpc", "kind": "pack", "id": "custom_slot_pack", "method": "get_config", "args": {},
+        }, ctx)))
+        assert rpc_res["ok"] is True and rpc_res["result"] == {"enabled": True}
+        for enabled in (False, True):
+            settings_store.set_("custom_slot_pack_enabled_feature", enabled)
+            snapshot = json.loads(asyncio.run(dev_tools.manage_plugins({
+                "action": "call_rpc", "id": "custom_slot_pack", "method": "get_snapshot", "args": {},
+            }, ctx)))
+            assert snapshot["result"]["enabled"] is enabled
+    finally:
+        asyncio.run(host.shutdown())
+
+
+def test_slot_validation_resolves_reexports_without_running_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from cyrene.plugins import slot_validation
+
+    (tmp_path / "__init__.py").write_text('''
+def unrelated():
+    return WorkbenchUiSlotContribution(id="unused", entry="ui/not-real.mjs", slots=("shell.overlay",))
+
+SLOT = WorkbenchUiSlotContribution("widget", "ui/main.js", ("shell.overlay",))
+plugin_pack = PluginPack(id="demo", contributions=(ExtensionContribution(WORKBENCH_UI_SLOT, SLOT),))
+''', encoding="utf-8")
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    entry = ui / "main.js"
+    (ui / "impl.mjs").write_text('throw new Error("must not run"); export function register() {}', encoding="utf-8")
+    (ui / "unrelated.mjs").write_text('const invalid = ;', encoding="utf-8")
+    for valid in ('export * from "./impl.mjs"', 'export default { register() {} }',
+                  'const init = () => ({}); export { init as register };'):
+        entry.write_text(valid, encoding="utf-8")
+        result = validate_pack_directory(tmp_path)
+        assert result["ok"], result
+        if slot_validation.shutil.which("node"):
+            assert not any("Could not fully validate" in warning for warning in result["warnings"])
+    for invalid in ("export default {}", "// export function register() {}\nexport const wrong = 1;",
+                    'export const example = "export function register() {}";'):
+        entry.write_text(invalid, encoding="utf-8")
+        assert any("must export register" in error for error in validate_pack_directory(tmp_path)["errors"])
+    if slot_validation.shutil.which("node"):
+        entry.write_text("export default { wrong() {} }", encoding="utf-8")
+        assert not validate_pack_directory(tmp_path)["ok"]
+        entry.write_text('export * from "./impl.mjs"', encoding="utf-8")
+        (ui / "impl.mjs").write_text("export function wrong() {}", encoding="utf-8")
+        assert not validate_pack_directory(tmp_path)["ok"]
+    monkeypatch.setattr(slot_validation.shutil, "which", lambda name: None)
+    entry.write_text("export function register() {}", encoding="utf-8")
+    result = validate_pack_directory(tmp_path)
+    assert result["ok"] and any("Node.js unavailable" in warning for warning in result["warnings"])
+
+
+@pytest.mark.parametrize("slot", ["shell.overlay", "chat.composer.above"])
+def test_generated_widget_responds_to_enabled_setting(tmp_path: Path, slot: str):
+    import shutil
+    import subprocess
+
+    from cyrene.plugins.builtin.cyrene_plugin_development.scaffold_templates import build_extra_scaffold_files
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js required to render generated widgets")
+    files = build_extra_scaffold_files("overlay_widget", "widget", "Widget", "Widget", ui_slots=[slot], include_settings=True)
+    (tmp_path / "slots.mjs").write_text(files["ui/slots.mjs"], encoding="utf-8")
+    subprocess.run([node, "--input-type=module", "-e", """
+        import assert from "node:assert/strict";
+        import { register } from "./slots.mjs";
+        let snapshot = null, listener, resolveInitial, hook;
+        const sdk = {
+          packId: "widget",
+          storage: {get: (key, fallback) => fallback},
+          rpc: {call: () => new Promise(resolve => { resolveInitial = resolve; })},
+          events: {subscribe: fn => { listener = fn; }},
+          React: {
+            useState: initial => hook++ === 0
+              ? [snapshot, next => { snapshot = typeof next === "function" ? next(snapshot) : next; }]
+              : [typeof initial === "function" ? initial() : initial, () => {}],
+            useRef: current => ({current}),
+            useEffect: fn => { if (!listener) fn(); },
+            createElement: tag => tag,
+          },
+        };
+        const slotName = process.argv[1], Widget = register(sdk).slots[slotName];
+        function render() { hook = 0; return Widget({slotName}); }
+        assert.equal(render(), null);
+        listener({type: "plugin.widget.state", payload: {enabled: false}});
+        resolveInitial({enabled: true});
+        await Promise.resolve();
+        assert.equal(render(), null);
+        listener({type: "plugin.widget.state", payload: {enabled: true}});
+        assert.equal(render(), "div");
+        listener({type: "plugin.widget.state", payload: {enabled: false}});
+        assert.equal(render(), null);
+    """, slot], cwd=tmp_path, check=True, timeout=10)

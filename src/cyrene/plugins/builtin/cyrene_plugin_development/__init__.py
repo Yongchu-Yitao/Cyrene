@@ -7,6 +7,7 @@ from cyrene.core.plugin import Plugin, PluginPack
 
 from . import tools
 from .inspection import INSPECTION_PLUGIN
+from .scaffold_templates import SCAFFOLD_UI_SLOTS
 
 
 def _plugin(name, description, schema, handler, *, read_only, permission_boundary=None):
@@ -95,22 +96,29 @@ _HOOK = {
 plugin_pack = PluginPack(
     id="cyrene_plugin_development",
     description=(
-        "Scaffold, validate, install, reload, manage, and edit Cyrene Plugins and "
-        "PluginPacks, including standalone tools, providers, application "
-        "integrations, source files, and Hooks."
+        "Authoring guide and lifecycle tools for Cyrene Plugins, PluginPacks, and UI customizations "
+        "(themes, UI slots/widgets, topbar islands, full-page modules, settings pages, notifications, "
+        "tools, model providers, hooks, and application integrations). Call PluginAuthoringGuide first "
+        "when asked about UI customization capabilities or before creating a plugin."
     ),
     plugins=(
         INSPECTION_PLUGIN,
         _plugin(
             "PluginAuthoringGuide",
-            "Load the unified Cyrene PluginPack authoring, chat inline view, Workbench pane, and RPC contract.",
+            "Load the unified Cyrene PluginPack authoring, UI customization, chat inline view, Workbench pane, and RPC contract. Supports fetching one topic or multiple topics in a single call.",
             {
                 "type": "object",
                 "properties": {
                     "topic": {
                         "type": "string",
                         "enum": list(tools.GUIDE_TOPICS),
-                        "description": "Optional focused topic for copy-pasteable templates (defaults to overview).",
+                        "description": "Optional single focused topic for copy-pasteable templates (defaults to overview).",
+                    },
+                    "topics": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": list(tools.GUIDE_TOPICS)},
+                        "minItems": 1,
+                        "description": "Optional list of topics to load together in one call (e.g. ['ui_slots', 'themes_settings', 'audio']).",
                     },
                 },
                 "additionalProperties": False,
@@ -120,7 +128,7 @@ plugin_pack = PluginPack(
         ),
         _plugin(
             "PluginScaffold",
-            "Create any supported Plugin source: standalone tool, tool pack, model Provider, context Hook, application service, sandboxed UI with optional chat inline views, or a full composable pack.",
+            "Create any supported Plugin source: standalone tool, tool pack, model Provider, context Hook, application service, sandboxed UI with optional chat inline views, UI slot widget (custom slots), theme pack, workbench page, or a full composable pack.",
             {
                 "type": "object",
                 "properties": {
@@ -133,6 +141,16 @@ plugin_pack = PluginPack(
                     "plugin_name": {"type": "string", "minLength": 1, "description": "Optional executable tool identifier."},
                     "model_plugin_name": {"type": "string", "minLength": 1, "description": "Optional executable model Provider identifier."},
                     "provider_id": {"type": "string", "minLength": 1, "description": "Optional model Provider catalog id."},
+                    "ui_slots": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": list(SCAFFOLD_UI_SLOTS)},
+                        "minItems": 1,
+                        "description": "For overlay_widget, optional list of target WORKBENCH_UI_SLOT names (defaults to ['shell.overlay']; e.g. ['chat.composer.above'], ['sidebar.rail.top']).",
+                    },
+                    "include_settings": {
+                        "type": "boolean",
+                        "description": "Optional. When true on overlay_widget, application_plugin, ui_plugin, or full_pack, also scaffolds a native WORKBENCH_SETTINGS_PAGE + PluginSettingsContribution.",
+                    },
                 },
                 "required": ["path", "plugin_type", "pack_id", "name"],
                 "additionalProperties": False,
@@ -252,8 +270,14 @@ plugin_pack = PluginPack(
     ),
     metadata={
         "i18n": {
-            "en": {"name": "Plugin development", "description": "Create, validate, install, and reload editable Cyrene PluginPacks."},
-            "zh": {"name": "插件开发", "description": "创建、验证、安装并重载可编辑的 Cyrene PluginPack。"},
+            "en": {
+                "name": "Plugin development",
+                "description": "Authoring guide and tools for Cyrene PluginPacks and UI customizations (themes, UI slots, widgets, settings pages, notifications, tools, hooks).",
+            },
+            "zh": {
+                "name": "插件开发",
+                "description": "Cyrene 插件与界面自定义（主题、界面槽位/挂件、顶栏岛、设置页、通知、工具、Hook）的开发指南与全生命周期工具。",
+            },
         }
     },
 )

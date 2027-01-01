@@ -80,9 +80,8 @@ from .ui_contributions import (
     serialize_workbench_settings_page,
     serialize_workbench_shortcut,
     serialize_workbench_theme,
-    serialize_workbench_ui_slot,
 )
-from .asset_paths import resolve_frontend_asset_path, resolve_frontend_esm_path
+from .asset_paths import esm_revision, resolve_frontend_asset_path, resolve_frontend_esm_path, workbench_ui_slots
 from .notifications import PluginNotificationHandle, get_notification_hub
 from .runtime_observer import PluginRuntimeObserver, get_runtime_event_registry
 from .trust import is_pack_capability_trusted
@@ -439,6 +438,7 @@ class PluginApplicationHost:
             seed_error = exc
         try:
             failures = self.registry.refresh_directory(self.plugin_directory)
+            esm_revision.cache_clear()
             self.load_failures = tuple(failures)
             await self._reconcile_hot_reloads()
             bump = getattr(self, "_bump_state_revision", None)
@@ -804,11 +804,7 @@ class PluginApplicationHost:
                 serialize_message_decorator(pack, value)
                 for value in pack.extensions.values(MESSAGE_DECORATOR)
             )
-            slots_trusted = is_pack_capability_trusted(pack.id, "ui_slots")
-            ui_slots.extend(
-                serialize_workbench_ui_slot(pack, value, trusted=slots_trusted)
-                for value in pack.extensions.values(WORKBENCH_UI_SLOT)
-            )
+            ui_slots.extend(workbench_ui_slots(self.registry, pack))
         return {
             "views": views,
             "project_tools": project_tools,

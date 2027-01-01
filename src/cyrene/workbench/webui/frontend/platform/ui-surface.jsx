@@ -1556,20 +1556,17 @@ async function waitForCursorAnimations(root, state, cursorElement, pressMs, resu
   }
 
   async function handleHostRequest(method, args) {
-    if (method === "snapshot") return snapshot(args || {});
-    if (method === "act") return act(args || {});
-    if (method === "terminal.current") {
-      var currentBridge = root.CyreneTerminalSurface;
-      return currentBridge && typeof currentBridge.current === "function"
-        ? currentBridge.current()
-        : { ok: false, error: "terminal_surface_unavailable" };
+    args = args || {};
+    if (method === "snapshot") return snapshot(args);
+    if (method === "act") return act(args);
+    if (method === "plugin.slots.inspect") {
+      return platform.pluginSlots?.inspectSlots?.(args.packId, args.expected)
+        ?? { ok: false, error: "plugin_slots_service_unavailable" };
     }
-    if (method === "terminal.show") {
-      var showBridge = root.CyreneTerminalSurface;
-      return showBridge && typeof showBridge.show === "function"
-        ? showBridge.show(args && args.terminalId, args && args.side)
-        : { ok: false, error: "terminal_surface_unavailable" };
-    }
+    var terminal = root.CyreneTerminalSurface;
+    var unavailable = { ok: false, error: "terminal_surface_unavailable" };
+    if (method === "terminal.current") return terminal?.current?.() ?? unavailable;
+    if (method === "terminal.show") return terminal?.show?.(args.terminalId, args.side) ?? unavailable;
     if (method === "terminal.control") {
       var terminalId = String(args && args.terminalId || "");
       var terminalElement = null;

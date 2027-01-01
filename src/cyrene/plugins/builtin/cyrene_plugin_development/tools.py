@@ -44,6 +44,7 @@ from .scaffold_templates import (
     apply_install_permissions,
     build_extra_scaffold_files,
     dispatch_runtime_manage_action,
+    inspect_pack_runtime_async,
     install_permission_boundary as install_permission_boundary,
     manage_plugins_permission_boundary as manage_plugins_permission_boundary,
 )
@@ -313,6 +314,57 @@ __all__ = ["setup_context"]
 '''
 
 
+def _ui_contributions(
+    name: str, description: str, metadata_lines: list[str], include_ui: bool, include_settings: bool,
+) -> tuple[list[str], list[str]]:
+    plugin_imports: list[str] = []
+    contrib_items: list[str] = []
+    if include_ui:
+        plugin_imports.extend([
+            "WORKBENCH_SURFACE",
+            "WorkbenchSurfaceContribution",
+            "WorkbenchSurfaceRenderer",
+        ])
+        metadata_lines.extend([
+            '"frontend_views": ({',
+            f'    "id": "main", "entry": "ui/index.html", "title": {name!r},',
+            f'    "i18n": {{"en": {{"title": {name!r}}}, "zh": {{"title": {name!r}}}}},',
+            "},),",
+            '"project_tools": ({',
+            f'    "id": "main", "view": "main", "title": {name!r},',
+            '    "subtitle": "Plugin view", "icon_text": "◇",',
+            f'    "i18n": {{"en": {{"title": {name!r}, "subtitle": "Plugin view"}}, "zh": {{"title": {name!r}, "subtitle": "插件视图"}}}},',
+            "},),",
+        ])
+        contrib_items.append(
+            "ExtensionContribution(WORKBENCH_SURFACE, WorkbenchSurfaceContribution(\n"
+            f"        id=\"main\",\n"
+            f"        title={name!r},\n"
+            "        renderer=WorkbenchSurfaceRenderer(\"plugin_view\", \"main\"),\n"
+            "        resource_kinds=(\"file\", \"directory\",),\n"
+            "        preferred_side=\"right\",\n"
+            "    ))"
+        )
+    if include_settings:
+        plugin_imports.extend([
+            "WORKBENCH_SETTINGS_PAGE",
+            "WorkbenchSettingsPageContribution",
+        ])
+        settings_en = f"{name} Settings"
+        settings_zh = f"{name} 设置"
+        contrib_items.append(
+            "ExtensionContribution(WORKBENCH_SETTINGS_PAGE, WorkbenchSettingsPageContribution(\n"
+            "        id=\"preferences\",\n"
+            f"        title={settings_en!r},\n"
+            f"        description={description!r},\n"
+            "        icon_name=\"settings\",\n"
+            "        order=50,\n"
+            f"        i18n={{\"en\": {{\"title\": {settings_en!r}}}, \"zh\": {{\"title\": {settings_zh!r}}}}},\n"
+            "    ))"
+        )
+    return plugin_imports, contrib_items
+
+
 def _initializer_source(
     pack_id: str,
     name: str,
@@ -323,6 +375,7 @@ def _initializer_source(
     include_context: bool,
     include_application: bool,
     include_ui: bool,
+    include_settings: bool = False,
 ) -> str:
     imports = ["from cyrene.core.plugin import PluginPack"]
     plugin_names: list[str] = []
@@ -347,38 +400,20 @@ def _initializer_source(
         f'    "zh": {{"name": {name!r}, "description": {description!r}}},',
         "},",
     ]
-    if include_ui:
+    plugin_imports, contrib_items = _ui_contributions(name, description, metadata_lines, include_ui, include_settings)
+    if contrib_items:
         imports[0] = "from cyrene.core.plugin import ExtensionContribution, PluginPack"
-        imports.append(
-            "from cyrene.plugins import WORKBENCH_SURFACE, WorkbenchSurfaceContribution, WorkbenchSurfaceRenderer"
-        )
-        metadata_lines.extend([
-            '"frontend_views": ({',
-            f'    "id": "main", "entry": "ui/index.html", "title": {name!r},',
-            f'    "i18n": {{"en": {{"title": {name!r}}}, "zh": {{"title": {name!r}}}}},',
-            "},),",
-            '"project_tools": ({',
-            f'    "id": "main", "view": "main", "title": {name!r},',
-            '    "subtitle": "Plugin view", "icon_text": "◇",',
-            f'    "i18n": {{"en": {{"title": {name!r}, "subtitle": "Plugin view"}}, "zh": {{"title": {name!r}, "subtitle": "插件视图"}}}},',
-            "},),",
-        ])
+        imports.append(f"from cyrene.plugins import {', '.join(plugin_imports)}")
     setup = "setup_context" if include_context else "None"
     application_setup = "setup_application" if include_application else "None"
     plugins = ", ".join(plugin_names)
     if len(plugin_names) == 1:
         plugins += ","
-    contributions = (
-        "(ExtensionContribution(WORKBENCH_SURFACE, WorkbenchSurfaceContribution(\n"
-        "        id=\"main\",\n"
-        "        title=" + repr(name) + ",\n"
-        "        renderer=WorkbenchSurfaceRenderer(\"plugin_view\", \"main\"),\n"
-        "        resource_kinds=(\"file\", \"directory\",),\n"
-        "        preferred_side=\"right\",\n"
-        "    )),)"
-        if include_ui
-        else "()"
-    )
+    if contrib_items:
+        joined = ",\n    ".join(contrib_items)
+        contributions = f"({joined},)"
+    else:
+        contributions = "()"
     return f'''"""PluginPack generated by Cyrene."""
 
 {chr(10).join(imports)}
@@ -400,15 +435,45 @@ __all__ = {exports!r}
 '''
 
 
-def _application_source(pack_id: str, *, include_ui: bool) -> str:
+def _application_source(pack_id: str, *, include_ui: bool, include_settings: bool = False) -> str:
     frontend_registration = (
         '    context.provide_frontend_method("ping", ping)\n'
         if include_ui
         else ""
     )
+    settings_imports = ""
+    settings_block = ""
+    if include_settings:
+        setting_key = f"{pack_id.replace('-', '_')}_enabled_feature"
+        settings_imports = (
+            "\nfrom cyrene.platform import settings_store\n"
+            "from cyrene.platform.settings_service import PluginSettingsContribution, plugin_setting_spec\n"
+            f"\nSETTINGS_TAB_ID = {f'plugin:{pack_id}/preferences'!r}\n"
+            f"SETTING_ENABLED = {setting_key!r}\n"
+        )
+        settings_block = (
+            f"    context.provide(\n"
+            f"        {f'{pack_id}.settings'!r},\n"
+            f"        PluginSettingsContribution(\n"
+            f"            specs=(\n"
+            f"                plugin_setting_spec(\n"
+            f"                    SETTING_ENABLED,\n"
+            f"                    \"boolean\",\n"
+            f"                    True,\n"
+            f"                    namespace=\"runtime\",\n"
+            f"                    tab=SETTINGS_TAB_ID,\n"
+            f"                    ui={{\"label\": \"Enable feature\", \"i18n\": {{\"zh\": {{\"label\": \"启用功能\"}}}}}},\n"
+            f"                ),\n"
+            f"            ),\n"
+            f"        ),\n"
+            f"    )\n\n"
+            f"    async def get_config(_args, _request_context):\n"
+            f"        return {{\"enabled\": bool(settings_store.get(SETTING_ENABLED, True))}}\n\n"
+            f"    context.provide_frontend_method(\"get_config\", get_config)\n"
+        )
     return f'''"""Application contribution for the PluginPack."""
 
-from cyrene.plugins.context import PluginApplicationContext
+from cyrene.plugins.context import PluginApplicationContext{settings_imports}
 
 
 async def ping(arguments, request_context):
@@ -425,7 +490,7 @@ async def shutdown() -> None:
 
 def setup_application(context: PluginApplicationContext) -> None:
     # Keep setup synchronous; register async initialization with on_startup.
-    @context.router.get({f'/{pack_id}/status'!r})
+{settings_block}    @context.router.get({f'/{pack_id}/status'!r})
     async def status():
         return {{"ok": True}}
 
@@ -489,6 +554,44 @@ def _ui_source(name: str) -> str:
 
 async def authoring_guide(arguments: dict[str, Any], _context: PluginContext) -> str:
     lang = "zh" if plugin_language(_context) == "zh" else "en"
+    raw_topics = (arguments or {}).get("topics")
+    if isinstance(raw_topics, list) and raw_topics:
+        guides: dict[str, str] = {}
+        unknown: list[str] = []
+        ordered: list[str] = []
+        for item in raw_topics:
+            key = str(item or "").strip().lower()
+            if not key or key in guides:
+                continue
+            if key in {"overview", "all"}:
+                guides["overview"] = AUTHORING_GUIDE_ZH if lang == "zh" else AUTHORING_GUIDE
+                ordered.append("overview")
+            else:
+                detail = get_topic_guide(key, lang)
+                if detail is None:
+                    unknown.append(key)
+                else:
+                    guides[key] = detail
+                    ordered.append(key)
+        if unknown:
+            return _json({
+                "ok": False,
+                "error": plugin_localized(
+                    _context,
+                    "Unknown topics: {topics}. Available: {avail}",
+                    "未知专题：{topics}。可选值：{avail}",
+                    topics=", ".join(unknown),
+                    avail=", ".join(GUIDE_TOPICS),
+                ),
+                "available_topics": list(GUIDE_TOPICS),
+            })
+        return _json({
+            "ok": True,
+            "protocol": "PluginPack",
+            "topics": ordered,
+            "available_topics": list(GUIDE_TOPICS),
+            "guides": guides,
+        })
     topic = str((arguments or {}).get("topic") or "overview").strip().lower()
     if topic and topic not in {"overview", "all"}:
         detail = get_topic_guide(topic, lang)
@@ -538,6 +641,28 @@ def _write_pack_scaffold(
     })
 
 
+def _scaffold_option_error(plugin_type: str, arguments: dict[str, Any], context: PluginContext) -> str | None:
+    inline_view = arguments.get("chat_inline_view") is True
+    if inline_view and plugin_type not in {"ui_plugin", "full_pack"}:
+        return _json({"ok": False, "error": plugin_localized(
+            context, "chat_inline_view requires ui_plugin or full_pack.",
+            "chat_inline_view 仅适用于 ui_plugin 或 full_pack。",
+        )})
+    ui_slots = arguments.get("ui_slots")
+    if ui_slots is not None and plugin_type != "overlay_widget":
+        return _json({"ok": False, "error": plugin_localized(
+            context, "ui_slots requires plugin_type='overlay_widget'.",
+            "ui_slots 仅适用于 plugin_type='overlay_widget'。",
+        )})
+    include_settings = arguments.get("include_settings") is True
+    if include_settings and plugin_type not in {"overlay_widget", "application_plugin", "ui_plugin", "full_pack", "workbench_page"}:
+        return _json({"ok": False, "error": plugin_localized(
+            context, "include_settings requires an application-capable pack type.",
+            "include_settings 仅适用于带应用后端的插件包类型。",
+        )})
+    return None
+
+
 async def scaffold(arguments: dict[str, Any], context: PluginContext) -> str:
     target = resolve_workspace_path(str(arguments.get("path") or ""), context)
     plugin_type = str(arguments.get("plugin_type") or "").strip()
@@ -548,12 +673,9 @@ async def scaffold(arguments: dict[str, Any], context: PluginContext) -> str:
             "plugin_type 必须是以下值之一：{values}",
             values=", ".join(SCAFFOLD_TYPES),
         )})
-    inline_view = arguments.get("chat_inline_view") is True
-    if inline_view and plugin_type not in {"ui_plugin", "full_pack"}:
-        return _json({"ok": False, "error": plugin_localized(
-            context, "chat_inline_view requires ui_plugin or full_pack.",
-            "chat_inline_view 仅适用于 ui_plugin 或 full_pack。",
-        )})
+    option_error = _scaffold_option_error(plugin_type, arguments, context)
+    if option_error:
+        return option_error
     pack_id = str(arguments.get("pack_id") or "").strip()
     name = str(arguments.get("name") or pack_id).strip()
     description = str(arguments.get("description") or name).strip()
@@ -607,8 +729,27 @@ async def scaffold(arguments: dict[str, Any], context: PluginContext) -> str:
     root = target
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         return _json({"ok": False, "error": plugin_localized(context, "The scaffold target must be new or empty.", "脚手架目标必须是新目录或空目录。")})
+    return _scaffold_pack(root, plugin_type, pack_id, name, description, tool_name, model_name, provider_id, arguments, context)
+
+
+def _scaffold_pack(
+    root: Path, plugin_type: str, pack_id: str, name: str, description: str,
+    tool_name: str, model_name: str, provider_id: str, arguments: dict[str, Any], context: PluginContext,
+) -> str:
+    inline_view = arguments.get("chat_inline_view") is True
+    include_settings = arguments.get("include_settings") is True
     if plugin_type in EXTRA_SCAFFOLD_TYPES:
-        files = build_extra_scaffold_files(plugin_type, pack_id, name, description)
+        try:
+            files = build_extra_scaffold_files(
+                plugin_type,
+                pack_id,
+                name,
+                description,
+                ui_slots=arguments.get("ui_slots"),
+                include_settings=include_settings,
+            )
+        except ValueError as exc:
+            return _json({"ok": False, "error": str(exc)})
         return _write_pack_scaffold(root, files, plugin_type, context)
     flags = {
         "tool_pack": (True, False, False, False, False),
@@ -627,6 +768,7 @@ async def scaffold(arguments: dict[str, Any], context: PluginContext) -> str:
             include_context=include_context,
             include_application=include_application,
             include_ui=include_ui,
+            include_settings=include_settings,
         ),
     }
     if include_tool:
@@ -636,7 +778,7 @@ async def scaffold(arguments: dict[str, Any], context: PluginContext) -> str:
     if include_context:
         files["context.py"] = _context_source(pack_id, name)
     if include_application:
-        files["application.py"] = _application_source(pack_id, include_ui=include_ui)
+        files["application.py"] = _application_source(pack_id, include_ui=include_ui, include_settings=include_settings)
     if include_ui:
         files["ui/index.html"] = _ui_source(name)
     return _write_pack_scaffold(root, files, plugin_type, context)
@@ -670,6 +812,48 @@ def _failed_sources(host: Any) -> list[dict[str, Any]]:
     return entries
 
 
+_INSPECT_SUMMARY_FIELDS = (
+    "frontend_methods",
+    "frontend_views",
+    "topbar_islands",
+    "topbar_island_states",
+    "workbench_ui_slots",
+    "workbench_pages",
+    "workbench_themes",
+    "workbench_settings_pages",
+    "notification_categories",
+    "notification_channels",
+    "ui_slot_runtime",
+)
+
+
+async def _attach_pack_runtime_inspect(
+    host: Any,
+    result: dict[str, Any],
+    context: PluginContext,
+) -> dict[str, Any]:
+    """Enrich successful pack install/update results with a live runtime inspect snapshot."""
+    if not result.get("ok") or host is None:
+        return result
+    pack_id = str(result.get("identity") or result.get("id") or "").strip()
+    if not pack_id:
+        return result
+    if not any(p.id == pack_id for p in host.registry.list_packs()):
+        return result
+    if not callable(getattr(host, "workbench_contributions", None)):
+        return result
+    from cyrene.plugins.native_runtime import run_context_value
+    ui_instance_id = str(run_context_value(context, "ui_instance_id") or "").strip()
+    inspected = await inspect_pack_runtime_async(host, pack_id, ui_instance_id=ui_instance_id)
+    if not inspected.get("ok"):
+        return result
+    enriched = dict(result)
+    for field in _INSPECT_SUMMARY_FIELDS:
+        if field in inspected:
+            enriched[field] = inspected[field]
+    return enriched
+
+
 async def install(arguments: dict[str, Any], context: PluginContext) -> str:
     from cyrene.plugins.installation import install_source
 
@@ -679,6 +863,8 @@ async def install(arguments: dict[str, Any], context: PluginContext) -> str:
     result = await apply_install_permissions(
         host, source, result, grant_permissions=arguments.get("grant_permissions", True) is not False,
     )
+    if result.get("ok") and result.get("source_type") == "pack":
+        result = await _attach_pack_runtime_inspect(host, result, context)
     result = _localized_validation(result, context)
     messages = {
         "The Plugin application host is unavailable.": "Plugin 应用宿主当前不可用。",
@@ -696,8 +882,11 @@ async def update_plugin(arguments: dict[str, Any], context: PluginContext) -> st
     try:
         source = resolve_workspace_path(str(arguments.get("path") or ""), context)
         host = application_plugin_scope()
-        result = await update_source(host, source, str(arguments.get("id") or ""))
+        pack_id = str(arguments.get("id") or "")
+        result = await update_source(host, source, pack_id)
         result = append_update_permission_status(host, result)
+        if result.get("ok"):
+            result = await _attach_pack_runtime_inspect(host, result, context)
     except (ValueError, OSError, BadZipFile) as exc:
         result = {"ok": False, "error": str(exc)}
     return _json(_localized_validation(result, context))
@@ -769,7 +958,7 @@ async def manage_plugins(arguments: dict[str, Any], context: PluginContext) -> s
     kind = str(arguments.get("kind") or "").strip().lower()
     identity = str(arguments.get("id") or "").strip()
     registry = host.registry
-    runtime_reply = await dispatch_runtime_manage_action(action, host, arguments)
+    runtime_reply = await dispatch_runtime_manage_action(action, host, arguments, context=context)
     if runtime_reply is not None:
         return _json(runtime_reply)
     if action == "list":

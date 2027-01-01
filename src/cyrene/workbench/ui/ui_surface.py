@@ -165,4 +165,24 @@ async def request(ui_instance_id: str, method: str, args: dict[str, Any], *, tim
     return await asyncio.wrap_future(concurrent)
 
 
-__all__ = ["SurfaceConnection", "receive", "register", "request", "unregister", "update_split_snapshot"]
+def list_active_instance_ids() -> list[str]:
+    """Return open UI surface instance ids ordered from newest to oldest."""
+    with _lock:
+        active = [
+            instance_id
+            for instance_id, conn in _connections.items()
+            if conn is not None and not conn.closed
+        ]
+    active.reverse()
+    return active
+
+
+__all__ = [
+    "SurfaceConnection",
+    "list_active_instance_ids",
+    "receive",
+    "register",
+    "request",
+    "unregister",
+    "update_split_snapshot",
+]
