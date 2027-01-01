@@ -1,11 +1,41 @@
 """Durable notifications must not wait behind unrelated device I/O."""
 
 import asyncio
+import sqlite3
 
 import pytest
 
 from cyrene.plugins.builtin.session_management.service import SessionManagementService
 from test_session_management import Host, create
+
+
+def test_notification_wake_observes_committed_rows(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.session_management import store as store_module
+
+    store = store_module.Store(tmp_path / "queue.db")
+    observed = []
+
+    def on_commit(path):
+        with sqlite3.connect(path) as db:
+            observed.append(db.execute("SELECT id FROM notifications").fetchall())
+
+    monkeypatch.setattr(store_module, "notify_database_commit", on_commit)
+    store.notify("completion", "owner", "task", {"event": {"status": "completed"}})
+    assert observed == [[("completion",)]]
+
+
+def test_rolled_back_notification_does_not_wake_readers(tmp_path, monkeypatch):
+    from cyrene.plugins.builtin.session_management import store as store_module
+
+    store = store_module.Store(tmp_path / "queue.db")
+    wakes = []
+    monkeypatch.setattr(store_module, "notify_database_commit", wakes.append)
+    with pytest.raises(RuntimeError, match="rollback"):
+        with store.connect() as db:
+            store._insert_notification(db, "rolled-back", "owner", "task", {})
+            raise RuntimeError("rollback")
+    assert wakes == []
+    assert store.notifications() == []
 
 
 @pytest.mark.asyncio

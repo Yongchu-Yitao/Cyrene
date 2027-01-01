@@ -1253,13 +1253,11 @@ def test_send_user_discussion_message_records_transcript_and_wakes_peers(tmp_pat
             assert sent["message"]["type"] == "user"
             assert set(sent["delivered"]) == {"rt_host", "rt_p1"}
 
-            # Follow-up background drive wakes both participants cleanly.
-            deadline = asyncio.get_running_loop().time() + 5.0
-            while (
-                (not received_by["rt_host"] or not received_by["rt_p1"])
-                and asyncio.get_running_loop().time() < deadline
-            ):
-                await asyncio.sleep(0.02)
+            # Wait for the automatically scheduled drive, not an arbitrary
+            # observation window that can close while CI is still draining.
+            followup = manager._followup_task
+            assert followup is not None
+            await asyncio.wait_for(asyncio.shield(followup), timeout=15.0)
 
             assert any("long-term trade impact" in item for item in received_by["rt_host"])
             assert any("long-term trade impact" in item for item in received_by["rt_p1"])

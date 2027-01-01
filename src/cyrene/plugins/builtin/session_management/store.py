@@ -105,8 +105,11 @@ class Store:
         ) as db:
             changes_before = db.total_changes if write else 0
             yield db
-            if write and db.total_changes > changes_before:
-                notify_database_commit(self.path)
+            changed = write and db.total_changes > changes_before
+        # Readers woken on another thread must see the committed rows. The
+        # pooled connection commits when its context exits, not at yield.
+        if changed:
+            notify_database_commit(self.path)
 
     def is_managed_session(self, target):
         rev = database_revision(self.path)

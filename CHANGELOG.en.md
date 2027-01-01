@@ -16,6 +16,10 @@
 
 - Improved the composer background when opening, closing, or swapping split panes, reducing chat text showing sharply through the input during transitions and making transparency blend more consistently with the panel surface.
 
+#### 3. Task completion notifications
+
+- Improved timely delivery of task completion notifications, reducing notices that are recorded but appear only after a later refresh.
+
 ## [0.9.5.5] - 2027-01-02
 
 ### Features and interface updates
