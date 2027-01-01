@@ -3,6 +3,7 @@
 
 import { matchPluginMention, pluginMentionChoices } from "./plugin-mentions.mjs"
 import { isEntryFailed, resolveToolInvocation } from "./trace-presentation.mjs"
+import { composerTarget, formatComposerChip, registerComposerBridge } from "../../platform/composer-bridge.mjs"
 import { PluginFrontendService, PluginView, pluginLocalizedField } from "../../platform/plugins.jsx"
 import { WorkbenchIcon } from "../../shared/icons/icon-registry.jsx"
 import { workbenchServices } from "../../shared/runtime/services.jsx"
@@ -96,7 +97,28 @@ function usePluginMentions(draft, projectId, chatId) {
     ? result.choices : [];
 }
 
-function WbcPluginComposerItems({ projectId, chatId, draftRef, setDraft, onInsertText }) {
+function applyComposerDraftCommand(detail, handle) {
+  if (!detail || typeof detail !== "object") return;
+  var payload = detail.payload && typeof detail.payload === "object" ? detail.payload : {};
+  if (detail.kind === "insert_text" && typeof payload.text === "string" && payload.text) {
+    handle.insertText(payload.text);
+  } else if (detail.kind === "set_draft" && typeof payload.text === "string") {
+    handle.setDraft(payload.text);
+  } else if (detail.kind === "attach_chip") {
+    var token = formatComposerChip(payload);
+    if (token) handle.insertText(token);
+  } else if (detail.kind === "focus") {
+    handle.focus();
+  }
+}
+
+function WbcPluginComposerAbove({ projectId, chatId }) {
+  usePluginRegistryTick();
+  if (!hasNamedSlot("chat.composer.above")) return null;
+  return renderNamedSlot("chat.composer.above", { projectId: projectId, chatId: chatId });
+}
+
+function WbcPluginComposerItems({ projectId, chatId, draftRef, setDraft, onInsertText, taRef }) {
   usePluginRegistryTick();
   var [toggles, setToggles] = useExtState({});
   var contrib = safeContrib();
@@ -104,20 +126,36 @@ function WbcPluginComposerItems({ projectId, chatId, draftRef, setDraft, onInser
   var buttons = items.filter(function (i) { return i.kind === "toggle" || i.kind === "action"; });
 
   useExtEffect(function () {
+    var element = taRef?.current?.closest?.(".wbc-composer");
+    var handle = {
+      element, projectId, chatId,
+      getDraft: function () { return String(draftRef && draftRef.current || ""); },
+      setDraft: function (text) {
+        if (draftRef) draftRef.current = text;
+        if (typeof setDraft === "function") setDraft(text);
+      },
+      insertText: function (text) {
+        if (typeof onInsertText === "function") { onInsertText(text); return; }
+        if (draftRef && typeof setDraft === "function") {
+          var next = (draftRef.current ? draftRef.current + " " : "") + text;
+          draftRef.current = next;
+          setDraft(next);
+        }
+      },
+      focus: function () {
+        if (taRef && taRef.current && typeof taRef.current.focus === "function") taRef.current.focus();
+      },
+    };
+    var unregister = registerComposerBridge(handle, element);
     function onDraftCommand(event) {
-      var detail = event && event.detail;
-      var text = detail && detail.payload && detail.payload.text;
-      if (!detail || detail.kind !== "insert_text" || typeof text !== "string" || !text) return;
-      if (typeof onInsertText === "function") { onInsertText(text); return; }
-      if (draftRef && typeof setDraft === "function") {
-        var next = (draftRef.current ? draftRef.current + " " : "") + text;
-        draftRef.current = next;
-        setDraft(next);
-      }
+      if (composerTarget(event.detail) === handle) applyComposerDraftCommand(event.detail, handle);
     }
     window.addEventListener("cyrene:composer-draft-command", onDraftCommand);
-    return function () { window.removeEventListener("cyrene:composer-draft-command", onDraftCommand); };
-  }, [onInsertText, draftRef, setDraft]);
+    return function () {
+      unregister();
+      window.removeEventListener("cyrene:composer-draft-command", onDraftCommand);
+    };
+  }, [onInsertText, draftRef, setDraft, taRef, projectId, chatId]);
 
   function onClickItem(item) {
     if (item.kind === "toggle") {
@@ -247,6 +285,7 @@ function WbcPluginToolResultView({ renderer, toolName, result, projectId, instan
 export {
   usePluginMentions,
   usePluginToolResults,
+  WbcPluginComposerAbove,
   WbcPluginComposerItems,
   WbcPluginMenuItems,
   WbcPluginMessageDecorators,

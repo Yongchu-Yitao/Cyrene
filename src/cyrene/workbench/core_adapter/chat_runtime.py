@@ -37,9 +37,28 @@ def shared_context_router_for(runtime: Any, state_root: Path) -> ContextStoreRou
         router = routers.get(key)
         if router is not None and not getattr(router, "_closed", False):
             return router
-        router = ContextStoreRouter(context_dir, max_open_trees=64)
+        router = ContextStoreRouter(context_dir, max_open_trees=24)
         routers[key] = router
         return router
+
+
+def trim_shared_context_routers(*, idle_seconds: float = 120.0) -> int:
+    with _SHARED_ROUTERS_LOCK:
+        routers = [
+            router
+            for mapping in _SHARED_ROUTERS.values()
+            for router in mapping.values()
+            if not getattr(router, "_closed", False)
+        ]
+    closed = 0
+    for router in routers:
+        trim_fn = getattr(router, "trim_idle_stores", None)
+        if callable(trim_fn):
+            try:
+                closed += int(trim_fn(idle_seconds=idle_seconds))
+            except Exception:
+                pass
+    return closed
 
 
 def close_shared_context_routers(runtime: Any) -> None:

@@ -1106,12 +1106,19 @@ function TerminalSessionPane({ terminalId, onState, active, xtermMod }) {
   </section>;
 }
 
+import { scheduleIdleTerminalPrune, touchCachedTerminalIds } from "./cache.mjs";
+
 function TerminalPane({ terminalId, onState }) {
   var activeTerminalId = String(terminalId || "");
   var cachedTerminalIdsRef = React.useRef([]);
   var [, setRev] = React.useState(0);
-  if (activeTerminalId && cachedTerminalIdsRef.current.indexOf(activeTerminalId) < 0) cachedTerminalIdsRef.current = cachedTerminalIdsRef.current.concat(activeTerminalId);
+  cachedTerminalIdsRef.current = touchCachedTerminalIds(cachedTerminalIdsRef.current, activeTerminalId);
   var xtermMod = useXtermRuntime(cachedTerminalIdsRef.current.length > 0);
+  React.useEffect(function () {
+    return scheduleIdleTerminalPrune(cachedTerminalIdsRef, activeTerminalId, function () {
+      setRev(function (n) { return n + 1; });
+    });
+  }, [activeTerminalId, cachedTerminalIdsRef.current.length]);
   React.useEffect(function () {
     function onDeleting(e) {
       var id = String(e && e.detail && e.detail.terminalId || "");

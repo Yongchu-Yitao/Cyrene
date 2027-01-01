@@ -12,7 +12,6 @@ import logging
 import os
 import threading
 import time
-import weakref
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -36,10 +35,20 @@ from cyrene.localization import localized
 
 logger = logging.getLogger(__name__)
 
-_ROUTER_POOL_LOCAL = threading.local()
-_ALL_ROUTER_POOLS_LOCK = threading.Lock()
-_ALL_ROUTER_POOLS: list[tuple[threading.Lock, OrderedDict[str, tuple[tuple[int, int], Any]], set[str]]] = []
-_MAX_CACHED_ROUTERS_PER_THREAD = 8
+class _SharedRouterEntry:
+    __slots__ = ("identity", "router", "active_leases", "last_used", "retired")
+
+    def __init__(self, identity: tuple[int, int], router: Any) -> None:
+        self.identity = identity
+        self.router = router
+        self.active_leases = 0
+        self.last_used = time.monotonic()
+        self.retired = False
+
+
+_SHARED_ROUTERS_LOCK = threading.Lock()
+_SHARED_ROUTERS: OrderedDict[str, _SharedRouterEntry] = OrderedDict()
+_MAX_SHARED_ROUTERS = 8
 
 
 def _index_identity(directory: Path) -> tuple[int, int] | None:
@@ -50,48 +59,40 @@ def _index_identity(directory: Path) -> tuple[int, int] | None:
         return None
 
 
-def _thread_router_pool() -> tuple[threading.Lock, OrderedDict[str, tuple[tuple[int, int], Any]], set[str]]:
-    entry = getattr(_ROUTER_POOL_LOCAL, "pool", None)
-    if entry is None:
-        entry = (threading.Lock(), OrderedDict(), set())
-        _ROUTER_POOL_LOCAL.pool = entry
-        with _ALL_ROUTER_POOLS_LOCK:
-            _ALL_ROUTER_POOLS.append(entry)
-
-        def _cleanup(ref=weakref.ref(threading.current_thread()), target=entry) -> None:
-            del ref
-            lock, pool, _checked_out = target
-            with lock:
-                routers = [item[1] for item in pool.values()]
-                pool.clear()
-            for router in routers:
-                try:
-                    router.close()
-                except Exception:
-                    pass
-
-        register_thread_exit = getattr(threading, "_register_atexit", None)
-        if callable(register_thread_exit):
-            register_thread_exit(_cleanup)
-    return entry
-
-
 def close_cached_routers() -> None:
-    """Close every cached ContextStoreRouter held across threads."""
-    with _ALL_ROUTER_POOLS_LOCK:
-        pools = list(_ALL_ROUTER_POOLS)
-    for lock, pool, checked_out in pools:
-        with lock:
-            routers = [
-                pool.pop(key)[1]
-                for key in list(pool)
-                if key not in checked_out
-            ]
-        for router in routers:
+    """Close every cached ContextStoreRouter held across the process."""
+    to_close: list[Any] = []
+    with _SHARED_ROUTERS_LOCK:
+        entries = list(_SHARED_ROUTERS.values())
+        _SHARED_ROUTERS.clear()
+        for entry in entries:
+            entry.retired = True
+            if entry.active_leases == 0:
+                to_close.append(entry.router)
+    for router in to_close:
+        try:
+            router.close()
+        except Exception:
+            pass
+
+
+def trim_cached_routers(*, idle_seconds: float = 120.0) -> int:
+    """Trim idle tree stores and SQLite caches on shared ContextStoreRouters."""
+    with _SHARED_ROUTERS_LOCK:
+        routers = [
+            entry.router
+            for entry in _SHARED_ROUTERS.values()
+            if not entry.retired and not getattr(entry.router, "_closed", False)
+        ]
+    closed_count = 0
+    for router in routers:
+        trim_fn = getattr(router, "trim_idle_stores", None)
+        if callable(trim_fn):
             try:
-                router.close()
+                closed_count += int(trim_fn(idle_seconds=idle_seconds))
             except Exception:
                 pass
+    return closed_count
 
 
 atexit.register(close_cached_routers)
@@ -109,60 +110,104 @@ def _lease_router(context_directory: Path) -> Iterator[Any]:
             yield router
         return
 
-    pool_lock, pool, checked_out = _thread_router_pool()
-    if key in checked_out:
-        with ContextStoreRouter(resolved) as router:
-            yield router
-        return
+    entry: _SharedRouterEntry | None = None
+    stale_to_close: list[Any] = []
+    with _SHARED_ROUTERS_LOCK:
+        existing = _SHARED_ROUTERS.get(key)
+        if (
+            existing is not None
+            and not existing.retired
+            and existing.identity == identity
+            and not getattr(existing.router, "_closed", False)
+        ):
+            _SHARED_ROUTERS.move_to_end(key)
+            existing.active_leases += 1
+            existing.last_used = time.monotonic()
+            entry = existing
+        elif existing is not None:
+            _SHARED_ROUTERS.pop(key, None)
+            existing.retired = True
+            if existing.active_leases == 0:
+                stale_to_close.append(existing.router)
 
-    stale_router = None
-    router = None
-    with pool_lock:
-        entry = pool.pop(key, None)
-        if entry is not None:
-            cached_identity, cached_router = entry
-            if cached_identity == identity and not getattr(cached_router, "_closed", False):
-                router = cached_router
-            else:
-                stale_router = cached_router
-    if stale_router is not None:
+    for stale in stale_to_close:
         try:
-            stale_router.close()
+            stale.close()
         except Exception:
             pass
-    if router is None:
-        router = ContextStoreRouter(resolved)
 
-    checked_out.add(key)
+    if entry is None:
+        candidate = ContextStoreRouter(resolved, max_open_trees=20)
+        duplicate_to_close: list[Any] = []
+        with _SHARED_ROUTERS_LOCK:
+            existing = _SHARED_ROUTERS.get(key)
+            if (
+                existing is not None
+                and not existing.retired
+                and existing.identity == identity
+                and not getattr(existing.router, "_closed", False)
+            ):
+                _SHARED_ROUTERS.move_to_end(key)
+                existing.active_leases += 1
+                existing.last_used = time.monotonic()
+                entry = existing
+                duplicate_to_close.append(candidate)
+            else:
+                if existing is not None:
+                    _SHARED_ROUTERS.pop(key, None)
+                    existing.retired = True
+                    if existing.active_leases == 0:
+                        duplicate_to_close.append(existing.router)
+                entry = _SharedRouterEntry(identity, candidate)
+                entry.active_leases = 1
+                _SHARED_ROUTERS[key] = entry
+                while len(_SHARED_ROUTERS) > _MAX_SHARED_ROUTERS:
+                    victim_key = next(
+                        (
+                            k
+                            for k, item in _SHARED_ROUTERS.items()
+                            if k != key and item.active_leases == 0
+                        ),
+                        None,
+                    )
+                    if victim_key is None:
+                        break
+                    victim = _SHARED_ROUTERS.pop(victim_key)
+                    victim.retired = True
+                    duplicate_to_close.append(victim.router)
+        for extra in duplicate_to_close:
+            try:
+                extra.close()
+            except Exception:
+                pass
+
     healthy = True
     try:
-        yield router
+        yield entry.router
     except BaseException:
         healthy = False
         raise
     finally:
-        checked_out.discard(key)
         current_identity = _index_identity(resolved) if healthy else None
-        if (
-            not healthy
-            or getattr(router, "_closed", False)
-            or current_identity != identity
-        ):
+        should_close = False
+        with _SHARED_ROUTERS_LOCK:
+            entry.active_leases -= 1
+            entry.last_used = time.monotonic()
+            if (
+                not healthy
+                or getattr(entry.router, "_closed", False)
+                or current_identity != entry.identity
+            ):
+                if _SHARED_ROUTERS.get(key) is entry:
+                    _SHARED_ROUTERS.pop(key, None)
+                entry.retired = True
+            if entry.retired and entry.active_leases == 0:
+                should_close = True
+        if should_close:
             try:
-                router.close()
+                entry.router.close()
             except Exception:
                 pass
-        else:
-            evicted = []
-            with pool_lock:
-                pool[key] = (identity, router)
-                while len(pool) > _MAX_CACHED_ROUTERS_PER_THREAD:
-                    evicted.append(pool.popitem(last=False)[1][1])
-            for old in evicted:
-                try:
-                    old.close()
-                except Exception:
-                    pass
 
 
 lease_context_router = _lease_router
@@ -2014,9 +2059,7 @@ class ConversationContextQueryService:
         for item in messages:
             item.pop("_effectKey", None)
 
-        from cyrene.plugins.builtin.cyrene_subagent.manager import (
-            active_subagent_manager,
-        )
+        from cyrene.platform.subagent_registry import active_subagent_manager
 
         live_manager = active_subagent_manager(chat_id)
         can_send_message = bool(
@@ -2044,9 +2087,7 @@ class ConversationContextQueryService:
         discussion_id: str = "",
     ) -> dict[str, Any]:
         await self._chat(chat_id)
-        from cyrene.plugins.builtin.cyrene_subagent.manager import (
-            active_subagent_manager,
-        )
+        from cyrene.platform.subagent_registry import active_subagent_manager
 
         manager = active_subagent_manager(chat_id)
         if manager is None:

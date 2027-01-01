@@ -5665,6 +5665,11 @@ class AgentSession:
         self._unsubscribe_context_events()
         self.hook_actions.close()
         close_session_store(self)
+        # Break internal self-references and release cached context paths/tool defs
+        # immediately rather than waiting for a Gen-2 cyclic GC sweep.
+        self._plugin_service_values.clear()
+        self._tool_defs_cache = None
+        self._last_messages_meta = threading.local()
         if debug_enabled:
             log_operation(
                 logger,

@@ -1,10 +1,15 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { createLruRecord } from "../../shared/runtime/lru-cache.mjs"
 import { useWbcEffect, useWbcState, wbcT } from "./core.jsx"
 import { wbcAgentEventPayload } from "./agent-events.jsx"
 
-var wbcChatCacheState = { lists: {}, details: {}, subagents: {} };
+function wbcCreateChatCache() {
+  return { lists: createLruRecord(16), details: createLruRecord(8), subagents: createLruRecord(8) };
+}
+var wbcChatCacheState = wbcCreateChatCache();
 var wbcLastChatByProject = {};
 function wbcChatCache() { return wbcChatCacheState; }
+wbcChatCache.create = wbcCreateChatCache;
 
 function wbcRenderMarkdown(text, options) {
   return workbenchServices.markdown().renderRich(text, options);

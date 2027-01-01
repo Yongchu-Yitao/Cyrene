@@ -16,8 +16,6 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 
-from PIL import Image
-
 _MAX_IMAGE_BYTES = 16 * 1024 * 1024
 _MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024
 _MAX_IMAGE_BLOCKS = 64
@@ -31,6 +29,14 @@ _MIME_EXTENSIONS = {
     "image/bmp": ".bmp",
     "image/tiff": ".tiff",
 }
+
+
+def __getattr__(name: str) -> Any:
+    if name == "Image":
+        from PIL import Image as _Image
+
+        return _Image
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _validated_image(data: Any, mime_type: Any) -> tuple[bytes, str, int, int]:
@@ -51,7 +57,11 @@ def _validated_image(data: Any, mime_type: Any) -> tuple[bytes, str, int, int]:
             f"MCP image exceeds {_MAX_IMAGE_BYTES // (1024 * 1024)} MiB limit"
         )
     try:
-        with Image.open(io.BytesIO(raw)) as image:
+        image_mod = globals().get("Image")
+        if image_mod is None:
+            from PIL import Image as image_mod
+
+        with image_mod.open(io.BytesIO(raw)) as image:
             width, height = int(image.width), int(image.height)
             detected = str(image.format or "").upper()
             image.verify()

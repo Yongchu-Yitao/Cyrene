@@ -86,6 +86,13 @@
         stop: function () { return sendRequest("host-call", "audio.stop", {}); },
         listCues: function () { return sendRequest("host-call", "audio.listCues", {}); },
       },
+      composer: {
+        getDraft: function () { return sendRequest("host-call", "composer.getDraft", {}); },
+        setDraft: function (text) { return sendRequest("host-call", "composer.setDraft", { text: String(text == null ? "" : text) }); },
+        insertText: function (text) { return sendRequest("host-call", "composer.insertText", { text: String(text || "") }); },
+        attachChip: function (chip) { return sendRequest("host-call", "composer.attachChip", typeof chip === "string" ? { label: chip } : (chip || {})); },
+        focus: function () { return sendRequest("host-call", "composer.focus", {}); },
+      },
       setState: function (patch) { post({ type: "state", state: patch || {} }); },
       resize: reportResize,
       onInit: function (fn) { initListeners.push(fn); if (lastInit) fn(lastInit); },

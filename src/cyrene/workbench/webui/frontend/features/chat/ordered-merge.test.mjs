@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { transformSync } from 'esbuild';
+import { createLruRecord } from '../../shared/runtime/lru-cache.mjs';
 
 const source = readFileSync(new URL('./runtime-timeline.jsx', import.meta.url), 'utf8');
 function load(legacy = false) {
@@ -14,7 +15,7 @@ function load(legacy = false) {
   return new Function('require', 'module', 'exports', code + `
     return { ...module.exports, fast: wbcTryMergeOrderedMessages,
       merge: wbcMergeProjectedMessages, legacy: wbcMergeChronologicalMessages };`
-  )(() => ({}), module, module.exports);
+  )(() => ({ createLruRecord }), module, module.exports);
 }
 const current = load(), previous = load(true);
 const at = n => new Date(1700000000000 + n * 1000).toISOString();

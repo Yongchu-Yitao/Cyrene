@@ -8,6 +8,30 @@ import {
 } from "./features/knowledge/library-columns.jsx"
 import { usePendingKnowledgeSelection } from "./shared/runtime/pending-module-selection.jsx"
 import { LibraryModalHeader, ManualItemFields } from "./features/knowledge/library-modals.jsx"
+import {
+  LibraryAnimatedDropdown,
+  LibraryCardThumb,
+  LibraryCommandIsland,
+  LibraryCopyableMono,
+  LibraryDetailInfoBands,
+  LibraryDetailItemStrip,
+  LibraryDetailQuickDock,
+  LibraryEmbedDot,
+  LibraryImagePreview,
+  LibraryRightAccordionTab,
+  LibraryRightStarButton,
+  LibrarySideSection,
+  libraryCardClassName,
+  libraryCardImageSrc,
+  libraryCardMetaLine,
+  libraryEmbeddingSummary,
+  libraryItemByteSize,
+  libraryItemEmbedState,
+  libraryNextAccordionTab,
+  libraryRightScrollClass,
+  libraryRightTabDefs,
+  libraryWriteClipboard,
+} from "./features/knowledge/library-ui.jsx"
 import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/file-context-menu/surface-helpers.jsx"
 // Project-scoped literature library for the Workbench.
 //
@@ -41,12 +65,21 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
       back: ["m15 18-6-6 6-6"],
       search: [h("circle", { key: "c", cx: 11, cy: 11, r: 7 }), "m20 20-3.2-3.2"],
       plus: ["M12 5v14M5 12h14"],
-      filter: ["M3 5h18l-7 8v6l-4-2v-4Z"],
+      filter: ["M4 6h16M7 12h10M10 18h4"],
       sort: ["M3 6h11M3 12h8M3 18h5M17 5v14m0 0 3-3m-3 3-3-3"],
+      openExt: ["M7 17 17 7M9 7h8v8"],
+      paperclip: ["m21.4 11.1-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.7 3.7 0 0 1 5.2 5.2l-9.2 9.2a1.8 1.8 0 0 1-2.6-2.6l8.5-8.5"],
+      quote: ["M10 11H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v5a6 6 0 0 1-4 5.6", "M20 11h-4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v5a6 6 0 0 1-4 5.6"],
       upload: ["M12 16V4", "m7 9 5-5 5 5", "M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"],
       download: ["M12 3v12", "m8 11 4 4 4-4", "M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"],
       sync: ["M20 7h-5V2", "M4 17h5v5", "M5.2 9A8 8 0 0 1 18 5.5L20 7", "M18.8 15A8 8 0 0 1 6 18.5L4 17"],
-      vector: ["M12 3v18M3 12h18", "m5 7 4-4 4 4", "m6 13 4 4 4-4"],
+      vector: [
+        h("circle", { key: "t", cx: 12, cy: 4.5, r: 2.2 }),
+        h("circle", { key: "l", cx: 4.5, cy: 12, r: 2.2 }),
+        h("circle", { key: "r", cx: 19.5, cy: 12, r: 2.2 }),
+        h("circle", { key: "b", cx: 12, cy: 19.5, r: 2.2 }),
+        "M10.4 6.1 6.1 10.4M6.7 12h10.6M17.9 13.6 13.6 17.9",
+      ],
       grid: [h("rect", { key: "a", x: 3, y: 3, width: 7, height: 7, rx: 1 }), h("rect", { key: "b", x: 14, y: 3, width: 7, height: 7, rx: 1 }), h("rect", { key: "c", x: 3, y: 14, width: 7, height: 7, rx: 1 }), h("rect", { key: "d", x: 14, y: 14, width: 7, height: 7, rx: 1 })],
       list: ["M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"],
       folder: ["M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"],
@@ -67,6 +100,7 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
       menu: ["M5 12h.01M12 12h.01M19 12h.01"],
       panel: [h("rect", { key: "r", x: 3, y: 3, width: 18, height: 18, rx: 2 }), "M9 3v18"],
       image: [h("rect", { key: "r", x: 3, y: 3, width: 18, height: 18, rx: 2.5 }), h("circle", { key: "c", cx: 8.5, cy: 9, r: 1.6 }), "m21 16-5-5L5 21"],
+      imageOff: ["M3 3 21 21", "M9 3h9.5A2.5 2.5 0 0 1 21 5.5V15", "M3 9v9.5A2.5 2.5 0 0 0 5.5 21H15", "m5 20.5 6.5-6.5", "m15 12 1-1 4.5 4.5"],
       audio: ["M9 18V5l11-2v13", h("circle", { key: "a", cx: 6, cy: 18, r: 3 }), h("circle", { key: "b", cx: 17, cy: 16, r: 3 })],
       video: [h("rect", { key: "r", x: 3, y: 5, width: 18, height: 14, rx: 2.5 }), h("path", { key: "p", d: "m10 9 5 3-5 3Z" })],
       sheet: [h("rect", { key: "r", x: 3, y: 4, width: 18, height: 16, rx: 2 }), "M3 9h18M3 14h18M9 4v16M15 4v16"],
@@ -390,28 +424,7 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
     var collapsed = collapsedState[0];
     var setCollapsed = collapsedState[1];
     function toggleSection(id) {
-      setCollapsed(function (prev) {
-        return Object.assign({}, prev, { [id]: !prev[id] });
-      });
-    }
-    function sectionHeading(id, label, action) {
-      var expanded = !collapsed[id];
-      return h("h2", null,
-        h("button", {
-          type: "button",
-          className: "wb-lib-side-section-toggle",
-          onClick: function () { toggleSection(id); },
-          "aria-expanded": expanded,
-        },
-          h("span", { className: "wb-lib-side-caret" + (expanded ? " open" : "") }, icon("chevron", 13)),
-          h("span", null, label)),
-        action && h("button", {
-          type: "button",
-          className: "wb-lib-side-section-action",
-          onClick: action,
-          title: L("library.newCollection", "New collection"),
-          "aria-label": L("library.newCollection", "New collection"),
-        }, icon("plus", 15)));
+      setCollapsed(function (prev) { return Object.assign({}, prev, { [id]: !prev[id] }); });
     }
     var base = [
       { id: "all", label: L("library.all", "All knowledge"), icon: icon("book"), count: stats.total },
@@ -425,14 +438,12 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
       h("div", { className: "wb-lib-sidebar-head workbench-integrated-rail-head" },
         h("h1", null, L("library.title", "Knowledge base")), props.collapseControl),
       h("div", { className: "wb-lib-side-scroll workbench-integrated-rail-body" },
-        h("section", { className: "wb-lib-side-section" },
-          sectionHeading("library", L("library.myLibrary", "My knowledge base")),
-          !collapsed.library && base.map(function (row) {
+        h(LibrarySideSection, { label: L("library.myLibrary", "My knowledge base"), collapsed: collapsed.library, onToggle: function () { toggleSection("library"); }, icon: icon },
+          base.map(function (row) {
             return h(SidebarRow, { key: row.id, label: row.label, icon: row.icon, count: row.count, active: props.scope.type === row.id, onClick: function () { props.onScope({ type: row.id }); } });
           })),
-        h("section", { className: "wb-lib-side-section wb-lib-collections-section", "data-tour": "knowledge_collections" },
-          sectionHeading("collections", L("library.myCollections", "My collections"), props.onCreateCollection),
-          !collapsed.collections && (props.collections.length ? props.collections.map(function (collection, index) {
+        h(LibrarySideSection, { className: "wb-lib-collections-section", tour: "knowledge_collections", label: L("library.myCollections", "My collections"), collapsed: collapsed.collections, onToggle: function () { toggleSection("collections"); }, onAction: props.onCreateCollection, actionLabel: L("library.newCollection", "New collection"), icon: icon },
+          props.collections.length ? props.collections.map(function (collection, index) {
             var id = String(collection.id || collection.key || index);
             return h(SidebarRow, {
               key: id, label: collectionName(collection), count: collection.count, active: props.scope.type === "collection" && String(props.scope.value) === id,
@@ -440,20 +451,19 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
               onClick: function () { props.onScope({ type: "collection", value: id, label: collectionName(collection) }); },
             });
           }) : h("p", { className: "wb-lib-side-empty" }, L("library.noCollections", "No collections yet"))),
-        h("section", { className: "wb-lib-side-section wb-lib-tag-cloud", "data-tour": "knowledge_tags" },
-          sectionHeading("tags", L("library.tagCloud", "Tag cloud")),
-          !collapsed.tags && (props.tags.length ? h("div", { className: "wb-lib-cloud" }, props.tags.map(function (tag) {
+        h(LibrarySideSection, { className: "wb-lib-tag-cloud", tour: "knowledge_tags", label: L("library.tagCloud", "Tag cloud"), collapsed: collapsed.tags, onToggle: function () { toggleSection("tags"); }, icon: icon },
+          props.tags.length ? h("div", { className: "wb-lib-cloud" }, props.tags.map(function (tag) {
             var name = typeof tag === "string" ? tag : tag.name;
             return h("button", { key: name, type: "button", className: props.scope.type === "tag" && props.scope.value === name ? "active" : "", onClick: function () { props.onScope({ type: "tag", value: name, label: name }); } }, name, h("span", null, typeof tag === "string" ? "" : tag.count));
-          })) : h("p", { className: "wb-lib-side-empty" }, L("library.noTags", "No tags yet")))))),
+          })) : h("p", { className: "wb-lib-side-empty" }, L("library.noTags", "No tags yet")))),
       props.moduleDock);
   }
 
   function LibraryRow(props) {
     var item = props.item;
     var tags = itemTags(item);
-    var isTrash = props.trash;
     var visible = props.visibleColumns;
+    var starTitle = item.starred ? L("library.removeStar", "Remove star") : L("library.addStar", "Add star");
     return h("div", {
       className: "wb-lib-row wb-lib-table-grid" + (props.active ? " active" : ""), role: "row", tabIndex: 0,
       style: { gridTemplateColumns: libraryTableGridTemplate(visible) },
@@ -462,69 +472,59 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
       onDragStart: function (event) { if (props.onDragStart) props.onDragStart(event, item); },
       onDragEnd: props.onDragEnd,
       onClick: function () { props.onSelect(item.id); },
-      onContextMenu: function (event) {
-        event.preventDefault();
-        event.stopPropagation();
-        props.onContextMenu(item, event);
-      },
+      onContextMenu: function (event) { event.preventDefault(); event.stopPropagation(); props.onContextMenu(item, event); },
       onKeyDown: function (event) { if (event.key === "Enter") props.onSelect(item.id); },
     },
       h(StopClick, null, h("label", { className: "wb-lib-check" }, h("input", { type: "checkbox", checked: props.checked, onChange: function () { props.onToggle(item.id); }, "aria-label": L("library.selectItem", "Select {name}", { name: itemTitle(item) }) }), h("span"))),
       visible.indexOf("title") >= 0 && h("div", { className: "wb-lib-title-cell" },
-        h(StopClick, null, h("button", { type: "button", className: "wb-lib-star" + (item.starred ? " active" : ""), onClick: function () { props.onStar(item); }, title: item.starred ? L("library.removeStar", "Remove star") : L("library.addStar", "Add star") }, icon("star", 16))),
+        h(StopClick, null, h("button", { type: "button", className: "wb-lib-star" + (item.starred ? " active" : ""), onClick: function () { props.onStar(item); }, title: starTitle }, icon("star", 16))),
         h(PdfMark, { item: item }),
-        h("span", { className: "wb-lib-title-text", title: itemTitle(item) }, itemTitle(item))),
+        h("span", { className: "wb-lib-title-text", title: itemTitle(item) }, itemTitle(item)),
+        h(LibraryEmbedDot, { state: libraryItemEmbedState(item) })),
       visible.indexOf("author") >= 0 && h("span", { className: "wb-lib-truncate", title: authorText(item, true) }, authorText(item)),
       visible.indexOf("year") >= 0 && h("span", null, item.year || (item.date_text && String(item.date_text).slice(0, 4)) || "—"),
       visible.indexOf("source") >= 0 && h("span", { className: "wb-lib-truncate", title: item.venue || item.publication_title || "" }, item.venue || item.publication_title || "—"),
       visible.indexOf("added") >= 0 && h("span", null, formatDate(item.added_at || item.created_at)),
       visible.indexOf("tags") >= 0 && h("div", { className: "wb-lib-row-tags" }, tags.slice(0, 2).map(function (tag) { return h("span", { key: tag }, tag); }), tags.length > 2 && h("small", null, "+" + (tags.length - 2)),
-        isTrash && h(StopClick, null, h("button", { type: "button", className: "wb-lib-row-action", onClick: function () { props.onRestore(item); }, title: L("library.restore", "Restore") }, icon("restore", 14)))));
+        props.trash && h(StopClick, null, h("button", { type: "button", className: "wb-lib-row-action", onClick: function () { props.onRestore(item); }, title: L("library.restore", "Restore") }, icon("restore", 14)))));
   }
 
   function LibraryCard(props) {
     var item = props.item;
     var tags = itemTags(item);
+    var title = itemTitle(item);
+    var thumbSrc = libraryCardImageSrc(itemFileType(item), hasAttachment(item), props.rawUrl);
+    var metaLine = libraryCardMetaLine(itemFileTypeLabel(item), item.attachment_size ? formatBytes(item.attachment_size) : "");
+    var starTitle = item.starred ? L("library.removeStar", "Remove star") : L("library.addStar", "Add star");
+    var extraTags = tags.length > 2 ? h("small", null, "+" + (tags.length - 2)) : null;
     return h("article", {
-      className: "wb-lib-card" + (props.active ? " active" : ""),
+      className: libraryCardClassName(props.active, props.checked),
       "data-cyrene-context-menu": "true",
-      draggable: !!props.onDragStart,
+      draggable: Boolean(props.onDragStart),
       onDragStart: function (event) { if (props.onDragStart) props.onDragStart(event, item); },
       onDragEnd: props.onDragEnd,
       onClick: function () { props.onSelect(item.id); },
-      onContextMenu: function (event) {
-        event.preventDefault();
-        event.stopPropagation();
-        props.onContextMenu(item, event);
-      },
+      onContextMenu: function (event) { event.preventDefault(); event.stopPropagation(); props.onContextMenu(item, event); },
       onKeyDown: function (event) { if (event.key === "Enter") props.onSelect(item.id); },
       tabIndex: 0,
     },
-      h(PdfMark, { item: item, large: true }),
-      h("div", { className: "wb-lib-card-body" },
-        h("div", { className: "wb-lib-card-title-row" },
-          h("h3", { title: itemTitle(item) }, itemTitle(item)),
-          h("button", {
-            type: "button",
-            className: "wb-lib-star" + (item.starred ? " active" : ""),
-            onClick: function (event) { event.stopPropagation(); props.onStar(item); },
-            title: item.starred ? L("library.removeStar", "Remove star") : L("library.addStar", "Add star"),
-          }, icon("star", 17)),
+      h("div", { className: "wb-lib-card-title-row" },
+        h(PdfMark, { item: item, large: true }),
+        h("div", { className: "wb-lib-card-title-col" },
+          h("h3", { title: title }, title),
+          h("div", { className: "wb-lib-card-sub" }, h("span", null, metaLine), h(LibraryEmbedDot, { state: libraryItemEmbedState(item) }))),
+        h("div", { className: "wb-lib-card-actions" },
+          h("button", { type: "button", className: "wb-lib-star" + (item.starred ? " active" : ""), onClick: function (event) { event.stopPropagation(); props.onStar(item); }, title: starTitle }, icon("star", 16)),
           h(StopClick, null, h("label", { className: "wb-lib-check wb-lib-card-check" },
-            h("input", {
-              type: "checkbox",
-              checked: props.checked,
-              onChange: function () { props.onToggle(item.id); },
-              "aria-label": L("library.selectItem", "Select {name}", { name: itemTitle(item) }),
-            }),
-            h("span")))),
-        h("p", { className: "wb-lib-card-description" }, cardDescription(item)),
-        tags.length > 0 && h("div", { className: "wb-lib-row-tags" },
-          tags.slice(0, 4).map(function (tag) { return h("span", { key: tag }, tag); }),
-          tags.length > 4 && h("small", null, "+" + (tags.length - 4))),
-        h("div", { className: "wb-lib-card-foot" },
-          h("span", null, itemFileTypeLabel(item) + (item.attachment_size ? " · " + formatBytes(item.attachment_size) : "")),
-          h("span", null, L("library.updatedAt", "Updated {date}", { date: formatDate(item.updated_at || item.created_at) })))));
+            h("input", { type: "checkbox", checked: props.checked, onChange: function () { props.onToggle(item.id); }, "aria-label": L("library.selectItem", "Select {name}", { name: title }) }),
+            h("span"))))),
+      h("div", { className: "wb-lib-card-body" },
+        thumbSrc
+          ? h(LibraryCardThumb, { src: thumbSrc, alt: title, icon: icon, failedLabel: L("library.imageLoadFailed", "Image unavailable") })
+          : h("p", { className: "wb-lib-card-description" }, cardDescription(item))),
+      h("div", { className: "wb-lib-card-foot" },
+        h("div", { className: "wb-lib-row-tags" }, tags.slice(0, 2).map(function (tag) { return h("span", { key: tag }, tag); }), extraTags),
+        h("span", { className: "wb-lib-card-date" }, formatDate(item.updated_at || item.created_at))));
   }
 
   function StatePanel(props) {
@@ -656,14 +656,23 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
   function RelationsWorkspace(props) {
     var relations = Array.isArray(props.item.relations) ? props.item.relations : [];
     return h("div", { className: "wb-lib-relations" }, relations.length ? relations.map(function (relation, index) {
-      return h("article", { key: relation.id || index }, h("span", null, icon("link", 17)), h("div", null, h("h4", null, relation.title || relation.name || relation.target_title || L("library.relatedItem", "Related item")), h("p", null, relation.relation_type || relation.type || L("library.related", "Related"))));
+      return h("article", { key: relation.id || index, className: "wb-lib-flat-row" },
+        h("span", { className: "wb-lib-flat-row-ico" }, icon("link", 15)),
+        h("div", { className: "wb-lib-flat-row-copy" },
+          h("h4", null, relation.title || relation.name || relation.target_title || L("library.relatedItem", "Related item")),
+          h("p", null, relation.relation_type || relation.type || L("library.related", "Related"))));
     }) : h(StatePanel, { title: L("library.noRelations", "No related items"), body: L("library.noRelationsHint", "Sync Zotero Related Items or let an Agent create literature relationships in this project.") }));
   }
 
   function AttachmentsWorkspace(props) {
     var attachments = Array.isArray(props.item.attachments) ? props.item.attachments : [];
     return h("div", { className: "wb-lib-attachments" }, attachments.length ? attachments.map(function (attachment, index) {
-      return h("a", { key: attachment.id || index, href: attachment.raw_url || props.rawUrl, target: "_blank", rel: "noreferrer" }, h(PdfMark, { item: Object.assign({}, props.item, { attachments: [attachment] }) }), h("div", null, h("b", null, attachment.filename || attachment.name || L("library.attachment", "Attachment")), h("small", null, formatBytes(attachment.size), attachment.page_count ? " · " + L("library.pageCount", "Pages: {count}", { count: attachment.page_count }) : "")), icon("eye", 16));
+      return h("a", { key: attachment.id || index, className: "wb-lib-flat-row", href: attachment.raw_url || props.rawUrl, target: "_blank", rel: "noreferrer" },
+        h(PdfMark, { item: Object.assign({}, props.item, { attachments: [attachment] }) }),
+        h("div", { className: "wb-lib-flat-row-copy" },
+          h("b", null, attachment.filename || attachment.name || L("library.attachment", "Attachment")),
+          h("small", null, formatBytes(attachment.size), attachment.page_count ? " · " + L("library.pageCount", "Pages: {count}", { count: attachment.page_count }) : "")),
+        h("span", { className: "wb-lib-flat-row-arrow" }, icon("chevron", 14)));
     }) : h(StatePanel, { title: L("library.noAttachment", "No attachment"), body: L("library.noAttachmentHint", "Import a PDF from the toolbar or sync attachments from Zotero.") }));
   }
 
@@ -681,7 +690,9 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
   function CitationWorkspace(props) {
     return h("div", { className: "wb-lib-citation-workspace" }, h("div", { className: "wb-lib-citation-toolbar" }, h("label", null, L("library.citationStyle", "Citation style"), h("select", { value: props.style, onChange: function (event) { props.onStyle(event.target.value); } }, ["ieee", "apa", "mla", "chicago-author-date", "gb-t-7714-2015-numeric"].map(function (style) { return h("option", { key: style, value: style }, style.toUpperCase()); }))), h(CitationCopyControl, { citation: props.citation, bibtex: props.bibtex, onCopy: props.onCopy })),
       props.loading ? h(StatePanel, { loading: true, title: L("library.citationGenerating", "Generating citation…") }) : props.error ? h(StatePanel, { kind: "error", title: L("library.citationFailed", "Citation generation failed"), body: props.error, action: props.onRetry, actionLabel: L("common.retry", "Retry") }) : h("blockquote", null, props.citation || L("library.citationUnavailable", "No citation is available.")),
-      props.citekey && h("div", { className: "wb-lib-citekey" }, h("span", null, L("library.citationKey", "Citation key")), h("code", null, props.citekey)));
+      props.citekey && h("div", { className: "wb-lib-citekey" },
+        h("span", null, L("library.citationKey", "Citation key")),
+        h(LibraryCopyableMono, { value: props.citekey, copyTitle: L("library.copyCitekey", "Copy citation key"), copiedLabel: L("library.copied", "Copied"), icon: icon })));
   }
 
   function ItemWorkspace(props) {
@@ -940,15 +951,15 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
       event.target.value = "";
       if (id && selected.indexOf(id) < 0) update(selected.concat([id]));
     }
-    return h("section", { className: "wb-lib-right-collections" },
-      h("div", { className: "wb-lib-right-section-head" },
-        h("h3", null, L("library.collections", "Collections")),
+    return h("section", { className: "wb-lib-detail-band wb-lib-right-collections" },
+      h("div", { className: "wb-lib-band-head wb-lib-right-section-head" },
+        h("span", { className: "wb-lib-band-label" }, L("library.collections", "Collections")),
         collections.length > 0 && h("select", { defaultValue: "", onChange: add, "aria-label": L("library.addToCollection", "Add item to a collection") },
           h("option", { value: "", disabled: true }, L("library.addToCollection", "Add to collection")),
           collections.filter(function (collection) { return selected.indexOf(String(collection.id)) < 0; }).map(function (collection) {
             return h("option", { key: collection.id, value: collection.id }, collectionName(collection));
           }))),
-      h("div", { className: "wb-lib-right-card wb-lib-collection-chips" },
+      h("div", { className: "wb-lib-collection-chips" },
         selected.map(function (id) {
           var collection = collections.find(function (value) { return String(value.id) === id; });
           if (!collection) return null;
@@ -965,80 +976,72 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
   function RightPanel(props) {
     var editingState = useState(false); var editing = editingState[0]; var setEditing = editingState[1];
     var scrollRef = useRef(null);
-    useEffect(function () { setEditing(false); }, [props.item && props.item.id]);
-    useEffect(function () {
-      if (scrollRef.current) scrollRef.current.scrollTop = 0;
-    }, [props.item && props.item.id, props.tab]);
-    if (!props.item) return h("aside", { className: "wb-floating-detail-shell wb-lib-right empty" },
-      h("div", { className: "wb-floating-detail-card wb-lib-right-panel-card empty" },
-        h("div", { className: "wb-detail-empty-state wb-lib-right-placeholder" }, icon("panel", 34), h("p", null, L("library.selectToView", "Select a knowledge item to view details")))));
     var item = props.item;
-    var attachment = Array.isArray(item.attachments) && item.attachments[0];
-    var annotations = Array.isArray(item.annotations) ? item.annotations : [];
+    var itemId = item ? item.id : "";
+    useEffect(function () { setEditing(false); }, [itemId]);
+    useEffect(function () { if (scrollRef.current) scrollRef.current.scrollTop = 0; }, [itemId, props.tab]);
+    if (!item) {
+      return h("aside", { className: "wb-floating-detail-shell wb-lib-right empty" },
+        h("div", { className: "wb-floating-detail-card wb-lib-right-panel-card empty" },
+          h("div", { className: "wb-detail-empty-state wb-lib-right-placeholder" }, icon("panel", 34), h("p", null, L("library.selectToView", "Select a knowledge item to view details")))));
+    }
+    var attachment = primaryAttachment(item);
     var embedding = item.embedding_status || {};
-    var embeddingLabel = {
-      complete: L("library.embeddingComplete", "Vectorized"),
-      partial: L("library.embeddingPartial", "Partially vectorized"),
-      incompatible: L("library.embeddingIncompatible", "Vectors use another model"),
-      none: L("library.embeddingNone", "Not vectorized"),
-    }[embedding.state] || L("library.embeddingNone", "Not vectorized");
-    var embeddingValue = embedding.state === "partial"
-      ? embeddingLabel + " · " + Number(embedding.compatible_chunks || 0) + "/" + Number(embedding.total_chunks || 0)
-      : embeddingLabel;
-    function panelBody(tabId) { return h("div", {
-      className: "wb-lib-right-scroll",
-      ref: props.tab === tabId ? scrollRef : null,
-      onScroll: function () {
-        if (tabId === "content" && props.onContentViewed) props.onContentViewed();
-      },
-      onWheelCapture: function () {
-        if (tabId === "content" && props.onContentViewed) props.onContentViewed();
-      },
-    },
-      h("header", { className: "wb-lib-right-head" }, h(PdfMark, { item: item }), h("b", { title: itemTitle(item) }, itemTitle(item)), hasAttachment(item) && h("a", { href: props.rawUrl, target: "_blank", rel: "noreferrer", title: L("library.viewAttachment", "View attachment") }, icon("eye", 17))),
-      tabId === "detail" && editing && h(RightMetadataEditor, { item: item, onSave: props.onUpdate, onCancel: function () { setEditing(false); } }),
-      tabId === "detail" && !editing && h(React.Fragment, null,
-        h("p", { className: "wb-lib-right-abstract" }, item.abstract || L("library.noAbstract", "No abstract available")),
-        h("section", null, h("h3", null, L("library.fileInformation", "File information")), h("div", { className: "wb-lib-right-card" },
-          h(MetaLine, { label: L("library.fileSize", "File size"), value: formatBytes(attachment && attachment.size) }), h(MetaLine, { label: L("library.pageTotal", "Pages"), value: attachment && attachment.page_count }),
-          h(MetaLine, { label: L("library.createdAt", "Created"), value: formatDate(item.created_at, true) }), h(MetaLine, { label: L("library.updated", "Updated"), value: formatDate(item.updated_at, true) }),
-          h(MetaLine, { label: L("library.sourceField", "Source"), value: item.provider === "zotero" ? "Zotero" : (item.provider || "Cyrene") }),
-          embedding.state && h(MetaLine, { label: L("library.embeddingStatus", "Vector status"), value: embeddingValue }))),
-        h(CollectionMembership, { item: item, collections: props.collections, onUpdate: props.onCollectionsUpdate }),
-        h("button", { type: "button", className: "wb-lib-right-edit-button", onClick: function () { setEditing(true); } }, icon("note", 15), L("library.editInformation", "Edit information"))),
-      tabId === "content" && h(ContentPreview, { item: item, rawUrl: props.rawUrl, annotations: annotations, onViewed: props.onContentViewed }),
-      tabId === "notes" && h(NotesWorkspace, { item: item, onAdd: props.onAddNote }),
-      tabId === "tags" && h(TagsWorkspace, { item: item, onUpdate: props.onUpdate }),
-      tabId === "related" && h(RelationsWorkspace, { item: item }),
-      tabId === "attachments" && h(AttachmentsWorkspace, { item: item, rawUrl: props.rawUrl }),
-      tabId === "citation" && h(CitationWorkspace, props.citationProps)); }
+    var embedInfo = libraryEmbeddingSummary(embedding, L);
+    var tabs = libraryRightTabDefs({ item: item, L: L, attachment: attachment, typeLabel: itemFileTypeLabel(item), tags: itemTags(item), citationStyle: props.citationProps.style });
     return h("aside", { className: "wb-floating-detail-shell wb-lib-right" + (props.open ? " open" : ""), "aria-label": L("library.detailPanel", "Knowledge details") },
       h("div", { className: "wb-floating-detail-card wb-lib-right-panel-card" },
         h("nav", { className: "wb-detail-accordion wb-lib-right-tabs", "aria-label": L("library.detailPanel", "Knowledge details") },
           h("div", { className: "wb-detail-accordion-head wb-lib-right-tabs-head" },
             h("span", null, L("library.detailPanel", "Knowledge details")),
             h("div", null,
+              h(LibraryRightStarButton, { hidden: props.isTrash || !props.onStar, starred: item.starred, icon: icon, addLabel: L("library.addStar", "Add star"), removeLabel: L("library.removeStar", "Remove star"), onClick: function () { props.onStar(item); } }),
               h("button", { type: "button", className: "wb-detail-card-delete wb-lib-right-delete", disabled: !props.onDelete, onClick: props.onDelete, title: L("library.moveToTrash", "Move to trash"), "aria-label": L("library.moveToTrash", "Move to trash") }, icon("trash", 15)),
               h("button", { type: "button", className: "wb-lib-right-close", onClick: props.onClose, title: L("common.close", "Close"), "aria-label": L("common.close", "Close") }, icon("close", 15)))),
-          h("div", { className: "wb-detail-accordion-list wb-lib-right-tab-list" },
-            [
-              { id: "detail", label: L("library.info", "Information"), icon: "note" },
-              { id: "content", label: L("library.content", "Content"), icon: "file" },
-              { id: "notes", label: L("library.notes", "Notes"), icon: "note" },
-              { id: "tags", label: L("library.tags", "Tags"), icon: "tag" },
-              { id: "related", label: L("library.relations", "Relations"), icon: "link" },
-              { id: "attachments", label: L("library.attachments", "Attachments"), icon: "file" },
-              { id: "citation", label: L("library.citation", "Citation"), icon: "copy" },
-            ].map(function (tab) {
-              return h(React.Fragment, { key: tab.id },
-                h("button", { type: "button", className: "wb-detail-accordion-trigger" + (props.tab === tab.id ? " active" : ""), "aria-expanded": props.tab === tab.id, onClick: function () { var next = props.tab === tab.id ? "" : tab.id; props.onTab(next); if (next === "content" && props.onContentViewed) props.onContentViewed(); } },
-                  h("span", { className: "wb-detail-accordion-icon wb-lib-right-tab-icon" }, icon(tab.icon, 17)),
-                  h("span", null, tab.label),
-                  icon("chevron", 14)),
-                h("div", { className: "wb-detail-accordion-panel wb-lib-right-tab-panel" + (props.tab === tab.id ? " open" : ""), "aria-hidden": props.tab !== tab.id },
-                  h("div", { className: "wb-detail-accordion-panel-inner" }, panelBody(tab.id))));
-            }))),
+          h(LibraryDetailItemStrip, {
+            item: item, title: itemTitle(item), fileMark: h(PdfMark, { item: item }), typeLabel: itemFileTypeLabel(item),
+            sizeText: formatBytes(libraryItemByteSize(attachment, item)), embeddingState: embedInfo.state, embeddingLabel: embedInfo.stripLabel,
+          }),
+          h("div", { className: "wb-detail-accordion-list wb-lib-right-tab-list" }, tabs.map(function (tab) {
+            var expanded = props.tab === tab.id;
+            return h(LibraryRightAccordionTab, {
+              key: tab.id, tab: tab, expanded: expanded, icon: icon,
+              onToggle: function () { libraryNextAccordionTab(tab.id, expanded, function () { setEditing(false); }, props.onTab, props.onContentViewed); },
+            }, h(RightPanelBody, {
+              tabId: tab.id, active: expanded, scrollRef: scrollRef, item: item, attachment: attachment, embedding: embedding,
+              embedValue: embedInfo.value, editing: editing, setEditing: setEditing, rawUrl: props.rawUrl,
+              collections: props.collections, onCollectionsUpdate: props.onCollectionsUpdate, citationProps: props.citationProps,
+              onUpdate: props.onUpdate, onAddNote: props.onAddNote, onContentViewed: props.onContentViewed,
+            }));
+          }))),
+        h(LibraryDetailQuickDock, {
+          L: L, icon: icon, itemId: item.id, isTrash: props.isTrash, rawUrl: props.rawUrl, hasAttachment: hasAttachment(item), citationText: props.citation,
+          onOpenEdit: function () { props.onTab("detail"); setEditing(true); },
+          onCopiedCitation: function () { Toast(L("library.citationCopied", "Citation copied")); },
+          onRestore: props.onRestore, onPermanentDelete: props.onPermanentDelete,
+        }),
         h("button", { type: "button", className: "wb-lib-detail-fab", onClick: props.onClose, title: L("library.closeDetails", "Close details") }, icon("panel", 17))));
+  }
+
+  function RightPanelBody(props) {
+    var tabId = props.tabId;
+    var item = props.item;
+    var onContentMove = tabId === "content" ? props.onContentViewed : undefined;
+    var detailNode = props.editing
+      ? h(RightMetadataEditor, { item: item, onSave: props.onUpdate, onCancel: function () { props.setEditing(false); } })
+      : h(LibraryDetailInfoBands, {
+        item: item, L: L, icon: icon, attachment: props.attachment, embedding: props.embedding, embeddingValue: props.embedValue,
+        authorText: authorText, formatBytes: formatBytes, formatDate: formatDate, onUpdate: props.onUpdate,
+        collectionsSlot: h(CollectionMembership, { item: item, collections: props.collections, onUpdate: props.onCollectionsUpdate }),
+      });
+    return h("div", { className: libraryRightScrollClass(tabId, item), ref: props.active ? props.scrollRef : null, onScroll: onContentMove, onWheelCapture: onContentMove },
+      tabId === "detail" && detailNode,
+      tabId === "content" && h(ContentPreview, { item: item, rawUrl: props.rawUrl, annotations: Array.isArray(item.annotations) ? item.annotations : [], onViewed: props.onContentViewed }),
+      tabId === "notes" && h(NotesWorkspace, { item: item, onAdd: props.onAddNote }),
+      tabId === "tags" && h(TagsWorkspace, { item: item, onUpdate: props.onUpdate }),
+      tabId === "related" && h(RelationsWorkspace, { item: item }),
+      tabId === "attachments" && h(AttachmentsWorkspace, { item: item, rawUrl: props.rawUrl }),
+      tabId === "citation" && h(CitationWorkspace, props.citationProps));
   }
 
   function LibraryPdfPreview(props) {
@@ -1174,9 +1177,7 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
     var safeHtml = isHtml && content ? renderSafeHtmlDocument(content) : "";
     var media = null;
     if (attachment && previewType === "image") {
-      media = h("figure", { className: "wb-lib-media-preview image" },
-        h("img", { src: props.rawUrl, alt: itemTitle(item), loading: "lazy", onLoad: props.onViewed }),
-        h("figcaption", null, filename));
+      media = h(LibraryImagePreview, { src: props.rawUrl, alt: itemTitle(item), filename: filename, L: L, icon: icon, onViewed: props.onViewed });
     } else if (attachment && previewType === "video") {
       media = h("figure", { className: "wb-lib-media-preview video" },
         h("video", { src: props.rawUrl, controls: true, preload: "metadata", playsInline: true },
@@ -1218,8 +1219,12 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
   }
 
   function Dropdown(props) {
-    if (!props.open) return null;
-    return h(React.Fragment, null, h("button", { type: "button", className: "wb-lib-scrim", onClick: props.onClose, tabIndex: -1, "aria-label": L("common.closeMenu", "Close menu") }), h("div", { className: "wb-lib-dropdown " + (props.className || "") }, props.children));
+    return h(LibraryAnimatedDropdown, {
+      open: props.open,
+      onClose: props.onClose,
+      className: props.className,
+      closeLabel: L("common.closeMenu", "Close menu"),
+    }, props.children);
   }
 
   function ManualItemModal(props) {
@@ -1663,7 +1668,7 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
     function copyCitation(format) {
       var value = format === "bibtex" ? citation.bibtex : citation.text;
       if (!value) return;
-      navigator.clipboard.writeText(value).then(function () { Toast(format === "bibtex" ? L("library.bibtexCopied", "BibTeX copied") : L("library.citationCopied", "Citation copied")); });
+      libraryWriteClipboard(value).then(function (ok) { if (ok) Toast(format === "bibtex" ? L("library.bibtexCopied", "BibTeX copied") : L("library.citationCopied", "Citation copied")); });
     }
 
     var scopeTitle = scope.type === "all" ? L("library.title", "Knowledge base") : scope.type === "unclassified" ? L("library.unclassified", "Untagged") : scope.type === "recent_added" ? L("library.recentAdded", "Recently added") : scope.type === "recent_read" ? L("library.recentRead", "Recently read") : scope.type === "starred" ? L("library.starredKnowledge", "Starred knowledge") : scope.type === "trash" ? L("library.trash", "Trash") : (scope.label || L("library.title", "Knowledge base"));
@@ -1698,28 +1703,29 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
     return h("section", { className: "wb-lib-page" },
       h("input", { ref: fileRef, className: "wb-lib-file-input", type: "file", multiple: true, onChange: function (event) { handleFiles(event.target.files); } }),
       h(LibrarySidebar, { onBack: props.onBack, stats: data.stats, collections: data.collections, tags: data.tags, scope: scope, onCreateCollection: function () { setCollectionModalOpen(true); }, onScope: function (next) { setScope(next); setSelectedId(""); setChecked([]); }, sidebarCollapsed: props.sidebarCollapsed, collapseControl: props.collapseControl, moduleDock: props.moduleDock }),
-      h("main", { className: "wb-lib-main" },
-        h("div", { className: "wb-workbench-filterbar wb-lib-commandbar" },
-        h("header", { className: "wb-lib-main-head" },
-          h("div", { className: "wb-lib-heading" }, scope.type !== "all" && h("h2", null, scopeTitle),
-            h("div", { className: "wb-lib-menu-wrap" }, h("button", { type: "button", "data-tour": "knowledge_add", className: "wb-lib-primary", title: L("library.addItem", "Add item"), "aria-label": L("library.addItem", "Add item"), onClick: function () { setMenu(menu === "add" ? "" : "add"); } }, icon("plus", 16), " ", L("library.addItem", "Add item")), h(Dropdown, { open: menu === "add", onClose: function () { setMenu(""); } }, h("button", { type: "button", onClick: function () { setMenu(""); setManualOpen(true); } }, icon("note", 16), h("span", null, h("b", null, L("library.manualAdd", "Add manually")), h("small", null, L("library.createItem", "Create a knowledge item")))), h("button", { type: "button", onClick: function () { setMenu(""); fileRef.current && fileRef.current.click(); } }, icon("upload", 16), h("span", null, h("b", null, L("library.uploadFile", "Upload file")), h("small", null, L("library.uploadTypes", "Documents, images, audio and video"))))))),
-          h("div", { className: "wb-lib-head-actions" },
-            h("span", { className: "wb-lib-count" }, L("library.count", "Items: {count}", { count: formatNumber(data.total || 0) })),
-            h("button", { type: "button", className: "wb-lib-head-button", title: !embedding.configured ? L("library.vectorizeUnavailable", "Install and enable an embedding model first") : !Number(embedding.pending_vectors || 0) ? L("library.vectorizedAll", "All chunks are vectorized") : L("library.vectorizeAllHint", "Missing chunks to vectorize: {count}", { count: Number(embedding.pending_vectors || 0) }), "aria-label": L("library.vectorizeAll", "Vectorize all"), disabled: !embedding.configured || !Number(embedding.pending_vectors || 0) || (embedding.reembed && embedding.reembed.running), onClick: vectorizeAll }, embedding.reembed && embedding.reembed.running ? h(Spinner) : icon("vector", 16), embedding.reembed && embedding.reembed.running ? L("library.vectorizing", "Vectorizing…") : L("library.vectorizeAll", "Vectorize all")),
-            h("button", { type: "button", "data-tour": "knowledge_upload", className: "wb-lib-head-button", title: uploading ? L("library.importing", "Importing") : L("library.import", "Import"), "aria-label": uploading ? L("library.importing", "Importing") : L("library.import", "Import"), disabled: uploading, onClick: function () { fileRef.current && fileRef.current.click(); } }, uploading ? h(Spinner) : icon("upload", 16), uploading ? L("library.importing", "Importing") : L("library.import", "Import")),
-            h("button", { type: "button", className: "wb-lib-head-button", title: L("library.export", "Export"), "aria-label": L("library.export", "Export"), onClick: exportItems, disabled: !data.items.length }, icon("download", 16), L("library.export", "Export")))),
-        h("div", { className: "wb-lib-toolbar" },
-          h("label", { className: "wb-workbench-searchbox wb-lib-search" }, icon("search", 17), h("input", { value: query, onChange: function (event) { setQuery(event.target.value); }, placeholder: L("library.searchPlaceholder", "Search this project's knowledge base…") }), query && h("button", { type: "button", onClick: function () { setQuery(""); }, title: L("library.clearSearch", "Clear search") }, icon("close", 13))),
-          h("div", { className: "wb-workbench-toolbar-controls wb-lib-tools" },
-            h("div", { className: "wb-lib-menu-wrap" }, h("button", { type: "button", className: "wb-workbench-filter-tool wb-lib-tool" + (activeFilters ? " active" : ""), onClick: function () { setMenu(menu === "filter" ? "" : "filter"); } }, h("span", null, activeFilters ? L("library.filter", "Filter") : L("library.allFilters", "All types")), activeFilters ? h("small", null, activeFilters) : null, icon("chevron", 13)), h(Dropdown, { open: menu === "filter", onClose: function () { setMenu(""); }, className: "filter" },
-              h("label", null, L("library.filterFileType", "File type"), h("select", { value: filters.file_type, onChange: function (event) { setFilters(Object.assign({}, filters, { file_type: event.target.value })); } }, h("option", { value: "" }, L("library.allFileTypes", "All file types")), h("option", { value: "pdf" }, "PDF"), h("option", { value: "document" }, L("library.fileType.document", "Documents and text")), h("option", { value: "spreadsheet" }, L("library.fileType.spreadsheet", "Spreadsheets")), h("option", { value: "presentation" }, L("library.fileType.presentation", "Presentations")), h("option", { value: "image" }, L("library.fileType.image", "Images")), h("option", { value: "audio" }, L("library.fileType.audio", "Audio")), h("option", { value: "video" }, L("library.fileType.video", "Video")), h("option", { value: "link" }, L("library.fileType.link", "Web pages and links")), h("option", { value: "other" }, L("library.fileType.other", "Other files")))),
-              h("label", null, L("library.bibliographyType", "Bibliography type"), h("select", { value: filters.item_type, onChange: function (event) { setFilters(Object.assign({}, filters, { item_type: event.target.value })); } }, h("option", { value: "" }, L("library.allBibliographyTypes", "All bibliography types")), h("option", { value: "document" }, L("library.knowledgeItem", "Knowledge item")), h("option", { value: "webpage" }, L("library.webpage", "Web page")), h("option", { value: "journalArticle" }, L("library.journalArticle", "Journal article")), h("option", { value: "conferencePaper" }, L("library.conferencePaper", "Conference paper")), h("option", { value: "book" }, L("library.book", "Book")), h("option", { value: "thesis" }, L("library.thesis", "Thesis")), h("option", { value: "report" }, L("library.report", "Report")))),
-              h("label", null, L("library.readingStatus", "Reading status"), h("select", { value: filters.status, onChange: function (event) { setFilters(Object.assign({}, filters, { status: event.target.value })); } }, h("option", { value: "" }, L("library.allStatuses", "All statuses")), h("option", { value: "unread" }, L("library.unread", "Unread")), h("option", { value: "reading" }, L("library.reading", "Reading")), h("option", { value: "read" }, L("library.read", "Read")))),
-              h("label", null, L("library.year", "Year"), h("input", { type: "number", value: filters.year, onChange: function (event) { setFilters(Object.assign({}, filters, { year: event.target.value })); }, placeholder: L("library.yearPlaceholder", "e.g. 2025") })),
-              activeFilters > 0 && h("button", { type: "button", className: "wb-lib-clear-filter", onClick: function () { setFilters({ file_type: "", item_type: "", status: "", year: "" }); } }, L("library.clearFilters", "Clear filters")))),
-            h("div", { className: "wb-lib-menu-wrap" }, h("button", { type: "button", className: "wb-workbench-filter-tool wb-lib-tool active", onClick: function () { setMenu(menu === "sort" ? "" : "sort"); } }, h("span", null, activeSortLabel), icon("chevron", 13)), h(Dropdown, { open: menu === "sort", onClose: function () { setMenu(""); }, className: "sort" }, sortOptions.map(function (option) { return h("button", { key: option.id, type: "button", className: sort === option.id ? "selected" : "", onClick: function () { setSort(option.id); setMenu(""); } }, option.label, sort === option.id && icon("check", 14)); }), h("button", { type: "button", onClick: function () { setOrder(order === "desc" ? "asc" : "desc"); setMenu(""); } }, order === "desc" ? L("library.desc", "Descending") : L("library.asc", "Ascending")))),
-            h("div", { className: "wb-lib-view-toggle" }, h("button", { type: "button", className: view === "table" ? "active" : "", onClick: function () { selectLibraryView("table", setView); }, title: L("library.tableView", "Table view") }, icon("list", 16)), h("button", { type: "button", className: view === "grid" ? "active" : "", onClick: function () { selectLibraryView("grid", setView); }, title: L("library.cardView", "Card view") }, icon("grid", 16))),
-            !rightOpen && selectedItem && h("button", { type: "button", className: "wb-lib-tool compact", onClick: function () { setRightOpen(true); }, title: L("library.openDetails", "Open details") }, icon("panel", 16))))),
+      h("main", { className: "wb-lib-main" + (view === "grid" ? " is-grid-view" : "") },
+        h(LibraryCommandIsland, {
+          L: L, icon: icon, Dropdown: Dropdown, Spinner: Spinner,
+          view: view, query: query, onQuery: setQuery,
+          searchPlaceholder: L("library.searchCountPlaceholder", "Search {count} items…", { count: formatNumber(data.total || 0) }),
+          menu: menu, onMenu: setMenu,
+          filters: filters, activeFilters: activeFilters, onFilters: setFilters,
+          onClearFilters: function () { setFilters({ file_type: "", item_type: "", status: "", year: "" }); },
+          sort: sort, order: order, sortOptions: sortOptions, activeSortLabel: activeSortLabel,
+          onSort: setSort, onToggleOrder: function () { setOrder(order === "desc" ? "asc" : "desc"); },
+          onView: function (nextView) { selectLibraryView(nextView, setView); },
+          embedding: embedding,
+          vectorizeLabel: L("library.vectorizeAll", "Vectorize all"),
+          onVectorizeAll: vectorizeAll,
+          uploading: uploading,
+          onUploadClick: function () { if (fileRef.current) fileRef.current.click(); },
+          canExport: data.items.length > 0,
+          onExport: exportItems,
+          onManualAdd: function () { setManualOpen(true); },
+          rightOpen: rightOpen,
+          hasSelection: Boolean(selectedItem),
+          onOpenRight: function () { setRightOpen(true); },
+        }),
         checked.length > 0 && h("div", { className: "wb-lib-batch" },
           h("b", null, L("library.selectedCount", "{count} selected", { count: checked.length })),
           h("div", { className: "wb-lib-batch-actions" },
@@ -1731,10 +1737,10 @@ import { libraryInfoFileMenuProps, openLibraryItemResourceMenu } from "./shared/
         h("section", { className: "wb-lib-results" },
           loading && !data.items.length ? h(StatePanel, { loading: true, title: L("library.loading", "Loading knowledge base…") }) : !data.items.length ? h(StatePanel, { title: query || activeFilters || scope.type !== "all" ? L("library.noMatch", "No matching knowledge") : L("library.noItems", "This project has no knowledge items yet"), body: query || activeFilters || scope.type !== "all" ? L("library.emptyHint", "Try adjusting your search, categories or filters.") : L("library.importHint", "Upload documents, images, audio or video, or import RIS, BibTeX and Zotero references."), action: query || activeFilters || scope.type !== "all" ? function () { setQuery(""); setFilters({ file_type: "", item_type: "", status: "", year: "" }); setScope({ type: "all" }); } : function () { fileRef.current && fileRef.current.click(); }, actionLabel: query || activeFilters || scope.type !== "all" ? L("library.clearConditions", "Clear conditions") : L("library.importFirstItem", "Import the first item"), actionIcon: query || activeFilters || scope.type !== "all" ? "restore" : "upload" }) :
             view === "table" ? h("div", { className: "wb-lib-table", role: "table" }, h(LibraryTableHead, { t: L, allSelected: data.items.length > 0 && checked.length === data.items.length, onToggleAll: toggleAll, visibleColumns: visibleColumns, onColumnContextMenu: columns.open }), h("div", { ref: resultsScrollRef, className: "wb-lib-table-body" }, data.items.map(function (item) { return h(LibraryRow, { key: item.id, item: item, active: String(item.id) === String(selectedId), checked: checked.indexOf(String(item.id)) >= 0, trash: scope.type === "trash", visibleColumns: visibleColumns, onSelect: select, onContextMenu: openItemContextMenu, onToggle: toggleChecked, onStar: toggleStar, onRestore: restore, onDragStart: scope.type === "trash" ? null : startLibraryItemDrag, onDragEnd: endLibraryItemDrag }); }))) :
-              h("div", { ref: resultsScrollRef, className: "wb-lib-card-grid" }, data.items.map(function (item) { return h(LibraryCard, { key: item.id, item: item, active: String(item.id) === String(selectedId), checked: checked.indexOf(String(item.id)) >= 0, onSelect: select, onContextMenu: openItemContextMenu, onToggle: toggleChecked, onStar: toggleStar, onDragStart: scope.type === "trash" ? null : startLibraryItemDrag, onDragEnd: endLibraryItemDrag }); })),
+              h("div", { ref: resultsScrollRef, className: "wb-lib-card-grid", "data-has-selection": checked.length > 0 ? "true" : undefined }, data.items.map(function (item) { return h(LibraryCard, { key: item.id, item: item, rawUrl: client.rawUrl(item.id), active: String(item.id) === String(selectedId), checked: checked.indexOf(String(item.id)) >= 0, onSelect: select, onContextMenu: openItemContextMenu, onToggle: toggleChecked, onStar: toggleStar, onDragStart: scope.type === "trash" ? null : startLibraryItemDrag, onDragEnd: endLibraryItemDrag }); })),
           loadingMore && h("div", { className: "wb-lib-loading-bar", role: "status" }, h(Spinner), " ", L("library.loadingMore", "Loading…")),
           loading && data.items.length > 0 && h("div", { className: "wb-lib-loading-bar" }, h(Spinner), " ", L("library.updating", "Updating…")))),
-      h(RightPanel, { item: selectedItem, open: rightOpen, onClose: function () { setRightOpen(false); }, tab: rightTab, onTab: setRightTab, onContentViewed: function () { markSelectedRead(selectedId); }, rawUrl: selectedId ? client.rawUrl(selectedId) : "", collections: data.collections, onCollectionsUpdate: updateSelectedCollections, citation: citation.text, bibtex: citation.bibtex, citationLoading: citation.loading, citationProps: citationProps, onCopyCitation: copyCitation, onAddNote: addNote, onUpdate: updateSelected, onDelete: scope.type !== "trash" ? removeSelected : null }),
+      h(RightPanel, { item: selectedItem, open: rightOpen, onClose: function () { setRightOpen(false); }, tab: rightTab, onTab: setRightTab, onContentViewed: function () { markSelectedRead(selectedId); }, rawUrl: selectedId ? client.rawUrl(selectedId) : "", collections: data.collections, onCollectionsUpdate: updateSelectedCollections, citation: citation.text, bibtex: citation.bibtex, citationLoading: citation.loading, citationProps: citationProps, onCopyCitation: copyCitation, onAddNote: addNote, onUpdate: updateSelected, onStar: toggleStar, isTrash: scope.type === "trash", onRestore: selectedItem ? function () { restore(selectedItem); } : null, onPermanentDelete: selectedItem ? function () { permanentlyDeleteItem(selectedItem); } : null, onDelete: scope.type !== "trash" ? removeSelected : null }),
       contextMenuPortal,
       columns.portal,
       manualOpen && h(ManualItemModal, { onClose: function () { setManualOpen(false); }, onSave: createItem }),

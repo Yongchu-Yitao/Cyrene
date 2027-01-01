@@ -36,3 +36,35 @@ test('serves HTML and relative assets, denies escapes, and closes', async () => 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('shared preview partition checks and clears only the owning tab', () => {
+  const { EventEmitter } = require('node:events');
+  const { bindLocalPreview } = require('./browser-local-preview');
+  const listeners = [];
+  const cleared = [];
+  const session = {
+    webRequest: { onBeforeRequest: fn => listeners.push(fn) },
+    clearStorageData: async opts => { cleared.push(opts.origin); },
+  };
+  const mount = id => {
+    const contents = Object.assign(new EventEmitter(), { id });
+    const url = 'http://127.0.0.1:' + (8800 + id) + '/page/';
+    bindLocalPreview(session, contents, { url, allows: value => value.startsWith(url), close() {} });
+    return { contents, url };
+  };
+  const a = mount(1);
+  const b = mount(2);
+  assert.equal(listeners.length, 1);
+  function blocked(webContentsId, url) {
+    let result;
+    listeners[0]({ webContentsId, url }, response => { result = response.cancel; });
+    return result;
+  }
+  assert.equal(blocked(1, a.url), false);
+  assert.equal(blocked(1, b.url), true);
+  assert.equal(blocked(undefined, b.url), true);
+  a.contents.emit('destroyed');
+  assert.equal(blocked(1, a.url), true);
+  assert.equal(blocked(2, b.url), false);
+  assert.deepEqual(cleared, [new URL(a.url).origin]);
+});

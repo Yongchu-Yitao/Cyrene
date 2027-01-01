@@ -100,14 +100,27 @@ class RotatingFileLog {
   _trimToLimit(filePath) {
     const size = this._fileSize(filePath);
     if (size <= this.maxBytes) return;
-    const buffer = Buffer.allocUnsafe(this.maxBytes);
-    const descriptor = fs.openSync(filePath, 'r');
+    const tempPath = `${filePath}.trim`;
+    const chunkSize = 64 * 1024;
+    const chunk = Buffer.allocUnsafe(chunkSize);
+    const reader = fs.openSync(filePath, 'r');
+    const writer = fs.openSync(tempPath, 'w');
     try {
-      fs.readSync(descriptor, buffer, 0, this.maxBytes, size - this.maxBytes);
+      let remaining = this.maxBytes;
+      let offset = size - this.maxBytes;
+      while (remaining > 0) {
+        const toRead = Math.min(chunkSize, remaining);
+        const bytesRead = fs.readSync(reader, chunk, 0, toRead, offset);
+        if (bytesRead <= 0) break;
+        fs.writeSync(writer, chunk, 0, bytesRead);
+        offset += bytesRead;
+        remaining -= bytesRead;
+      }
     } finally {
-      fs.closeSync(descriptor);
+      fs.closeSync(reader);
+      fs.closeSync(writer);
     }
-    fs.writeFileSync(filePath, buffer);
+    fs.renameSync(tempPath, filePath);
   }
 
   _fileSize(filePath) {

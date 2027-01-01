@@ -266,7 +266,6 @@ def test_vision_routes_downgrade_high_reasoning_effort():
         "compactor",
         "context_compactor",
         "memory_steward",
-        "skill_param_extractor",
         "plugin:example_summary",
         "pdf_context_planner",
         "doctor_probe",

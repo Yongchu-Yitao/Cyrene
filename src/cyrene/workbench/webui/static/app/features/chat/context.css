@@ -1412,7 +1412,7 @@ html[data-theme="light"] .diff-viewer-panel {
   padding: 3px 9px;
   background: transparent;
   color: var(--wb-muted);
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1)) !important;
   font-weight: 560;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
@@ -1447,7 +1447,7 @@ html[data-theme="light"] .diff-viewer-panel {
   border: 1px solid transparent;
   background: var(--wb-modal-soft);
   color: var(--wb-text);
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1)) !important;
   font-weight: 540;
   white-space: nowrap;
   cursor: pointer;
@@ -1527,7 +1527,7 @@ html[data-theme="light"] .diff-viewer-panel {
   padding: 3px 8px;
   background: color-mix(in srgb, var(--wb-accent) 14%, transparent);
   color: var(--wb-accent);
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1)) !important;
   font-weight: 580;
   cursor: pointer;
 }
@@ -1561,7 +1561,12 @@ html[data-theme="light"] .diff-viewer-panel {
   flex-direction: column;
   gap: 9px;
   padding: 10px 2px 14px;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+
+.wbc-sub-members-list::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .wbc-sub-member-card {
@@ -1661,7 +1666,7 @@ html[data-theme="light"] .diff-viewer-panel {
   padding: 0;
   border: 0;
   background: transparent;
-  font-size: calc(11px * var(--wb-ui-font-scale, 1));
+  font-size: calc(11px * var(--wb-ui-font-scale, 1)) !important;
   cursor: pointer;
 }
 
@@ -1768,7 +1773,7 @@ html[data-theme="light"] .diff-viewer-panel {
   border-radius: 8px;
   background: var(--wb-modal-soft);
   color: var(--wb-muted);
-  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1)) !important;
   font-weight: 540;
   cursor: pointer;
   white-space: nowrap;
@@ -2004,7 +2009,7 @@ html[data-theme="light"] .diff-viewer-panel {
   border: 0;
   color: #fff;
   font-family: var(--mono, "IBM Plex Mono", monospace);
-  font-size: calc(9.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(9.5px * var(--wb-ui-font-scale, 1)) !important;
   font-weight: 700;
   text-shadow: 0 1px 1px rgba(0, 0, 0, .25);
 }
@@ -2012,7 +2017,7 @@ html[data-theme="light"] .diff-viewer-panel {
 .wbc-subagent-avatar.sm {
   width: 26px;
   height: 26px;
-  font-size: calc(10px * var(--wb-ui-font-scale, 1));
+  font-size: calc(10px * var(--wb-ui-font-scale, 1)) !important;
   padding: 0;
   cursor: pointer;
 }
@@ -2020,7 +2025,7 @@ html[data-theme="light"] .diff-viewer-panel {
 .wbc-subagent-avatar.lg {
   width: 34px;
   height: 34px;
-  font-size: calc(12px * var(--wb-ui-font-scale, 1));
+  font-size: calc(12px * var(--wb-ui-font-scale, 1)) !important;
 }
 
 .wbc-subagent-avatar-dot {
@@ -2105,13 +2110,17 @@ html[data-theme="light"] .diff-viewer-panel {
 
 .wbc-subagent-spotlight-close {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 22px;
   height: 22px;
+  padding: 0;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--wb-faint);
-  font-size: calc(18px * var(--wb-ui-font-scale, 1));
+  font-size: calc(18px * var(--wb-ui-font-scale, 1)) !important;
   line-height: 1;
   cursor: pointer;
 }
@@ -2163,7 +2172,12 @@ html[data-theme="light"] .diff-viewer-panel {
   flex-direction: column;
   gap: 1px;
   padding: 8px 2px 2px;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+
+.wbc-subagent-stream::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 .wbc-subagent-stream.is-empty {

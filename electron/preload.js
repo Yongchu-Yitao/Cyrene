@@ -16,6 +16,18 @@ ipcRenderer.on('ui-surface:request', async (_event, payload) => {
   });
 });
 
+function readPreloadAppVersion() {
+  const prefix = '--cyrene-app-version=';
+  const argv = Array.isArray(process.argv) ? process.argv : [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (typeof argv[i] === 'string' && argv[i].startsWith(prefix)) {
+      const value = argv[i].slice(prefix.length).trim();
+      if (value) return value;
+    }
+  }
+  return (process.env && process.env.npm_package_version) || '0.0.0';
+}
+
 contextBridge.exposeInMainWorld('cyrene', {
   platform: process.platform,
   windowControls: {
@@ -26,7 +38,7 @@ contextBridge.exposeInMainWorld('cyrene', {
       return () => ipcRenderer.removeListener('main-window:state', listener);
     },
   },
-  version: process.env.npm_package_version || '0.0.0',
+  version: readPreloadAppVersion(),
   onMenuAction: function (callback) {
     if (typeof callback !== 'function') return function () {};
     var listener = function (_event, action) { callback(action); };

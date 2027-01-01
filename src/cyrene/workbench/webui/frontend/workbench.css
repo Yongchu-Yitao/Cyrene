@@ -6765,6 +6765,12 @@ html[data-theme="dark"] .wb-doctor-panel {
 .wb-doctor-disclosure > .wb-doctor-icon:first-child { width: 14px; height: 14px; flex-basis: 14px; transform: rotate(-90deg); transition: transform 0.14s ease; }
 details[open] > .wb-doctor-disclosure > .wb-doctor-icon:first-child { transform: rotate(0); }
 .wb-doctor-panel .wb-doctor-technical { margin-bottom: 0; padding: 10px 13px; }
+.wb-doctor-meta { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 8px 0; font-size: calc(12px * var(--wb-ui-font-scale, 1)); line-height: 1.45; }
+.wb-doctor-meta-row { display: contents; }
+.wb-doctor-meta dt { margin: 0; color: var(--wb-muted, var(--text-2)); white-space: nowrap; }
+.wb-doctor-meta dd { margin: 0; min-width: 0; color: var(--wb-text, var(--text)); overflow-wrap: anywhere; }
+.wb-doctor-raw { margin-top: 6px; }
+.wb-doctor-raw > summary { cursor: pointer; color: var(--wb-muted, var(--text-2)); font-size: calc(11.5px * var(--wb-ui-font-scale, 1)); }
 .wb-doctor-other > summary { padding: 8px 0; font-weight: 600; }
 .wb-doctor-repair { background: color-mix(in srgb, var(--wb-accent) 10%, var(--wb-modal-surface-bg)); }
 .wb-doctor-repair .wb-btn + .wb-btn { margin-left: 8px; }

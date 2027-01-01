@@ -2,7 +2,8 @@ import { workbenchServices } from "./shared/runtime/services.jsx"
 import { openDoctor } from "./features/doctor/doctor.jsx"
 import { createPendingMemorySelection } from "./shared/runtime/pending-module-selection.jsx"
 import { MemoryMetaSelects, MemoryModalHeader } from "./features/memory/memory-modal.jsx"
-import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-helpers.jsx"
+import { SkillLearningWorkspace } from "./features/memory/skill-learning/skill-learning-view.jsx"
+import { MemoryCommandIsland } from "./features/memory/memory-toolbar.jsx"
 // Workbench Memory page.
 //
 // This page owns its model, components and styles, and talks to the
@@ -26,8 +27,6 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
   var memoryPageCache = {
     payloads: {},
     pending: {},
-    learningPayloads: {},
-    learningPending: {},
   };
   function fetchMemoryPayload(workspace, client) {
     if (memoryPageCache.pending[workspace]) return memoryPageCache.pending[workspace];
@@ -42,28 +41,6 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
       if (memoryPageCache.pending[workspace] === request) delete memoryPageCache.pending[workspace];
     });
     return request;
-  }
-
-  function fetchLearningPayload(learningProject) {
-    if (memoryPageCache.learningPending[learningProject]) return memoryPageCache.learningPending[learningProject];
-    var request = fetch("/api/evolution?project=" + encodeURIComponent(learningProject) + "&compact=1").then(jsonOrThrow)
-      .then(function (payload) {
-        memoryPageCache.learningPayloads[learningProject] = { value: payload || {}, updatedAt: Date.now() };
-        return payload;
-      });
-    memoryPageCache.learningPending[learningProject] = request;
-    request.then(function () {
-      if (memoryPageCache.learningPending[learningProject] === request) delete memoryPageCache.learningPending[learningProject];
-    }, function () {
-      if (memoryPageCache.learningPending[learningProject] === request) delete memoryPageCache.learningPending[learningProject];
-    });
-    return request;
-  }
-
-  function cacheLearningPayload(projectId, payload) {
-    var value = payload || {};
-    memoryPageCache.learningPayloads[projectId] = { value: value, updatedAt: Date.now() };
-    return value;
   }
 
   function useMemoryT() {
@@ -285,6 +262,26 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
     return ICON.detail(17);
   }
 
+  function memoryDetailTabs(m, related, historyEvents, t) {
+    return [
+      { id: "detail", label: t("memory.details", "Details"), tone: "accent", meta: catLabel(m.category, t) },
+      { id: "cite", label: t("memory.citations", "Citations"), tone: "cyan", meta: m.citation_count ? String(m.citation_count) : "" },
+      { id: "related", label: t("memory.related", "Related"), tone: "blue", meta: related.length ? String(related.length) : "" },
+      { id: "history", label: t("memory.historyCompactTab", "History"), tone: "amber", meta: historyEvents.length ? String(historyEvents.length) : "" },
+    ];
+  }
+
+  function renderMemoryAccordionSection(item, expanded, onToggle, body) {
+    return h("section", { key: item.id, className: "wb-detail-accordion-item" + (expanded ? " expanded" : "") },
+      h("button", { type: "button", className: "wb-detail-accordion-trigger wb-mem-detail-tab" + (expanded ? " active" : ""), "aria-expanded": expanded, onClick: onToggle },
+        h("span", { className: "wb-detail-accordion-icon wb-mem-detail-tab-icon is-tone-" + item.tone }, detailTabIcon(item.id)),
+        h("span", { className: "wb-detail-accordion-label" }, item.label),
+        h("span", { className: "wb-detail-accordion-meta" }, item.meta || ""),
+        svg({ width: 14, height: 14 }, h("path", { d: "m9 18 6-6-6-6" }))),
+      h("div", { className: "wb-detail-accordion-panel wb-mem-detail-tab-panel" + (expanded ? " open" : ""), "aria-hidden": !expanded },
+        h("div", { className: "wb-detail-accordion-panel-inner" }, body)));
+  }
+
   function DetailPanel(props) {
     var hookT = useMemoryT();
     var t = props.t || hookT;
@@ -300,12 +297,8 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
     }
     var meta = catMeta(m.category, t);
     var related = props.related || [];
-    var tabs = [
-      { id: "detail", label: t("memory.details", "Details") },
-      { id: "cite", label: t("memory.citationTab", "Citations ({count})", { count: m.citation_count }) },
-      { id: "related", label: t("memory.relatedCompactTab", "Related ({count})", { count: related.length }) },
-      { id: "history", label: t("memory.historyCompactTab", "History") },
-    ];
+    var historyEvents = (m.history || []).slice().reverse();
+    var tabs = memoryDetailTabs(m, related, historyEvents, t);
 
     var detailBody = h("div", { className: "wb-mem-detail-scroll" },
       h("div", { className: "wb-mem-detail-hero" },
@@ -361,7 +354,6 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
             h("time", null, formatRel(r.updated_at, t)));
         }));
 
-    var historyEvents = (m.history || []).slice().reverse();
     var historyBody = h("div", { className: "wb-mem-detail-scroll" },
       historyEvents.length > 0
         ? h("div", { className: "wb-mem-history" }, historyEvents.map(function (ev, i) {
@@ -383,615 +375,39 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
             h("button", { type: "button", className: "wb-detail-card-delete", title: t("common.delete", "Delete"), "aria-label": t("memory.delete", "Delete memory"), onClick: function () { props.onDelete(m); } },
               svg({ width: 15, height: 15 }, h("path", { d: "M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" })))),
           h("div", { className: "wb-detail-accordion-list" }, tabs.map(function (item) {
-            return h(React.Fragment, { key: item.id },
-              h("button", { type: "button", className: "wb-detail-accordion-trigger wb-mem-detail-tab" + (tab === item.id ? " active" : ""), "aria-expanded": tab === item.id, onClick: function () { setTab(tab === item.id ? "" : item.id); } },
-                h("span", { className: "wb-detail-accordion-icon wb-mem-detail-tab-icon" }, detailTabIcon(item.id)),
-                h("span", null, item.label),
-                svg({ width: 14, height: 14 }, h("path", { d: "m9 18 6-6-6-6" }))),
-              h("div", { className: "wb-detail-accordion-panel wb-mem-detail-tab-panel" + (tab === item.id ? " open" : ""), "aria-hidden": tab !== item.id },
-                h("div", { className: "wb-detail-accordion-panel-inner" }, bodies[item.id])));
+            var expanded = tab === item.id;
+            return renderMemoryAccordionSection(item, expanded, function () { setTab(expanded ? "" : item.id); }, bodies[item.id]);
           }))),
-        h("div", { className: "wb-mem-detail-foot" },
-          h("button", { type: "button", className: "wb-btn ghost", onClick: function () { props.onEdit(m); } }, t("memory.edit", "Edit memory")),
-          h("button", { type: "button", className: "wb-btn ghost", disabled: props.busy, title: m.stale ? t("memory.restoreTitle", "Restore it to inject into the Agent again") : t("memory.staleTitle", "Outdated memories are no longer injected into the Agent, but remain in the record"), onClick: function () { props.onToggleStale(m); } }, m.stale ? t("memory.restore", "Restore") : t("memory.markStale", "Mark outdated")))));
+        h(MemoryDetailQuickDock, {
+          memory: m, busy: props.busy, t: t,
+          onEdit: props.onEdit, onToggleStale: props.onToggleStale,
+        })));
   }
 
-  function learningSnapshot(data) {
-    var skills = (data && data.learned_skills) || [];
-    var candidates = (data && data.skill_candidates) || [];
-    var chains = ((data && data.tool_chains) || []).filter(function (chain) {
-      var summary = (chain && chain.summary) || {};
-      return (summary.total_steps || ((chain && chain.chain) || []).length || 0) > 0;
-    });
-    return {
-      skills: skills,
-      candidates: candidates,
-      chains: chains,
-      activeSkills: skills.filter(function (s) { return s.status === "active"; }).length,
-      recentSkills: skills.slice(0, 6),
-    };
-  }
-  function shortDateTime(value) {
-    if (!value) return "—";
-    var d = parseDate(value);
-    if (!d) return String(value);
-    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
-  }
-  function memRenderMarkdown(text) {
-    return workbenchServices.markdown().renderRich(text);
-  }
-
-  function chainTitle(chain, t) {
-    if (!chain) return t ? t("memory.learning.noRoundSelected", "No round selected") : "No round selected";
-    return chain.purpose || chain.round_title || chain.session_title || (chain.user_message ? String(chain.user_message).slice(0, 32) : "") || (t ? t("memory.learning.toolChain", "Tool chain") : "Tool chain");
-  }
-  function isInternalProactiveChain(chain) {
-    var message = String((chain && chain.user_message) || "").trim();
-    return !!(chain && chain.system_initiated)
-      || String((chain && chain.round_title) || "") === "proactive check-in"
-      || message === "Scheduled proactive check-in"
-      || message.indexOf("This is a scheduler-initiated proactive check-in.") === 0;
-  }
-  function chainTopic(chain, t) {
-    if (isInternalProactiveChain(chain)) return t("memory.learning.proactiveTopic", "Scheduled check-in");
-    return chain.purpose || chain.user_message || chain.context_summary || t("memory.learning.autoTopic", "Reusable tool chain");
-  }
-  function chainSubtitle(chain, t) {
-    if (!chain) return "—";
-    var summary = chain.summary || {};
-    return t
-      ? t("memory.learning.chainSubtitle", "{steps} steps · {browserSteps} browser user ops · {time}", { steps: summary.total_steps || 0, browserSteps: summary.browser_user_steps || 0, time: shortDateTime(chain.updated_at || chain.created_at) })
-      : (summary.total_steps || 0) + " steps · " + (summary.browser_user_steps || 0) + " browser user ops · " + shortDateTime(chain.updated_at || chain.created_at);
-  }
-  function candidateForTurn(candidates, turnId) {
-    return (candidates || []).find(function (candidate) {
-      return (candidate.turn_ids || []).indexOf(turnId) >= 0;
-    }) || null;
-  }
-  function candidateStatusText(candidate, t) {
-    if (!candidate) return t("memory.learning.noRepeatYet", "No repeat detected");
-    if (candidate.status === "observing") return t("memory.learning.observedOnce", "Observed once");
-    if (candidate.status === "awaiting_user") return t("memory.learning.awaitingDecision", "Seen twice · awaiting your decision");
-    if (candidate.status === "waiting_third") return t("memory.learning.waitingThird", "Seen twice · will learn on the third");
-    if (candidate.status === "auto_learned") return t("memory.learning.autoLearnedThird", "Learned automatically on the third occurrence");
-    if (candidate.status === "accepted") return t("memory.learning.userLearned", "Learned after user approval");
-    if (candidate.status === "dismissed") return t("memory.learning.ignoredWorkflow", "Ignored");
-    return candidate.status || t("memory.learning.pending", "Pending");
-  }
-  function candidateNextStepText(candidate, t) {
-    if (!candidate) return "";
-    if (candidate.status === "observing") return t("memory.learning.observedNext", "If the same workflow appears again, you will be asked whether to save it.");
-    if (candidate.status === "awaiting_user") return t("memory.learning.awaitingNext", "Choose Learn now, Learn on third, or Ignore from the candidate card.");
-    if (candidate.status === "waiting_third") return t("memory.learning.waitingThirdNext", "The next matching run will be saved automatically as a parameterized skill.");
-    if (candidate.status === "auto_learned") return t("memory.learning.autoLearnedNext", "A parameterized skill has been generated and is ready to use.");
-    if (candidate.status === "accepted") return t("memory.learning.userLearnedNext", "This workflow has been saved as a parameterized skill.");
-    if (candidate.status === "dismissed") return t("memory.learning.ignoredNext", "This workflow is excluded from automatic learning.");
-    return candidate.description || "";
-  }
-  function candidateRiskText(risk, t) {
-    var value = String(risk || "none");
-    return t ? t("memory.learning.risk." + value, value) : value;
-  }
-  function candidateDecisionText(decision, t) {
-    var value = String(decision || "");
-    return value && t ? t("memory.learning.decision." + value, value) : value;
-  }
-  function learningSessions(chains) {
-    var byId = {};
-    (chains || []).forEach(function (chain) {
-      var id = chain.session_id || "unknown";
-      if (!byId[id]) {
-        byId[id] = {
-          id: id,
-          title: chain.session_title || chain.user_message || id,
-          updated_at: chain.updated_at || chain.created_at || "",
-          chains: [],
-        };
-      }
-      byId[id].chains.push(chain);
-      if (String(chain.updated_at || "").localeCompare(String(byId[id].updated_at || "")) > 0) {
-        byId[id].updated_at = chain.updated_at;
-      }
-    });
-    return Object.keys(byId).map(function (id) { return byId[id]; }).sort(function (a, b) {
-      return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
-    });
-  }
-  function sessionLabel(session, t) {
-    if (!session) return t("memory.learning.noSession", "No session");
-    var title = String(session.title || session.id || "").trim();
-    var clipped = title.length > 24 ? title.slice(0, 24) + "…" : title;
-    return clipped + " · " + shortDateTime(session.updated_at);
-  }
-  function toolDisplayName(step) {
-    return String((step && step.tool) || (step && step.subtype) || (step && step.type) || "tool");
-  }
-  function translatedToolName(tool, t) {
-    var raw = String(tool || "tool");
-    var translated = t ? t("toolName." + raw, raw) : raw;
-    if (translated !== raw) return translated;
-    if (raw.indexOf("browser.user.") === 0) {
-      var kind = raw.slice("browser.user.".length);
-      return t ? t("toolName.browser.user." + kind, t("toolName.browser.user", "Browser user operation")) : "Browser user operation";
-    }
-    return translated;
-  }
-  function compactValue(value) {
-    if (value == null) return "";
-    if (typeof value === "string") return value;
-    if (typeof value === "number" || typeof value === "boolean") return String(value);
-    try { return JSON.stringify(value); } catch (e) { return String(value); }
-  }
-  function toolParamsEntries(step) {
-    if (!step) return "";
-    var args = step.args || {};
-    var hasArgs = args && typeof args === "object" && Object.keys(args).length;
-    if (hasArgs) {
-      return Object.keys(args).map(function (key) {
-        return { key: key, value: compactValue(args[key]) };
-      });
-    }
-    var fallback = step.input_summary || "";
-    return fallback ? [{ key: "input", value: fallback }] : [];
-  }
-  function toolParamsText(step) {
-    return toolParamsEntries(step).map(function (item) { return item.key + ": " + item.value; }).join(" · ");
-  }
-  function translatedToolParamName(key, t) {
-    var raw = String(key || "");
-    var normalized = raw.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-    return t ? t("memory.learning.toolParam." + normalized, raw) : raw;
-  }
-  function stepDescription(step) {
-    if (!step) return "";
-    return step.output_summary || step.input_summary || [step.domain, step.type, step.subtype].filter(Boolean).join(" / ") || step.tool || "";
-  }
-  function latestBrowserStep(chain) {
-    var steps = (chain && chain.chain) || [];
-    for (var i = steps.length - 1; i >= 0; i--) {
-      if (steps[i].source === "user_browser" || String(steps[i].tool || "").indexOf("browser.") === 0) return steps[i];
-    }
-    return steps[0] || null;
-  }
-  function hashToolName(tool) {
-    var text = String(tool || "");
-    var hash = 0;
-    for (var i = 0; i < text.length; i++) hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
-    return Math.abs(hash);
-  }
-  function toolIcon(step) {
-    var tool = toolDisplayName(step);
-    var common = { width: 18, height: 18, strokeWidth: 2 };
-    if (tool.indexOf("screenshot") >= 0 || tool.indexOf("snapshot") >= 0) return svg(common, h("rect", { x: 4, y: 6, width: 16, height: 12, rx: 2 }), h("circle", { cx: 12, cy: 12, r: 3 }), h("path", { d: "M9 6l1-2h4l1 2" }));
-    if (tool.indexOf("browser") >= 0) return svg(common, h("rect", { x: 3, y: 5, width: 18, height: 14, rx: 2 }), h("path", { d: "M3 9h18M7 7h.01M10 7h.01" }));
-    if (tool.indexOf("read") >= 0 || tool.indexOf("file") >= 0) return svg(common, h("path", { d: "M6 3h8l4 4v14H6z" }), h("path", { d: "M14 3v5h5M8 13h8M8 17h6" }));
-    if (tool.indexOf("edit") >= 0 || tool.indexOf("write") >= 0) return svg(common, h("path", { d: "M4 20h4L19 9l-4-4L4 16z" }), h("path", { d: "M13 7l4 4" }));
-    if (tool.indexOf("shell") >= 0 || tool.indexOf("command") >= 0 || tool.indexOf("bash") >= 0) return svg(common, h("path", { d: "M4 7l5 5-5 5M11 17h9" }));
-    if (tool.indexOf("search") >= 0 || tool.indexOf("find") >= 0) return svg(common, h("circle", { cx: 11, cy: 11, r: 6 }), h("path", { d: "m16 16 4 4" }));
-    if (tool.indexOf("wait") >= 0) return svg(common, h("circle", { cx: 12, cy: 12, r: 8 }), h("path", { d: "M12 7v5l3 2" }));
-    var hval = hashToolName(tool);
-    var variant = hval % 4;
-    if (variant === 0) return svg(common, h("path", { d: "M12 3 4 8l8 5 8-5z" }), h("path", { d: "m4 14 8 5 8-5" }));
-    if (variant === 1) return svg(common, h("path", { d: "M5 12h14M12 5v14" }), h("circle", { cx: 12, cy: 12, r: 8 }));
-    if (variant === 2) return svg(common, h("rect", { x: 5, y: 5, width: 14, height: 14, rx: 3 }), h("path", { d: "M9 9h6v6H9z" }));
-    return svg(common, h("path", { d: "M12 4 20 12 12 20 4 12z" }), h("circle", { cx: 12, cy: 12, r: 2 }));
-  }
-  function detailScreenshots(chain) {
-    var shots = (chain && chain.screenshots) || [];
-    return shots.filter(function (shot) { return !!(shot && (shot.url || shot.path)); });
-  }
-  function detailScreenshot(chain) {
-    var shots = detailScreenshots(chain);
-    return shots.length ? shots[0] : null;
-  }
-  function detailFiles(chain) {
-    return (chain && chain.files) || [];
-  }
-  function mediaUrl(shot) {
-    var url = String((shot && shot.url) || "").trim();
-    if (url) return url;
-    var path = String((shot && shot.path) || "").trim();
-    return path ? "/api/tool-chain-media?path=" + encodeURIComponent(path) : "";
-  }
-  function skillUsageCount(skill) {
-    var stats = (skill && skill.run_statistics) || {};
-    if (skill && skill.actual_usage_count != null) return Number(skill.actual_usage_count || 0) || 0;
-    if (stats.actual_runs != null) return Number(stats.actual_runs || 0) || 0;
-    return Number(stats.active_success || 0) + Number(stats.active_failure || 0) || 0;
-  }
-  function learningErrorText(error, t) {
-    var text = String(error || "");
-    if (text === "No tool operations executed; cannot learn from empty chain.") {
-      return t("memory.learning.emptyChainError", "No tool operations executed; cannot learn from empty chain.");
-    }
-    return text;
-  }
-  function skillStatusText(status, t) {
-    var value = String(status || "draft");
-    return t ? t("memory.learning.skillStatus." + value, value) : value;
-  }
-  function skillTypeText(type, t) {
-    var value = String(type || "draft");
-    return t ? t("memory.learning.skillType." + value, value) : value;
-  }
-  function SkillLearningPanel(props) {
-    var t = useMemoryT();
-    var shotState = useState(0); var shotIndex = shotState[0]; var setShotIndex = shotState[1];
-    var imgErrorState = useState(false); var imgError = imgErrorState[0]; var setImgError = imgErrorState[1];
-    var detailOpenState = useState(true); var detailOpen = detailOpenState[0]; var setDetailOpen = detailOpenState[1];
-    var learning = props.learning;
-    var loading = learning.loading;
-    var detailKind = props.detailKind || "chain";
-    var skill = props.skill;
-    var candidate = props.candidate;
-    var chain = props.chain;
-    var summary = (chain && chain.summary) || {};
-    var chainSteps = (chain && chain.chain) || [];
-    var chainCandidate = candidateForTurn((learning.data && learning.data.skill_candidates) || [], chain && chain.turn_id);
-    var screenshots = detailScreenshots(chain);
-    var boundedShotIndex = Math.min(shotIndex, Math.max(0, screenshots.length - 1));
-    var screenshot = screenshots[boundedShotIndex] || detailScreenshot(chain);
-    var files = detailFiles(chain);
-    var similarity = summary.total_steps ? Math.round(((summary.success_steps || 0) / summary.total_steps) * 100) : 0;
-    var hasChains = (learning.data && learning.data.tool_chains && learning.data.tool_chains.length > 0);
-    useEffect(function () { setShotIndex(0); setImgError(false); }, [chain && chain.id]);
-
-    function deleteLearnedSkill() {
-      if (!skill || !skill.id) return;
-      workbenchServices.feedback().confirmModal({
-        body: t("memory.learning.deleteSkillConfirm", "Delete skill \"{name}\"? This cannot be undone.", { name: skill.name || skill.id }),
-        confirmLabel: t("memory.learning.deleteSkill", "Delete"),
-        danger: true,
-      }).then(function (ok) {
-        if (ok && props.onDeleteSkill) props.onDeleteSkill(skill.id);
-      });
-    }
-
-    function learningPanelShell(label, body, footer) {
-      return h("aside", { className: "wb-floating-detail-shell wb-mem-detail wb-mem-skill-panel wb-mem-replay-panel", "data-tour": "memory_skills", "aria-label": t("memory.learning.detailPanel", "Skill learning details") },
-        h("div", { className: "wb-floating-detail-card wb-mem-detail-card" },
-          h("nav", { className: "wb-detail-accordion wb-mem-detail-tabs", "aria-label": t("memory.learning.detailPanel", "Skill learning details") },
-            h("div", { className: "wb-detail-accordion-head wb-mem-detail-nav-head" },
-              h("span", null, t("memory.learning.detailPanel", "Skill learning details")),
-              detailKind === "skill" && skill ? h("button", {
-                type: "button",
-                className: "wb-detail-card-delete",
-                title: t("memory.learning.deleteSkill", "Delete"),
-                "aria-label": t("memory.learning.deleteSkill", "Delete"),
-                disabled: learning.busy === "delete",
-                onClick: deleteLearnedSkill,
-              }, svg({ width: 15, height: 15 }, h("path", { d: "M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" }))) : null),
-            h("div", { className: "wb-detail-accordion-list" },
-              h("button", { type: "button", className: "wb-detail-accordion-trigger wb-mem-detail-tab" + (detailOpen ? " active" : ""), "aria-expanded": detailOpen, onClick: function () { setDetailOpen(!detailOpen); } },
-                h("span", { className: "wb-detail-accordion-icon wb-mem-detail-tab-icon" }, detailTabIcon("detail")),
-                h("span", null, label),
-                svg({ width: 14, height: 14 }, h("path", { d: "m9 18 6-6-6-6" }))),
-              h("div", { className: "wb-detail-accordion-panel wb-mem-detail-tab-panel" + (detailOpen ? " open" : ""), "aria-hidden": !detailOpen },
-                h("div", { className: "wb-detail-accordion-panel-inner" }, body)))),
-          footer));
-    }
-    if (detailKind === "skill") {
-      var skillSteps = Array.isArray(skill && skill.steps) ? skill.steps : [];
-      var trigger = (skill && skill.trigger) || {};
-      var examples = Array.isArray(trigger.positive_examples) ? trigger.positive_examples : [];
-      return learningPanelShell(t("memory.learning.skillDetails", "Skill details"),
-        !skill ? h("div", { className: "wb-mem-detail-scroll" },
-          h("div", { className: "wb-mem-empty-soft" }, t("memory.learning.noSkillSelected", "Select a learned skill to inspect.")),
-          learning.error && h("div", { className: "wb-mem-error inline" }, learningErrorText(learning.error, t), h("button", { type: "button", className: "wb-btn ghost", onClick: learning.diagnose }, t("doctor.title"))))
-          : h("div", { className: "wb-mem-detail-scroll" },
-            h("header", { className: "wb-mem-skill-hero" },
-              h("span", { className: "wb-mem-ico blue" }, ICON.learning(17)),
-              h("div", null,
-                h("div", { className: "wb-mem-skill-title-row" },
-                  h("h2", null, skill.name || skill.id),
-                  h(Chip, { tone: skill.status === "active" ? "green" : "blue" }, skillStatusText(skill.status, t))),
-                h("p", null, skill.description || t("memory.learning.noSkillDescription", "No description yet.")))),
-            h("div", { className: "wb-mem-skill-stats wb-mem-skill-overview", "aria-label": t("memory.learning.skillOverview", "Skill overview") },
-              h("div", null, h("b", null, String(skillUsageCount(skill))), h("span", null, t("memory.learning.references", "References"))),
-              h("div", null, h("b", null, String(skill.version || 1)), h("span", null, t("memory.learning.version", "Version")))),
-            h("div", { className: "wb-mem-skill-detail-box" },
-              h("div", null, h("span", null, t("memory.learning.skillType", "Type")), h("b", null, skillTypeText(skill.skill_type, t))),
-              h("div", null, h("span", null, t("memory.learning.updatedAt", "Updated")), h("b", null, shortDateTime(skill.updated_at))),
-              h("div", null, h("span", null, t("memory.learning.stepCount", "Steps")), h("b", null, String(skillSteps.length)))),
-            examples.length ? h("div", { className: "wb-replay-section" },
-              h("h3", null, t("memory.learning.triggerExamples", "Trigger examples")),
-              h("div", { className: "wb-mem-skill-examples" }, examples.map(function (example, index) {
-                return h("p", { key: index }, example);
-              }))) : null,
-            h("div", { className: "wb-replay-section" },
-              h("h3", null, t("memory.learning.skillSteps", "Skill steps")),
-              skillSteps.length ? h("div", { className: "wb-mem-skill-step-list" }, skillSteps.map(function (step, index) {
-                var ref = (step && step.implementation_reference) || {};
-                var tool = ref.tool_name || step.tool || step.subtype || step.type || "";
-                return h("div", { key: step.step_id || index, className: "wb-mem-skill-step" },
-                  h("span", null, String(index + 1)),
-                  h("div", null,
-                    h("b", null, step.title || translatedToolName(tool, t)),
-                    h("p", null, step.intent || step.raw_description || translatedToolName(tool, t))));
-              })) : h("div", { className: "wb-mem-empty-soft compact" }, t("memory.learning.noSteps", "No steps"))),
-            (function () {
-              var declarativeScript = skill.script || {};
-              if (declarativeScript.format) {
-                return h("div", { className: "wb-replay-section" },
-                  h("h3", null, t("memory.learning.parameterizedScript", "Parameterized tool script")),
-                  h("pre", { className: "wb-learning-script-json" }, JSON.stringify(declarativeScript, null, 2)));
-              }
-              var scriptStep = null;
-              for (var i = 0; i < skillSteps.length; i++) {
-                if (skillSteps[i].implementation_kind === "script") {
-                  scriptStep = skillSteps[i];
-                  break;
-                }
-              }
-              if (!scriptStep) return null;
-              var scriptRef = scriptStep.implementation_reference || {};
-              var scriptPath = scriptRef.script_path || "";
-              var scriptLang = scriptRef.language || "python";
-              if (!scriptPath) return null;
-              var scriptName = scriptPath.split("/").pop() || "run.py";
-              return h("div", { className: "wb-replay-section" },
-                h("h3", null, t("memory.learning.generatedScript", "Generated script")),
-                h("div", { className: "wb-detail-files" },
-                  h("button", Object.assign({ type: "button", className: "wb-detail-file-row wb-mem-script-file", title: scriptPath, "aria-label": t("memory.learning.copyScriptPath", "Copy script path") + ": " + scriptName, onClick: function () {
-                    navigator.clipboard.writeText(scriptPath).then(function () {
-                      workbenchServices.feedback().showToast(t("memory.learning.scriptPathCopied", "Script path copied to clipboard"), "info", { duration: 2000 });
-                    }).catch(function () {});
-                  } }, pathSurfaceContextProps(scriptPath, { name: scriptName })),
-                    h("span", null, toolIcon({ tool: "file" })),
-                    h("div", null,
-                      h("b", null, scriptName),
-                      h("small", null, scriptPath)),
-                    h("em", null, t("memory.learning.copy", "Copy")))));
-            })()),
-        skill && (learning.error || learning.note) ? h("div", { className: "wb-mem-detail-action-bar" },
-          learning.error && h("div", { className: "wb-mem-error inline" }, learningErrorText(learning.error, t), h("button", { type: "button", className: "wb-btn ghost", onClick: learning.diagnose }, t("doctor.title"))),
-          learning.note && h("div", { className: "wb-mem-skill-note" }, learning.note)) : null);
-    }
-    if (detailKind === "candidate") {
-      var candidateScript = (candidate && candidate.script) || {};
-      var candidateParameters = Array.isArray(candidateScript.parameters) ? candidateScript.parameters : [];
-      var candidateTurns = Array.isArray(candidate && candidate.turn_ids) ? candidate.turn_ids : [];
-      return learningPanelShell(t("memory.learning.candidateDetails", "Candidate details"),
-        !candidate ? h("div", { className: "wb-mem-detail-scroll" },
-          h("div", { className: "wb-mem-empty-soft" }, t("memory.learning.noCandidateSelected", "Select a candidate to inspect.")))
-          : h("div", { className: "wb-mem-detail-scroll" },
-            h("header", { className: "wb-mem-skill-hero" },
-              h("span", { className: "wb-mem-ico accent" }, ICON.learning(17)),
-              h("div", null,
-                h("div", { className: "wb-mem-skill-title-row" },
-                  h("h2", null, candidate.name || candidate.purpose || t("memory.learning.repeatedWorkflow", "Repeated workflow")),
-                  h(Chip, { tone: "amber" }, candidateStatusText(candidate, t))),
-                h("p", null, candidate.description || t("memory.learning.secondOccurrence", "Seen twice. Learn now, wait for the third occurrence, or ignore it.")))),
-            h("div", { className: "wb-mem-skill-stats wb-mem-skill-overview", "aria-label": t("memory.learning.candidateOverview", "Candidate overview") },
-              h("div", null, h("b", null, String(candidate.occurrence_count || 0)), h("span", null, t("memory.learning.occurrences", "Occurrences"))),
-              h("div", null, h("b", null, String(candidateParameters.length)), h("span", null, t("memory.learning.parameters", "Parameters")))),
-            h("div", { className: "wb-mem-meta wb-learning-candidate-meta" },
-              MetaRow({ label: t("memory.learning.learningState", "Learning state"), children: h(Chip, { tone: "amber" }, candidateStatusText(candidate, t)) }),
-              MetaRow({ label: t("memory.learning.candidateId", "Candidate ID"), children: candidate.candidate_id || candidate.id || "—" }),
-              candidate.project_id && MetaRow({ label: t("memory.learning.projectId", "Project ID"), children: candidate.project_id }),
-              MetaRow({ label: t("memory.learning.candidatePurpose", "Purpose"), children: candidate.purpose || "—" }),
-              MetaRow({ label: t("memory.learning.riskLevel", "Risk level"), children: h(Chip, { tone: candidate.risk_level === "none" ? "green" : "amber" }, candidateRiskText(candidate.risk_level, t)) }),
-              candidate.user_decision && MetaRow({ label: t("memory.learning.userDecision", "User decision"), children: candidateDecisionText(candidate.user_decision, t) }),
-              candidate.linked_skill_id && MetaRow({ label: t("memory.learning.linkedSkill", "Linked skill"), children: candidate.linked_skill_id }),
-              MetaRow({ label: t("memory.createdAt", "Created"), children: shortDateTime(candidate.created_at) }),
-              MetaRow({ label: t("memory.learning.updatedAt", "Updated"), children: shortDateTime(candidate.updated_at) })),
-            h("div", { className: "wb-replay-duplicates" },
-              h("b", null, t("memory.learning.nextStep", "Next step")),
-              h("p", null, candidateNextStepText(candidate, t))),
-            candidateTurns.length ? h("div", { className: "wb-replay-section" },
-              h("h3", null, t("memory.learning.relatedRounds", "Related rounds")),
-              h("div", { className: "wb-mem-skill-examples" }, candidateTurns.map(function (turnId, index) {
-                return h("p", { key: turnId || index }, turnId);
-              }))) : null,
-            candidateParameters.length ? h("div", { className: "wb-replay-section" },
-              h("h3", null, t("memory.learning.parameters", "Parameters")),
-              h("div", { className: "wb-mem-skill-examples" }, candidateParameters.map(function (parameter, index) {
-                return h("p", { key: parameter.name || index }, JSON.stringify(parameter));
-              }))) : null,
-            Object.keys(candidateScript).length ? h("div", { className: "wb-replay-section" },
-              h("h3", null, t("memory.learning.parameterizedScript", "Parameterized tool script")),
-              h("pre", { className: "wb-learning-script-json" }, JSON.stringify(candidateScript, null, 2))) : null),
-        candidate && (learning.error || learning.note) ? h("div", { className: "wb-mem-detail-action-bar" },
-          learning.error && h("div", { className: "wb-mem-error inline" }, learningErrorText(learning.error, t), h("button", { type: "button", className: "wb-btn ghost", onClick: learning.diagnose }, t("doctor.title"))),
-          learning.note && h("div", { className: "wb-mem-skill-note" }, learning.note)) : null);
-    }
-
-    return learningPanelShell(t("memory.learning.detailsTitle", "Details"),
-      !chain ? h("div", { className: "wb-mem-detail-scroll" },
-        h("div", { className: "wb-mem-empty-soft" }, loading
-          ? t("memory.learning.loadingChains", "Loading tool chains...")
-          : hasChains
-            ? t("memory.learning.selectRound", "Select a round to inspect.")
-            : t("memory.learning.noLearnableRounds", "No learnable rounds yet.")),
-        learning.error && h("div", { className: "wb-mem-error inline" }, learningErrorText(learning.error, t), h("button", { type: "button", className: "wb-btn ghost", onClick: learning.diagnose }, t("doctor.title"))))
-        : h("div", { className: "wb-mem-detail-scroll" },
-        h("header", { className: "wb-mem-skill-hero wb-mem-chain-hero" },
-          h("span", { className: "wb-mem-ico violet" }, ICON.learning(17)),
-          h("div", null,
-            h("h2", null, shortDateTime(chain.updated_at || chain.created_at) + "  " + chainTitle(chain, t)),
-            h("p", null, chainSubtitle(chain, t)),
-            h("p", { className: "wb-learning-theme" }, t("memory.learning.topic", "Topic: {topic}", { topic: chainTopic(chain, t) })))),
-        chainCandidate ? h("div", { className: "wb-learning-review-pill " + chainCandidate.status },
-          h("b", null, t("memory.learning.learningState", "Learning state")),
-          h("span", null, candidateStatusText(chainCandidate, t)),
-          h("p", null, candidateNextStepText(chainCandidate, t))) : null,
-        screenshot ? h("figure", { className: "wb-detail-shot" },
-          !imgError && mediaUrl(screenshot)
-            ? h("img", {
-              src: mediaUrl(screenshot),
-              alt: screenshot.name || t("memory.learning.screenshotAlt", "Browser screenshot"),
-              onError: function () { setImgError(true); },
-              onLoad: function () { setImgError(false); },
-            })
-            : h("div", { className: "wb-detail-shot-error" },
-              h("b", null, t("memory.learning.imageLoadFailed", "Image failed to load")),
-              h("small", null, screenshot.path || screenshot.name || "—")),
-          h("figcaption", null,
-            h("span", null, screenshot.name || screenshot.path),
-            screenshots.length > 1 && h("span", { className: "wb-detail-shot-pager" },
-              h("button", { type: "button", disabled: boundedShotIndex <= 0, onClick: function () { setShotIndex(Math.max(0, boundedShotIndex - 1)); setImgError(false); } }, t("common.previous", "Previous")),
-              h("em", null, String(boundedShotIndex + 1) + " / " + screenshots.length),
-              h("button", { type: "button", disabled: boundedShotIndex >= screenshots.length - 1, onClick: function () { setShotIndex(Math.min(screenshots.length - 1, boundedShotIndex + 1)); setImgError(false); } }, t("common.next", "Next")))))
-          : files.length ? h("div", { className: "wb-detail-files" },
-            h("h3", null, t("memory.learning.relatedFiles", "Related files")),
-            files.map(function (file, index) {
-              return h("div", Object.assign({ key: file.path || index, className: "wb-detail-file-row" }, pathSurfaceContextProps(file && file.path, { name: file && file.name })),
-                h("span", null, toolIcon({ tool: file.tool || "file" })),
-                h("div", null,
-                  h("b", null, file.name || file.path),
-                  h("small", null, file.path || "—")));
-            }))
-            : h("div", { className: "wb-detail-empty-media" }, t("memory.learning.noMedia", "No screenshot or file artifacts were captured for this round.")),
-        h("div", { className: "wb-replay-section" },
-          h("h3", null, t("memory.learning.stepTitle", "Tool-chain execution steps ({count} steps)", { count: summary.total_steps || chainSteps.length || 0 })),
-          chainSteps.length ? h("div", { className: "wb-learning-step-list" }, chainSteps.map(function (step, index) {
-            var rawToolName = toolDisplayName(step);
-            var params = toolParamsEntries(step);
-            return h("div", { key: step.id || index, className: "wb-learning-step" + (step.source === "user_browser" ? " user" : "") },
-              h("span", { className: "wb-learning-step-no" }, String(index + 1)),
-              h("span", { className: "wb-learning-step-icon" }, toolIcon(step)),
-              h("div", { className: "wb-learning-step-content" },
-                h("b", null, translatedToolName(rawToolName, t)),
-                params.length
-                  ? h("div", { className: "wb-learning-step-params" }, params.map(function (item) {
-                    return h("span", { key: item.key },
-                      h("em", { title: item.key }, translatedToolParamName(item.key, t)),
-                      h("code", { title: String(item.value) }, item.value));
-                  }))
-                  : h("p", null, toolParamsText(step) || stepDescription(step))),
-              h("i", { className: step.success ? "ok" : "fail" }, step.success ? "✓" : "!"));
-          })) : h("div", { className: "wb-mem-empty-soft compact" }, t("memory.learning.noSteps", "No steps"))),
-        h("div", { className: "wb-replay-section" },
-          h("h3", null, t("memory.learning.agentAnswer", "Agent answer")),
-          h("div", { className: "wb-learning-answer markdown", dangerouslySetInnerHTML: { __html: memRenderMarkdown(chain.agent_response || chain.context_summary || t("memory.learning.noAgentAnswer", "This round has no agent answer yet.")) } })),
-        h("div", { className: "wb-replay-section" },
-          h("h3", null, t("memory.learning.behaviorAnalysis", "Behavior analysis")),
-          h("div", { className: "wb-replay-metrics" },
-            h("div", null, h("span", null, t("memory.learning.totalSteps", "Steps")), h("b", null, String(summary.total_steps || 0))),
-            h("div", null, h("span", null, t("memory.learning.userOps", "User ops")), h("b", null, String(summary.browser_user_steps || 0))),
-            h("div", null, h("span", null, t("memory.learning.successRate", "Success")), h("b", null, similarity + "%")))),
-        h("div", { className: "wb-replay-duplicates wb-learning-duplicate-status" },
-          h("b", null, t("memory.learning.duplicateCheck", "Repeat behavior check")),
-          h("p", null, candidateStatusText(chainCandidate, t))),
-        chainCandidate ? h("div", { className: "wb-replay-section" },
-          h("h3", null, t("memory.learning.nextStep", "Next step")),
-          h("p", null, candidateNextStepText(chainCandidate, t))) : null,
-        learning.error && h("div", { className: "wb-mem-error inline" }, learningErrorText(learning.error, t), h("button", { type: "button", className: "wb-btn ghost", onClick: learning.diagnose }, t("doctor.title"))),
-        learning.note && h("div", { className: "wb-mem-skill-note" }, learning.note)),
-      null);
-  }
-
-  function SkillLearningMain(props) {
-    var t = useMemoryT();
-    var learning = props.learning;
-    var snap = learningSnapshot(learning.data);
-    var loading = learning.loading;
-    var busy = learning.busy;
-    var sessions = learningSessions(snap.chains);
-    var learnedSkills = snap.skills.filter(function (s) { return s.status === "active"; });
-    var pendingCandidates = snap.candidates.filter(function (candidate) { return candidate.status === "awaiting_user"; });
-    var shownSkills = learnedSkills;
-    var selectedMemorySessionId = props.sessionId || (sessions[0] && sessions[0].id) || "";
-    var activeSession = sessions.find(function (session) { return session.id === selectedMemorySessionId; }) || sessions[0] || null;
-    var chains = activeSession ? activeSession.chains : [];
-    var activeChain = props.chain && chains.some(function (chain) { return chain.id === props.chain.id; }) ? props.chain : chains[0] || null;
-    var onSelectChain = props.onSelectChain;
-    var onSelectSession = props.onSelectSession;
-    var onSelectSkill = props.onSelectSkill;
-    var onSelectCandidate = props.onSelectCandidate;
-    var detailKind = props.detailKind || "chain";
-    var selectedSkillId = props.skillId || "";
-    var selectedCandidateId = props.candidateId || "";
-
-    return h("div", { className: "wb-mem-main wb-mem-learning-main" },
-      h("div", { className: "wb-workbench-filterbar wb-mem-toolbar wb-learning-toolbar" },
-        h("div", { className: "wb-learning-toolbar-title" },
-          h("button", { type: "button", className: "wb-mem-iconbtn", onClick: props.onExit, title: t("memory.learning.backToMemory", "Back to memory"), "aria-label": t("memory.learning.backToMemory", "Back to memory") },
-            svg({ width: 17, height: 17, strokeWidth: 2 }, h("path", { d: "m15 18-6-6 6-6" }))),
-          h("b", null, t("memory.learning.title", "Skill learning"))),
-        h("label", { className: "wb-learning-session-filter" },
-          h("span", null, t("memory.learning.sessionSelect", "Conversation session")),
-          h("select", {
-            value: activeSession ? activeSession.id : "",
-            onChange: function (e) { onSelectSession(e.target.value); },
-            disabled: !sessions.length,
-            "aria-label": t("memory.learning.sessionSelect", "Conversation session"),
-          }, sessions.length ? sessions.map(function (session) {
-            return h("option", { key: session.id, value: session.id }, sessionLabel(session, t));
-          }) : h("option", { value: "" }, t("memory.learning.noSession", "No session"))))),
-      h("div", { className: "wb-mem-list-col" },
-        h("div", { className: "wb-mem-scroll wb-learning-list-scroll" },
-          learning.error && h("div", { className: "wb-mem-error inline" }, learningErrorText(learning.error, t), h("button", { type: "button", className: "wb-btn ghost", onClick: learning.diagnose }, t("doctor.title"))),
-          learning.note && h("div", { className: "wb-mem-skill-note" }, learning.note),
-          pendingCandidates.length ? h("section", { className: "wb-learning-list-section candidates" },
-            h("div", { className: "wb-learning-side-head" },
-              h("b", null, t("memory.learning.pendingCandidates", "Ready for your decision")),
-              h("span", null, String(pendingCandidates.length))),
-            h("div", { className: "wb-mem-list wb-learning-candidate-list" }, pendingCandidates.map(function (candidate) {
-              var parameterCount = (((candidate.script || {}).parameters) || []).length;
-              return h("article", {
-                key: candidate.id,
-                className: "wb-mem-item wb-learning-candidate-card" + (detailKind === "candidate" && selectedCandidateId === candidate.id ? " active" : ""),
-              },
-                h("button", {
-                  type: "button",
-                  className: "wb-learning-candidate-detail-hit",
-                  "aria-pressed": detailKind === "candidate" && selectedCandidateId === candidate.id,
-                  onClick: function () { onSelectCandidate(candidate.id); },
-                },
-                  h("span", { className: "wb-mem-ico accent" }, ICON.learning(17)),
-                  h("div", { className: "wb-learning-candidate-copy" },
-                    h("b", null, candidate.name || candidate.purpose || t("memory.learning.repeatedWorkflow", "Repeated workflow")),
-                    h("p", null, candidate.description || t("memory.learning.secondOccurrence", "Seen twice. Learn now, wait for the third occurrence, or ignore it.")),
-                    h("small", null, t("memory.learning.candidateMeta", "{count} occurrences · {params} parameters", { count: candidate.occurrence_count || 2, params: parameterCount })))),
-                h("div", { className: "wb-learning-candidate-actions" },
-                  h("button", { type: "button", disabled: !!busy, onClick: function () { learning.decideCandidate(candidate.id, "learn_now"); } }, t("memory.learning.learnNow", "Learn now")),
-                  h("button", { type: "button", disabled: !!busy, onClick: function () { learning.decideCandidate(candidate.id, "defer"); } }, t("memory.learning.deferUntilThird", "Decide on third")),
-                  h("button", { type: "button", disabled: !!busy, onClick: function () { learning.decideCandidate(candidate.id, "dismiss"); } }, t("memory.learning.dismissCandidate", "Ignore"))));
-            }))) : null,
-          h("section", { className: "wb-learning-list-section skills" },
-            h("div", { className: "wb-learning-side-head" },
-              h("b", null, t("memory.learning.autoLearnedSkills", "Auto-learned skills")),
-              h("span", null, t("memory.learning.skillCount", "{count} skills", { count: learnedSkills.length }))),
-            h("div", { className: "wb-mem-list wb-learning-skill-list" },
-              loading && !learning.data
-                ? h("div", { className: "wb-mem-empty-soft compact" }, t("memory.learning.loadingChains", "Loading tool chains..."))
-                : shownSkills.length ? shownSkills.map(function (skill) {
-                  var usage = skillUsageCount(skill);
-                  return h("button", { key: skill.id, type: "button", className: "wb-mem-item wb-learning-list-item" + (detailKind === "skill" && selectedSkillId === skill.id ? " active" : ""), onClick: function () { onSelectSkill(skill.id); } },
-                    h("span", { className: "wb-mem-ico blue" }, ICON.learning(17)),
-                    h("div", { className: "wb-mem-item-body" },
-                      h("div", { className: "wb-mem-item-top" },
-                        h("p", { className: "wb-mem-item-text" }, skill.name || skill.id),
-                        h(Chip, { tone: "blue" }, t("memory.learning.skillUsedCount", "{count} refs", { count: usage }))),
-                      h("div", { className: "wb-learning-list-description" }, skill.description || skill.skill_type || "—"),
-                      h("div", { className: "wb-mem-item-tags" },
-                        h(Chip, { tone: skill.status === "active" ? "green" : "blue" }, skillStatusText(skill.status, t)),
-                        h(Chip, null, skillTypeText(skill.skill_type, t)))));
-                }) : h("div", { className: "wb-mem-empty-soft compact" }, t("memory.learning.noAutoSkills", "No auto-learned skills yet.")))),
-          h("section", { className: "wb-learning-list-section sessions" },
-            h("div", { className: "wb-learning-side-head" },
-              h("b", null, t("memory.learning.sessionSelect", "Conversation session")),
-              h("span", null, activeSession ? shortDateTime(activeSession.updated_at) : "—")),
-            h("div", { className: "wb-mem-list wb-learning-chain-list" },
-              loading && !learning.data
-                ? h("div", { className: "wb-mem-empty-soft" }, t("memory.learning.loadingChains", "Loading tool chains..."))
-                : chains.length ? chains.map(function (chain, index) {
-                  var summary = chain.summary || {};
-                  return h("button", { key: chain.id, type: "button", className: "wb-mem-item wb-learning-list-item wb-learning-chain-card" + (detailKind === "chain" && activeChain && activeChain.id === chain.id ? " active" : ""), onClick: function () { onSelectChain(chain.id); } },
-                    h("span", { className: "wb-learning-list-index", "aria-hidden": "true" }, String(index + 1)),
-                    h("div", { className: "wb-mem-item-body" },
-                      h("div", { className: "wb-mem-item-top" },
-                        h("p", { className: "wb-mem-item-text" }, chainTitle(chain, t)),
-                        h("time", null, shortDateTime(chain.updated_at || chain.created_at))),
-                      h("div", { className: "wb-learning-list-description" }, chainSubtitle(chain, t)),
-                      h("div", { className: "wb-mem-item-tags" },
-                        h(Chip, { tone: "violet" }, t("memory.learning.roundMeta", "{steps} steps · {review}", { steps: summary.total_steps || 0, review: candidateStatusText(candidateForTurn(snap.candidates, chain.turn_id), t) })),
-                        h(Chip, { tone: "ghost" }, t("memory.learning.topic", "Topic: {topic}", { topic: chainTopic(chain, t) })))));
-                }) : h("div", { className: "wb-mem-empty-soft" }, t("memory.learning.noToolChains", "No tool-call rounds in this session."))))),
-        h("div", { className: "wb-mem-count wb-learning-list-count" },
-          h("span", null, t("memory.learning.skillCount", "{count} skills", { count: learnedSkills.length })),
-          h("span", null, String(chains.length) + " · " + t("memory.learning.toolChain", "Tool chain")))));
+  function MemoryDetailQuickDock(props) {
+    var m = props.memory;
+    var t = props.t;
+    var staleTitle = m.stale
+      ? t("memory.restoreTitle", "Restore it to inject into the Agent again")
+      : t("memory.staleTitle", "Outdated memories are no longer injected into the Agent, but remain in the record");
+    return h("div", { className: "wb-detail-quick-dock", role: "group", "aria-label": t("workbenchChat.quickActions", "Quick actions") },
+      h("div", { className: "wb-detail-quick-dock-head" },
+        h("span", null, t("workbenchChat.quickActions", "Quick actions"))),
+      h("div", { className: "wb-detail-quick-dock-row" },
+        h("button", { type: "button", className: "wb-detail-quick-dock-btn", onClick: function () { props.onEdit(m); } },
+          h("span", { className: "wb-detail-quick-dock-ico", "aria-hidden": "true" },
+            svg({ width: 14, height: 14, strokeWidth: 1.9 }, h("path", { d: "m4 16 1-4 8.5-8.5a2.1 2.1 0 0 1 3 3L8 15l-4 1Z" }))),
+          h("span", { className: "wb-detail-quick-dock-label" }, t("memory.edit", "Edit memory"))),
+        h("button", {
+          type: "button",
+          className: "wb-detail-quick-dock-btn",
+          disabled: props.busy,
+          title: staleTitle,
+          onClick: function () { props.onToggleStale(m); },
+        },
+          h("span", { className: "wb-detail-quick-dock-ico", "aria-hidden": "true" },
+            svg({ width: 14, height: 14, strokeWidth: 1.9 }, h("path", { d: "M20 12a8 8 0 1 1-2.3-5.7M20 4v6h-6" }))),
+          h("span", { className: "wb-detail-quick-dock-label" }, m.stale ? t("memory.restore", "Restore") : t("memory.markStale", "Mark outdated")))));
   }
 
   // ── main page ────────────────────────────────────────────────────────
@@ -1020,18 +436,7 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
     var contextState = useState(null); var contextMenu = contextState[0]; var setContextMenu = contextState[1];
     var modalState = useState(null); var modal = modalState[0]; var setModal = modalState[1];
     var busyState = useState(false); var busy = busyState[0]; var setBusy = busyState[1];
-    var learningDataState = useState(null); var learningData = learningDataState[0]; var setLearningData = learningDataState[1];
-    var learningLoadState = useState(false); var learningLoading = learningLoadState[0]; var setLearningLoading = learningLoadState[1];
-    var learningBusyState = useState(""); var learningBusy = learningBusyState[0]; var setLearningBusy = learningBusyState[1];
-    var learningErrState = useState(""); var learningError = learningErrState[0]; var setLearningError = learningErrState[1];
-    var learningNoteState = useState(""); var learningNote = learningNoteState[0]; var setLearningNote = learningNoteState[1];
-    var learningDetailKindState = useState("chain"); var selectedLearningDetailKind = learningDetailKindState[0]; var setSelectedLearningDetailKind = learningDetailKindState[1];
-    var learningSelState = useState(""); var selectedLearningSkillId = learningSelState[0]; var setSelectedLearningSkillId = learningSelState[1];
-    var learningCandidateSelState = useState(""); var selectedLearningCandidateId = learningCandidateSelState[0]; var setSelectedLearningCandidateId = learningCandidateSelState[1];
-    var learningChainSelState = useState(""); var selectedLearningChainId = learningChainSelState[0]; var setSelectedLearningChainId = learningChainSelState[1];
-    var learningSessionSelState = useState(""); var selectedLearningSessionId = learningSessionSelState[0]; var setSelectedLearningSessionId = learningSessionSelState[1];
     var workspaceRef = useRef(workspace); workspaceRef.current = workspace;
-    var learningProjectRef = useRef(learningProject); learningProjectRef.current = learningProject;
     var pendingMemorySelectionRef = useRef(null);
     if (!pendingMemorySelectionRef.current) pendingMemorySelectionRef.current = createPendingMemorySelection(workbenchServices.navigation(), workspaceRef, function (id) { setSelectedId(id); setActivePanel(""); });
     var pendingMemorySelection = pendingMemorySelectionRef.current;
@@ -1073,109 +478,16 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
         })
         .finally(function () { if (workspaceRef.current === requestedWorkspace) setLoading(false); });
     }
-    function loadLearning() {
-      if (!skillsEnabled) return Promise.resolve(null);
-      var requestedProject = learningProject;
-      var cached = memoryPageCache.learningPayloads[requestedProject];
-      if (learningProjectRef.current === requestedProject) { setLearningLoading(!cached); setLearningError(""); }
-      return fetchLearningPayload(requestedProject)
-        .then(function (p) {
-          if (learningProjectRef.current === requestedProject) setLearningData(p || {});
-          return p;
-        })
-        .catch(function (e) {
-          if (learningProjectRef.current === requestedProject) {
-            setLearningError(e.message || String(e));
-            if (!cached) setLearningData({ learned_skills: [], skill_candidates: [], tool_chains: [] });
-          }
-          return null;
-        })
-        .finally(function () { if (learningProjectRef.current === requestedProject) setLearningLoading(false); });
-    }
-    function runLearningAction(kind, turnId) {
-      if (!skillsEnabled) return Promise.resolve(null);
-      var url = (kind === "rebuild" ? "/api/learning/rebuild" : "/api/learning/process") + "?project=" + encodeURIComponent(learningProject);
-      if (kind === "learn" && turnId) url += "&turn_id=" + encodeURIComponent(turnId);
-      setLearningBusy(kind); setLearningNote(""); setLearningError("");
-      return fetch(url, { method: "POST" }).then(jsonOrThrow)
-        .then(function (payload) {
-          var stats = payload.stats || payload.result || {};
-          var nextLearning = {
-            learned_skills: payload.learned_skills || [],
-            skill_candidates: payload.skill_candidates || [],
-            tool_chains: payload.tool_chains || [],
-            scripts: payload.scripts || [],
-          };
-          cacheLearningPayload(learningProject, nextLearning);
-          setLearningData(nextLearning);
-          setLearningNote(t("memory.learning.processedNote", "Processed {turns} rounds, {candidates} candidates await a decision, created {skills} skills.", {
-            turns: stats.processed_turns || 0,
-            candidates: stats.candidates_awaiting_user || 0,
-            skills: stats.skills_created || 0,
-          }));
-        })
-        .catch(function (e) { setLearningError(e.message || String(e)); })
-        .finally(function () { setLearningBusy(""); });
-    }
-    function decideSkillCandidate(candidateId, decision) {
-      if (!skillsEnabled || !candidateId) return Promise.resolve();
-      setLearningBusy("candidate:" + candidateId); setLearningNote(""); setLearningError("");
-      return fetch("/api/skill-candidates/" + encodeURIComponent(candidateId) + "/decision", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision: decision }),
-      }).then(jsonOrThrow)
-        .then(function (payload) {
-          if (payload.skill_id) {
-            setSelectedLearningDetailKind("skill");
-            setSelectedLearningSkillId(payload.skill_id);
-          }
-          setLearningNote(decision === "learn_now"
-            ? t("memory.learning.candidateLearned", "The parameterized skill is ready.")
-            : decision === "defer"
-              ? t("memory.learning.candidateDeferred", "It will be learned automatically if it happens a third time.")
-              : t("memory.learning.candidateDismissed", "This workflow will not be learned automatically."));
-          return loadLearning();
-        })
-        .catch(function (e) { setLearningError(e.message || String(e)); })
-        .finally(function () { setLearningBusy(""); });
-    }
-    function selectLearningSkill(id) {
-      setSelectedLearningDetailKind("skill");
-      setSelectedLearningSkillId(id || "");
-    }
-    function handleDeleteLearnedSkill(skillId) {
-      if (!skillsEnabled || !skillId) return Promise.resolve();
-      setLearningBusy("delete");
-      return fetch("/api/learned-skills/" + encodeURIComponent(skillId) + "/delete", { method: "POST" }).then(function (r) { return r.json(); })
-        .then(function (data) {
-          if (data && data.ok) {
-            loadLearning();
-            setSelectedLearningDetailKind("chain");
-            setSelectedLearningSkillId("");
-          }
-        })
-        .catch(function () {})
-        .finally(function () { setLearningBusy(""); });
-    }
     function applyPendingMemorySelection() {
       pendingMemorySelection.apply();
     }
 
     useEffect(function () {
       var cachedPayload = memoryPageCache.payloads[workspace];
-      var cachedLearning = memoryPageCache.learningPayloads[learningProject];
       setPayload(cachedPayload ? cachedPayload.value : null);
       setLoading(!cachedPayload);
-      setLearningData(cachedLearning ? cachedLearning.value : null);
-      setLearningLoading(false);
       setSelectedId("");
       setActivePanel("");
-      setSelectedLearningDetailKind("chain");
-      setSelectedLearningSkillId("");
-      setSelectedLearningCandidateId("");
-      setSelectedLearningChainId("");
-      setSelectedLearningSessionId("");
       pendingMemorySelection.reset();
       setActiveCat("all");
       setSourceFilter("");
@@ -1228,86 +540,13 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
       return function () { window.removeEventListener("cyrene:workbench-navigate", onNavigate); };
     }, []);
     useEffect(function () {
-      if (learningActive && !learningData && !learningLoading) loadLearning();
-    }, [learningActive]);
-    useEffect(function () {
-      if (!learningActive) return undefined;
-      var stopped = false;
-      function refresh() {
-        if (stopped || document.hidden || learningBusy || learningLoading) return;
-        loadLearning();
-      }
-      var timer = setInterval(refresh, 15000);
-      function onFocus() { refresh(); }
-      function onVisibility() { if (!document.hidden) refresh(); }
-      function onChatCreated() { setTimeout(refresh, 800); }
-      window.addEventListener("focus", onFocus);
-      document.addEventListener("visibilitychange", onVisibility);
-      window.addEventListener("cyrene:wbc-chat-created", onChatCreated);
-      window.addEventListener("cyrene:wbc-refresh-chats", onChatCreated);
-      return function () {
-        stopped = true;
-        clearInterval(timer);
-        window.removeEventListener("focus", onFocus);
-        document.removeEventListener("visibilitychange", onVisibility);
-        window.removeEventListener("cyrene:wbc-chat-created", onChatCreated);
-        window.removeEventListener("cyrene:wbc-refresh-chats", onChatCreated);
-      };
-    }, [learningActive, workspace, learningProject, learningBusy, learningLoading]);
-    useEffect(function () {
-      if (skillsEnabled) return;
-      if (activePanel === "learning") setActivePanel("");
-      setLearningData(null);
-      setLearningError("");
-      setLearningNote("");
+      if (!skillsEnabled && activePanel === "learning") setActivePanel("");
     }, [skillsEnabled]);
 
     var memories = (payload && payload.memories) || [];
     var categories = (payload && payload.categories) || [];
     var sources = (payload && payload.sources) || [];
     var overview = (payload && payload.overview) || {};
-    var learningSnap = learningSnapshot(learningData);
-    var selectedLearningSession = selectedLearningSessionId
-      ? learningSessions(learningSnap.chains).find(function (s) { return s.id === selectedLearningSessionId; }) || learningSessions(learningSnap.chains)[0] || null
-      : learningSessions(learningSnap.chains)[0] || null;
-    var sessionChains = selectedLearningSession ? selectedLearningSession.chains : learningSnap.chains;
-    var selectedLearningChain = selectedLearningChainId
-      ? sessionChains.find(function (c) { return c.id === selectedLearningChainId; }) || sessionChains[0] || null
-      : sessionChains[0] || null;
-    var selectedLearningSkill = learningSnap.skills.find(function (s) { return s.id === selectedLearningSkillId; }) || learningSnap.skills[0] || null;
-    var selectedLearningCandidate = learningSnap.candidates.find(function (candidate) { return candidate.id === selectedLearningCandidateId; }) || null;
-    useEffect(function () {
-      if (!learningData) return;
-      var skills = (learningData.learned_skills || []);
-      var candidates = (learningData.skill_candidates || []);
-      var chains = (learningData.tool_chains || []);
-      var sessions = learningSessions(chains.filter(function (chain) {
-        var summary = (chain && chain.summary) || {};
-        return (summary.total_steps || ((chain && chain.chain) || []).length || 0) > 0;
-      }));
-      if (sessions.length && (!selectedLearningSessionId || !sessions.some(function (s) { return s.id === selectedLearningSessionId; }))) {
-        setSelectedLearningSessionId(sessions[0].id);
-      }
-      var activeSession = sessions.find(function (s) { return s.id === (selectedLearningSessionId || (sessions[0] && sessions[0].id)); });
-      var activeChains = activeSession ? activeSession.chains : [];
-      if (activeChains.length && (!selectedLearningChainId || !activeChains.some(function (c) { return c.id === selectedLearningChainId; }))) {
-        setSelectedLearningChainId(activeChains[0].id);
-      }
-      if (!chains.length && selectedLearningChainId) setSelectedLearningChainId("");
-      if (!sessions.length && selectedLearningSessionId) setSelectedLearningSessionId("");
-      if (!skills.length && selectedLearningDetailKind === "skill") setSelectedLearningDetailKind("chain");
-      if (selectedLearningDetailKind === "candidate" && (!selectedLearningCandidateId || !candidates.some(function (candidate) { return candidate.id === selectedLearningCandidateId; }))) {
-        setSelectedLearningDetailKind("chain");
-        setSelectedLearningCandidateId("");
-      }
-      if (!skills.length) {
-        if (selectedLearningSkillId) setSelectedLearningSkillId("");
-        return;
-      }
-      if (!selectedLearningSkillId || !skills.some(function (s) { return s.id === selectedLearningSkillId; })) {
-        setSelectedLearningSkillId(skills[0].id);
-      }
-    }, [learningData, selectedLearningDetailKind, selectedLearningSkillId, selectedLearningCandidateId, selectedLearningChainId, selectedLearningSessionId]);
 
     var visible = useMemo(function () {
       var q = query.trim().toLowerCase();
@@ -1419,32 +658,11 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
     var sortOptions = [{ id: "updated", label: t("memory.sortUpdated", "Recently updated") }, { id: "created", label: t("memory.sortCreated", "Recently created") }, { id: "citations", label: t("memory.sortCitations", "Most cited") }];
     function curLabel(opts, val) { for (var i = 0; i < opts.length; i++) if (opts[i].id === val) return opts[i].label; return opts[0].label; }
 
-    function dropdown(key, label, options, value, setter) {
-      var menuId = "wb-memory-" + key + "-menu";
-      return h("div", { className: "wb-mem-tool-wrap" },
-        h("button", { type: "button", className: "wb-mem-tool" + (value && value !== "all" ? " on" : ""), "aria-haspopup": "menu", "aria-expanded": menu === key, "aria-controls": menuId, onClick: function () { setMenu(menu === key ? "" : key); } },
-          h("span", null, label),
-          svg({ width: 13, height: 13, strokeWidth: 2 }, h("path", { d: "m6 9 6 6 6-6" }))),
-        menu === key && h("div", { id: menuId, className: "wb-mem-menu", role: "menu", onKeyDown: function (event) {
-          if (event.key === "Escape") { setMenu(""); var trigger = event.currentTarget.previousElementSibling; if (trigger) trigger.focus(); return; }
-          if (["ArrowUp", "ArrowDown", "Home", "End"].indexOf(event.key) < 0) return;
-          event.preventDefault();
-          var items = Array.prototype.slice.call(event.currentTarget.querySelectorAll('[role="menuitemradio"]'));
-          var current = items.indexOf(document.activeElement);
-          var next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (current + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
-          if (items[next]) items[next].focus();
-        } }, options.map(function (o) {
-          return h("button", { key: o.id, type: "button", role: "menuitemradio", "aria-checked": value === o.id, className: value === o.id ? "sel" : "", onClick: function () { setter(o.id); setMenu(""); } }, o.label);
-        })));
-    }
-
     // ── category rail ──
     var rail = h("aside", { className: "wb-mem-rail workbench-integrated-rail" + (props.sidebarCollapsed ? " is-collapsed" : "") },
       h("div", { className: "wb-mem-rail-head workbench-integrated-rail-head" },
-          h("b", null, t("memory.title", "Memory")),
+        h("b", null, t("memory.title", "Memory")),
         h("div", { className: "workbench-integrated-rail-actions" },
-          h("button", { type: "button", "data-tour": "memory_new", className: "wb-mem-new-btn workbench-integrated-rail-primary-action", onClick: function () { setModal({ mode: "create", draft: {} }); } },
-            svg({ width: 13, height: 13, strokeWidth: 2.4 }, h("path", { d: "M12 5v14M5 12h14" })), h("span", null, t("memory.new", "New memory"))),
           props.onEditProjectMemory && !props.sidebarCollapsed && h("button", {
             type: "button",
             "data-tour": "project_memory",
@@ -1452,7 +670,7 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
             onClick: props.onEditProjectMemory,
             title: t("memory.editProjectMemory", "Edit project memory"),
             "aria-label": t("memory.editProjectMemory", "Edit project memory"),
-          }, ICON.all(15)),
+          }, h("span", null, t("workbenchChat.projectMemory", "Project memory"))),
           props.collapseControl)),
       h("div", { className: "wb-mem-rail-scroll workbench-integrated-rail-body" },
       h("div", { className: "wb-mem-cats" },
@@ -1505,53 +723,19 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
             h(Chip, { tone: "ghost" }, sourceLabel(m.source, t)))));
     }
 
-    var learning = {
-      data: learningData,
-      loading: learningLoading,
-      busy: learningBusy,
-      error: learningError,
-      diagnose: function () { openDoctor({ project_id: learningProject }); },
-      note: learningNote,
-      load: loadLearning,
-      runAction: runLearningAction,
-      decideCandidate: decideSkillCandidate,
-    };
-
-    var main = learningActive ? h(SkillLearningMain, {
-      learning: learning,
-      chain: selectedLearningChain,
-      skill: selectedLearningSkill,
-      candidate: selectedLearningCandidate,
-      sessionId: selectedLearningSession && selectedLearningSession.id,
-      detailKind: selectedLearningDetailKind,
-      skillId: selectedLearningSkill && selectedLearningSkill.id,
-      candidateId: selectedLearningCandidate && selectedLearningCandidate.id,
-      onSelectSession: function (sessionId) {
-        setSelectedLearningDetailKind("chain");
-        setSelectedLearningSessionId(sessionId || "");
-        var sessions = learningSessions(learningSnap.chains);
-        var session = sessions.find(function (s) { return s.id === sessionId; });
-        setSelectedLearningChainId(session && session.chains[0] ? session.chains[0].id : "");
-      },
-      onSelectChain: function (chainId) {
-        setSelectedLearningDetailKind("chain");
-        setSelectedLearningChainId(chainId || "");
-      },
-      onSelectSkill: selectLearningSkill,
-      onSelectCandidate: function (candidateId) {
-        setSelectedLearningDetailKind("candidate");
-        setSelectedLearningCandidateId(candidateId || "");
-      },
-      onExit: function () { setActivePanel(""); },
-    }) : h("div", { className: "wb-mem-main" },
-      h("div", { className: "wb-workbench-filterbar wb-mem-toolbar" },
-        h("div", { className: "wb-workbench-searchbox wb-mem-searchbox" },
-          svg({ width: 15, height: 15, strokeWidth: 1.9 }, h("circle", { cx: 11, cy: 11, r: 7 }), h("path", { d: "m20 20-3.2-3.2" })),
-          h("input", { type: "text", placeholder: t("memory.searchPlaceholder", "Search memory…"), value: query, onChange: function (e) { setQuery(e.target.value); } })),
-        h("div", { className: "wb-workbench-toolbar-controls wb-mem-tools" },
-          dropdown("type", curLabel(typeOptions, activeCat), typeOptions, activeCat, function (value) { setActivePanel(""); setActiveCat(value); }),
-          dropdown("source", curLabel(sourceOptions, sourceFilter), sourceOptions, sourceFilter, setSourceFilter),
-          dropdown("sort", curLabel(sortOptions, sortKey), sortOptions, sortKey, setSortKey))),
+    var main = h("div", { className: "wb-mem-main" },
+      h(MemoryCommandIsland, {
+        t: t, query: query, onQuery: setQuery,
+        searchPlaceholder: t("memory.searchCountPlaceholder", "Search {count} memories…", { count: visible.length }),
+        menu: menu, onMenu: setMenu,
+        typeLabel: curLabel(typeOptions, activeCat), typeOptions: typeOptions, activeCat: activeCat,
+        onCat: function (value) { setActivePanel(""); setActiveCat(value); },
+        sourceLabel: curLabel(sourceOptions, sourceFilter), sourceOptions: sourceOptions, sourceFilter: sourceFilter,
+        onSource: setSourceFilter,
+        sortLabel: curLabel(sortOptions, sortKey), sortOptions: sortOptions, sortKey: sortKey,
+        onSort: setSortKey,
+        onCreate: function () { setModal({ mode: "create", draft: {} }); },
+      }),
       error && h("div", { className: "wb-mem-error" }, error, h("button", { type: "button", className: "wb-btn ghost", onClick: function () { openDoctor({ project_id: learningProject }); } }, t("doctor.title"))),
       h("div", { className: "wb-mem-list-col" },
         h("div", { className: "wb-mem-scroll" },
@@ -1562,20 +746,25 @@ import { pathSurfaceContextProps } from "./shared/file-context-menu/surface-help
                 h("div", { className: "wb-mem-empty-icon" }, ICON.all(38)),
                 h("p", null, query || activeCat !== "all" || sourceFilter ? t("memory.noMatch", "No matching memories.") : t("memory.empty", "No memories yet.")),
                 h("button", { type: "button", className: "wb-btn primary", onClick: function () { setModal({ mode: "create", draft: {} }); } }, t("memory.createFirst", "Create the first memory")))
-              : h("div", { className: "wb-mem-list" }, visible.map(card))),
-        h("div", { className: "wb-mem-count" }, t("memory.count", "{count} memories", { count: visible.length }))));
+              : h("div", { className: "wb-mem-list" }, visible.map(card)))));
 
     return h("section", { className: "wb-mem-page" + (learningActive ? " learning-active" : "") },
       rail,
-      main,
-      learningActive ? h(SkillLearningPanel, { learning: learning, detailKind: selectedLearningDetailKind, chain: selectedLearningChain, skill: selectedLearningSkill, candidate: selectedLearningCandidate, onDeleteSkill: handleDeleteLearnedSkill }) : h(DetailPanel, {
-        memory: selected, related: related, busy: busy,
-        t: t,
-        onSelect: setSelectedId,
-        onEdit: openEdit,
-        onDelete: handleDelete,
-        onToggleStale: handleToggleStale,
-      }),
+      learningActive
+        ? h(SkillLearningWorkspace, {
+            projectId: learningProject,
+            onExit: function () { setActivePanel(""); },
+          })
+        : h(React.Fragment, null,
+            main,
+            h(DetailPanel, {
+              memory: selected, related: related, busy: busy,
+              t: t,
+              onSelect: setSelectedId,
+              onEdit: openEdit,
+              onDelete: handleDelete,
+              onToggleStale: handleToggleStale,
+            })),
       menu && h("div", { className: "wb-mem-scrim", onClick: function () { setMenu(""); } }),
       contextMenu && h("div", { className: "wb-item-context-layer" },
         h("div", { className: "wb-item-context-scrim", onPointerDown: function () { setContextMenu(null); } }),

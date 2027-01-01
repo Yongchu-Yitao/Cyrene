@@ -173,6 +173,7 @@ def _normalize_macos_apps(
 
 
 _MACOS_APP_ICON_CACHE: dict[str, str] = {}
+_MACOS_APP_ICON_CACHE_MAX = 128
 
 _MACOS_JXA_RENDER_ICONS = "\n".join(
     (
@@ -230,6 +231,8 @@ def _attach_macos_icons(apps: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 for app_path in missing:
                     data_url = str(parsed.get(app_path) or "")
                     if data_url.startswith("data:image/png;base64,"):
+                        if len(_MACOS_APP_ICON_CACHE) >= _MACOS_APP_ICON_CACHE_MAX:
+                            _MACOS_APP_ICON_CACHE.pop(next(iter(_MACOS_APP_ICON_CACHE)), None)
                         _MACOS_APP_ICON_CACHE[app_path] = data_url
         except Exception:
             pass

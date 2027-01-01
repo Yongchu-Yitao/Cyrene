@@ -11,6 +11,7 @@ import sqlite3
 import threading
 from array import array
 from contextlib import contextmanager
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from operator import mul
 from pathlib import Path
@@ -58,7 +59,7 @@ _HASH_EMBEDDING_MODEL = "cyrene-hash-v1"
 _FTS_CANDIDATE_MULTIPLIER = 8
 _FTS_MIN_CANDIDATES = 64
 _FTS_MAX_CANDIDATES = 1000
-_READ_CONNECTIONS = 8
+_READ_CONNECTIONS = 4
 _FLOAT_ITEMSIZE = array("f").itemsize
 _TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u3400-\u9fff]")
 _SCHEMA = """
@@ -422,15 +423,20 @@ class KnowledgeStore:
         if initialize:
             self.initialize()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.db_path, timeout=30)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=30000")
         connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute("PRAGMA temp_store=MEMORY")
-        connection.execute("PRAGMA cache_size=-16000")
-        return connection
+        connection.execute("PRAGMA cache_size=-4000")
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def _create_read_connection(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path, timeout=30, check_same_thread=False)
@@ -439,7 +445,7 @@ class KnowledgeStore:
         connection.execute("PRAGMA busy_timeout=30000")
         connection.execute("PRAGMA query_only=ON")
         connection.execute("PRAGMA temp_store=MEMORY")
-        connection.execute("PRAGMA cache_size=-16000")
+        connection.execute("PRAGMA cache_size=-4000")
         return connection
 
     def _open_read_pool(self) -> None:

@@ -1033,16 +1033,6 @@
         "description": "从代码索引读取指定文件定义的函数、类、方法、签名与文档字符串。"
       }
     },
-    "GetLearnedSkill": {
-      "en": {
-        "name": "View learned skill",
-        "description": "View the full details of an auto-learned skill by name. Returns the skill's description, trigger pattern, steps, input schema, and run statistics."
-      },
-      "zh": {
-        "name": "查看自动技能",
-        "description": "按名称查看自动学习技能的说明、触发模式、步骤、输入结构与运行统计。"
-      }
-    },
     "GitBranch": {
       "en": {
         "name": "Git branch",
@@ -1136,7 +1126,7 @@
     "InstallSkill": {
       "en": {
         "name": "Install skill",
-        "description": "Install an external skill from a local path. Supports .md / .txt / .prompt / .json / .yaml / .yml files, directories containing SKILL.md, and .zip archives. The skill is copied into managed storage, registered, enabled, and exposed to the agent catalog on the next conversation turn. Use this after an agent finishes generating a complete Skill directory; writing SKILL.md alone does not register it."
+        "description": "Install a skill from a local path. Supports .md / .txt / .prompt / .json / .yaml / .yml files, directories containing SKILL.md, and .zip archives. The skill is copied into managed storage, registered, enabled, and exposed to the agent catalog on the next conversation turn."
       },
       "zh": {
         "name": "安装技能",
@@ -1316,7 +1306,7 @@
     "ListSkills": {
       "en": {
         "name": "List skills",
-        "description": "List all installed external skills with their ID, name, description, and enabled status."
+        "description": "List installed skills visible to the current project with their ID, name, description, scope, origin, and enabled status."
       },
       "zh": {
         "name": "列出技能",
@@ -1336,7 +1326,7 @@
     "LoadSkill": {
       "en": {
         "name": "Load skill",
-        "description": "Load the complete SKILL.md and resource inventory for one enabled external Skill. Loaded instructions apply only to the current agent task."
+        "description": "Load the complete SKILL.md and resource inventory for one enabled Skill. Loaded instructions apply only to the current agent task."
       },
       "zh": {
         "name": "加载技能",
@@ -2136,7 +2126,7 @@
     "ReadSkillResource": {
       "en": {
         "name": "Read skill resource",
-        "description": "Read one text resource declared by a loaded external Skill. Paths are confined to the Skill root; binary resources return metadata only."
+        "description": "Read one text resource declared by a loaded Skill. Paths are confined to the Skill root; binary resources return metadata only."
       },
       "zh": {
         "name": "读取技能资源",
@@ -2223,16 +2213,6 @@
         "description": "调用远程设备上获准的 Plugin 工具包。"
       }
     },
-    "RunLearnedSkill": {
-      "en": {
-        "name": "Run learned skill",
-        "description": "Execute an auto-learned skill by name. Runs all its steps (tool calls) with optional parameter overrides and returns the results from each step. Increments the skill's run counter. Only skills without high-risk steps (shell commands, file writes) can be executed."
-      },
-      "zh": {
-        "name": "运行自动技能",
-        "description": "按名称执行低风险自动学习技能，并返回每个步骤结果。"
-      }
-    },
     "RunRemoteCyrene": {
       "en": {
         "name": "Run remote Cyrene",
@@ -2296,7 +2276,7 @@
     "SearchSkills": {
       "en": {
         "name": "Search skills",
-        "description": "Search enabled external Skills by ID, name, full description, and tags. Use this when the relevant Skill is not already obvious from the injected catalog. Returns metadata only; call LoadSkill before following a Skill."
+        "description": "Search enabled Skills visible to the current project by ID, name, full description, and tags. Use this when the relevant Skill is not already obvious from the injected catalog. Returns metadata only; call LoadSkill before following a Skill."
       },
       "zh": {
         "name": "搜索技能",
@@ -2366,7 +2346,7 @@
     "UninstallSkill": {
       "en": {
         "name": "Uninstall skill",
-        "description": "Uninstall an external skill by its ID or name. Removes the skill files and disables it."
+        "description": "Uninstall a skill by its ID or name. Removes the skill files and unregisters it."
       },
       "zh": {
         "name": "卸载技能",
@@ -2436,7 +2416,7 @@
     "broadcast_agent_message": {
       "en": {
         "name": "Broadcast",
-        "description": "Send one message to every other agent in the current session."
+        "description": "Post a public message to everyone in the current discussion room (default way to speak in a discussion so peers and the user see each other directly; use @agent_id inside content to address specific peers publicly)."
       },
       "zh": {
         "name": "广播消息",
@@ -3223,20 +3203,20 @@
         "description": "使用关键词和短语子串搜索当前项目的持久记忆。 助理创建的执行任务可读取所有项目，并在结果中标明来源项目 ID 和名称；普通项目对话保持原有范围。"
       }
     },
-    "skills.learning.tick": {
+    "SaveSkill": {
       "en": {
-        "name": "Skill learning worker",
-        "description": "Process pending behavior-learning turns. Hidden from models."
+        "name": "Save skill",
+        "description": "Create or update a reusable SKILL.md directly in managed Cyrene storage without leaving temporary files in the user's workspace. Use this when the user asks to save a workflow, SOP, or repeated procedure as a reusable skill. Defaults to current project scope and becomes available via LoadSkill and /skill:<id> on the next turn."
       },
       "zh": {
-        "name": "技能学习任务",
-        "description": "处理等待中的行为学习轮次；该工具对模型隐藏。"
+        "name": "保存技能",
+        "description": "直接将可复用的 SKILL.md（及可选附带脚本）保存到托管技能目录，不在工作区残留临时文件。"
       }
     },
     "send_agent_message": {
       "en": {
         "name": "Agent message",
-        "description": "Send a message to the main agent or another subagent through the session-scoped inbox."
+        "description": "Send a private 1-on-1 message to a specific subagent through the session-scoped inbox. In a group discussion, prefer `broadcast_agent_message` for public replies so all peers can see and react directly instead of routing through a moderator."
       },
       "zh": {
         "name": "发送代理消息",

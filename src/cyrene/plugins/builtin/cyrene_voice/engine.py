@@ -83,6 +83,17 @@ _ZIPVOICE_TTS: Any = None
 _LOCAL_MODEL_RESETTERS_REGISTERED = False
 
 
+def _make_voice_idle_controller(name: str, unload_fn: Any) -> Any:
+    from cyrene.platform.idle_model import IdleUnloadController
+
+    return IdleUnloadController(name, unload_fn)
+
+
+_ASR_IDLE_UNLOAD = _make_voice_idle_controller(ASR_MODEL_ID, lambda: _reset_asr_internal(from_idle=True))
+_KOKORO_IDLE_UNLOAD = _make_voice_idle_controller(PRESET_TTS_MODEL_ID, lambda: _reset_kokoro_internal(from_idle=True))
+_ZIPVOICE_IDLE_UNLOAD = _make_voice_idle_controller(CUSTOM_TTS_MODEL_ID, lambda: _reset_zipvoice_internal(from_idle=True))
+
+
 def _knowledge_service() -> Any:
     global _LOCAL_MODEL_RESETTERS_REGISTERED
     service = application_plugin_service("knowledge")
@@ -577,7 +588,7 @@ def transcribe(payload: bytes) -> dict[str, Any]:
 def transcribe_reference(payload: bytes) -> dict[str, Any]:
     samples, source_rate = _decode_audio(payload)
     samples_16k = _resample(samples, source_rate, 16_000)
-    with _ASR_LOCK:
+    with _ASR_IDLE_UNLOAD.use(), _ASR_LOCK:
         sherpa_onnx, recognizer, punctuation = _load_asr()
         segments = _speech_segments(
             sherpa_onnx,
@@ -888,7 +899,8 @@ def synthesize(text: str, *, num_steps: int | None = None) -> bytes:
                 always_2d=True,
             )
             reference_audio = np.ascontiguousarray(reference_audio.mean(axis=1), dtype=np.float32)
-    with _TTS_LOCK:
+    tts_idle = _ZIPVOICE_IDLE_UNLOAD if uses_zipvoice else _KOKORO_IDLE_UNLOAD
+    with tts_idle.use(), _TTS_LOCK:
         import sherpa_onnx
 
         generation = sherpa_onnx.GenerationConfig()
@@ -926,23 +938,47 @@ def synthesize(text: str, *, num_steps: int | None = None) -> bytes:
         return output.getvalue()
 
 
-def reset_asr() -> None:
+def _reset_asr_internal(*, from_idle: bool = False) -> bool:
     global _RECOGNIZER, _PUNCTUATION
+    if not from_idle:
+        _ASR_IDLE_UNLOAD.cancel()
     with _ASR_LOCK:
+        had_model = _RECOGNIZER is not None or _PUNCTUATION is not None
         _RECOGNIZER = None
         _PUNCTUATION = None
+    return had_model
+
+
+def reset_asr() -> None:
+    _reset_asr_internal(from_idle=False)
+
+
+def _reset_kokoro_internal(*, from_idle: bool = False) -> bool:
+    global _KOKORO_TTS
+    if not from_idle:
+        _KOKORO_IDLE_UNLOAD.cancel()
+    with _TTS_LOCK:
+        had_model = _KOKORO_TTS is not None
+        _KOKORO_TTS = None
+    return had_model
 
 
 def reset_kokoro_tts() -> None:
-    global _KOKORO_TTS
+    _reset_kokoro_internal(from_idle=False)
+
+
+def _reset_zipvoice_internal(*, from_idle: bool = False) -> bool:
+    global _ZIPVOICE_TTS
+    if not from_idle:
+        _ZIPVOICE_IDLE_UNLOAD.cancel()
     with _TTS_LOCK:
-        _KOKORO_TTS = None
+        had_model = _ZIPVOICE_TTS is not None
+        _ZIPVOICE_TTS = None
+    return had_model
 
 
 def reset_zipvoice_tts() -> None:
-    global _ZIPVOICE_TTS
-    with _TTS_LOCK:
-        _ZIPVOICE_TTS = None
+    _reset_zipvoice_internal(from_idle=False)
 
 
 def reset_tts() -> None:

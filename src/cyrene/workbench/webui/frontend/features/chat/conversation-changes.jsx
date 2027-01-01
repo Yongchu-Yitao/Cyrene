@@ -30,10 +30,26 @@ function wbcConversationChangesSnapshot(chatId) {
   return wbcConversationChangesCache.get(key) || wbcEmptyConversationChanges(key);
 }
 
+var WBC_CONVERSATION_CHANGES_CACHE_LIMIT = 12;
+
 function wbcPublishConversationChanges(chatId, next) {
   var key = String(chatId || "");
   if (!key) return;
+  if (wbcConversationChangesCache.has(key)) wbcConversationChangesCache.delete(key);
   wbcConversationChangesCache.set(key, next);
+  while (wbcConversationChangesCache.size > WBC_CONVERSATION_CHANGES_CACHE_LIMIT) {
+    var evicted = false;
+    var iter = wbcConversationChangesCache.keys();
+    for (var step = iter.next(); !step.done; step = iter.next()) {
+      var candidate = step.value;
+      if (candidate !== key && !wbcConversationChangesListeners.has(candidate)) {
+        wbcConversationChangesCache.delete(candidate);
+        evicted = true;
+        break;
+      }
+    }
+    if (!evicted) break;
+  }
   var listeners = wbcConversationChangesListeners.get(key);
   if (!listeners) return;
   listeners.forEach(function (listener) { listener(next); });
@@ -137,7 +153,19 @@ function wbcScheduleConversationChangesRefresh(chatId) {
 function wbcHandleConversationChangesEvent(event) {
   var detail = (event && event.detail) || {};
   var eventChatId = String(detail.chatId || detail.chat_id || detail.sessionId || detail.session_id || "");
-  var chatIds = eventChatId ? [eventChatId] : Array.from(wbcConversationChangesCache.keys());
+  var chatIds;
+  if (eventChatId) {
+    chatIds = [eventChatId];
+  } else {
+    // Only refresh chats currently mounted/subscribed; drop stale cached
+    // entries for inactive chats so they refetch on demand if visited later.
+    chatIds = Array.from(wbcConversationChangesListeners.keys());
+    Array.from(wbcConversationChangesCache.keys()).forEach(function (cachedId) {
+      if (!wbcConversationChangesListeners.has(cachedId)) {
+        wbcConversationChangesCache.delete(cachedId);
+      }
+    });
+  }
   chatIds.forEach(function (chatId) {
     if (Number(detail.fileCount || 0) > 0) {
       var current = wbcConversationChangesSnapshot(chatId);

@@ -1,6 +1,7 @@
 import vm from 'node:vm'
 import {readFileSync} from 'node:fs'
 import {transformSync} from 'esbuild'
+import { createLruRecord } from '../../shared/runtime/lru-cache.mjs'
 
 // Run effects, dependency changes and cleanup in order, with batched rerenders.
 // Storage/network are controlled boundaries; the Hook code is the real module.
@@ -14,6 +15,7 @@ export function harness(file, extras = {}) {
     clearTimeout(id) { timers.delete(id); },
   };
   const dependencies = {
+    createLruRecord,
     useWbcState(initial) {
       const i = index++;
       if (!slots[i]) slots[i] = {value: typeof initial === 'function' ? initial() : initial};
@@ -102,6 +104,15 @@ export function harness(file, extras = {}) {
       context.React.useContext = (ctx) => ctx?._defaultValue;
     }
     if (!dependencies.WbcMessageAttachment) dependencies.WbcMessageAttachment = "WbcMessageAttachment";
+    if (!dependencies.useChatSkillReminder) {
+      dependencies.useChatSkillReminder = () => ({
+        canSaveSkill: false,
+        onRequestSaveSkill: () => {},
+        onDismissSkillReminder: () => {},
+        isSkillReminderEligible: () => false,
+        saveSkillModal: null,
+      });
+    }
     if (!dependencies.clampMenuPosition) {
       const fcmContext = {...context, module:{exports:{}}};
       const fcmSrc = readFileSync(new URL("../../shared/file-context-menu/model.mjs", import.meta.url), "utf8");

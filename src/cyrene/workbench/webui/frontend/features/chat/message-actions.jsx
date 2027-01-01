@@ -2,6 +2,13 @@ import { WBC_ICONS, useWbcEffect, useWbcLayoutEffect, useWbcMemo, useWbcRef, use
 import { clampMenuPosition, detectContextMenuResourceTarget } from "../../shared/file-context-menu/model.mjs"
 import { WbcMessageAttachment } from "./message-attachments.jsx"
 import { WbcPluginMenuItems } from "./plugin-chat-extensions.jsx"
+import { useChatSkillReminder } from "../memory/skill-learning/chat-skill-hook.jsx"
+
+var SKILL_SPARKLE_ICON = (
+  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 3.6 14 9.4 20 11l-6 1.6L12 18l-2-5.4L4 11l6-1.6Z" />
+  </svg>
+);
 
 var WbcMessageActionsContext = React.createContext({ enabled: false });
 
@@ -112,6 +119,10 @@ function buildMessageActionsContext(opts) {
     onQuoteMessage: function (msg) {
       if (opts.onAskSelection && msg && msg.content) opts.onAskSelection(String(msg.content));
     },
+    canSaveSkill: Boolean(opts.canSaveSkill),
+    onRequestSaveSkill: opts.onRequestSaveSkill,
+    isSkillReminderEligible: opts.isSkillReminderEligible,
+    onDismissSkillReminder: opts.onDismissSkillReminder,
     afterCount: function (id) {
       var idx = order.ids.indexOf(String(id || ""));
       return idx < 0 ? 0 : Math.max(0, order.ids.length - 1 - idx);
@@ -137,6 +148,7 @@ function useWbcMessageActionsController({
   var openMenuId = openMenu ? openMenu.id : "";
   var order = useWbcMemo(function () { return computeVisibleMessageOrder(displayMessages); }, [displayMessages]);
   var selectedSet = useWbcMemo(function () { return new Set(selectedList); }, [selectedList]);
+  var skillReminder = useChatSkillReminder({ chatId, projectId, displayMessages, running, setOpenMenu });
 
   useWbcEffect(function () {
     setSelecting(false); setSelectedList([]); setOpenMenu(null); setPendingDelete(null);
@@ -185,18 +197,23 @@ function useWbcMessageActionsController({
 
   var ctxValue = useWbcMemo(function () {
     return buildMessageActionsContext({
-      chatId, projectId, canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenu, openMenuId, setOpenMenuId, openContextMenu,
+      chatId, projectId, canDelete, forkEnabled, quoteEnabled,
+      canSaveSkill: skillReminder.canSaveSkill, running, selecting, selectedSet, openMenu, openMenuId, setOpenMenuId, openContextMenu,
       toggleSelect, enterSelectMode, requestDelete, order, onForkFromMessage, onAskSelection,
+      onRequestSaveSkill: skillReminder.onRequestSaveSkill,
+      isSkillReminderEligible: skillReminder.isSkillReminderEligible,
+      onDismissSkillReminder: skillReminder.onDismissSkillReminder,
       selectAll: function () { setSelectedList(order.ids.slice()); },
       clearSelection: function () { setSelectedList([]); },
       exitSelectMode: function () { setSelecting(false); setSelectedList([]); },
     });
-  }, [chatId, projectId, canDelete, forkEnabled, quoteEnabled, running, selecting, selectedSet, openMenu, openMenuId, order, onDeleteMessages, onForkFromMessage, onAskSelection]);
+  }, [chatId, projectId, canDelete, forkEnabled, quoteEnabled, skillReminder, running, selecting, selectedSet, openMenu, openMenuId, order, onDeleteMessages, onForkFromMessage, onAskSelection]);
 
   return {
     value: ctxValue,
     batchBar: selecting ? <WbcMessageBatchBar actions={ctxValue} /> : null,
     deleteModal: pendingDelete ? <WbcMessageDeleteModal pending={pendingDelete} onCancel={function () { setPendingDelete(null); }} onConfirm={confirmDelete} /> : null,
+    saveSkillModal: skillReminder.saveSkillModal,
   };
 }
 
@@ -207,6 +224,7 @@ function WbcMessageActionsProvider(props) {
       {props.children}
       {controller.batchBar}
       {controller.deleteModal}
+      {controller.saveSkillModal}
     </WbcMessageActionsContext.Provider>
   );
 }
@@ -257,6 +275,13 @@ function WbcMessageMenuSecondaryItems({ msg, actions }) {
     <>
       {actions.canFork ? <WbcMenuRow icon={WBC_ICONS.fork} label={wbcT("workbenchChat.msg.forkFromHere", "Fork from here")} onClick={function () { actions.setOpenMenuId(""); actions.onForkFromMessage(msg.id); }} /> : null}
       {actions.canQuote && msg.content ? <WbcMenuRow icon={WBC_ICONS.chat} label={wbcT("workbenchChat.msg.quoteToSideChat", "Quote to side chat")} onClick={function () { actions.setOpenMenuId(""); actions.onQuoteMessage(msg); }} /> : null}
+      {actions.canSaveSkill && msg && msg.role === "assistant" && typeof actions.onRequestSaveSkill === "function" ? (
+        <WbcMenuRow
+          icon={SKILL_SPARKLE_ICON}
+          label={wbcT("memory.skillLearning.saveAsSkill", "Save as skill")}
+          onClick={function () { actions.onRequestSaveSkill(msg); }}
+        />
+      ) : null}
       {actions.canDelete ? <WbcMenuRow icon={WBC_ICONS.checklist} label={wbcT("workbenchChat.msg.multiSelect", "Select messages")} onClick={function () { actions.enterSelectMode(msg.id); }} /> : null}
     </>
   );
@@ -513,6 +538,7 @@ function WbcAssistantVoiceButton({ msg, voiceSnapshot, BrowserIcon, onSpeak }) {
 
 function WbcAssistantActionControls({ copied, msg, onCopy, onRetryMessage, voiceSnapshot, BrowserIcon, onSpeak, actions }) {
   var copyTitle = copied ? wbcT("workbenchChat.msg.copied", "Copied") : wbcT("workbenchChat.copy", "Copy");
+  var showSkillPill = Boolean(actions && typeof actions.isSkillReminderEligible === "function" && actions.isSkillReminderEligible(msg));
   return (
     <span className="wbc-msg-actions">
       <WbcAssistantVoiceButton msg={msg} voiceSnapshot={voiceSnapshot} BrowserIcon={BrowserIcon} onSpeak={onSpeak} />
@@ -525,6 +551,28 @@ function WbcAssistantActionControls({ copied, msg, onCopy, onRetryMessage, voice
         </button>
       ) : null}
       <WbcMessageExtraControls msg={msg} role="assistant" onCopy={onCopy} actions={actions} />
+      {showSkillPill ? (
+        <span className="wbc-skill-reminder-pill">
+          <button
+            type="button"
+            className="wbc-skill-reminder-btn"
+            onClick={function () { actions.onRequestSaveSkill(msg); }}
+            title={wbcT("memory.skillLearning.saveAsSkillHint", "Distill this workflow into a reusable SKILL.md")}
+          >
+            {SKILL_SPARKLE_ICON}
+            <span>{wbcT("memory.skillLearning.saveAsSkill", "Save as skill")}</span>
+          </button>
+          <button
+            type="button"
+            className="wbc-skill-reminder-dismiss"
+            onClick={function () { actions.onDismissSkillReminder(msg.id); }}
+            title={wbcT("common.dismiss", "Dismiss")}
+            aria-label={wbcT("common.dismiss", "Dismiss")}
+          >
+            ×
+          </button>
+        </span>
+      ) : null}
     </span>
   );
 }

@@ -5211,3 +5211,43 @@ html[data-platform="darwin"] .wbc-browser-split.maximized .wbc-side-agent-split-
 .wbc-browser-picker-favicon > img[hidden] {
   display: none;
 }
+
+/* Lightweight non-intrusive "Save as skill" reminder pill on complex turns */
+.wbc-skill-reminder-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--wb-active-border);
+  background: color-mix(in srgb, var(--wb-accent) 8%, var(--wb-card-bg));
+  overflow: hidden;
+  font-size: calc(11.5px * var(--wb-ui-font-scale, 1));
+}
+.wbc-skill-reminder-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-accent);
+  font-weight: 560;
+  padding: 2px 8px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+.wbc-skill-reminder-btn:hover {
+  background: color-mix(in srgb, var(--wb-accent) 12%, transparent);
+}
+.wbc-skill-reminder-dismiss {
+  border: 0;
+  border-left: 1px solid var(--wb-line);
+  background: transparent;
+  color: var(--wb-faint);
+  padding: 2px 6px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+.wbc-skill-reminder-dismiss:hover {
+  color: var(--wb-text);
+  background: var(--wb-control-hover-bg);
+}

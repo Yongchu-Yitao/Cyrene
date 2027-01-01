@@ -17,7 +17,8 @@ export function useWbcComposerContextResource(projectId, projectWorkspacePath, c
     var controller = new AbortController();
     setContextCatalogLoading(true);
     setContextCatalogLoaded(false);
-    workbenchServices.api().json("/api/context/state", { toast: false, signal: controller.signal }).then(function (s) {
+    setContextState(null);
+    workbenchServices.api().json("/api/context/state" + "?project_id=" + encodeURIComponent(projectId || ""), { toast: false, signal: controller.signal }).then(function (s) {
       if (cancelled) return;
       var valid = s && typeof s === "object"
         && s.catalog && typeof s.catalog === "object"

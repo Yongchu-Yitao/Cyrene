@@ -446,7 +446,7 @@ class DetachedPanes {
         preload: path.join(__dirname, '../preload.js'),
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false,
+        sandbox: true,
       },
     });
     this.debugDetachedPane('BrowserWindow constructed', { id, bounds, dragging: !!info.dragSession });

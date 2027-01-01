@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import uuid as _uuid
+import zlib
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -155,8 +156,8 @@ def log_llm_call(
     }
     _share_event_images(entry)
     _write_entry(entry)
-    # Also store in _full_events for fast lookup
-    _full_events[event_id] = dict(entry)
+    # Also store in _full_events for fast lookup (bounded & compressed past hot window)
+    _store_full_event(event_id, dict(entry))
 
 
 
@@ -188,8 +189,137 @@ _subscribers_by_session: dict[str, set[asyncio.Queue[Any]]] = {}
 _indexed_subscriber_count = 0
 _event_loop: asyncio.AbstractEventLoop | None = None
 _recent_events: deque[dict] = deque(maxlen=500)
-_full_events: dict[str, dict] = {}
+_full_events: dict[str, Any] = {}
+_full_events_lock = Lock()
 _MAX_FULL_EVENTS = 1000
+_HOT_UNCOMPRESSED_FULL_EVENTS = 32
+_MAX_FULL_EVENTS_COMPRESSED_BYTES = 16 * 1024 * 1024
+_HOT_FULL_RECENT_EVENTS = 16
+_SUBSCRIBER_QUEUE_MAXSIZE = 512
+
+
+class _CompressedEvent:
+    __slots__ = ("data",)
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+
+def _compress_event(event: dict[str, Any]) -> _CompressedEvent | dict[str, Any]:
+    try:
+        raw = json.dumps(event, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+        return _CompressedEvent(zlib.compress(raw, level=1))
+    except Exception:
+        return event
+
+
+def _decompress_event(stored: Any) -> dict[str, Any] | None:
+    if isinstance(stored, _CompressedEvent):
+        try:
+            decoded = json.loads(zlib.decompress(stored.data).decode("utf-8"))
+        except Exception:
+            return None
+        if isinstance(decoded, dict):
+            _share_event_images(decoded)
+            return decoded
+        return None
+    return stored if isinstance(stored, dict) else None
+
+
+def _store_full_event(event_id: str, event: dict[str, Any]) -> None:
+    with _full_events_lock:
+        _full_events[event_id] = event
+        max_events = max(0, int(_MAX_FULL_EVENTS))
+        if len(_full_events) > max_events:
+            overflow = len(_full_events) - max_events
+            for key in list(_full_events.keys())[:overflow]:
+                _full_events.pop(key, None)
+        # Keep the newest hot window uncompressed (preserving fast access and
+        # _EventImageURL identity sharing) and zlib-compress older entries so
+        # up to 1,000 events remain inspectable within a small memory budget.
+        hot_limit = min(_HOT_UNCOMPRESSED_FULL_EVENTS, max_events)
+        if len(_full_events) > hot_limit:
+            keys = list(_full_events.keys())
+            cold_keys = keys[:-hot_limit] if hot_limit > 0 else keys
+            compressed_bytes = 0
+            for key in cold_keys:
+                val = _full_events.get(key)
+                if isinstance(val, dict):
+                    val = _compress_event(val)
+                    _full_events[key] = val
+                if isinstance(val, _CompressedEvent):
+                    compressed_bytes += len(val.data)
+            if compressed_bytes > _MAX_FULL_EVENTS_COMPRESSED_BYTES:
+                for key in cold_keys:
+                    if compressed_bytes <= _MAX_FULL_EVENTS_COMPRESSED_BYTES:
+                        break
+                    removed = _full_events.pop(key, None)
+                    if isinstance(removed, _CompressedEvent):
+                        compressed_bytes -= len(removed.data)
+
+
+def _compact_recent_event(event: dict[str, Any]) -> dict[str, Any]:
+    event_type = event.get("type")
+    if event_type == "llm_call":
+        compact: dict[str, Any] = {
+            k: v
+            for k, v in event.items()
+            if k not in ("messages", "tools", "response")
+        }
+        messages = event.get("messages")
+        if isinstance(messages, list):
+            compact["message_count"] = len(messages)
+        return compact
+    if event_type == "tool_call":
+        return {
+            k: v
+            for k, v in event.items()
+            if k not in ("arguments", "result", "output")
+        }
+    return event
+
+
+def _telemetry_event_copy(event: dict[str, Any]) -> dict[str, Any]:
+    event_type = event.get("type")
+    if event_type == "llm_call":
+        return {
+            k: event[k]
+            for k in (
+                "type",
+                "timestamp",
+                "status",
+                "model",
+                "round_id",
+                "run_id",
+                "session_id",
+                "caller",
+                "duration_ms",
+                "usage",
+                "usage_observation",
+            )
+            if k in event
+        }
+    if event_type == "tool_call":
+        return {
+            k: event[k]
+            for k in ("type", "timestamp", "tool", "session_id", "caller")
+            if k in event
+        }
+    return dict(event)
+
+
+def _enqueue_subscriber(queue: asyncio.Queue[Any], item: Any) -> None:
+    try:
+        queue.put_nowait(item)
+    except asyncio.QueueFull:
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            queue.put_nowait(item)
+        except asyncio.QueueFull:
+            pass
 
 
 def enable_event_bus() -> None:
@@ -380,30 +510,29 @@ def _publish_event_now(event: dict, session_id: str = "") -> None:
     if event.get("type") in _FULL_EVENT_TYPES:
         event_id = f"evt_{_uuid.uuid4().hex[:12]}"
         event["event_id"] = event_id
-        _full_events[event_id] = dict(event)
-        if len(_full_events) > _MAX_FULL_EVENTS:
-            overflow = len(_full_events) - _MAX_FULL_EVENTS
-            for key in list(_full_events.keys())[:overflow]:
-                _full_events.pop(key, None)
-        _enqueue_telemetry(dict(event))
+        _store_full_event(event_id, dict(event))
+        _enqueue_telemetry(_telemetry_event_copy(event))
 
     _recent_events.append(event)
+    if len(_recent_events) > _HOT_FULL_RECENT_EVENTS:
+        compact_idx = len(_recent_events) - _HOT_FULL_RECENT_EVENTS - 1
+        _recent_events[compact_idx] = _compact_recent_event(_recent_events[compact_idx])
     if not _event_subscribers:
         return
     if _indexed_subscriber_count == len(_event_subscribers):
         event_session = str(event.get("session_id") or "")
         if not event_session:
             for queue in tuple(_event_subscribers):
-                queue.put_nowait(event)
+                _enqueue_subscriber(queue, event)
         else:
             global_subs = _subscribers_by_session.get("")
             if global_subs:
                 for queue in tuple(global_subs):
-                    queue.put_nowait(event)
+                    _enqueue_subscriber(queue, event)
             scoped_subs = _subscribers_by_session.get(event_session)
             if scoped_subs:
                 for queue in tuple(scoped_subs):
-                    queue.put_nowait(event)
+                    _enqueue_subscriber(queue, event)
         return
     for queue, subscriber_session_id in tuple(_event_subscribers.items()):
         if (
@@ -411,7 +540,7 @@ def _publish_event_now(event: dict, session_id: str = "") -> None:
             and event.get("session_id") not in (subscriber_session_id, "")
         ):
             continue
-        queue.put_nowait(event)
+        _enqueue_subscriber(queue, event)
 
 
 async def publish_event(event: dict, session_id: str = "") -> None:
@@ -477,8 +606,10 @@ def get_full_event(event_id: str) -> dict | None:
     Checks the in-memory _full_events dict first, then falls back to
     all debug JSONL log files on disk for persistence across daemon restarts.
     """
-    # 1) Check in-memory dict
-    event = _full_events.get(event_id)
+    # 1) Check in-memory dict (transparently decompressing cold entries)
+    with _full_events_lock:
+        stored = _full_events.get(event_id)
+    event = _decompress_event(stored)
     if event is not None:
         return event
 
@@ -500,7 +631,7 @@ async def subscribe(session_id: str = ""):
     running_loop = asyncio.get_running_loop()
     if _event_loop is None or _event_loop.is_closed():
         _event_loop = running_loop
-    queue: asyncio.Queue[Any] = asyncio.Queue()
+    queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=_SUBSCRIBER_QUEUE_MAXSIZE)
     _event_subscribers[queue] = session_id
     bucket = _subscribers_by_session.setdefault(session_id, set())
     bucket.add(queue)

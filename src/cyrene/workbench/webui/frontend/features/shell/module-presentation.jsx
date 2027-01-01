@@ -127,20 +127,21 @@ function wbResolveActiveDestination(fullPage, flags) {
   return "work";
 }
 
-function useIdleSettingsPageUnmount(isSettings, mountedPages, setMountedPages) {
+function useIdlePageUnmount(pageKey, isActive, mountedPages, setMountedPages, delayMs) {
+  var isMounted = Boolean(mountedPages && mountedPages[pageKey]);
   useEffect(function () {
-    if (isSettings || !mountedPages.settings) return undefined;
+    if (isActive || !isMounted) return undefined;
     var timer = setTimeout(function () {
       if (typeof document !== "undefined" && document.querySelector('.wb-settings-editor-dialog, [role="dialog"]')) return;
       setMountedPages(function (previous) {
-        if (!previous.settings) return previous;
+        if (!previous[pageKey]) return previous;
         var next = Object.assign({}, previous);
-        delete next.settings;
+        delete next[pageKey];
         return next;
       });
-    }, 60000);
+    }, delayMs);
     return function () { clearTimeout(timer); };
-  }, [isSettings, mountedPages.settings, setMountedPages]);
+  }, [pageKey, isActive, isMounted, setMountedPages, delayMs]);
 }
 
 function useWorkbenchModulePresentation(
@@ -186,7 +187,10 @@ function useWorkbenchModulePresentation(
       return Object.assign({}, previous, { [fullPage]: true });
     });
   }, [fullPage, isModulePage]);
-  useIdleSettingsPageUnmount(isSettings, mountedPages, setMountedPages);
+  useIdlePageUnmount("settings", isSettings, mountedPages, setMountedPages, 60000);
+  useIdlePageUnmount("knowledge", isKnowledge, mountedPages, setMountedPages, 120000);
+  useIdlePageUnmount("memory", isMemory, mountedPages, setMountedPages, 120000);
+  useIdlePageUnmount("schedule", isSchedule, mountedPages, setMountedPages, 120000);
 
   var activeDestination = wbResolveActiveDestination(fullPage, {
     isSettings: isSettings, isPluginPage: isPluginPage, isSchedule: isSchedule,

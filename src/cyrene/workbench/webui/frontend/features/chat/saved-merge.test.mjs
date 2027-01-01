@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {transformSync} from 'esbuild';
+import { createLruRecord } from '../../shared/runtime/lru-cache.mjs';
 const source=readFileSync(new URL('./runtime-timeline.jsx',import.meta.url),'utf8');
 function load(legacy){
  const input=legacy?source.replace('messages: wbcMergeProjectedMessages(current,','messages: wbcMergeChronologicalMessages(current,').replace('return wbcMergeProjectedMessages(durable, runtimeMessages.filter','return wbcMergeChronologicalMessages(durable, runtimeMessages.filter'):source;
- const module={exports:{}};new Function('require','module','exports',transformSync(input,{loader:'jsx',format:'cjs'}).code)(()=>({}),module,module.exports);return module.exports;
+ const module={exports:{}};new Function('require','module','exports',transformSync(input,{loader:'jsx',format:'cjs'}).code)(()=>({createLruRecord}),module,module.exports);return module.exports;
 }
 const current=load(false),old=load(true);
 test('saved and legacy projections preserve updates, correlation, timestamps and immutable inputs',()=>{

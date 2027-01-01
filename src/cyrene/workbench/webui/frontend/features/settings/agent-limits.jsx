@@ -36,6 +36,5 @@ export function agentSettingsPayload(config, modules) {
   if (modules.includes("boost") && config.boost_max_concurrency != null) {
     payload.boost_max_concurrency = Number(config.boost_max_concurrency);
   }
-  if (modules.includes("skills")) payload.background_skill_learning = config.background_skill_learning === true;
   return payload;
 }

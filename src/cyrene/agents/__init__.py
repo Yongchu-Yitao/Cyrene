@@ -8,6 +8,9 @@ isolation, and orchestration MCP bridge.
 
 from __future__ import annotations
 
+from importlib import import_module
+from typing import Any
+
 from cyrene.agents.builtin import (
     BUILTIN_AGENT_CAPABILITIES,
     BUILTIN_AGENT_ID,
@@ -70,75 +73,90 @@ from cyrene.agents.models import (
     ModelAccess,
     ModelAccessMode,
 )
-from cyrene.agents.acp_events import (
-    AcpEventMapper,
-    is_terminal_run_event,
-    redact_secrets,
-)
-from cyrene.agents.acp_protocol import (
-    ACP_CLIENT_METHODS,
-    ACP_METHOD_AUTHENTICATE,
-    ACP_METHOD_INITIALIZE,
-    ACP_METHOD_LOGOUT,
-    ACP_METHOD_REQUEST_PERMISSION,
-    ACP_METHOD_SESSION_CANCEL,
-    ACP_METHOD_SESSION_LOAD,
-    ACP_METHOD_SESSION_NEW,
-    ACP_METHOD_SESSION_PROMPT,
-    ACP_METHOD_SESSION_SET_CONFIG_OPTION,
-    ACP_METHOD_SESSION_SET_MODE,
-    ACP_METHOD_SESSION_UPDATE,
-    ACP_NOTIFICATIONS,
-    ACP_PROTOCOL_VERSION,
-    ACP_SERVER_METHODS,
-    JsonRpcError,
-)
-from cyrene.agents.acp_transport import (
-    AcpStdioTransport,
-    AcpTransportError,
-    CyreneAcpClient,
-    PermissionEvaluator,
-    build_safe_env,
-)
-from cyrene.agents.process_manager import (
-    ACP_STDIO_DRIVER,
-    AcpProcessManager,
-    get_process_manager,
-)
-from cyrene.agents.executor_pool import (
-    ExecutorDescriptor,
-    MentionMatch,
-    executor_agent_binding,
-    list_executors,
-    parse_agent_mentions,
-    resolve_executor,
-)
-from cyrene.agents.permission_policy import (
-    PermissionPolicyTier,
-    VALID_PERMISSION_POLICIES,
-    evaluate_permission_request,
-    make_permission_evaluator,
-    normalize_permission_policy,
-)
-from cyrene.agents.worktree_manager import (
-    MergeResult,
-    WorktreeLease,
-    WorktreeManager,
-    find_git_repo_root,
-    get_worktree_manager,
-)
-from cyrene.agents.runtime_service import (
-    AcpConnection,
-    AcpRuntimeService,
-    AcpStdioDriver,
-    build_official_mcp_servers,
-    discover_external_agent_config_options,
-    get_acp_runtime_service,
-    get_active_connection,
-    respond_to_external_agent_request,
-    run_external_agent_turn,
-    steer_external_agent_turn,
-)
+
+# Heavy ACP/subprocess/worktree exports are resolved lazily on first access so
+# importing lightweight submodules (e.g. cyrene.agents.events or builtin) does
+# not eagerly load the official ``acp`` SDK and its Pydantic schema graph.
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    # acp_events
+    "AcpEventMapper": ("cyrene.agents.acp_events", "AcpEventMapper"),
+    "is_terminal_run_event": ("cyrene.agents.acp_events", "is_terminal_run_event"),
+    "redact_secrets": ("cyrene.agents.acp_events", "redact_secrets"),
+    # acp_protocol
+    "ACP_CLIENT_METHODS": ("cyrene.agents.acp_protocol", "ACP_CLIENT_METHODS"),
+    "ACP_METHOD_AUTHENTICATE": ("cyrene.agents.acp_protocol", "ACP_METHOD_AUTHENTICATE"),
+    "ACP_METHOD_INITIALIZE": ("cyrene.agents.acp_protocol", "ACP_METHOD_INITIALIZE"),
+    "ACP_METHOD_LOGOUT": ("cyrene.agents.acp_protocol", "ACP_METHOD_LOGOUT"),
+    "ACP_METHOD_REQUEST_PERMISSION": ("cyrene.agents.acp_protocol", "ACP_METHOD_REQUEST_PERMISSION"),
+    "ACP_METHOD_SESSION_CANCEL": ("cyrene.agents.acp_protocol", "ACP_METHOD_SESSION_CANCEL"),
+    "ACP_METHOD_SESSION_LOAD": ("cyrene.agents.acp_protocol", "ACP_METHOD_SESSION_LOAD"),
+    "ACP_METHOD_SESSION_NEW": ("cyrene.agents.acp_protocol", "ACP_METHOD_SESSION_NEW"),
+    "ACP_METHOD_SESSION_PROMPT": ("cyrene.agents.acp_protocol", "ACP_METHOD_SESSION_PROMPT"),
+    "ACP_METHOD_SESSION_SET_CONFIG_OPTION": ("cyrene.agents.acp_protocol", "ACP_METHOD_SESSION_SET_CONFIG_OPTION"),
+    "ACP_METHOD_SESSION_SET_MODE": ("cyrene.agents.acp_protocol", "ACP_METHOD_SESSION_SET_MODE"),
+    "ACP_METHOD_SESSION_UPDATE": ("cyrene.agents.acp_protocol", "ACP_METHOD_SESSION_UPDATE"),
+    "ACP_NOTIFICATIONS": ("cyrene.agents.acp_protocol", "ACP_NOTIFICATIONS"),
+    "ACP_PROTOCOL_VERSION": ("cyrene.agents.acp_protocol", "ACP_PROTOCOL_VERSION"),
+    "ACP_SERVER_METHODS": ("cyrene.agents.acp_protocol", "ACP_SERVER_METHODS"),
+    "JsonRpcError": ("cyrene.agents.acp_protocol", "JsonRpcError"),
+    # acp_transport
+    "AcpStdioTransport": ("cyrene.agents.acp_transport", "AcpStdioTransport"),
+    "AcpTransportError": ("cyrene.agents.acp_transport", "AcpTransportError"),
+    "CyreneAcpClient": ("cyrene.agents.acp_transport", "CyreneAcpClient"),
+    "PermissionEvaluator": ("cyrene.agents.acp_transport", "PermissionEvaluator"),
+    "build_safe_env": ("cyrene.agents.acp_transport", "build_safe_env"),
+    # process_manager
+    "ACP_STDIO_DRIVER": ("cyrene.agents.process_manager", "ACP_STDIO_DRIVER"),
+    "AcpProcessManager": ("cyrene.agents.process_manager", "AcpProcessManager"),
+    "get_process_manager": ("cyrene.agents.process_manager", "get_process_manager"),
+    # executor_pool
+    "ExecutorDescriptor": ("cyrene.agents.executor_pool", "ExecutorDescriptor"),
+    "MentionMatch": ("cyrene.agents.executor_pool", "MentionMatch"),
+    "executor_agent_binding": ("cyrene.agents.executor_pool", "executor_agent_binding"),
+    "list_executors": ("cyrene.agents.executor_pool", "list_executors"),
+    "parse_agent_mentions": ("cyrene.agents.executor_pool", "parse_agent_mentions"),
+    "resolve_executor": ("cyrene.agents.executor_pool", "resolve_executor"),
+    # permission_policy
+    "PermissionPolicyTier": ("cyrene.agents.permission_policy", "PermissionPolicyTier"),
+    "VALID_PERMISSION_POLICIES": ("cyrene.agents.permission_policy", "VALID_PERMISSION_POLICIES"),
+    "evaluate_permission_request": ("cyrene.agents.permission_policy", "evaluate_permission_request"),
+    "make_permission_evaluator": ("cyrene.agents.permission_policy", "make_permission_evaluator"),
+    "normalize_permission_policy": ("cyrene.agents.permission_policy", "normalize_permission_policy"),
+    # worktree_manager
+    "MergeResult": ("cyrene.agents.worktree_manager", "MergeResult"),
+    "WorktreeLease": ("cyrene.agents.worktree_manager", "WorktreeLease"),
+    "WorktreeManager": ("cyrene.agents.worktree_manager", "WorktreeManager"),
+    "find_git_repo_root": ("cyrene.agents.worktree_manager", "find_git_repo_root"),
+    "get_worktree_manager": ("cyrene.agents.worktree_manager", "get_worktree_manager"),
+    # runtime_service
+    "AcpConnection": ("cyrene.agents.runtime_service", "AcpConnection"),
+    "AcpRuntimeService": ("cyrene.agents.runtime_service", "AcpRuntimeService"),
+    "AcpStdioDriver": ("cyrene.agents.runtime_service", "AcpStdioDriver"),
+    "build_official_mcp_servers": ("cyrene.agents.runtime_service", "build_official_mcp_servers"),
+    "discover_external_agent_config_options": ("cyrene.agents.runtime_service", "discover_external_agent_config_options"),
+    "get_acp_runtime_service": ("cyrene.agents.runtime_service", "get_acp_runtime_service"),
+    "get_active_connection": ("cyrene.agents.runtime_service", "get_active_connection"),
+    "respond_to_external_agent_request": ("cyrene.agents.runtime_service", "respond_to_external_agent_request"),
+    "run_external_agent_turn": ("cyrene.agents.runtime_service", "run_external_agent_turn"),
+    "steer_external_agent_turn": ("cyrene.agents.runtime_service", "steer_external_agent_turn"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(import_module(module_name), attr_name)
+    globals()[name] = value
+    return value
+
+
+def _lazy_acp_stdio_driver() -> Any:
+    from cyrene.agents.runtime_service import AcpStdioDriver
+
+    return AcpStdioDriver()
+
 
 register_driver(
     BUILTIN_DRIVER,
@@ -148,9 +166,9 @@ register_driver(
 )
 
 register_driver(
-    ACP_STDIO_DRIVER,
-    AcpStdioDriver,
-    protocol_version=ACP_PROTOCOL_VERSION,
+    "acp_stdio",
+    _lazy_acp_stdio_driver,
+    protocol_version=1,
     description="Official ACP v1 stdio subprocess driver for external agents "
     "(OpenCode, Codex ACP, Pi ACP, Gemini CLI)",
 )

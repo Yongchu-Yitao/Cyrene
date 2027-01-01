@@ -521,34 +521,48 @@ def is_ready(model_id: str) -> bool:
 
 def status() -> dict[str, Any]:
     models = []
+    ort_loaded = "onnxruntime" in sys.modules
     for model_id, spec in MODEL_CATALOG.items():
         progress = _PROGRESS.get(model_id, {})
         task = _TASKS.get(model_id)
+        ready = is_ready(model_id)
         runtime = str(spec.get("runtime") or "onnx")
         if runtime == "sherpa-onnx":
-            runtime = sherpa_runtime(model_id)
-        elif model_id == "qwen3-embedding-0.6b" and runtime == "onnx":
-            try:
-                import onnxruntime as ort
-
-                available = set(ort.get_available_providers())
-                if (
-                    sys.platform == "win32"
-                    and platform.machine().lower() in {"arm64", "aarch64"}
-                    and _register_qnn_plugin(ort)
-                    and any(device.ep_name == "QNNExecutionProvider" for device in ort.get_ep_devices())
-                ):
-                    runtime = "qnn-npu"
-                elif "CUDAExecutionProvider" in available:
-                    runtime = "cuda"
-                elif "DmlExecutionProvider" in available:
-                    runtime = "directml"
-                elif "CoreMLExecutionProvider" in available:
-                    runtime = "coreml"
-                else:
-                    runtime = "onnx-cpu"
-            except Exception:
+            if ort_loaded or ready:
+                runtime = sherpa_runtime(model_id)
+            elif (
+                model_id == "zipvoice-zh-en"
+                and sys.platform == "darwin"
+                and platform.machine().lower() == "arm64"
+            ):
+                runtime = "coreml"
+            else:
                 runtime = "onnx-cpu"
+        elif model_id == "qwen3-embedding-0.6b" and runtime == "onnx":
+            if not ort_loaded and not ready:
+                runtime = "onnx-cpu"
+            else:
+                try:
+                    import onnxruntime as ort
+
+                    available = set(ort.get_available_providers())
+                    if (
+                        sys.platform == "win32"
+                        and platform.machine().lower() in {"arm64", "aarch64"}
+                        and _register_qnn_plugin(ort)
+                        and any(device.ep_name == "QNNExecutionProvider" for device in ort.get_ep_devices())
+                    ):
+                        runtime = "qnn-npu"
+                    elif "CUDAExecutionProvider" in available:
+                        runtime = "cuda"
+                    elif "DmlExecutionProvider" in available:
+                        runtime = "directml"
+                    elif "CoreMLExecutionProvider" in available:
+                        runtime = "coreml"
+                    else:
+                        runtime = "onnx-cpu"
+                except Exception:
+                    runtime = "onnx-cpu"
         runtime = _ACTIVE_RUNTIMES.get(model_id, runtime)
         models.append({
             "id": model_id,
@@ -557,7 +571,7 @@ def status() -> dict[str, Any]:
             "description": spec["description"],
             "dimensions": int(spec.get("dimensions") or 0),
             "runtime": runtime,
-            "ready": is_ready(model_id),
+            "ready": ready,
             "downloading": bool(task and not task.done()),
             "downloaded_bytes": int(progress.get("downloaded_bytes") or 0),
             "total_bytes": int(progress.get("total_bytes") or 0),

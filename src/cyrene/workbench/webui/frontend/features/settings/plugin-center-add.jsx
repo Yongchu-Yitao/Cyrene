@@ -425,7 +425,7 @@ function useInstallController(model, catalogController, taskController) {
 function reviewedSkillRequest(payload, request, t) {
   var commit = String(payload && payload.source && payload.source.source_commit || "").trim()
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit)) {
-    throw new Error(text(t, "settings.pluginCenterSkillCommitMissing", "The repository inspection did not return a valid immutable commit. Search again before installing.", "仓库检查未返回有效的不可变提交，请重新搜索后再安装。"))
+    throw new Error(text(t, "settings.pluginCenterSkillCommitMissing", "Could not verify a fixed repository version. Search again before installing.", "未能获取到仓库的固定版本信息，请重新搜索后再安装。"))
   }
   return Object.assign({}, request, { source_commit: commit.toLowerCase() })
 }
@@ -979,7 +979,7 @@ function SkillSelection(props) {
   return <div className="wb-plugin-center-skill-selection">
     <div className="wb-plugin-center-section-title"><div>
       <strong>{text(c.t, "settings.pluginCenterSelectSkills", "Select Skills to install", "选择要安装的 Skill")}</strong>
-      <small>{text(c.t, "settings.pluginCenterSelectSkillsHint", "Only the selected folders will be snapshotted.", "仅会快照选中的文件夹。")}</small>
+      <small>{text(c.t, "settings.pluginCenterSelectSkillsHint", "Only the selected folders will be imported.", "仅会导入选中的文件夹。")}</small>
     </div></div>
     <div className="wb-plugin-center-skill-options">
       {c.skillSelection.candidates.map(function (candidate) {

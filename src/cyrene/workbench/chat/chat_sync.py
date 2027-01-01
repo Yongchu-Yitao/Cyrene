@@ -17,7 +17,7 @@ from uuid import uuid4
 
 
 class ContextCommitVersions:
-    def __init__(self, max_entries: int = 64):
+    def __init__(self, max_entries: int = 32):
         self._entries = OrderedDict()
         self._index_entries = OrderedDict()
         self._lock = threading.Lock()
@@ -42,6 +42,7 @@ class ContextCommitVersions:
                     isolation_level=None,
                     check_same_thread=False,
                 )
+                conn.execute("PRAGMA cache_size = -500")
                 entry = (identity, conn)
             try:
                 row = entry[1].execute(
@@ -68,6 +69,7 @@ class ContextCommitVersions:
             if entry is None:
                 conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
                                        isolation_level=None, check_same_thread=False)
+                conn.execute("PRAGMA cache_size = 16")
                 # data_version is connection-local. A new connection must never
                 # reuse a token issued by an evicted connection or earlier app.
                 entry = (identity, conn, uuid4().hex)

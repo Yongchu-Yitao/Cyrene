@@ -11,8 +11,6 @@ import binascii
 from collections.abc import Mapping
 from io import BytesIO
 
-from PIL import Image
-
 
 def estimate_image_tokens(block: Mapping[str, object], *, model: str = "") -> int:
     if block.get("type") == "cyrene_local_image":
@@ -31,10 +29,14 @@ def estimate_image_tokens(block: Mapping[str, object], *, model: str = "") -> in
     if not separator or not header.endswith(";base64"):
         return 16_386
     try:
+        from PIL import Image
+
         data = base64.b64decode(payload[:262_144], validate=True)
         with Image.open(BytesIO(data)) as image_file:
             width, height = image_file.size
-    except (ValueError, OSError, binascii.Error, Image.DecompressionBombError):
+    except (ValueError, OSError, binascii.Error) as _exc:
+        return 16_386
+    except Exception:
         return 16_386
     # Qwen3 vision uses 32x32 pixel units. Use a finer 28px heuristic for
     # other models until their provider-specific budget is available.

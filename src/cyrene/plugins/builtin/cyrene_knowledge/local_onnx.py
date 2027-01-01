@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import os
+import sys
 import threading
 from typing import Any
 
+from cyrene.platform.idle_model import IdleUnloadController
 from . import local_models
 
 
@@ -20,13 +23,48 @@ _MODEL_LOCK = threading.Lock()
 _INFERENCE_LIMIT = asyncio.Semaphore(2)
 
 
-def reset_model() -> None:
+def _clear_mlx_cache() -> None:
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        return
+    clear_fn = getattr(mx, "clear_cache", None)
+    if not callable(clear_fn):
+        metal = getattr(mx, "metal", None)
+        clear_fn = getattr(metal, "clear_cache", None) if metal is not None else None
+    if callable(clear_fn):
+        try:
+            clear_fn()
+        except Exception:
+            pass
+
+
+def _reset_model_internal(*, from_idle: bool = False) -> bool:
     global _MODEL, _MLX_MODEL, _MLX_DEVICE
+    if not from_idle:
+        _IDLE_UNLOAD.cancel()
     with _MODEL_LOCK:
+        had_model = _MODEL is not None or _MLX_MODEL is not None
         _MODEL = None
         _MLX_MODEL = None
         _MLX_DEVICE = "gpu"
-    local_models.set_active_runtime(MODEL_ID, "")
+    if had_model:
+        _clear_mlx_cache()
+        local_models.set_active_runtime(MODEL_ID, "")
+        if not from_idle:
+            gc.collect()
+    else:
+        local_models.set_active_runtime(MODEL_ID, "")
+    return had_model
+
+
+def reset_model() -> None:
+    _reset_model_internal(from_idle=False)
+
+
+_IDLE_UNLOAD = IdleUnloadController(
+    MODEL_ID,
+    lambda: _reset_model_internal(from_idle=True),
+)
 
 
 local_models.register_resetter(MODEL_ID, reset_model)
@@ -151,59 +189,64 @@ def _embed_mlx_sync(texts: list[str]) -> list[list[float]]:
     from tokenizers import Tokenizer
 
     device = mx.cpu if _MLX_DEVICE == "cpu" else mx.gpu
-    with mx.stream(device):
-        model = _load_mlx()
-        tokenizer = Tokenizer.from_file(
-            str(local_models.model_dir(MODEL_ID) / "tokenizer.json")
-        )
-        tokenizer.enable_truncation(max_length=1024)
-        vectors: list[list[float]] = []
-        for text in texts:
-            ids = tokenizer.encode(text).ids
-            inputs = mx.array([ids])
-            hidden = model.model(inputs)
-            pooled = hidden[0, -1]
-            pooled = pooled / mx.maximum(mx.linalg.norm(pooled), 1e-12)
-            mx.eval(pooled)
-            vectors.append(np.asarray(pooled, dtype=np.float32).tolist())
-        return vectors
+    with _IDLE_UNLOAD.use(), mx.stream(device):
+        try:
+            model = _load_mlx()
+            tokenizer = Tokenizer.from_file(
+                str(local_models.model_dir(MODEL_ID) / "tokenizer.json")
+            )
+            tokenizer.enable_truncation(max_length=1024)
+            vectors: list[list[float]] = []
+            for text in texts:
+                ids = tokenizer.encode(text).ids
+                inputs = mx.array([ids])
+                hidden = model.model(inputs)
+                pooled = hidden[0, -1]
+                pooled = pooled / mx.maximum(mx.linalg.norm(pooled), 1e-12)
+                mx.eval(pooled)
+                vectors.append(np.asarray(pooled, dtype=np.float32).tolist())
+            return vectors
+        finally:
+            # Release transient Metal allocator buffers without unloading weights.
+            _clear_mlx_cache()
 
 
 def _embed_sync(texts: list[str]) -> list[list[float]]:
     import numpy as np
 
-    session, tokenizer = _load()
-    encodings = tokenizer.encode_batch(texts)
-    input_ids = np.asarray([encoding.ids for encoding in encodings], dtype=np.int64)
-    attention_mask = np.asarray([encoding.attention_mask for encoding in encodings], dtype=np.int64)
-    model_inputs = session.get_inputs()
-    feed: dict[str, Any] = {}
-    for model_input in model_inputs:
-        if model_input.name == "input_ids":
-            feed[model_input.name] = input_ids
-        elif model_input.name == "attention_mask":
-            feed[model_input.name] = attention_mask
-        elif model_input.name == "position_ids":
-            feed[model_input.name] = np.maximum(np.cumsum(attention_mask, axis=1) - 1, 0).astype(np.int64)
-        elif model_input.name == "token_type_ids":
-            feed[model_input.name] = np.zeros_like(input_ids)
-        elif model_input.name.startswith("past_key_values."):
-            # Optimum's decoder-style export keeps KV-cache inputs even for
-            # full-sequence feature extraction. An empty cache represents the
-            # first (and only) forward pass used for embeddings.
-            shape = model_input.shape
-            heads = int(shape[1]) if isinstance(shape[1], int) else 8
-            head_dim = int(shape[3]) if isinstance(shape[3], int) else 128
-            feed[model_input.name] = np.empty(
-                (input_ids.shape[0], heads, 0, head_dim),
-                dtype=np.float32,
-            )
-    hidden = session.run(None, feed)[0]
-    last_indices = np.maximum(attention_mask.sum(axis=1) - 1, 0)
-    pooled = hidden[np.arange(hidden.shape[0]), last_indices]
-    norms = np.linalg.norm(pooled, axis=1, keepdims=True)
-    pooled = pooled / np.maximum(norms, 1e-12)
-    return pooled.astype(np.float32).tolist()
+    with _IDLE_UNLOAD.use():
+        session, tokenizer = _load()
+        encodings = tokenizer.encode_batch(texts)
+        input_ids = np.asarray([encoding.ids for encoding in encodings], dtype=np.int64)
+        attention_mask = np.asarray([encoding.attention_mask for encoding in encodings], dtype=np.int64)
+        model_inputs = session.get_inputs()
+        feed: dict[str, Any] = {}
+        for model_input in model_inputs:
+            if model_input.name == "input_ids":
+                feed[model_input.name] = input_ids
+            elif model_input.name == "attention_mask":
+                feed[model_input.name] = attention_mask
+            elif model_input.name == "position_ids":
+                feed[model_input.name] = np.maximum(np.cumsum(attention_mask, axis=1) - 1, 0).astype(np.int64)
+            elif model_input.name == "token_type_ids":
+                feed[model_input.name] = np.zeros_like(input_ids)
+            elif model_input.name.startswith("past_key_values."):
+                # Optimum's decoder-style export keeps KV-cache inputs even for
+                # full-sequence feature extraction. An empty cache represents the
+                # first (and only) forward pass used for embeddings.
+                shape = model_input.shape
+                heads = int(shape[1]) if isinstance(shape[1], int) else 8
+                head_dim = int(shape[3]) if isinstance(shape[3], int) else 128
+                feed[model_input.name] = np.empty(
+                    (input_ids.shape[0], heads, 0, head_dim),
+                    dtype=np.float32,
+                )
+        hidden = session.run(None, feed)[0]
+        last_indices = np.maximum(attention_mask.sum(axis=1) - 1, 0)
+        pooled = hidden[np.arange(hidden.shape[0]), last_indices]
+        norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+        pooled = pooled / np.maximum(norms, 1e-12)
+        return pooled.astype(np.float32).tolist()
 
 
 def _embed_with_runtime_fallback_sync(texts: list[str]) -> list[list[float]]:

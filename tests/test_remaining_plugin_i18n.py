@@ -82,24 +82,19 @@ async def test_remote_command_boundary_replaces_raw_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_learned_skill_lookup_masks_internal_exception(monkeypatch):
-    from cyrene.plugins.builtin.cyrene_skills import get_learned_skill
-    from cyrene.plugins.builtin.cyrene_skills import orchestrator
+async def test_save_skill_returns_localized_validation_error():
+    from cyrene.plugins.builtin.cyrene_skills import save_skill
 
-    async def fail(*_args, **_kwargs):
-        raise RuntimeError("private learning database diagnostic")
-
-    monkeypatch.setattr(orchestrator, "get_learned_skill_by_name", fail)
     payload = json.loads(
-        await get_learned_skill._tool_get_learned_skill(
-            {"name": "demo"},
+        await save_skill._tool_save_skill(
+            {"name": "demo", "skill_md": ""},
             PluginContext(data={"language": "zh"}),
         )
     )
 
-    assert payload["code"] == "learned_skill_retrieval_failed"
-    assert payload["error"] == "无法获取学习技能。"
-    assert "private learning database diagnostic" not in json.dumps(payload)
+    assert payload["ok"] is False
+    assert payload["code"] == "skill_md_required"
+    assert payload["error"] == "必须提供 skill_md 内容。"
 
 
 def test_skill_validation_and_default_soul_follow_requested_language(tmp_path):

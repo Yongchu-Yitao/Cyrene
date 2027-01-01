@@ -702,8 +702,10 @@ html[data-theme="dark"] .wbc-viewer-download:hover {
 }
 
 .wbc-viewer-switch.wbc-viewer-zoom {
-  height: 34px;
+  display: inline-flex;
   align-items: center;
+  gap: 2px;
+  height: 34px;
   padding: 0 4px;
   border: 1px solid color-mix(in srgb, var(--wb-text) 16%, var(--wb-line-2));
   border-radius: 999px;
@@ -716,23 +718,29 @@ html[data-theme="dark"] .wbc-viewer-download:hover {
   height: 26px;
   min-width: 26px;
   padding: 0 8px;
+  border: 0;
   border-radius: 999px;
+  background: transparent;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--wb-text);
-  font-size: calc(12.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(12.5px * var(--wb-ui-font-scale, 1)) !important;
   font-weight: 650;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
   transition: background-color 120ms ease, color 120ms ease, transform 100ms ease;
 }
 
 .wbc-viewer-switch.wbc-viewer-zoom button:first-child,
 .wbc-viewer-switch.wbc-viewer-zoom button:last-child {
-  font-size: calc(14.5px * var(--wb-ui-font-scale, 1));
+  font-size: calc(14.5px * var(--wb-ui-font-scale, 1)) !important;
   padding: 0 6px;
 }
 
 .wbc-viewer-switch.wbc-viewer-zoom button:disabled {
+  cursor: default;
   opacity: 0.42;
 }
 

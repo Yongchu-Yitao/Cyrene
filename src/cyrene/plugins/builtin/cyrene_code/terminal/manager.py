@@ -994,7 +994,7 @@ class _TerminalPersistenceWriter:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA synchronous=NORMAL")
             connection.execute("PRAGMA temp_store=MEMORY")
-            connection.execute("PRAGMA cache_size=-16000")
+            connection.execute("PRAGMA cache_size=-4000")
             connection.execute("PRAGMA busy_timeout=5000")
         except BaseException as exc:
             self._record_failure(exc)
@@ -1044,7 +1044,7 @@ class _TerminalPersistenceWriter:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA synchronous=NORMAL")
             connection.execute("PRAGMA temp_store=MEMORY")
-            connection.execute("PRAGMA cache_size=-16000")
+            connection.execute("PRAGMA cache_size=-4000")
             connection.execute("PRAGMA busy_timeout=5000")
         except BaseException as exc:
             self._record_failure(exc)

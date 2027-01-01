@@ -6,13 +6,15 @@ import { visibleGraph, graphMarkdown, graphDiff, graphSvg } from './context-grap
 import { WBC_ICONS } from './icons.jsx';
 import { createGraphReader, pollVisibleGraph } from './context-graph-reader.mjs';
 import { GraphContextMenu } from './context-graph-menu.jsx';
+import { contextEdgeTypes } from './context-graph-edge.jsx';
+import { localizeGraphError } from './context-graph-errors.mjs';
 import { WbcContextInspectorContent } from './context-indicator.jsx';
 const graphText = key => wbcT('workbenchChat.graph.' + key, key);
 
 async function request(url, method = 'GET', data, signal) {
   const response = await fetch(url, { method, signal, headers: { 'Content-Type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
   const result = await response.json();
-  if (!response.ok || result.error) throw new Error(result.detail || result.error?.message || result.error || graphText('error'));
+  if (!response.ok || result.error) throw new Error(localizeGraphError(result.detail || result.error?.message || result.error, graphText));
   return result;
 }
 const base = id => '/api/workbench/chats/' + encodeURIComponent(id) + '/context-graph';
@@ -240,7 +242,7 @@ function useGraphLayout(state) {
         return { id: n.id, type: 'context', position: positions[n.id], selected: n.id === selected || groupContains(n, selected),
           data: { ...display, toggle, canCollapse: !!n.groupItems || n.collapsed || parents.has(n.id) }, ariaLabel: `${graphNodeTitle(display)}: ${graphNodePreview(display)}`, style: { '--branch-color': graph.branches.find(b => b.chatId === n.chatId)?.value?.color || 'var(--wb-accent)' } };
       }));
-      setEdges(visible.edges.map(e => ({ ...e, type: 'smoothstep', label: ['fork', 'retry', 'mount', 'tools'].includes(e.kind) ? wbcT('workbenchChat.graphEdge.' + e.kind, e.kind) : undefined,
+      setEdges(visible.edges.map(e => ({ ...e, type: 'context', label: ['fork', 'retry', 'mount', 'tools'].includes(e.kind) ? wbcT('workbenchChat.graphEdge.' + e.kind, e.kind) : undefined,
         animated: false, style: { stroke: e.kind === 'fork' ? 'var(--wb-accent)' : 'var(--wb-muted)', strokeDasharray: e.kind === 'mount' ? '5 4' : undefined } })));
       if (!flow.current?.__graphInitialized) {
         requestAnimationFrame(() => { if (flow.current) { flow.current.__graphInitialized = true; if (view.viewport) flow.current.setViewport(view.viewport); else flow.current.fitView({ nodes: readableGraphNodes(visible.nodes).slice(0, 4), padding: 0.15, minZoom: 0.65, maxZoom: 1 }); } });
@@ -384,7 +386,7 @@ function GraphBranchSettings({ state }) {
               <label>{graphText('rename')}<input key={branch.id + ':' + branch.revision} defaultValue={branch.value?.title || branch.title} onBlur={e => { if (e.target.value.trim() && e.target.value !== (branch.value?.title || branch.title)) metadata({ title: e.target.value }); }} /></label>
               <GraphBranchColor state={state} />
               <label>{graphText('notes')}<textarea value={notes} onChange={e => setNotes(e.target.value)} /></label><button disabled={busy} onClick={() => metadata({ notes })}>{graphText('saveNotes')}</button>
-              <button disabled={busy} onClick={() => metadata({ favorite: !branch.value?.favorite })}>{graphText('favorite')}</button>
+              <button disabled={busy} onClick={() => metadata({ favorite: !branch.value?.favorite })}>{graphText(branch.value?.favorite ? 'unfavorite' : 'favorite')}</button>
               <button disabled={busy} onClick={() => metadata({ archived: !branch.value?.archived })}>{graphText(branch.value?.archived ? 'restore' : 'archive')}</button>
               <button disabled={busy} onClick={() => setConfirmDelete(true)}>{graphText('delete')}</button>
               {confirmDelete && <div role="alert"><p>{graphText('deleteHint')}</p><button disabled={busy} onClick={deleteBranch}>{graphText('confirm')}</button><button onClick={() => setConfirmDelete(false)}>{graphText('cancel')}</button></div>}
@@ -407,7 +409,7 @@ function GraphNodeActions({ state, menu = false, secondary = false }) {
               {!secondary && node.chatId && <button role={role} disabled={busy} onClick={() => activate(node.chatId)}>{actionLabel('switch')}</button>}
               {node.role === 'context' && <button role={role} disabled={busy} onClick={() => create('remove', false, '')}>{actionLabel('remove')}</button>}
               {node.canContinue && <button role={role} disabled={busy} onClick={() => { setDraft(''); setNewContext(true); setEditing(true); }}>{actionLabel('addContext')}</button>}
-              <button role={role} className={pinned?.id === node.id ? 'is-selected' : ''} aria-pressed={menu ? undefined : pinned?.id === node.id} onClick={() => setPinned(pinned?.id === node.id ? null : { id: node.id, content: detail.content, projection: detail.projection, config: branch?.config })}>{actionLabel(pinned?.id === node.id ? 'clearCompare' : 'compare')}</button>
+              <button role={role} className={pinned?.id === node.id ? 'is-selected' : ''} aria-pressed={menu ? undefined : pinned?.id === node.id} onClick={() => setPinned(pinned?.id === node.id ? null : { id: node.id, title: graphNodeTitle(node), content: detail.content, projection: detail.projection, config: branch?.config })}>{actionLabel(pinned?.id === node.id ? 'clearCompare' : 'compare')}</button>
               {pinned && node.canContinue && <button role={role} disabled={busy} onClick={() => create('reference', false, pinned.content)}>{actionLabel('reference')}</button>}
             </div>;
 }
@@ -459,7 +461,7 @@ function GraphCanvas({ state }) {
   return <div className="wbc-graph-canvas" ref={state.canvasRef} onContextMenu={event => openGraphContextMenu(state, event)}>
         <GraphToolbar state={state} />
         {!graph ? <p className="wbc-graph-canvas-state" role="status">{graphText('loading')}</p> : !graph.nodes.length ? <p className="wbc-graph-canvas-state">{graphText('empty')}</p> : <ReactFlow
-          nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+          nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={contextEdgeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
           onNodeContextMenu={(event, node) => openGraphContextMenu(state, event, node)}
           onMoveStart={event => { if (event) state.setContextMenu(null); }}
           onInit={instance => { flow.current = instance; }} onNodeClick={(_, n) => choose(n.id)}
@@ -535,7 +537,7 @@ function GraphInspector({ state }) {
             <details className="wbc-graph-more-actions wbc-graph-disclosure"><GraphDisclosureSummary>{graphText('moreActions')}</GraphDisclosureSummary><GraphNodeActions state={state} secondary /></details>
             <GraphSourceDetails node={node} detail={detail} />
             <details className="wbc-graph-branch-audit wbc-graph-disclosure"><GraphDisclosureSummary>{graphText('branchAudit')}</GraphDisclosureSummary>
-              <p>{graphText('inputScope')}: <strong>{branchTitle}</strong></p>
+              <p className="wbc-graph-audit-scope"><span>{graphText('inputScope')}</span><strong>{branchTitle}</strong></p>
               {auditLoading ? <p role="status">{graphText('loading')}</p> : auditError ? <div className="wbc-graph-audit-message" role="alert">{auditError}<button type="button" onClick={reloadAudit}>{graphText('refresh')}</button></div> : audit ? <>{!audit.timeline?.length && <p className="wbc-graph-audit-message">{graphText('noAuditTimeline')}</p>}<WbcContextInspectorContent data={audit} chatId={node.chatId} selectedNodeId={node.nodeId} showTimeline={!!audit.timeline?.length} onReload={() => { reloadAudit(); load(); }} /></> : null}
             </details>
           </>}
@@ -553,7 +555,8 @@ function GraphModelMessages({ projection }) {
       const role = wbcT('workbenchChat.contextRole.' + message.role, message.role || graphText('message'));
       const roleTone = message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : message.role === 'tool' || message.role === 'tool_results' ? 'tool-result' : 'context';
       const content = typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? '', null, 2);
-      return <li key={index}><details open={index === messages.length - 1}><summary><b className={"is-tone-" + roleTone}>{index + 1}. {role}</b><span className="wbc-graph-message-preview">{content.slice(0, 80) || graphText('emptyContent')}</span><span className="wbc-graph-disclosure-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span></summary><pre>{content || graphText('emptyContent')}</pre>{Object.keys(message).some(key => !['role', 'content'].includes(key)) && <pre className="wbc-graph-message-extra">{JSON.stringify(Object.fromEntries(Object.entries(message).filter(([key]) => !['role', 'content'].includes(key))), null, 2)}</pre>}</details></li>;
+      const extraEntries = Object.entries(message).filter(([key]) => !['role', 'content'].includes(key));
+      return <li key={index}><details open={index === messages.length - 1}><summary><b className={"is-tone-" + roleTone}>{index + 1}. {role}</b><span className="wbc-graph-message-preview">{content.slice(0, 80) || graphText('emptyContent')}</span><span className="wbc-graph-disclosure-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span></summary><pre>{content || graphText('emptyContent')}</pre>{extraEntries.length > 0 && <details className="wbc-graph-message-extra-disclosure"><summary>{graphText('messageExtra')}</summary><pre className="wbc-graph-message-extra">{JSON.stringify(Object.fromEntries(extraEntries), null, 2)}</pre></details>}</details></li>;
     })}</ol> : <p>{graphText('noMessages')}</p>}
   </section>;
 }
@@ -578,9 +581,20 @@ function GraphToolDetails({ node, value }) {
   </section>;
 }
 
+function formatProjectionForCompare(projection) {
+  const messages = Array.isArray(projection) ? projection : [];
+  if (!messages.length) return graphText('emptyContent');
+  return messages.map((message, index) => {
+    const role = wbcT('workbenchChat.contextRole.' + message.role, message.role || graphText('message'));
+    const body = typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? '', null, 2);
+    return `[${index + 1}. ${role}]\n${body || graphText('emptyContent')}`;
+  }).join('\n\n');
+}
+
 function GraphCopyDialog({ state }) {
   const { busy, copySource, copyTarget, setCopyTarget, copyBranch } = state;
-  return <div className="wbc-graph-dirty" role="presentation"><div className="wbc-graph-copy-dialog" role="dialog" aria-modal="true" aria-label={graphText('copyQuestion')}><h3>{graphText('copyQuestion')}</h3><p>{graphText('copyHint')}</p><pre>{copySource.content}</pre><details className="wbc-graph-disclosure"><GraphDisclosureSummary>{graphText('compareTitle')}</GraphDisclosureSummary>{graphDiff(JSON.stringify(copySource.projection, null, 2), JSON.stringify(copyTarget.projection, null, 2)).map((line, i) => <div key={i} className="wbc-graph-copy-diff"><pre>{line.left}</pre><pre>{line.right}</pre></div>)}</details><div className="wbc-graph-dirty-actions"><button type="button" className="wb-btn ghost" disabled={busy} onClick={() => setCopyTarget(null)}>{graphText('cancel')}</button><button type="button" className="wb-btn primary" disabled={busy} onClick={copyBranch}>{graphText('confirm')}</button></div></div></div>;
+  const diffLines = graphDiff(formatProjectionForCompare(copySource.projection), formatProjectionForCompare(copyTarget.projection));
+  return <div className="wbc-graph-dirty" role="presentation"><div className="wbc-graph-copy-dialog" role="dialog" aria-modal="true" aria-label={graphText('copyQuestion')}><h3>{graphText('copyQuestion')}</h3><p>{graphText('copyHint')}</p><pre>{copySource.content}</pre><details className="wbc-graph-disclosure"><GraphDisclosureSummary>{graphText('compareTitle')}</GraphDisclosureSummary><div className="wbc-graph-diff-head"><span>{graphText('compareSourceHistory')}</span><span>{graphText('compareTargetHistory')}</span></div>{diffLines.map((line, i) => <div key={i} className={'wbc-graph-copy-diff' + (line.changed ? ' changed' : '')}><pre>{line.left}</pre><pre>{line.right}</pre></div>)}</details><div className="wbc-graph-dirty-actions"><button type="button" className="wb-btn ghost" disabled={busy} onClick={() => setCopyTarget(null)}>{graphText('cancel')}</button><button type="button" className="wb-btn primary" disabled={busy} onClick={copyBranch}>{graphText('confirm')}</button></div></div></div>;
 }
 export function WbcContextGraph(props) {
   const data = useGraphDataState(), editor = useGraphEditorState(), refs = useGraphRequestRefs(data.view);
@@ -606,7 +620,61 @@ export function WbcContextGraph(props) {
 
 function GraphDisclosureSummary({ children }) { return <summary><span className="wbc-graph-disclosure-label">{children}</span><span className="wbc-graph-disclosure-chevron" aria-hidden="true">{WBC_ICONS.chevronRight}</span></summary>; }
 
-function GraphSourceDetails({ node, detail }) { return <details className="wbc-graph-disclosure"><GraphDisclosureSummary>{graphText('sourceDetails')}</GraphDisclosureSummary><pre>{JSON.stringify({ role: detail.role, time: node.createdAt, characters: node.chars, source: detail.value.context_source, metadata: detail.value.metadata, attachments: detail.value.metadata?.public_attachments, revision: detail.revisionSource, treeId: node.chatId, nodeId: node.nodeId }, null, 2)}</pre></details>; }
+function formatGraphTimestamp(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+}
+
+function graphRevisionSummary(revision) {
+  if (!revision || typeof revision !== 'object' || !revision.mode) return graphText('metaRevisionNone');
+  const modeKey = {
+    edit: 'metaRevisionEdit',
+    remove: 'metaRevisionRemove',
+    fork: 'metaRevisionFork',
+    continue: 'metaRevisionContinue',
+    reference: 'metaRevisionReference',
+    graft: 'metaRevisionGraft',
+  }[revision.mode];
+  const baseLabel = modeKey ? graphText(modeKey) : String(revision.mode);
+  return revision.scope === 'future' ? `${baseLabel} · ${graphText('future')}` : baseLabel;
+}
+
+function graphSourceRows(node, detail) {
+  const rows = [];
+  const role = detail?.role || node?.role;
+  if (role) {
+    const roleLabel = role === 'task' ? graphText('taskDocument') : wbcT('workbenchChat.contextRole.' + role, role);
+    rows.push({ label: graphText('metaRole'), value: roleLabel });
+  }
+  const source = detail?.value?.context_source || detail?.value?.metadata?.source;
+  if (source) {
+    rows.push({ label: graphText('metaSource'), value: wbcT('workbenchChat.contextSource.' + source, source) });
+  }
+  const recorded = formatGraphTimestamp(node?.createdAt || detail?.updatedAt);
+  if (recorded) rows.push({ label: graphText('metaTime'), value: recorded });
+  if (Number.isFinite(node?.chars)) {
+    rows.push({ label: graphText('metaChars'), value: `${node.chars.toLocaleString()} ${wbcT('workbenchChat.contextAuditCharsUnit', 'characters')}` });
+  }
+  rows.push({ label: graphText('metaRevision'), value: graphRevisionSummary(detail?.revisionSource) });
+  const attachments = detail?.value?.metadata?.public_attachments;
+  if (Array.isArray(attachments) && attachments.length) {
+    rows.push({ label: graphText('metaAttachments'), value: attachments.map(item => item?.name || item?.filename || String(item || '')).filter(Boolean).join(' · ') });
+  }
+  if (node?.chatId) rows.push({ label: graphText('metaBranchId'), value: node.chatId, code: true });
+  if (node?.nodeId) rows.push({ label: graphText('metaNodeId'), value: node.nodeId, code: true });
+  return rows;
+}
+
+function GraphSourceDetails({ node, detail }) {
+  const rows = graphSourceRows(node, detail);
+  return <details className="wbc-graph-disclosure">
+    <GraphDisclosureSummary>{graphText('sourceDetails')}</GraphDisclosureSummary>
+    <dl className="wbc-graph-source-list">
+      {rows.map(row => <div className="wbc-graph-source-row" key={row.label}><dt>{row.label}</dt><dd>{row.code ? <code>{row.value}</code> : row.value}</dd></div>)}
+    </dl>
+  </details>;
+}
 
 function GraphMemberSelector({ state }) {
  const { displayNode, node, graph, choose, selected } = state;
@@ -614,8 +682,25 @@ function GraphMemberSelector({ state }) {
 }
 
 function GraphComparison({ state }) {
- const { pinned, selected, draft, detail, branch } = state;
- return <>{pinned && pinned.id !== selected && <details className="wbc-graph-diff wbc-graph-disclosure"><GraphDisclosureSummary>{graphText('compareTitle')}</GraphDisclosureSummary>{graphDiff(JSON.stringify({ content: pinned.content, input: pinned.projection, configuration: pinned.config }, null, 2), JSON.stringify({ content: draft, input: detail?.projection, configuration: branch?.config }, null, 2)).map((line, i) => <div key={i} className={line.changed ? 'changed' : ''}><pre>{line.left}</pre><pre>{line.right}</pre></div>)}</details>}</>;
+  const { pinned, selected, draft, detail, node } = state;
+  if (!pinned || pinned.id === selected) return null;
+  const contentDiff = graphDiff(pinned.content || '', draft || '');
+  const leftInput = formatProjectionForCompare(pinned.projection);
+  const rightInput = formatProjectionForCompare(detail?.projection);
+  const inputDiff = leftInput === rightInput ? [] : graphDiff(leftInput, rightInput);
+  return <details className="wbc-graph-diff wbc-graph-disclosure" open>
+    <GraphDisclosureSummary>{graphText('compareTitle')}</GraphDisclosureSummary>
+    <div className="wbc-graph-diff-head">
+      <span>{graphText('comparePinned')}{pinned.title ? ` · ${pinned.title}` : ''}</span>
+      <span>{graphText('compareCurrent')}{node ? ` · ${graphNodeTitle(node)}` : ''}</span>
+    </div>
+    <p className="wbc-graph-diff-sub">{graphText('compareBody')}</p>
+    {contentDiff.map((line, i) => <div key={'c-' + i} className={line.changed ? 'changed' : ''}><pre>{line.left}</pre><pre>{line.right}</pre></div>)}
+    {inputDiff.length > 0 && <details className="wbc-graph-disclosure">
+      <GraphDisclosureSummary>{graphText('compareModelInput')}</GraphDisclosureSummary>
+      {inputDiff.map((line, i) => <div key={'p-' + i} className={line.changed ? 'changed' : ''}><pre>{line.left}</pre><pre>{line.right}</pre></div>)}
+    </details>}
+  </details>;
 }
 
 function discardGraphDraft(state) {

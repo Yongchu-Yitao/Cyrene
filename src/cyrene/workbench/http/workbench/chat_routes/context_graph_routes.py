@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+import weakref
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -18,7 +18,14 @@ def register_context_graph_routes(router: APIRouter, context):
     @lru_cache(maxsize=1)
     def get_graph():
         return ContextGraphService(context.service, context.conversation_context.agent_states.context_directory, context.db_path)
-    locks = defaultdict(asyncio.Lock)
+    locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+    def _chat_lock(chat_id: str) -> asyncio.Lock:
+        lock = locks.get(chat_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[chat_id] = lock
+        return lock
 
     async def call(fn, *args):
         try:
@@ -57,7 +64,7 @@ def register_context_graph_routes(router: APIRouter, context):
         payload = await body(request)
         # Serialize the journal's prepared/copy/register sequence. An identical
         # request sees the committed result rather than deleting an active copy.
-        async with locks[chat_id]:
+        async with _chat_lock(chat_id):
             result = await call(get_graph().materialize, chat_id, payload)
         chat = result['chat']
         await publish_chat_changed(chat_id, str(chat.get('projectId') or ''), 'forked', fork_chat_id=chat['id'])

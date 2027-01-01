@@ -44,6 +44,7 @@ class ProjectedToolResult:
 
 # Cache digests/counts and bounded previews, never the complete result text.
 _CACHE_LOCK = RLock()
+_STORE_LOCK = RLock()
 _METRICS_CACHE: OrderedDict[str, tuple[int, int]] = OrderedDict()
 _PREVIEW_CACHE: OrderedDict[tuple, ProjectedToolResult] = OrderedDict()
 _METRICS_CACHE_ENTRIES = 512
@@ -218,6 +219,13 @@ def _cleanup_expired(root: Path, *, now: float | None = None) -> None:
 def store_tool_result(text: str, *, session_id: str) -> str:
     """Persist a complete result and return an opaque session-bound reference."""
 
+    # Cleanup must not remove another writer's newly created empty directory
+    # before that writer has created its temporary file.
+    with _STORE_LOCK:
+        return _store_tool_result(text, session_id=session_id)
+
+
+def _store_tool_result(text: str, *, session_id: str) -> str:
     session_key = _session_key(session_id)
     # Model history is projected repeatedly and after session restoration.
     # Stable session-scoped references avoid duplicate files and cache churn.

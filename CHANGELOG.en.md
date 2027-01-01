@@ -2,6 +2,64 @@
 
 [中文](CHANGELOG.md) · [English](CHANGELOG.en.md)
 
+## [0.9.5.3] - 2027-01-01
+
+### Features and interface updates
+
+#### 1. Skill creation, refinement, and management
+
+- Use Save as skill from an assistant reply menu or an eligible reply's reminder to turn a completed workflow into a reusable skill. Reminders can be dismissed individually.
+- The skill workspace can extract workflows from selected rounds in a project's past conversations, or create a skill directly from a description, rules, or an operating procedure. Text-only rounds can be included, with additional extraction instructions.
+- Preview and edit generated drafts, adjust names and scope, inspect changes, or request another revision before saving and enabling. Existing skills can also be refined through the same workflow.
+- Save accompanying scripts and resources, inspect and edit files, open the source conversation, copy invocation commands, and switch between project-only and global scope. Search and filter skills by name, identifier, tags, and origin.
+- Unified management and use of imported and AI-generated skills. Available skills refresh when switching projects to reduce stale cross-project entries. Imports use only selected folders and ask for a new search when a fixed repository revision is unavailable.
+- Conversation extraction uses bounded input, records the rounds actually used, and redacts credentials and sensitive inputs. Accompanying scripts receive syntax checks to reduce unusable saved content.
+
+#### 2. Knowledge base, memory, and schedule interfaces
+
+- Reorganized knowledge base toolbars, sidebars, lists, and cards around search, filters, sorting, additions, and bulk actions. Collections and tags can collapse; cards more clearly show thumbnails, file information, favorites, and embedding status.
+- Knowledge details use grouped expandable sections for previews, file information, citations, attachments, and related items. Common actions are grouped together, with DOI, citation key, and citation copying and clearer unavailable-image feedback.
+- Updated memory search and filter controls, cards, and detail panels, aligning edit, mark-outdated, and restore actions with the skill workspace. Search fields show current item counts.
+- Schedule details use expandable sections for timing, recurrence, state, next and previous runs, errors, and run history. Day and week views initially scroll to the morning instead of midnight.
+- Aligned floating toolbars, detail panels, quick actions, spacing, and narrow-window layouts across these pages, refining borders, visual hierarchy, and selected states in light and dark themes.
+
+#### 3. Subagent discussions and user participation
+
+- Group participants primarily speak to the whole room and respond directly to peers. Moderators open the topic, refocus when needed, and summarize, reducing rigid roll calls, relayed statements, and repetition.
+- Public statements appear as messages to everyone, with each broadcast recorded once per discussion room. Deliberate one-to-one communication remains available.
+- Guidance from the main chat reaches ongoing discussions as a user message that participants can answer directly. Guidance remains attached to the original task round, improving history review and subsequent skill extraction.
+- Fixed active discussions that could not be recognized by the panel or accept user participation. Partially failed delivery can be retried without resending to participants who already received the message.
+- Aligned default discussion limits at 12 rounds, 10 messages per participant, and 60 messages overall. Task-specific limits and settings can still restrict discussion size.
+
+#### 4. Context maps and information inspection
+
+- Improved branch connector and label placement to reduce overlapping text on shared paths. Unified the Mind map entry button and its interaction feedback.
+- Node details include type, source, recording time, content length, revision state, and attachments. Comparisons distinguish node content from actual model input; copying a question to another branch can show differences between the two histories first.
+- Revised context map and panel labels, explanations, and errors to clarify saving branches, regenerating replies, temporarily hiding nodes, and restoring them, reducing unexplained internal fields.
+- Diagnostic reports, repair verification, and Agent installation proposals present key information as readable fields, with raw data available in expandable sections. Added clearer explanations of trigger scope, built-in behavior, and the effect of changes.
+
+#### 5. Plugins and composer integration
+
+- Plugins can display extensions above the chat input alongside existing toolbar controls. They can read or replace the active draft, append text, insert short text labels, and return focus to the input.
+- Advanced permissions now use plain-language labels: Custom UI Components, Custom Appearance Styles, and Manage App Notifications, each with an explanation and an Allowed or Not allowed state.
+- Updated plugin creation guidance, examples, installation instructions, and bilingual documentation to distinguish immediately available features from permissions requiring manual activation. Safe mode and loading-error messages match the actual settings labels.
+
+#### 6. Memory use and long-running sessions
+
+- Reduced eager loading of desktop modules, agents, and plugin components. Code-block editors and some editing features load when needed, reducing the resident cost of unused functionality.
+- Local speech and knowledge models can release memory after extended idle periods and reload when needed. Improved coordination between unloading and new requests to avoid disrupting active processing.
+- Reclaim idle conversation, database, background worker, and terminal interface resources. Bound caches for file selections, change previews, API results, icons, and content measurements to reduce memory accumulation during frequent switching and extended use.
+- Revised retention of debug records and telemetry to reduce duplicate large model inputs, tool results, and images. Browser screenshots, remote desktop, and local previews also avoid unnecessary content copies.
+- Release graph layout, code-block scrolling, and browser background resources when idle or closed, improving cleanup across multiple windows, tabs, and long conversations.
+
+#### 7. Message sending and other interface fixes
+
+- Guidance sent just as a task finishes enters the subsequent sending flow with text, attachments, and selected file content preserved, reducing messages left unsent.
+- Refined sizing and alignment of subagent filters, switches, copy controls, avatars, and close buttons. Member lists and discussion streams hide scrollbars while remaining scrollable.
+- Adjusted spacing, button states, and typography in file preview zoom controls, and corrected icon and text alignment on the PDF selection analysis button.
+- Improved reliability when multiple tools save long results simultaneously, reducing failures caused by temporary storage cleanup.
+- Added feedback when terminal output is restored after reconnection. Browser learning records no longer store ordinary character keys or physical key codes, reducing captured input content.
+
 ## [0.9.5.2] - 2026-12-31
 
 ### Features and interface updates

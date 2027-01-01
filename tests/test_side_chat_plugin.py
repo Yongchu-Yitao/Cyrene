@@ -190,7 +190,7 @@ async def test_side_chat_plugin_pack_registers_client_slash_command_and_disables
     assert "side_chat" in enabled_host.frontend_modules
 
     fake_composer_context = SimpleNamespace(
-        catalog=lambda: {
+        catalog=lambda *, project_id=None: {
             "mcpServers": [],
             "skills": [],
             "pluginPacks": [

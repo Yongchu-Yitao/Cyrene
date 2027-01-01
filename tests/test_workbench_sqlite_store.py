@@ -342,15 +342,12 @@ def test_eight_process_counter_burst_has_no_lost_updates_or_lock_failures(tmp_pa
 
 
 def test_pooled_connections_closed_on_short_lived_thread_exit(tmp_path: Path) -> None:
-    """Short-lived threads must release SQLite pool holders and close FDs on exit."""
-    import gc
+    """Short-lived threads must share a bounded SQLite pool and release connections on trim/close."""
     import threading
     from cyrene.workbench.persistence import schema
 
     db_path = str(tmp_path / "thread_pool_leak.sqlite3")
     schema.ensure_schema(db_path)
-    gc.collect()
-    before_holders = {id(holder) for holder in list(schema._ALL_POOLS)}
 
     raw_conns: list[sqlite3.Connection] = []
     errors: list[BaseException] = []
@@ -377,17 +374,23 @@ def test_pooled_connections_closed_on_short_lived_thread_exit(tmp_path: Path) ->
     assert not errors
     assert len(raw_conns) == 20
 
-    gc.collect()
-    leaked_holders = [
-        holder for holder in list(schema._ALL_POOLS) if id(holder) not in before_holders
-    ]
-    assert len(leaked_holders) == 0
-
-    open_conns = 0
-    for raw_conn in raw_conns:
+    unique_conns = {id(c): c for c in raw_conns}
+    open_before_trim = 0
+    for raw_conn in unique_conns.values():
         try:
             raw_conn.execute("SELECT 1")
-            open_conns += 1
+            open_before_trim += 1
         except sqlite3.ProgrammingError:
             pass
-    assert open_conns == 0
+    assert open_before_trim <= schema._POOL_MAX_PER_DB
+
+    schema.trim_pooled_connections(idle_seconds=0.0, keep_per_db=0)
+
+    open_after_trim = 0
+    for raw_conn in unique_conns.values():
+        try:
+            raw_conn.execute("SELECT 1")
+            open_after_trim += 1
+        except sqlite3.ProgrammingError:
+            pass
+    assert open_after_trim == 0

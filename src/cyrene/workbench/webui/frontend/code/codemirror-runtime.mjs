@@ -1,3 +1,4 @@
+export { Compartment, EditorState } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,

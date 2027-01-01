@@ -1,4 +1,5 @@
 import { WBC_CHAT_MODEL_CHANGED_EVENT, WBC_ICONS, useWbcEffect, useWbcRef, useWbcState, wbcCompactNumber, wbcT } from "../../workbench-chat.jsx"
+import { localizeGraphError } from "./context-graph-errors.mjs"
 import { wbcContextMetadataEmptyCollectionKey, wbcContextMetadataEmptyValueKey, wbcContextMetadataLabelKey, wbcContextRingColors, wbcContextRingMetrics, wbcShouldShowContextRing } from "./context-indicator.mjs"
 
 function wbcContextPercent(ratio, available) {
@@ -43,7 +44,6 @@ function wbcContextDate(value) {
     return new Intl.DateTimeFormat(language || undefined, {
       year: "numeric", month: "2-digit", day: "2-digit",
       hour: "2-digit", minute: "2-digit", second: "2-digit",
-      fractionalSecondDigits: 3,
     }).format(date);
   } catch (error) {
     return normalized;
@@ -87,7 +87,6 @@ function WbcContextMetadataLabel({ label }) {
   return (
     <span className="wbc-context-metadata-label" title={display.raw || undefined}>
       <span>{display.localized}</span>
-      {display.raw ? <code>{display.raw}</code> : null}
     </span>
   );
 }
@@ -313,17 +312,17 @@ function wbcContextBlockMetadata(block) {
     var normalized = String(value == null ? "" : value).trim();
     if (normalized) metadata.push(wbcT(labelKey, fallback) + ": " + normalized);
   }
-  add("workbenchChat.contextTreeSourceField", "source", block.source);
-  add("workbenchChat.contextTreeTypeField", "type", block.type);
+  add("workbenchChat.contextTreeSourceField", "source", block.source ? wbcContextSourceLabel(block.source) : "");
+  add("workbenchChat.contextTreeTypeField", "type", block.type ? wbcContextRoleLabel(block.type) : "");
   add("workbenchChat.contextTreeReasonField", "reason", block.reason);
-  add("workbenchChat.contextTreeKindField", "context kind", block.contextKind);
+  add("workbenchChat.contextTreeKindField", "context kind", block.contextKind ? wbcContextKindLabel(block.contextKind) : "");
   add("workbenchChat.contextAuditBlockId", "block ID", block.id);
   add("workbenchChat.contextAuditNodeId", "node ID", block.nodeId);
   add("workbenchChat.contextAuditParentId", "parent ID", block.parentId);
-  add("workbenchChat.contextAuditLifecycle", "lifecycle", block.lifecycle);
+  add("workbenchChat.contextAuditLifecycle", "lifecycle", wbcContextLifecycleLabel(block.lifecycle));
   add("workbenchChat.contextAuditCreatedAt", "created", block.createdAt ? wbcContextDate(block.createdAt) : "");
   add("workbenchChat.contextAuditUpdatedAt", "updated", block.updatedAt ? wbcContextDate(block.updatedAt) : "");
-  add("workbenchChat.contextAuditContentFormat", "content format", block.contentFormat);
+  add("workbenchChat.contextAuditContentFormat", "content format", wbcContextFormatLabel(block.contentFormat));
   if (block.chars != null && Number.isFinite(Number(block.chars))) {
     metadata.push(wbcT("workbenchChat.contextTreeCharsField", "chars") + ": " + wbcExactNumber(block.chars));
   }
@@ -378,7 +377,8 @@ function WbcContextBlockDetails({ block, chatId, onReload }) {
       setSaved(true);
       if (onReload) onReload();
     }).catch(function (saveError) {
-      setError(String(saveError && saveError.message || saveError));
+      var raw = String(saveError && saveError.message || saveError || "");
+      setError(localizeGraphError(raw, function (key) { return wbcT("workbenchChat.graph." + key, key); }));
     }).finally(function () { setSaving(false); });
   }
 
@@ -430,14 +430,14 @@ function WbcContextTechnicalDetails({ data }) {
     [wbcT("workbenchChat.contextAuditTreeId", "Tree ID"), data && data.treeId, true],
     [wbcT("workbenchChat.contextAuditRootId", "Root ID"), data && data.rootId, true],
     [wbcT("workbenchChat.contextAuditLeafId", "Leaf ID"), data && data.leafId, true],
-    [wbcT("workbenchChat.contextAuditSource", "Composition source"), data && data.compositionSource, true],
+    [wbcT("workbenchChat.contextAuditSource", "Composition source"), wbcContextCompositionSourceLabel(data && data.compositionSource), false],
     [wbcT("workbenchChat.contextAuditSelectedModel", "Selected model"), data && data.selectedModel, true],
     [wbcT("workbenchChat.contextAuditActualModel", "Actual model"), data && data.actualModel, true],
     [wbcT("workbenchChat.contextAuditTotalTokens", "Total token estimate"), data?.totalTokensEst == null ? "—" : wbcExactNumber(data.totalTokensEst)],
     [wbcT("workbenchChat.contextAuditMessageTokens", "Message tokens"), data?.messageTokens == null ? "—" : wbcExactNumber(data.messageTokens)],
     [wbcT("workbenchChat.contextAuditContextLimit", "Context limit"), data?.contextLimit == null ? "—" : wbcExactNumber(data.contextLimit)],
     [wbcT("workbenchChat.messageCount", "Messages"), data?.messageCount == null ? "—" : wbcExactNumber(data.messageCount)],
-    [wbcT("workbenchChat.contextAuditChronology", "Chronology"), data && data.chronology, true],
+    [wbcT("workbenchChat.contextAuditChronology", "Chronology"), wbcContextChronologyLabel(data && data.chronology), false],
     [wbcT("workbenchChat.contextAuditCreatedAt", "Created"), data && data.createdAt ? wbcContextDate(data.createdAt) : ""],
     [wbcT("workbenchChat.contextAuditUpdatedAt", "Updated"), data && data.updatedAt ? wbcContextDate(data.updatedAt) : ""],
     [wbcT("workbenchChat.contextAuditModelIdentity", "Model identity"), identity, true],
@@ -492,6 +492,32 @@ function wbcContextKindLabel(kind) {
 function wbcContextSourceLabel(source) {
   var normalized = String(source || "context_tree").trim() || "context_tree";
   return wbcT("workbenchChat.contextSource." + normalized, normalized);
+}
+
+function wbcContextCompositionSourceLabel(source) {
+  var normalized = String(source || "").trim();
+  if (!normalized) return "";
+  var key = "workbenchChat.contextCompositionSource." + normalized;
+  var translated = wbcT(key, "");
+  return translated || wbcContextSourceLabel(normalized);
+}
+
+function wbcContextChronologyLabel(chronology) {
+  var normalized = String(chronology || "").trim();
+  if (!normalized) return "";
+  return wbcT("workbenchChat.contextChronology." + normalized, normalized);
+}
+
+function wbcContextFormatLabel(format) {
+  var normalized = String(format || "").trim();
+  if (!normalized) return "";
+  return wbcT("workbenchChat.contextContentFormat." + normalized, normalized);
+}
+
+function wbcContextLifecycleLabel(lifecycle) {
+  var normalized = String(lifecycle || "").trim();
+  if (!normalized) return "";
+  return wbcT("workbenchChat.contextLifecycle." + normalized, normalized);
 }
 
 function wbcContextToolName(name) {

@@ -33,6 +33,7 @@ from . import (
     browser_type_ref,
     browser_upload_files,
     browser_wait,
+    user_events,
 )
 
 
@@ -88,6 +89,7 @@ plugin_pack = PluginPack(
         browser_tab_close,
         browser_scroll,
         browser_request_takeover,
+        user_events,
     )),
     setup=setup_browser_lifecycle,
     application_setup=application_setup,

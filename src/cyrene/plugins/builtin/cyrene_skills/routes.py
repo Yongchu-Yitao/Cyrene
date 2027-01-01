@@ -1,164 +1,241 @@
-"""HTTP routes owned by the Skills Plugin pack."""
+"""HTTP routes for on-demand Skill Learning and SKILL.md management."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import re
+from collections.abc import Callable
 from json import JSONDecodeError
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, JSONResponse
-from cyrene.localization import localized
+from fastapi.responses import JSONResponse
+
+from cyrene.localization import app_language
 from cyrene.workbench.http.errors import localized_error_response
 
-from .application_service import (
-    LearningApplicationError,
-    LearningApplicationService,
+from .distiller import SkillDistiller, TrajectoryReader
+from .skills import (
+    build_skills,
+    normalize_skill_origin,
+    normalize_skill_scope,
+    read_managed_skill_bundle,
+    save_managed_skill,
+    uninstall_skill,
+    update_managed_skill,
 )
 
+logger = logging.getLogger(__name__)
 
-def register_learning_routes(
+
+class ProjectScopeResolver:
+    """Resolve canonical project UUIDs and matching dataKeys for filtering."""
+
+    def __init__(self, resolve: Callable[[str], str | None]) -> None:
+        self._resolve = resolve
+
+    def project_id(self, project: str = "") -> str:
+        raw = str(project or "").strip()
+        if not raw:
+            return ""
+        if re.fullmatch(r"project_[A-Za-z0-9]+", raw):
+            return raw
+        return str(self._resolve(raw) or raw)
+
+    def project_ids(self, project: str = "") -> list[str]:
+        raw = str(project or "").strip()
+        if not raw:
+            return []
+        resolved = self.project_id(raw)
+        return list(dict.fromkeys((resolved, raw)))
+
+
+def register_skill_learning_routes(
     router: APIRouter,
-    service: LearningApplicationService,
+    *,
+    projects: ProjectScopeResolver,
+    trajectory_reader: TrajectoryReader,
+    distiller: SkillDistiller,
 ) -> None:
-    @router.get("/api/tool-chain-media")
-    async def api_tool_chain_media(path: str = ""):
-        try:
-            target, media_type = await service.media_file(path)
-        except LearningApplicationError as exc:
-            return JSONResponse(
-                {"error": exc.message, "code": exc.code},
-                status_code=exc.status_code,
-            )
-        return FileResponse(target, media_type=media_type)
+    @router.get("/api/skills-learning/skills")
+    async def api_list_skills_learning(
+        project: str = "",
+        scope: str = "all",
+        origin: str = "all",
+    ):
+        project_id = projects.project_id(project)
+        all_visible = build_skills(project_id=project_id)
+        scope_filter = str(scope or "all").strip().lower()
+        origin_filter = str(origin or "all").strip().lower()
 
-    @router.get("/api/evolution")
-    async def api_evolution(project: str = "", compact: bool = False):
-        del compact
-        return await service.evolution(project)
+        filtered = []
+        for skill in all_visible:
+            if scope_filter in {"project", "global"} and skill.get("scope") != scope_filter:
+                continue
+            if origin_filter in {"learned", "external"} and skill.get("origin") != origin_filter:
+                continue
+            filtered.append(skill)
 
-    @router.get("/api/learned-skills")
-    async def api_learned_skills(project: str = ""):
-        return await service.learned_skills(project)
+        counts = {
+            "total": len(all_visible),
+            "project": sum(1 for item in all_visible if item.get("scope") == "project"),
+            "global": sum(1 for item in all_visible if item.get("scope") == "global"),
+            "learned": sum(1 for item in all_visible if item.get("origin") == "learned"),
+            "enabled": sum(1 for item in all_visible if item.get("enabled", True)),
+        }
+        return {
+            "ok": True,
+            "project_id": project_id,
+            "skills": filtered,
+            "counts": counts,
+        }
 
-    @router.get("/api/tool-chains")
-    async def api_tool_chains(project: str = "", limit: int = 80):
-        return await service.chains(project, limit)
-
-    @router.get("/api/skill-candidates")
-    async def api_skill_candidates(project: str = "", status: str = "all"):
-        return await service.candidates(project, status)
-
-    @router.post("/api/skill-candidates/{candidate_id}/decision")
-    async def api_skill_candidate_decision(candidate_id: str, request: Request):
-        try:
-            payload = await request.json()
-        except JSONDecodeError:
-            payload = {}
-        result = await service.decide_candidate(
-            candidate_id,
-            str((payload or {}).get("decision") or ""),
-        )
-        if not result.get("ok"):
-            return JSONResponse(result, status_code=400)
-        return result
-
-    @router.get("/api/learned-skills/{skill_id}")
-    async def api_learned_skill_detail(skill_id: str):
-        skill = await service.skill(skill_id)
-        if skill is None:
+    @router.get("/api/skills-learning/skills/{skill_id}")
+    async def api_get_skill_bundle(skill_id: str):
+        bundle = read_managed_skill_bundle(skill_id)
+        if bundle is None:
             return localized_error_response(
                 "Skill not found.",
                 "未找到技能。",
                 404,
                 "skill_not_found",
             )
-        return {"skill": skill}
+        return {"ok": True, "skill": bundle}
 
-    @router.get("/api/learned-skills/{skill_id}/versions")
-    async def api_learned_skill_versions(skill_id: str):
-        return {"versions": await service.versions(skill_id)}
-
-    @router.get("/api/learned-skills/{skill_id}/patches")
-    async def api_learned_skill_patches(skill_id: str, status: str = "all"):
-        return {"patches": await service.patches(skill_id, status)}
-
-    @router.get("/api/learned-skills/{skill_id}/runs")
-    async def api_learned_skill_runs(skill_id: str, limit: int = 50):
-        return {"runs": await service.runs(skill_id, limit)}
-
-    @router.post("/api/learned-skills/{skill_id}/update")
-    async def api_update_learned_skill(skill_id: str, request: Request):
-        payload = await request.json()
-        updates = payload.get("updates") if isinstance(payload, dict) else None
-        reason = str(
-            (payload or {}).get("reason")
-            or localized("Manual skill edit.", "手动编辑技能。")
+    @router.put("/api/skills-learning/skills/{skill_id}")
+    async def api_update_skill(skill_id: str, request: Request):
+        try:
+            payload = await request.json()
+        except JSONDecodeError:
+            payload = {}
+        body = payload if isinstance(payload, dict) else {}
+        project_id = (
+            projects.project_id(str(body.get("project") or body.get("project_id") or ""))
+            if ("project" in body or "project_id" in body)
+            else None
         )
-        result = await service.update_skill(
+        result = update_managed_skill(
             skill_id,
-            updates if isinstance(updates, dict) else {},
-            reason,
-        )
-        if result is None:
-            return localized_error_response(
-                "Skill not found or the update is invalid.",
-                "未找到技能或更新内容无效。",
-                404,
-                "skill_update_invalid",
-            )
-        return {"ok": True, "skill": result}
-
-    @router.post("/api/learned-skills/{skill_id}/rollback")
-    async def api_rollback_learned_skill(skill_id: str, request: Request):
-        payload = await request.json()
-        result = await service.rollback(
-            skill_id,
-            int((payload or {}).get("version") or 0),
+            skill_md=body.get("skill_md") if "skill_md" in body else None,
+            files=body.get("files") if isinstance(body.get("files"), list) else None,
+            enabled=body.get("enabled") if "enabled" in body else None,
+            scope=str(body.get("scope")) if "scope" in body else None,
+            project_id=project_id,
+            tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
+            language=app_language(),
         )
         if not result.get("ok"):
-            return JSONResponse(result, status_code=404)
+            status = 404 if result.get("code") == "skill_not_found" else 400
+            return JSONResponse(result, status_code=status)
+        bundle = read_managed_skill_bundle(skill_id)
+        return {
+            "ok": True,
+            "skill": bundle or result.get("skill"),
+            "warnings": result.get("warnings") or [],
+        }
+
+    @router.delete("/api/skills-learning/skills/{skill_id}")
+    async def api_delete_skill(skill_id: str):
+        removed = uninstall_skill(skill_id)
+        if not removed:
+            return localized_error_response(
+                "Skill not found.",
+                "未找到技能。",
+                404,
+                "skill_not_found",
+            )
+        return {"ok": True, "skill_id": skill_id}
+
+    @router.get("/api/skills-learning/chats")
+    async def api_list_project_chats(project: str = "", limit: int = 30):
+        chats = await trajectory_reader.list_project_chats(
+            projects.project_ids(project),
+            limit=limit,
+        )
+        return {"ok": True, "chats": chats}
+
+    @router.get("/api/skills-learning/chats/{chat_id}/rounds")
+    async def api_list_chat_rounds(chat_id: str, include_text_only: bool = False):
+        data = await trajectory_reader.list_chat_rounds(
+            chat_id,
+            include_text_only=include_text_only,
+        )
+        return {"ok": True, **data}
+
+    @router.post("/api/skills-learning/draft")
+    async def api_generate_skill_draft(request: Request):
+        try:
+            payload = await request.json()
+        except JSONDecodeError:
+            payload = {}
+        body = payload if isinstance(payload, dict) else {}
+        project_id = projects.project_id(str(body.get("project") or body.get("project_id") or ""))
+        try:
+            result = await distiller.generate_draft(
+                mode=str(body.get("mode") or "from_chat"),
+                project_id=project_id,
+                chat_id=str(body.get("chat_id") or ""),
+                round_ids=body.get("round_ids") if isinstance(body.get("round_ids"), list) else None,
+                instruction=str(body.get("instruction") or ""),
+                prompt_text=str(body.get("prompt_text") or ""),
+                target_skill_id=str(body.get("target_skill_id") or ""),
+                prefer_script=bool(body.get("prefer_script", False)),
+                feedback=str(body.get("feedback") or ""),
+                previous_draft=body.get("previous_draft") if isinstance(body.get("previous_draft"), dict) else None,
+                language=app_language(),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Skill draft generation failed")
+            return localized_error_response(
+                "Failed to generate skill draft.",
+                "生成技能草案失败。",
+                500,
+                "skill_draft_failed",
+            )
+        if not result.get("ok"):
+            status = 404 if result.get("code") == "skill_not_found" else 400
+            return JSONResponse(result, status_code=status)
         return result
 
-    @router.post("/api/learned-skills/{skill_id}/patches/{patch_id}/apply")
-    async def api_apply_learned_skill_patch(skill_id: str, patch_id: str):
-        result = await service.apply_patch(skill_id, patch_id)
+    @router.post("/api/skills-learning/save")
+    async def api_save_skill_draft(request: Request):
+        try:
+            payload = await request.json()
+        except JSONDecodeError:
+            payload = {}
+        body = payload if isinstance(payload, dict) else {}
+        project_id = projects.project_id(str(body.get("project") or body.get("project_id") or ""))
+        scope = normalize_skill_scope(
+            body.get("scope"),
+            default="project" if project_id else "global",
+        )
+        origin = normalize_skill_origin(body.get("origin"), default="learned")
+        result = save_managed_skill(
+            skill_md=str(body.get("skill_md") or ""),
+            skill_id=str(body.get("id") or body.get("skill_id") or ""),
+            name=str(body.get("name") or ""),
+            description=str(body.get("description") or ""),
+            files=body.get("files") if isinstance(body.get("files"), list) else None,
+            scope=scope,
+            project_id=project_id,
+            origin=origin,
+            tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
+            learned_from=body.get("learned_from") if isinstance(body.get("learned_from"), dict) else None,
+            replace_existing=bool(body.get("replace", False)),
+            enabled=bool(body.get("enabled", True)),
+            language=app_language(),
+        )
         if not result.get("ok"):
             return JSONResponse(result, status_code=400)
-        return result
-
-    @router.post("/api/learned-skills/{skill_id}/patches/{patch_id}/reject")
-    async def api_reject_learned_skill_patch(skill_id: str, patch_id: str):
-        if not await service.reject_patch(skill_id, patch_id):
-            return localized_error_response(
-                "Patch not found.",
-                "未找到补丁。",
-                404,
-                "skill_patch_not_found",
-            )
-        return {"ok": True}
-
-    @router.post("/api/learned-skills/{skill_id}/activate")
-    async def api_activate_learned_skill(skill_id: str):
-        return {"ok": await service.activate(skill_id)}
-
-    @router.post("/api/learned-skills/{skill_id}/deprecate")
-    async def api_deprecate_learned_skill(skill_id: str):
-        return {"ok": await service.deprecate(skill_id)}
-
-    @router.post("/api/learned-skills/{skill_id}/delete")
-    async def api_delete_learned_skill(skill_id: str):
-        return {"ok": await service.delete(skill_id)}
-
-    @router.post("/api/learned-skills/{skill_id}/run")
-    async def api_run_learned_skill(skill_id: str):
-        return await service.run(skill_id)
-
-    @router.post("/api/learning/process")
-    async def api_learning_process(project: str = "", turn_id: str = ""):
-        return await service.process(project, turn_id)
-
-    @router.post("/api/learning/rebuild")
-    async def api_learning_rebuild(project: str = ""):
-        return await service.rebuild(project)
+        saved = result.get("skill") or {}
+        bundle = read_managed_skill_bundle(str(saved.get("id") or ""))
+        return {
+            "ok": True,
+            "skill": bundle or saved,
+            "warnings": result.get("warnings") or [],
+        }
 
 
-__all__ = ["register_learning_routes"]
+__all__ = ["ProjectScopeResolver", "register_skill_learning_routes"]

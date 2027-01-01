@@ -1,6 +1,7 @@
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
@@ -115,3 +116,44 @@ def test_caches_are_bounded_under_concurrent_use(monkeypatch):
     assert len(store._PREVIEW_CACHE) <= 3
     assert store._preview_cache_bytes <= 16000
     assert store._preview_cache_bytes == sum(len(v.content) * 4 + 1024 for v in store._PREVIEW_CACHE.values())
+
+
+def test_cleanup_cannot_remove_another_writers_pending_directory(monkeypatch):
+    pending = Event()
+    release = Event()
+    second_started = Event()
+    second_cleanup = Event()
+    cleanup = store._cleanup_expired
+    mkstemp = store.tempfile.mkstemp
+    cleanup_calls = []
+
+    def observe_cleanup(root, **kwargs):
+        cleanup_calls.append(root)
+        if len(cleanup_calls) == 2:
+            second_cleanup.set()
+        return cleanup(root, **kwargs)
+
+    def pause_first_file(**kwargs):
+        if not pending.is_set():
+            pending.set()
+            assert release.wait(3)
+        return mkstemp(**kwargs)
+
+    def second_writer():
+        second_started.set()
+        return project(session='b')
+
+    monkeypatch.setattr(store, '_cleanup_expired', observe_cleanup)
+    monkeypatch.setattr(store.tempfile, 'mkstemp', pause_first_file)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(project, session='a')
+        try:
+            assert pending.wait(3)
+            second = pool.submit(second_writer)
+            assert second_started.wait(3)
+            assert not second_cleanup.wait(0.1)
+        finally:
+            release.set()
+        assert first.result().content_ref
+        assert second.result().content_ref
+    assert second_cleanup.is_set()

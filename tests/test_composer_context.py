@@ -50,7 +50,7 @@ def _composer_service(monkeypatch, *, enabled: bool = True):
     service = ComposerContextService(SimpleNamespace())
     catalog = _catalog(enabled=enabled)
     monkeypatch.setattr(service, "_mcp_catalog", lambda _services=None: catalog["mcpServers"])
-    monkeypatch.setattr(service, "_skill_catalog", lambda _services=None: catalog["skills"])
+    monkeypatch.setattr(service, "_skill_catalog", lambda _services=None, project_id="": catalog["skills"])
     monkeypatch.setattr(service, "_plugin_pack_catalog", lambda: catalog["pluginPacks"])
     monkeypatch.setattr(service, "_remote_device_catalog", lambda _services=None: [])
     monkeypatch.setattr(

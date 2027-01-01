@@ -18,8 +18,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import uuid4
 
-from PIL import Image
-
 from cyrene.core.plugin import application_plugin_service
 from cyrene.observability import debug
 from .contracts import (
@@ -914,6 +912,8 @@ class RemoteDesktopService:
         if not raw or len(raw) > _MAX_CLIPBOARD_IMAGE_BYTES:
             raise RemoteDesktopError("desktop_clipboard_image_invalid", "Clipboard image size is invalid", 413)
         try:
+            from PIL import Image
+
             with Image.open(io.BytesIO(raw)) as image:
                 image.load()
                 if image.width * image.height > _MAX_SNAPSHOT_PIXELS:
@@ -1102,6 +1102,8 @@ class RemoteDesktopService:
             expected_sha256=expected_sha256,
         )
         try:
+            from PIL import Image
+
             with Image.open(io.BytesIO(data)) as image:
                 image.load()
                 if image.format != "PNG" or image.width * image.height > _MAX_SNAPSHOT_PIXELS:
@@ -2484,6 +2486,8 @@ class RemoteDesktopService:
         if not raw or len(raw) > _MAX_SNAPSHOT_BYTES:
             raise RemoteDesktopError("desktop_snapshot_invalid", "Desktop snapshot size is invalid", 413)
         try:
+            from PIL import Image
+
             with Image.open(io.BytesIO(raw)) as image:
                 image.load()
                 if image.format != "PNG" or image.width * image.height > _MAX_SNAPSHOT_PIXELS:

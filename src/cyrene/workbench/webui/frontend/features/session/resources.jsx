@@ -1,15 +1,38 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
 
-var sessionTabResourceCache = {};
+var sessionTabResourceCache = new Map();
 var SESSION_TAB_RESOURCE_CACHE_TTL = 30000;
+var SESSION_TAB_RESOURCE_CACHE_LIMIT = 8;
+
+function pruneSessionTabResourceCache(now) {
+  var current = now || Date.now();
+  sessionTabResourceCache.forEach(function (entry, key) {
+    if (!entry || (!entry.promise && entry.updatedAt && current - entry.updatedAt >= SESSION_TAB_RESOURCE_CACHE_TTL)) {
+      sessionTabResourceCache.delete(key);
+    }
+  });
+  while (sessionTabResourceCache.size > SESSION_TAB_RESOURCE_CACHE_LIMIT) {
+    var oldestKey = sessionTabResourceCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    var oldest = sessionTabResourceCache.get(oldestKey);
+    if (oldest && oldest.promise) break;
+    sessionTabResourceCache.delete(oldestKey);
+  }
+}
 
 function sessionTabResourceKey(item) {
   return String(item && item.kind || "") + ":" + String(item && item.id || "");
 }
 
 function peekSessionTabResources(item) {
-  var entry = sessionTabResourceCache[sessionTabResourceKey(item)];
-  return entry && entry.value ? entry.value : null;
+  var key = sessionTabResourceKey(item);
+  var entry = sessionTabResourceCache.get(key);
+  if (!entry) return null;
+  if (!entry.promise && entry.updatedAt && Date.now() - entry.updatedAt >= SESSION_TAB_RESOURCE_CACHE_TTL) {
+    sessionTabResourceCache.delete(key);
+    return null;
+  }
+  return entry.value || null;
 }
 
 function loadSessionTabBrowserPreview(item) {
@@ -42,10 +65,14 @@ function loadSessionTabBrowserPreview(item) {
 
 function loadSessionTabResources(item) {
   if (!item || !item.id) return Promise.resolve({ browser: false, files: [] });
+  var now = Date.now();
+  pruneSessionTabResourceCache(now);
   var cacheKey = sessionTabResourceKey(item);
-  var cached = sessionTabResourceCache[cacheKey];
+  var cached = sessionTabResourceCache.get(cacheKey);
   if (cached && cached.promise) return cached.promise;
-  if (cached && cached.value && Date.now() - cached.updatedAt < SESSION_TAB_RESOURCE_CACHE_TTL) {
+  if (cached && cached.value && now - cached.updatedAt < SESSION_TAB_RESOURCE_CACHE_TTL) {
+    sessionTabResourceCache.delete(cacheKey);
+    sessionTabResourceCache.set(cacheKey, cached);
     return Promise.resolve(cached.value);
   }
   var browserPreviewPromise = loadSessionTabBrowserPreview(item);
@@ -69,21 +96,25 @@ function loadSessionTabResources(item) {
     : Promise.resolve([]);
   var promise = Promise.all([browserPreviewPromise, filesPromise]).then(function (results) {
     var value = { browser: results[0], files: results[1] };
-    sessionTabResourceCache[cacheKey] = { value: value, updatedAt: Date.now(), promise: null };
+    sessionTabResourceCache.delete(cacheKey);
+    sessionTabResourceCache.set(cacheKey, { value: value, updatedAt: Date.now(), promise: null });
+    pruneSessionTabResourceCache();
     return value;
   }).catch(function (error) {
     if (cached && cached.value) {
-      sessionTabResourceCache[cacheKey] = cached;
+      sessionTabResourceCache.delete(cacheKey);
+      sessionTabResourceCache.set(cacheKey, cached);
       return cached.value;
     }
-    delete sessionTabResourceCache[cacheKey];
+    sessionTabResourceCache.delete(cacheKey);
     throw error;
   });
-  sessionTabResourceCache[cacheKey] = {
+  sessionTabResourceCache.delete(cacheKey);
+  sessionTabResourceCache.set(cacheKey, {
     value: cached && cached.value || null,
     updatedAt: cached && cached.updatedAt || 0,
     promise: promise,
-  };
+  });
   return promise;
 }
 

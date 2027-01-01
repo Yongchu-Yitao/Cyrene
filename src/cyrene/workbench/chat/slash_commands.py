@@ -50,10 +50,10 @@ def _builtin_catalog() -> list[dict[str, Any]]:
 
 
 def _activation_catalog(
-    *, excluded_plugin_packs: frozenset[str] = frozenset()
+    *, project_id: str = "", excluded_plugin_packs: frozenset[str] = frozenset()
 ) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
-    catalog = _composer_context_service().catalog()
+    catalog = _composer_context_service().catalog(project_id=project_id)
     for kind, group in _GROUP_BY_ACTIVATION.items():
         prefix = _PREFIX_BY_ACTIVATION[kind]
         for item in catalog[kind]:
@@ -108,7 +108,7 @@ def _workflow_owned_pack_ids(commands: list[dict[str, Any]]) -> frozenset[str]:
     )
 
 
-def local_slash_command_catalog() -> list[dict[str, Any]]:
+def local_slash_command_catalog(project_id: str = "") -> list[dict[str, Any]]:
     """Return built-in workflows and currently enabled context commands."""
 
     workflows = _plugin_workflow_catalog()
@@ -116,19 +116,17 @@ def local_slash_command_catalog() -> list[dict[str, Any]]:
     return [
         *_builtin_catalog(),
         *workflows,
-        *_activation_catalog(excluded_plugin_packs=workflow_packs),
+        *_activation_catalog(project_id=project_id, excluded_plugin_packs=workflow_packs),
     ]
 
 
 async def slash_command_catalog(project_id: str = "") -> list[dict[str, Any]]:
-    del project_id
-    return local_slash_command_catalog()
+    return local_slash_command_catalog(project_id)
 
 
 async def resolve_slash_command(
     command_id: str, project_id: str = ""
 ) -> dict[str, Any] | None:
-    del project_id
     target = str(command_id or "").strip().lstrip("/")
     if not target:
         return None
@@ -140,7 +138,7 @@ async def resolve_slash_command(
     workflow_packs = _workflow_owned_pack_ids(workflows)
     local = [
         *workflows,
-        *_activation_catalog(excluded_plugin_packs=workflow_packs),
+        *_activation_catalog(project_id=project_id, excluded_plugin_packs=workflow_packs),
     ]
     return next((item for item in local if item["id"] == target), None)
 

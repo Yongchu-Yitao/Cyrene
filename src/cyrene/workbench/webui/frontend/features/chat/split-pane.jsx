@@ -41,7 +41,7 @@ function WbcBranchTab({ chats, activeChatId, onSelectChat }) {
   }, 0);
   return (
     <div className="wbc-branch" style={{ "--wbc-branch-rail": (maxDepth * 14 + 30) + "px" }}>
-      <button type="button" className="wbc-graph-open" onClick={function () { window.dispatchEvent(new CustomEvent("cyrene:context-graph-open", { detail: { chatId: activeChatId } })); }}>{wbcT("workbenchChat.graph.map", "Mind map")}</button>
+      <button type="button" className="wb-btn wbc-graph-open" onClick={function () { window.dispatchEvent(new CustomEvent("cyrene:context-graph-open", { detail: { chatId: activeChatId } })); }}>{wbcT("workbenchChat.graph.map", "Mind map")}</button>
       <ul className="wbc-branch-tree">
         {rows.map(function (row, index) {
           var isActive = row.chatId === activeChatId;

@@ -108,7 +108,7 @@ async function waitForCursorAnimations(root, state, cursorElement, pressMs, resu
     cursor.style.cssText = [
       "position:fixed", "left:0", "top:0", "width:32px", "height:32px",
       "pointer-events:none", "user-select:none", "z-index:2147483647", "opacity:0",
-      "contain:layout style paint", "will-change:transform,opacity",
+      "contain:layout style paint",
     ].join(";");
     var art = doc.createElement("div");
     art.setAttribute("data-cyrene-agent-cursor-art", "true");
@@ -276,7 +276,6 @@ async function waitForCursorAnimations(root, state, cursorElement, pressMs, resu
       "-webkit-mask-composite:xor",
       "mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0)",
       "mask-composite:exclude", "contain:layout style paint",
-      "will-change:left,top,width,height,background-position,opacity",
     ].join(";");
     (doc.body || doc.documentElement).appendChild(highlight);
     if (!doc.getElementById("cyrene-ui-agent-control-highlight-style")) {

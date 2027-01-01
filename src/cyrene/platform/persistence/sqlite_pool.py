@@ -1,19 +1,23 @@
-"""Thread-local SQLite connection reuse for platform & plugin repositories."""
+"""Bounded process-wide SQLite connection reuse for platform & plugin repositories."""
 
 from __future__ import annotations
 
 import atexit
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 import os
 import sqlite3
 import threading
+import time
 import weakref
 from pathlib import Path
 from typing import Any
 
 _REAL_SQLITE_CONNECT = sqlite3.connect
-_MAX_POOLED_CONNECTIONS_PER_THREAD = 16
+_MAX_CONNS_PER_DB = 6
+_MAX_POOLED_DBS = 24
+_IDLE_TTL_SECONDS = 60.0
 _WRITE_LOCKS_GUARD = threading.Lock()
 _WRITE_LOCKS: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 
@@ -30,7 +34,7 @@ def sqlite_write_lock(db_path: str | Path) -> threading.RLock:
 
 
 class _PoolSlot:
-    __slots__ = ("conn", "identity", "busy_timeout_ms", "foreign_keys")
+    __slots__ = ("conn", "identity", "busy_timeout_ms", "foreign_keys", "last_used")
 
     def __init__(
         self,
@@ -43,13 +47,11 @@ class _PoolSlot:
         self.identity = identity
         self.busy_timeout_ms = busy_timeout_ms
         self.foreign_keys = foreign_keys
+        self.last_used = time.monotonic()
 
 
-_THREAD_LOCAL = threading.local()
-_ALL_POOLS_LOCK = threading.Lock()
-_ALL_POOLS: list[
-    tuple[threading.Lock, dict[str, _PoolSlot], set[str]]
-] = []
+_POOLS_LOCK = threading.Lock()
+_POOLS: OrderedDict[str, list[_PoolSlot]] = OrderedDict()
 
 
 def _stat_identity(path: str) -> tuple[int, int] | None:
@@ -60,47 +62,82 @@ def _stat_identity(path: str) -> tuple[int, int] | None:
         return None
 
 
-def _thread_pool() -> tuple[threading.Lock, dict[str, _PoolSlot], set[str]]:
-    entry = getattr(_THREAD_LOCAL, "pool", None)
-    if entry is None:
-        entry = (threading.Lock(), {}, set())
-        _THREAD_LOCAL.pool = entry
-        with _ALL_POOLS_LOCK:
-            _ALL_POOLS.append(entry)
-
-        def _cleanup(ref=weakref.ref(threading.current_thread()), target=entry) -> None:
-            del ref
-            lock, pool, _checked_out = target
-            with lock:
-                slots = list(pool.values())
-                pool.clear()
-            for slot in slots:
-                try:
-                    slot.conn.close()
-                except Exception:
-                    pass
-
-        register_thread_exit = getattr(threading, "_register_atexit", None)
-        if callable(register_thread_exit):
-            register_thread_exit(_cleanup)
-    return entry
+def _close_slots(slots: list[_PoolSlot]) -> None:
+    for slot in slots:
+        try:
+            slot.conn.close()
+        except Exception:
+            pass
 
 
 def close_all_pooled_connections() -> None:
-    """Close every cached SQLite connection held in thread-local pools."""
-    with _ALL_POOLS_LOCK:
-        pools = list(_ALL_POOLS)
-    for lock, pool, checked_out in pools:
-        with lock:
-            slots = [slot for key, slot in list(pool.items()) if key not in checked_out]
-            for key in list(pool):
-                if key not in checked_out:
-                    pool.pop(key, None)
-        for slot in slots:
-            try:
-                slot.conn.close()
-            except Exception:
-                pass
+    """Close every idle SQLite connection held in the shared pool."""
+    to_close: list[_PoolSlot] = []
+    with _POOLS_LOCK:
+        while _POOLS:
+            _key, slots = _POOLS.popitem(last=False)
+            to_close.extend(slots)
+    _close_slots(to_close)
+
+
+def trim_pooled_connections(
+    *,
+    idle_seconds: float = _IDLE_TTL_SECONDS,
+    keep_per_db: int = 1,
+) -> int:
+    """Close expired idle connections and shrink SQLite caches on kept ones."""
+    now = time.monotonic()
+    to_close: list[_PoolSlot] = []
+    to_shrink: list[_PoolSlot] = []
+    with _POOLS_LOCK:
+        empty_keys: list[str] = []
+        for key, slots in _POOLS.items():
+            # Slots are LIFO: most recently used at the tail.
+            kept: list[_PoolSlot] = []
+            for idx, slot in enumerate(slots):
+                from_tail = len(slots) - 1 - idx
+                if from_tail < keep_per_db and (now - slot.last_used) < max(idle_seconds * 5.0, 300.0):
+                    kept.append(slot)
+                elif (now - slot.last_used) >= idle_seconds:
+                    to_close.append(slot)
+                else:
+                    kept.append(slot)
+            if kept:
+                _POOLS[key] = kept
+            else:
+                empty_keys.append(key)
+        for key in empty_keys:
+            _POOLS.pop(key, None)
+        # Pop kept slots temporarily to run PRAGMA shrink_memory outside lock,
+        # or shrink right away on idle slots since none are checked out while
+        # popped. To avoid holding the lock during SQLite calls, borrow-and-return:
+        for key, slots in list(_POOLS.items()):
+            if slots:
+                borrowed = slots[:]
+                slots.clear()
+                to_shrink.extend((key, s) for s in borrowed)  # type: ignore[arg-type]
+    _close_slots(to_close)
+    reinsert: list[tuple[str, _PoolSlot]] = []
+    failed: list[_PoolSlot] = []
+    for item in to_shrink:
+        key, slot = item  # type: ignore[misc]
+        try:
+            slot.conn.execute("PRAGMA shrink_memory")
+            reinsert.append((key, slot))
+        except Exception:
+            failed.append(slot)
+    _close_slots(failed)
+    overflow: list[_PoolSlot] = []
+    if reinsert:
+        with _POOLS_LOCK:
+            for key, slot in reinsert:
+                bucket = _POOLS.setdefault(key, [])
+                if len(bucket) < _MAX_CONNS_PER_DB:
+                    bucket.append(slot)
+                else:
+                    overflow.append(slot)
+    _close_slots(overflow)
+    return len(to_close)
 
 
 atexit.register(close_all_pooled_connections)
@@ -123,7 +160,7 @@ def _open_connection(
     conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA temp_store = MEMORY")
-    conn.execute("PRAGMA cache_size = -8000")
+    conn.execute("PRAGMA cache_size = -2000")
     if foreign_keys:
         conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -141,7 +178,7 @@ def pooled_connection(
 ) -> Iterator[sqlite3.Connection]:
     """Yield a reusable SQLite connection configured with safe runtime PRAGMAs.
 
-    Bypass pooling if sqlite3.connect was monkeypatched or inside nested re-entry.
+    Bypass pooling if sqlite3.connect was monkeypatched or the DB file is absent.
     """
     resolved = str(Path(db_path).expanduser().resolve())
     identity = _stat_identity(resolved)
@@ -150,7 +187,7 @@ def pooled_connection(
         conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
         conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute("PRAGMA temp_store = MEMORY")
-        conn.execute("PRAGMA cache_size = -8000")
+        conn.execute("PRAGMA cache_size = -2000")
         if foreign_keys:
             conn.execute("PRAGMA foreign_keys = ON")
         if row_factory is not None:
@@ -165,40 +202,24 @@ def pooled_connection(
             conn.close()
         return
 
-    pool_lock, pool, checked_out = _thread_pool()
-    if resolved in checked_out:
-        conn = _open_connection(
-            resolved,
-            timeout=timeout,
-            busy_timeout_ms=busy_timeout_ms,
-            foreign_keys=foreign_keys,
-        )
-        if row_factory is not None:
-            conn.row_factory = row_factory
-        try:
-            if write:
-                with conn:
-                    yield conn
-            else:
-                yield conn
-        finally:
-            conn.close()
-        return
-
-    stale: sqlite3.Connection | None = None
+    now = time.monotonic()
+    stale: list[_PoolSlot] = []
     slot: _PoolSlot | None = None
-    with pool_lock:
-        existing = pool.pop(resolved, None)
-        if existing is not None:
-            if existing.identity == identity:
-                slot = existing
-            else:
-                stale = existing.conn
-    if stale is not None:
-        try:
-            stale.close()
-        except Exception:
-            pass
+    with _POOLS_LOCK:
+        bucket = _POOLS.get(resolved)
+        if bucket:
+            _POOLS.move_to_end(resolved)
+            while bucket:
+                candidate = bucket.pop()
+                if candidate.identity == identity and (now - candidate.last_used) <= _IDLE_TTL_SECONDS:
+                    slot = candidate
+                    break
+                stale.append(candidate)
+            if not bucket:
+                _POOLS.pop(resolved, None)
+    if stale:
+        _close_slots(stale)
+
     if slot is None:
         conn = _open_connection(
             resolved,
@@ -217,7 +238,6 @@ def pooled_connection(
 
     conn = slot.conn
     conn.row_factory = row_factory
-    checked_out.add(resolved)
     healthy = True
     try:
         if write:
@@ -234,7 +254,6 @@ def pooled_connection(
             pass
         raise
     finally:
-        checked_out.discard(resolved)
         if healthy:
             try:
                 if conn.in_transaction:
@@ -255,14 +274,21 @@ def pooled_connection(
                 except Exception:
                     pass
             else:
+                slot.last_used = time.monotonic()
                 evicted: list[_PoolSlot] = []
-                with pool_lock:
-                    pool[resolved] = slot
-                    while len(pool) > _MAX_POOLED_CONNECTIONS_PER_THREAD:
-                        first_key = next(iter(pool))
-                        evicted.append(pool.pop(first_key))
-                for old in evicted:
-                    try:
-                        old.conn.close()
-                    except Exception:
-                        pass
+                with _POOLS_LOCK:
+                    bucket = _POOLS.get(resolved)
+                    if bucket is None:
+                        bucket = []
+                        _POOLS[resolved] = bucket
+                    else:
+                        _POOLS.move_to_end(resolved)
+                    if len(bucket) < _MAX_CONNS_PER_DB:
+                        bucket.append(slot)
+                    else:
+                        evicted.append(slot)
+                    while len(_POOLS) > _MAX_POOLED_DBS:
+                        _old_key, old_bucket = _POOLS.popitem(last=False)
+                        evicted.extend(old_bucket)
+                if evicted:
+                    _close_slots(evicted)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -25,7 +26,7 @@ def _migrate_legacy_database(context: PluginApplicationContext) -> Path:
         temporary.unlink(missing_ok=True)
         # The backup API includes committed WAL contents and safely handles a
         # legacy archive restored over an installation with Plugin data.
-        with sqlite3.connect(legacy) as source, sqlite3.connect(temporary) as target:
+        with closing(sqlite3.connect(legacy)) as source, closing(sqlite3.connect(temporary)) as target:
             source.backup(target)
         os.replace(temporary, destination)
         legacy.unlink(missing_ok=True)

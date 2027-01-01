@@ -224,7 +224,12 @@ function WorkbenchChatPage({ active, project, modelOverride, railOverride, isola
   // Switching the rail is browsing, not navigation. Hide selection in the
   // newly opened list until the user explicitly chooses one of its cards.
   var [railSelectionSuppressed, setRailSelectionSuppressed] = useWbcState(false);
-  var privateCache = useWbcRef({ lists: {}, details: {}, subagents: {} });
+  var privateCache = useWbcRef(null);
+  if (!privateCache.current) {
+    privateCache.current = typeof wbcChatCache.create === "function"
+      ? wbcChatCache.create()
+      : { lists: {}, details: {}, subagents: {} };
+  }
   var chatCache = isolated ? privateCache.current : wbcChatCache();
   var { chats, setChats, chatsRef, chatsProjectIdRef, activeChat, setActiveChat } = useWbcChatProjections(projectId, chatCache, onChatsChange);
   var requestSequencer = useWbcChatRequestSequencer();

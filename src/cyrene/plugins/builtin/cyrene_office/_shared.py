@@ -10,8 +10,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, UnidentifiedImageError
-
 from cyrene.core.plugin import PluginContext
 from cyrene.config import DATA_DIR
 from .gateway import get_office_gateway_runtime
@@ -577,22 +575,41 @@ def _resolve_asset_path(path_value: str) -> Path:
     return path
 
 
+def __getattr__(name: str) -> Any:
+    if name == "Image":
+        from PIL import Image as _Image
+
+        return _Image
+    if name == "UnidentifiedImageError":
+        from PIL import UnidentifiedImageError as _UnidentifiedImageError
+
+        return _UnidentifiedImageError
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _normalize_image_bytes(raw: bytes, *, source: str) -> str:
     if len(raw) > 25 * 1024 * 1024:
         raise PowerPointRequestError("asset_too_large", "Image asset exceeds the 25 MB input limit.", details={"field": source, "suggestion": "Resize or compress the image before inserting it."})
+    image_mod = globals().get("Image")
+    if image_mod is None:
+        from PIL import Image as image_mod
+    unidentified_err = globals().get("UnidentifiedImageError")
+    if unidentified_err is None:
+        from PIL import UnidentifiedImageError as unidentified_err
+
     try:
-        with Image.open(BytesIO(raw)) as image:
+        with image_mod.open(BytesIO(raw)) as image:
             if str(image.format or "").upper() not in {"PNG", "JPEG", "JPG"}:
                 raise PowerPointRequestError("unsupported_image_format", f"Unsupported image format: {image.format or 'unknown'}.", details={"field": source, "suggestion": "Use a PNG or JPEG image."})
             image.load()
             if max(image.size) > 4096:
-                image.thumbnail((4096, 4096), Image.Resampling.LANCZOS)
+                image.thumbnail((4096, 4096), image_mod.Resampling.LANCZOS)
             normalized = image.convert("RGBA")
             output = BytesIO()
             normalized.save(output, format="PNG", optimize=True)
     except PowerPointRequestError:
         raise
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
+    except (unidentified_err, OSError, ValueError) as exc:
         raise PowerPointRequestError("invalid_image", "The image payload is corrupt or unsupported.", details={"field": source, "suggestion": "Use a valid PNG or JPEG file."}) from exc
     return base64.b64encode(output.getvalue()).decode("ascii")
 

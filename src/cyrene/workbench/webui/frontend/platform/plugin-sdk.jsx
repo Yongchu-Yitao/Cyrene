@@ -6,6 +6,7 @@ import { AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard } fro
 import { WorkbenchIcon, resolvePackAssetUrl } from "../shared/icons/icon-registry.jsx"
 import { isAllowedPluginEventTopic } from "../shared/iframe/sandbox-bridge.jsx"
 import { workbenchServices } from "../shared/runtime/services.jsx"
+import { attachComposerChip, focusComposer, getComposerDraft, insertComposerText, setComposerDraft } from "./composer-bridge.mjs"
 import { PluginFrontendService, PluginView } from "./plugins.jsx"
 
 function createScopedEventsApi(cleanupFns) {
@@ -123,6 +124,16 @@ function createScopedAudioApi(packId, cleanupFns) {
   });
 }
 
+function createScopedComposerApi() {
+  return Object.freeze({
+    getDraft: function () { return getComposerDraft(); },
+    setDraft: function (text) { return setComposerDraft(text); },
+    insertText: function (text) { return insertComposerText(text); },
+    attachChip: function (chip) { return attachComposerChip(chip); },
+    focus: function () { return focusComposer(); },
+  });
+}
+
 function createPluginSdk(packId) {
   var pid = String(packId || "");
   var cleanups = [];
@@ -140,6 +151,7 @@ function createPluginSdk(packId) {
     }),
     assets: createScopedAssetsApi(pid),
     audio: createScopedAudioApi(pid, cleanups),
+    composer: createScopedComposerApi(),
     storage: createScopedStorageApi(pid),
     rpc: Object.freeze({
       call: function (method, args, projectId) {

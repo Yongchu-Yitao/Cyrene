@@ -1,5 +1,26 @@
 import { useWorkbenchI18n } from '../../workbench-i18n.jsx';
 
+function verificationStatusText(value, t) {
+  if (!value) return '';
+  if (value.status) return String(value.status);
+  if (value.passed === true) return t('doctor.passed');
+  if (value.passed === false) return t('doctor.failed');
+  return '';
+}
+
+function DoctorVerificationView({ plan, t }) {
+  const rows = [
+    [t('doctor.fieldBefore'), verificationStatusText(plan.baseline, t)],
+    [t('doctor.fieldCandidate'), verificationStatusText(plan.verification, t)],
+    [t('doctor.fieldAfter'), plan.outcome?.status ? t('doctor.outcome.' + plan.outcome.status) : ''],
+  ].filter(([, value]) => value);
+  return <details>
+    <summary>{t('doctor.verification')}</summary>
+    {rows.length > 0 && <dl className="wb-doctor-meta">{rows.map(([label, value]) => <div className="wb-doctor-meta-row" key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+    <details className="wb-doctor-raw"><summary>{t('doctor.rawJson')}</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify({ before: plan.baseline, candidate: plan.verification, after: plan.outcome?.checks }, null, 2)}</pre></details>
+  </details>;
+}
+
 export function DoctorRepair({ report, description, request, onReportChange }) {
   const { t } = useWorkbenchI18n();
   const [target, setTarget] = React.useState('');
@@ -66,7 +87,7 @@ export function DoctorRepair({ report, description, request, onReportChange }) {
       {plan.outcome?.reason && <p>{plan.outcome.reason}</p>}
       {plan.diff && <details open><summary>{t('doctor.patchDiff')}</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{plan.diff}</pre></details>}
       {plan.reproduction && <details><summary>{t('doctor.reproduction')}</summary><pre style={{ whiteSpace: 'pre-wrap' }}>{plan.reproduction}</pre></details>}
-      {plan.verification && <details><summary>{t('doctor.verification')}</summary><pre>{JSON.stringify({ before: plan.baseline, candidate: plan.verification, after: plan.outcome?.checks }, null, 2)}</pre></details>}
+      {plan.verification && <DoctorVerificationView plan={plan} t={t} />}
       {plan.status === 'planned' && <button type="button" className="wb-btn" disabled={active} onClick={() => perform(() =>
         request('repairs/' + plan.id + '/apply', 'POST', { expected_plan_hash: plan.plan_hash }))}>{t('doctor.applyRepair')}</button>}
       {plan.status === 'applied' && <button type="button" className="wb-btn" disabled={active} onClick={() => perform(async () => { const result = await request('repairs/' + plan.id + '/verify', 'POST'); if (onReportChange && live.current) onReportChange(await request('reports/' + report.id)); return result; })}>{t('doctor.verifyRepair')}</button>}

@@ -333,6 +333,12 @@ function mountCodeViewport(codeElement) {
   var viewport = document.createElement("div");
   viewport.className = "code-block-viewport";
 
+  codeElement.parentNode.insertBefore(viewport, codeElement);
+  viewport.appendChild(codeElement);
+  return { viewport: viewport, textarea: null };
+}
+
+function createCodeEditorTextarea() {
   var textarea = document.createElement("textarea");
   textarea.className = "code-block-editor";
   textarea.setAttribute("spellcheck", "false");
@@ -340,11 +346,7 @@ function mountCodeViewport(codeElement) {
   textarea.setAttribute("autocorrect", "off");
   textarea.setAttribute("autocapitalize", "off");
   textarea.rows = 1;
-
-  codeElement.parentNode.insertBefore(viewport, codeElement);
-  viewport.appendChild(codeElement);
-  viewport.appendChild(textarea);
-  return { viewport: viewport, textarea: textarea };
+  return textarea;
 }
 
 function syncActionFeedback(pre) {
@@ -415,32 +417,66 @@ function createRunHandler(pre, getCode, lang, runBtnRef, deps) {
   };
 }
 
-function enhanceCodeBlock(pre, codeElement, deps) {
-  var originalCode = deps.code;
-  var originalHtml = codeElement.innerHTML;
-  var currentCode = originalCode;
-  var lang = deps.lang;
-  var showLang = !!lang && String(lang).toLowerCase() !== "text";
-  var displayLang = showLang ? deps.getDisplayLang(lang) : "";
-  var dom = mountCodeViewport(codeElement);
-  var pillParts = null;
+function createLazyEditorController(pre, codeElement, dom, config, deps) {
+  var originalCode = null;
+  var originalHtml = null;
+  var modifiedCode = null;
   var dockParts = null;
 
-  function syncScroll() {
-    deps.scrollbars.sync(dom.viewport);
+  function readCurrentCode() {
+    return modifiedCode !== null ? modifiedCode : (codeElement.textContent || "");
   }
-
+  function syncScroll() { deps.scrollbars.sync(dom.viewport); }
   function updateResetVisibility() {
-    dockParts.resetWrap.classList.toggle("is-visible", dom.textarea.value !== originalCode);
+    if (dockParts && dom.textarea) dockParts.resetWrap.classList.toggle("is-visible", dom.textarea.value !== originalCode);
   }
-
   function onEditorInput() {
+    if (!dom.textarea) return;
     autoResizeEditor(dom.textarea, syncScroll);
     updateResetVisibility();
   }
-
+  function commitEdit() {
+    if (!dom.textarea) return;
+    var nextCode = dom.textarea.value;
+    var isModified = nextCode !== originalCode;
+    modifiedCode = isModified ? nextCode : null;
+    pre.classList.toggle("is-modified", isModified);
+    renderCodeContent(codeElement, nextCode, config.lang, originalCode, originalHtml);
+    pre.classList.remove("is-editing");
+    window.setTimeout(syncScroll, 280);
+  }
+  function cancelEdit() {
+    pre.classList.remove("is-editing");
+    window.setTimeout(syncScroll, 280);
+  }
+  function resetEdit() {
+    if (!dom.textarea) return;
+    dom.textarea.value = originalCode;
+    onEditorInput();
+    dom.textarea.focus();
+  }
+  function openInSideEditor() {
+    var payload = pre.classList.contains("is-editing") && dom.textarea ? dom.textarea.value : readCurrentCode();
+    window.dispatchEvent(new CustomEvent("cyrene:open-editor", { detail: { code: payload, language: config.lang }, bubbles: true }));
+  }
+  function ensureMounted() {
+    if (dom.textarea && dockParts) return;
+    originalCode = codeElement.textContent || "";
+    originalHtml = codeElement.innerHTML;
+    var textarea = createCodeEditorTextarea();
+    dom.viewport.appendChild(textarea);
+    dom.textarea = textarea;
+    dockParts = buildEditDock(config.displayLang, config.showLang, {
+      onReset: resetEdit, onOpenSide: openInSideEditor, onCancel: cancelEdit, onDone: commitEdit,
+    }, deps.translate);
+    textarea.addEventListener("input", onEditorInput);
+    bindEditorKeys(textarea, { onCancel: cancelEdit, onDone: commitEdit, onInput: onEditorInput });
+    pre.appendChild(dockParts.collapse);
+    if (typeof deps.scrollbars.bindEditor === "function") deps.scrollbars.bindEditor(dom.viewport, textarea);
+  }
   function enterEdit() {
-    dom.textarea.value = currentCode;
+    ensureMounted();
+    dom.textarea.value = readCurrentCode();
     pre.classList.add("is-editing");
     onEditorInput();
     window.requestAnimationFrame(function () {
@@ -448,60 +484,25 @@ function enhanceCodeBlock(pre, codeElement, deps) {
       dom.textarea.selectionStart = dom.textarea.selectionEnd = dom.textarea.value.length;
     });
   }
+  return { readCurrentCode: readCurrentCode, enterEdit: enterEdit };
+}
 
-  function commitEdit() {
-    currentCode = dom.textarea.value;
-    pre.classList.toggle("is-modified", currentCode !== originalCode);
-    renderCodeContent(codeElement, currentCode, lang, originalCode, originalHtml);
-    pre.classList.remove("is-editing");
-    window.setTimeout(syncScroll, 280);
-  }
-
-  function cancelEdit() {
-    pre.classList.remove("is-editing");
-    window.setTimeout(syncScroll, 280);
-  }
-
-  function resetEdit() {
-    dom.textarea.value = originalCode;
-    onEditorInput();
-    dom.textarea.focus();
-  }
-
-  function openInSideEditor() {
-    var payload = pre.classList.contains("is-editing") ? dom.textarea.value : currentCode;
-    window.dispatchEvent(new CustomEvent("cyrene:open-editor", {
-      detail: { code: payload, language: lang },
-      bubbles: true,
-    }));
-  }
-
+function enhanceCodeBlock(pre, codeElement, deps) {
+  var lang = deps.lang;
+  var showLang = !!lang && String(lang).toLowerCase() !== "text";
+  var displayLang = showLang ? deps.getDisplayLang(lang) : "";
+  var dom = mountCodeViewport(codeElement);
+  var controller = createLazyEditorController(pre, codeElement, dom, { lang: lang, showLang: showLang, displayLang: displayLang }, deps);
+  var pillParts = null;
   var canRun = isCommandLanguage(lang);
-  var handleCopy = createCopyHandler(pre, function () { return currentCode; }, function () {
-    return pillParts && pillParts.copyBtn;
-  }, deps);
+  var handleCopy = createCopyHandler(pre, controller.readCurrentCode, function () { return pillParts && pillParts.copyBtn; }, deps);
   var handleRun = canRun
-    ? createRunHandler(pre, function () { return currentCode; }, lang, function () {
-      return pillParts && pillParts.runBtn;
-    }, deps)
+    ? createRunHandler(pre, controller.readCurrentCode, lang, function () { return pillParts && pillParts.runBtn; }, deps)
     : null;
-
   pillParts = buildFloatingPill(displayLang, showLang, canRun, {
-    onRun: handleRun,
-    onCopy: handleCopy,
-    onEdit: enterEdit,
+    onRun: handleRun, onCopy: handleCopy, onEdit: controller.enterEdit,
   }, deps.translate);
-  dockParts = buildEditDock(displayLang, showLang, {
-    onReset: resetEdit,
-    onOpenSide: openInSideEditor,
-    onCancel: cancelEdit,
-    onDone: commitEdit,
-  }, deps.translate);
-
-  dom.textarea.addEventListener("input", onEditorInput);
-  bindEditorKeys(dom.textarea, { onCancel: cancelEdit, onDone: commitEdit, onInput: onEditorInput });
-  pre.appendChild(dockParts.collapse);
-  deps.scrollbars.attach(dom.viewport, codeElement, dom.textarea);
+  deps.scrollbars.attach(dom.viewport, codeElement, null);
   return pillParts.bar;
 }
 

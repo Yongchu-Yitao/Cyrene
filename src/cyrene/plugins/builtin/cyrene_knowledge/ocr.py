@@ -14,6 +14,7 @@ from typing import Any
 
 from cyrene.config import CACHE_DIR
 from cyrene.config import INSTALL_RESOURCES_DIR
+from cyrene.platform.idle_model import IdleUnloadController
 from . import local_models
 
 
@@ -24,10 +25,24 @@ _LOCK = threading.Lock()
 _INFERENCE_LIMIT = asyncio.Semaphore(2)
 
 
-def reset_engine() -> None:
+def _reset_engine_internal(*, from_idle: bool = False) -> bool:
     global _ENGINE
+    if not from_idle:
+        _IDLE_UNLOAD.cancel()
     with _LOCK:
+        had_engine = _ENGINE is not None
         _ENGINE = None
+    return had_engine
+
+
+def reset_engine() -> None:
+    _reset_engine_internal(from_idle=False)
+
+
+_IDLE_UNLOAD = IdleUnloadController(
+    MODEL_ID,
+    lambda: _reset_engine_internal(from_idle=True),
+)
 
 
 local_models.register_resetter(MODEL_ID, reset_engine)
@@ -165,7 +180,8 @@ def _recognize_sync(image: Any) -> str:
         return _recognize_with_sidecar(image, sidecar)
     if _is_windows_arm():
         raise RuntimeError("Windows ARM x64 OCR sidecar is missing")
-    result = _load_engine()(image)
+    with _IDLE_UNLOAD.use():
+        result = _load_engine()(image)
     texts = getattr(result, "txts", None) or []
     return "\n".join(str(text).strip() for text in texts if str(text).strip())
 

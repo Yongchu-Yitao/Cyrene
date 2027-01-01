@@ -96,6 +96,7 @@ test("notification service maps severities and merges plugin categories sorted b
 test("sandbox bridge enforces host capability gating and height clamping", async () => {
   const toasts = []
   const mod = loadModule("shared/iframe/sandbox-bridge.jsx", {
+    "../../platform/composer-bridge.mjs": { getComposerDraft: () => "" },
     "../runtime/services.jsx": {
       workbenchServices: {
         feedback: () => ({ showToast: (...a) => toasts.push(a) }),
@@ -161,6 +162,7 @@ test("plugin slots registry loads ESM register(sdk), freezes SDK, disposes on re
     "../shared/overlay/anchored-popover.jsx": { AnchoredPopoverPortal: () => null, useAnchoredPopover: () => ({}), useBrowserOverlayGuard: () => {} },
     "../shared/icons/icon-registry.jsx": { WorkbenchIcon: () => null, resolvePackAssetUrl: (p, a) => `/api/plugins/packs/${p}/assets/${a}` },
     "../shared/iframe/sandbox-bridge.jsx": { isAllowedPluginEventTopic: () => true },
+    "./composer-bridge.mjs": { getComposerDraft: () => "", setComposerDraft: () => true, insertComposerText: () => true, attachComposerChip: () => true, focusComposer: () => true },
     "../shared/runtime/services.jsx": {
       workbenchServices: {
         events: () => ({ subscribe: () => () => {} }),
@@ -230,6 +232,7 @@ test("empty plugin UI hooks render zero DOM nodes and preserve built-in notifica
   }
   const emptySlots = { hasEntriesForSlot: () => false, PluginSlot: () => null }
   const chatExt = loadModule("features/chat/plugin-chat-extensions.jsx", {
+    "../../platform/composer-bridge.mjs": { formatComposerChip: () => "", registerComposerBridge: () => () => {} },
     "../../platform/plugins.jsx": { PluginFrontendService: { snapshot: () => ({}) }, PluginView: () => null, pluginLocalizedField: () => "" },
     "../../shared/icons/icon-registry.jsx": { WorkbenchIcon: () => null },
     "../../shared/runtime/services.jsx": {
@@ -241,6 +244,7 @@ test("empty plugin UI hooks render zero DOM nodes and preserve built-in notifica
     },
   })
   assert.equal(chatExt.WbcPluginMessageDecorators({ msg: { role: "assistant" }, position: "footer" }), null)
+  assert.equal(chatExt.WbcPluginComposerAbove({ projectId: "p1", chatId: "c1" }), null)
   assert.equal(chatExt.WbcPluginComposerItems({ projectId: "p1", chatId: "c1" }), null)
   assert.equal(chatExt.WbcPluginMenuItems({ location: "message_actions", context: {} }), null)
 
@@ -294,6 +298,7 @@ test("expanded tool traces render available plugin views and retain native failu
   const service = loadModule("platform/plugin-contributions.jsx", { "./plugins.jsx": plugins }).PluginContributionsService
   const extensions = loadModule("features/chat/plugin-chat-extensions.jsx", {
     "./trace-presentation.mjs": await import("../features/chat/trace-presentation.mjs"),
+    "../../platform/composer-bridge.mjs": { formatComposerChip: () => "", registerComposerBridge: () => () => {} },
     "../../platform/plugins.jsx": plugins,
     "../../shared/runtime/services.jsx": { workbenchServices: { pluginContributions: () => service } },
   }, { React })
@@ -403,6 +408,7 @@ test("AudioService plays cues, pack assets, TTS, enforces mute/throttle, and int
   // Sandbox bridge gates audio.* behind "audio" capability
   const bridgeCalls = []
   const bridgeMod = loadModule("shared/iframe/sandbox-bridge.jsx", {
+    "../../platform/composer-bridge.mjs": { getComposerDraft: () => "" },
     "../runtime/services.jsx": {
       workbenchServices: {
         audio: () => ({
@@ -429,6 +435,7 @@ test("AudioService plays cues, pack assets, TTS, enforces mute/throttle, and int
     "../shared/overlay/anchored-popover.jsx": { AnchoredPopoverPortal: () => null, useAnchoredPopover: () => ({}), useBrowserOverlayGuard: () => {} },
     "../shared/icons/icon-registry.jsx": { WorkbenchIcon: () => null, resolvePackAssetUrl: (p, a) => `/api/plugins/packs/${p}/assets/${a}` },
     "../shared/iframe/sandbox-bridge.jsx": { isAllowedPluginEventTopic: () => true },
+    "./composer-bridge.mjs": { getComposerDraft: () => "", setComposerDraft: () => true, insertComposerText: () => true, attachComposerChip: () => true, focusComposer: () => true },
     "./plugins.jsx": { PluginFrontendService: { call: async () => ({}) }, PluginView: () => null },
     "../shared/runtime/services.jsx": {
       workbenchServices: {
@@ -466,6 +473,55 @@ test("AudioService plays cues, pack assets, TTS, enforces mute/throttle, and int
   assert.equal(notifSounds.length, 0)
   eventListener({ type: "notification_toast", notification: { id: "n2", title: "Plugin", packId: "fish_pet", delivery: { sound: "chime" } } })
   assert.deepEqual(notifSounds, [["chime", "fish_pet"]])
+})
+
+test("user-facing permission labels avoid ESM/CSS jargon and composer bridge supports full draft API", async () => {
+  const { PLUGIN_UI_TRANSLATIONS } = await import("../shared/i18n/plugin-ui-translations.mjs")
+  for (const locale of ["en", "zh"]) {
+    const dict = PLUGIN_UI_TRANSLATIONS[locale]
+    for (const key of Object.keys(dict)) {
+      if (key.startsWith("plugins.")) {
+        assert.equal(/\b(ESM|CSS)\b/i.test(dict[key]), false, `${locale}.${key} leaked jargon: ${dict[key]}`)
+      }
+    }
+  }
+  assert.equal(PLUGIN_UI_TRANSLATIONS.zh["plugins.trust.ui_slots"], "自定义界面组件")
+  assert.equal(PLUGIN_UI_TRANSLATIONS.en["plugins.trust.ui_slots"], "Custom UI Components")
+
+  const bridge = await import("../platform/composer-bridge.mjs")
+  let draft = "hello"
+  let focused = false
+  const unregister = bridge.registerComposerBridge({
+    getDraft: () => draft,
+    setDraft: (t) => { draft = t },
+    insertText: (t) => { draft = (draft ? draft + " " : "") + t },
+    focus: () => { focused = true },
+  })
+  assert.equal(bridge.getComposerDraft(), "hello")
+  assert.equal(bridge.insertComposerText("world"), true)
+  assert.equal(draft, "hello world")
+  assert.equal(bridge.attachComposerChip({ label: "PR #42" }), true)
+  assert.equal(draft, "hello world [PR #42]")
+  assert.equal(bridge.setComposerDraft("replaced"), true)
+  assert.equal(draft, "replaced")
+  assert.equal(bridge.focusComposer(), true)
+  assert.equal(focused, true)
+
+  const dispatched = []
+  const sb = loadModule("shared/iframe/sandbox-bridge.jsx", {
+    "../../platform/composer-bridge.mjs": bridge,
+    "../runtime/services.jsx": { workbenchServices: {} },
+    "../overlay/anchored-popover.jsx": { useBrowserOverlayGuard: () => {} },
+  }, {
+    window: { dispatchEvent: (ev) => dispatched.push(ev.detail) },
+  })
+  assert.throws(() => sb.dispatchPluginHostCall("composer.getDraft", {}, { packId: "p", hostCapabilities: [] }), /denied: composer_draft/)
+  assert.deepEqual(plain(await sb.dispatchPluginHostCall("composer.getDraft", {}, { packId: "p", hostCapabilities: ["composer_draft"] })), { text: "replaced" })
+  await sb.dispatchPluginHostCall("composer.setDraft", { text: "new" }, { packId: "p", hostCapabilities: ["composer_draft"] })
+  await sb.dispatchPluginHostCall("composer.attachChip", { label: "Bug" }, { packId: "p", hostCapabilities: ["composer_draft"] })
+  await sb.dispatchPluginHostCall("composer.focus", {}, { packId: "p", hostCapabilities: ["composer_draft"] })
+  assert.deepEqual(dispatched.map((d) => d.kind), ["set_draft", "attach_chip", "focus"])
+  unregister()
 })
 
 test("pending speech cannot resume after stop, SDK disposal, mute or replacement", async () => {
@@ -525,4 +581,52 @@ test("pending speech cannot resume after stop, SDK disposal, mute or replacement
   requests[5].resolve(response("newer"))
   await newer
   assert.deepEqual(played, ["other", "newer"])
+})
+
+test("sandbox draft commands target one split and restore focus after closing it", async (t) => {
+  const bridge = await import("../platform/composer-bridge.mjs")
+  const cleanups = []
+  t.after(() => cleanups.reverse().forEach(cleanup => cleanup()))
+  const listeners = new Set()
+  const window = {
+    addEventListener: (_, fn) => listeners.add(fn),
+    removeEventListener: (_, fn) => listeners.delete(fn),
+    dispatchEvent: event => listeners.forEach(fn => fn(event)),
+  }
+  const React = {
+    useState: value => [value, () => {}],
+    useEffect: effect => cleanups.push(effect()),
+    useSyncExternalStore: (_, snapshot) => snapshot(),
+  }
+  const chat = loadModule("features/chat/plugin-chat-extensions.jsx", {
+    "../../platform/composer-bridge.mjs": bridge,
+    "../../platform/plugins.jsx": { PluginFrontendService: { snapshot: () => ({}) } },
+    "../../shared/runtime/services.jsx": { workbenchServices: {} },
+  }, { window, React })
+  const sandbox = loadModule("shared/iframe/sandbox-bridge.jsx", {
+    "../../platform/composer-bridge.mjs": bridge,
+  }, { window })
+  function mount(chatId) {
+    const element = Object.assign(new EventTarget(), { ownerDocument: { activeElement: null }, contains: () => false })
+    const draftRef = { current: chatId }
+    chat.WbcPluginComposerItems({
+      projectId: "p", chatId, draftRef, setDraft: text => { draftRef.current = text },
+      taRef: { current: { closest: () => element } },
+    })
+    return { element, draftRef }
+  }
+  const a = mount("a")
+  const b = mount("b")
+  const ctx = { projectId: "p", packId: "demo", hostCapabilities: ["composer_draft"] }
+  b.element.dispatchEvent(new Event("focusin"))
+  await sandbox.dispatchPluginHostCall("composer.setDraft", { text: "changed" }, ctx)
+  assert.equal(b.draftRef.current, "changed")
+  assert.equal(a.draftRef.current, "a")
+  const scoped = { ...ctx, composerElement: a.element }
+  assert.equal((await sandbox.dispatchPluginHostCall("composer.getDraft", {}, scoped)).text, "a")
+  await sandbox.dispatchPluginHostCall("composer.insertText", { text: "extra" }, scoped)
+  assert.equal(a.draftRef.current, "a extra")
+  assert.equal(bridge.getComposerDraft(), "changed")
+  cleanups.pop()()
+  assert.equal(bridge.getComposerDraft(), "a extra")
 })

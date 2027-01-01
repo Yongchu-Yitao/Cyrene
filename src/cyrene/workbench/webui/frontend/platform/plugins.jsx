@@ -381,13 +381,13 @@ function handlePluginRpcMessage(post, packId, projectId, message) {
   })
 }
 
-function handlePluginHostCallMessage(post, view, packId, projectId, message, onEventSubscription) {
+function handlePluginHostCallMessage(post, view, packId, projectId, message, onEventSubscription, composerElement) {
   var reqId = String(message.requestId || "")
   var caps = Array.isArray(view && view.host_capabilities) ? view.host_capabilities.map(String) : []
   var promise
   try {
     promise = dispatchPluginHostCall(String(message.method || ""), message.args, {
-      packId: packId, projectId: projectId, hostCapabilities: caps, onEventSubscription: onEventSubscription,
+      packId: packId, projectId: projectId, composerElement, hostCapabilities: caps, onEventSubscription: onEventSubscription,
     })
   } catch (error) {
     post({ source: "cyrene-host", type: "host-response", requestId: reqId, ok: false, error: String(error && error.message || error) })
@@ -462,7 +462,7 @@ function PluginView(props) {
       }
       if (handlePluginStateOrIslandMessage(PluginFrontendService, message, id.packId, id.projectId, props.onStateChange)) return
       if (message.type === "host-call") {
-        handlePluginHostCallMessage(post, view, id.packId, id.projectId, message, onEventSubscription)
+        handlePluginHostCallMessage(post, view, id.packId, id.projectId, message, onEventSubscription, iframeRef.current?.closest?.(".wbc-composer"))
         return
       }
       if (message.type === "call") handlePluginRpcMessage(post, id.packId, id.projectId, message)

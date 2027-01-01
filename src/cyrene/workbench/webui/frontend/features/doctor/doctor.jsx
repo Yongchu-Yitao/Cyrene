@@ -10,8 +10,44 @@ function DoctorIcon({ name, className = "" }) {
 async function request(path, method = "GET", body) {
   const response = await fetch("/api/doctor/" + path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   const value = await response.json();
-  if (!response.ok) throw new Error(typeof value.detail === "string" ? value.detail : "Doctor request failed");
+  if (!response.ok) throw new Error(typeof value.detail === "string" ? value.detail : "");
   return value;
+}
+
+function formatDoctorScalar(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "✓" : "✕";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function DoctorKeyValueList({ entries }) {
+  const valid = entries.filter(([, value]) => value !== undefined && value !== null && value !== "");
+  if (!valid.length) return null;
+  return <dl className="wb-doctor-meta">{valid.map(([label, value]) => <div className="wb-doctor-meta-row" key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+function DoctorEvidenceView({ item, t }) {
+  const evidence = item.evidence && typeof item.evidence === "object" && !Array.isArray(item.evidence) ? item.evidence : null;
+  const rows = evidence ? Object.entries(evidence).filter(([, v]) => v !== null && v !== undefined && v !== "" && typeof v !== "object") : [];
+  return <details>
+    <summary>{t("doctor.details")}</summary>
+    <DoctorKeyValueList entries={[[t("doctor.fieldCode"), item.code], ...rows.map(([k, v]) => [k, formatDoctorScalar(v)])]} />
+    <details className="wb-doctor-raw"><summary>{t("doctor.rawJson")}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(item.evidence, null, 2)}</pre></details>
+  </details>;
+}
+
+function renderDoctorReportSummary(report, statusLabel, t) {
+  const scopeEntries = report.scope ? Object.entries(report.scope).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join(" · ") : "";
+  const connection = report.model_probe ? statusLabel(report.model_probe.status) : "";
+  return <>
+    <DoctorKeyValueList entries={[
+      [t("doctor.fieldReportId"), report.id],
+      [t("doctor.fieldScope"), scopeEntries],
+      [t("doctor.modelConnection").replace(/[：:]\s*$/, ""), connection],
+    ]} />
+    <details className="wb-doctor-raw"><summary>{t("doctor.rawJson")}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify({ report_id: report.id, scope: report.scope, failure: report.failure, model_probe: report.model_probe }, null, 2)}</pre></details>
+  </>;
 }
 
 export function DoctorPanel({ scope = {}, onClose }) {
@@ -73,7 +109,7 @@ export function DoctorPanel({ scope = {}, onClose }) {
         <span className="wb-doctor-status">{statusLabel(item.status)}</span><strong>{({ passed: "✓", failed: "⚠", unknown: "?", skipped: "—", info: "i" })[item.status]} {item.summary[lang]}</strong>
 
         {["failed", "unknown"].includes(item.status) && <p>{item.direction[lang]}</p>}
-        <details><summary>{t("doctor.details")}</summary><small>{item.id} · {item.code}</small><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(item.evidence, null, 2)}</pre></details>
+        <DoctorEvidenceView item={item} t={t} />
         {item.actions.map((action, index) => <span key={index}>{action.available === false ? <small>{action.reason}</small> : button(t("doctor.reviewRepair"), () => perform(async () => setPlan(await request("reports/" + report.id + "/repair-plan", "POST", { finding_id: item.id, action_index: index }))))}</span>)}
       </article>;
   const actions = <div className={onClose ? "wb-doctor-actions" : "wb-inline-row"}>
@@ -131,7 +167,7 @@ export function DoctorPanel({ scope = {}, onClose }) {
         <summary className="wb-doctor-disclosure"><DoctorIcon name="chevron-down" /><DoctorIcon name="code" />{t("doctor.technicalDetails")}</summary>
         <p>{t("doctor.technicalHint")}</p>
         {error && <pre>{error}</pre>}
-        <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify({ report_id: report.id, scope: report.scope, failure: report.failure, model_probe: report.model_probe }, null, 2)}</pre>
+        {renderDoctorReportSummary(report, statusLabel, t)}
         {report.analysis.summary && <p style={{ whiteSpace: "pre-wrap" }}>{report.analysis.summary}</p>}
         {report.analysis.direction && <p>{report.analysis.direction[lang]}</p>}
         {report.analysis.evidence_ids && <small>{t("doctor.evidence")}{report.analysis.evidence_ids.join(", ")}</small>}

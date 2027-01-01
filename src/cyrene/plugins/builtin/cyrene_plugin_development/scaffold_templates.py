@@ -105,7 +105,7 @@ def setup_application(context: PluginApplicationContext) -> None:
 '''
 
 _OVERLAY_SLOTS = '''// Draggable floating corner widget mounted in Cyrene's shell.overlay slot.
-// Requires enabling "UI Slots (ESM)" trust in Settings -> Plugins -> {pack_id}.
+// Requires turning on "Custom UI Components" in Settings -> Plugins -> {pack_id}.
 export function register(sdk) {{
   const {{ React }} = sdk;
   const {{ useEffect, useRef, useState }} = React;

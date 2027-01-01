@@ -7,7 +7,14 @@ function wbcHandleGuidance(context, message, attachments = [], viewerSelections 
   var chatId = context.activeChatIdRef.current;
   var text = String(message || "").trim();
   var selections = Array.isArray(viewerSelections) ? viewerSelections : [];
-  if (!chatId || (!text && !attachments.length && !selections.length) || !context.runtimeEngine.isRunning(chatId)) return Promise.resolve(null);
+  if (!chatId || (!text && !attachments.length && !selections.length)) return Promise.resolve(null);
+  if (!context.runtimeEngine.isRunning(chatId)) {
+    if (context.runtimeEngine && typeof context.runtimeEngine.deferSend === "function") {
+      context.runtimeEngine.deferSend(chatId, { message: text, attachments, viewerSelections: selections }, context.model);
+      return Promise.resolve({ deferred: true });
+    }
+    return Promise.reject(new Error("chat_not_running"));
+  }
   var requestId = "guide_" + Date.now();
   var optimistic = {
     id: "guidance_pending_" + requestId, role: "user", content: text, attachments,

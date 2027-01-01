@@ -222,7 +222,8 @@ class ComposerContextService:
         return result
 
     def _skill_catalog(
-        self, services: Mapping[str, Any] | None = None
+        self, services: Mapping[str, Any] | None = None,
+        project_id: str = "",
     ) -> list[dict[str, Any]]:
         service = self._service("skills", services)
         catalog = getattr(service, "catalog", None)
@@ -239,7 +240,7 @@ class ComposerContextService:
                 "enabled": bool(skill.get("enabled", True)),
                 "available": bool(skill.get("enabled", True)),
             }
-            for skill in catalog()
+            for skill in catalog(project_id=project_id or "")
             if str(skill.get("id") or "").strip()
         ]
 
@@ -374,12 +375,12 @@ class ComposerContextService:
     ) -> dict[str, dict[str, Any]]:
         return self._build_option_catalog(services)
 
-    def catalog(self) -> dict[str, Any]:
+    def catalog(self, project_id: str = "") -> dict[str, Any]:
         """Return every composer-selectable capability and toggle state."""
 
         return {
             "mcpServers": self._mcp_catalog(),
-            "skills": self._skill_catalog(),
+            "skills": self._skill_catalog(project_id=project_id),
             "pluginPacks": self._plugin_pack_catalog(),
             "remoteDevices": self._remote_device_catalog(),
             "options": self._option_catalog(),
@@ -397,11 +398,12 @@ class ComposerContextService:
         self,
         key: str,
         services: Mapping[str, Any] | None = None,
+        project_id: str = "",
     ) -> list[dict[str, Any]]:
         if key == "mcpServers":
             return self._mcp_catalog(services)
         if key == "skills":
-            return self._skill_catalog(services)
+            return self._skill_catalog(services, project_id=project_id)
         if key == "pluginPacks":
             return self._plugin_pack_catalog()
         return []
@@ -412,6 +414,7 @@ class ComposerContextService:
         *,
         services: Mapping[str, Any] | None = None,
         strict: bool = False,
+        project_id: str = "",
     ) -> dict[str, list[str]]:
         """Resolve (and optionally validate) only activation kinds that were requested."""
         resolved: dict[str, list[str]] = {}
@@ -421,7 +424,7 @@ class ComposerContextService:
                 resolved[key] = []
                 continue
             allowed = self._available_ids(
-                self._catalog_for_activation_key(key, services)
+                self._catalog_for_activation_key(key, services, project_id=project_id)
             )
             if strict:
                 unknown = [
@@ -448,22 +451,24 @@ class ComposerContextService:
         value: Any,
         *,
         services: Mapping[str, Any] | None = None,
+        project_id: str = "",
     ) -> dict[str, list[str]]:
         """Reject selections whose owning runtime is not operational."""
 
         normalized = self.normalize(value)
-        return self._resolve_activations(normalized, services=services, strict=True)
+        return self._resolve_activations(normalized, services=services, project_id=project_id, strict=True)
 
     def resolve(
         self,
         value: Any,
         *,
         services: Mapping[str, Any] | None = None,
+        project_id: str = "",
     ) -> dict[str, list[str]]:
         """Prune stale selections and never resolve a non-operational source."""
 
         normalized = self.normalize(value)
-        return self._resolve_activations(normalized, services=services, strict=False)
+        return self._resolve_activations(normalized, services=services, project_id=project_id, strict=False)
 
     def _workspace_path(self, workspace_dir: Any, workspace_override: Any) -> str:
         override = str(workspace_override or "").strip()
@@ -491,6 +496,7 @@ class ComposerContextService:
         context_activations: Any = None,
         services: Mapping[str, Any] | None = None,
         strict: bool = True,
+        project_id: str = "",
     ) -> dict[str, Any]:
         """Normalize all independent composer fields behind one boundary."""
 
@@ -499,7 +505,7 @@ class ComposerContextService:
         workspace = self._workspace_path(workspace_dir, workspace_override)
         remote_ids = _identities(remote_device_ids)
         requested = self.normalize(context_activations)
-        resolved = self._resolve_activations(requested, services=services, strict=strict)
+        resolved = self._resolve_activations(requested, services=services, project_id=project_id, strict=strict)
 
         if (
             "_option_catalog" not in self.__dict__
@@ -617,7 +623,8 @@ class ComposerContextService:
         ))
 
     def _build_skills_prompt(
-        self, selected: Sequence[str], services: Mapping[str, Any]
+        self, selected: Sequence[str], services: Mapping[str, Any],
+        project_id: str = "",
     ) -> str:
         if not selected:
             return ""
@@ -630,7 +637,7 @@ class ComposerContextService:
             ))
         blocks: list[str] = []
         for skill_id in selected:
-            skill = loader(skill_id)
+            skill = loader(skill_id, project_id=project_id)
             if not isinstance(skill, Mapping):
                 raise RuntimeError(_l(
                     "Selected Skill is unavailable: {skill_id}",
@@ -728,6 +735,7 @@ class ComposerContextService:
         value: Any,
         *,
         services: Mapping[str, Any] | None = None,
+        project_id: str = "",
     ) -> str:
         """Build selected capability context without workspace/Soul toggles."""
 
@@ -740,12 +748,12 @@ class ComposerContextService:
                 if (service := self._service(name)) is not None
             }
         )
-        selected = self.validate(value, services=services)
+        selected = self.validate(value, services=services, project_id=project_id)
         return "\n\n".join(
             part
             for part in (
                 self._build_mcp_prompt(selected["mcpServers"], active_services),
-                self._build_skills_prompt(selected["skills"], active_services),
+                self._build_skills_prompt(selected["skills"], active_services, project_id=project_id),
                 self._build_plugin_pack_prompt(selected["pluginPacks"]),
             )
             if part
@@ -761,6 +769,7 @@ class ComposerContextService:
         """Build one fail-closed TurnStart contribution for input context."""
 
         run_context = _mapping(data.get("run_context"))
+        project_id = str(data.get("project_id") or run_context.get("project_id") or "").strip()
         requested = data.get("context_activations")
         if requested is None:
             requested = data.get("resolved_context_activations")
@@ -772,6 +781,7 @@ class ComposerContextService:
             workspace_dir=run_context.get("workspace_dir") or workspace,
             remote_device_ids=data.get("remote_device_ids") or (),
             context_activations=requested,
+            project_id=project_id,
             services=services,
             strict=True,
         )
@@ -785,19 +795,19 @@ class ComposerContextService:
             )
         parts.extend((
             self._build_mcp_prompt(selected["mcpServers"], services),
-            self._build_skills_prompt(selected["skills"], services),
+            self._build_skills_prompt(selected["skills"], services, project_id=project_id),
             self._build_plugin_pack_prompt(selected["pluginPacks"]),
             self._build_remote_prompt(state["remoteDeviceIds"], services),
         ))
         return "\n\n".join(part for part in parts if part).strip()
 
-    def context_state(self) -> dict[str, Any]:
+    def context_state(self, project_id: str = "") -> dict[str, Any]:
         """Preserve the existing `/api/context/state` response shape."""
 
         from cyrene.platform import settings_store
 
         workspace = self._projects.active_workspace() if self._projects is not None else ""
-        catalog = self.catalog()
+        catalog = self.catalog(project_id=project_id)
         resolved = self.default_input_context(workspace_dir=workspace)
         return {
             "soul_active": resolved["soulActive"],

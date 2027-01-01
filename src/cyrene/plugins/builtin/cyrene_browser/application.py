@@ -8,25 +8,29 @@ from cyrene.plugins.context import PluginApplicationContext
 
 from . import runtime
 from .live_service import BrowserLiveApplicationService
+from .user_events import BrowserUserEventBuffer
 
 
 class BrowserApplicationService(BrowserLiveApplicationService):
     """Browser capability published by the active Plugin pack."""
 
     def __init__(self, data_directory: str | Path) -> None:
-        super().__init__()
+        super().__init__(user_events=BrowserUserEventBuffer())
         self.data_directory = Path(data_directory).expanduser().resolve()
 
     async def shutdown(self) -> None:
+        self.user_events.clear_all()
         await runtime.close_session()
 
     async def prepare_data_reset(self) -> dict[str, bool]:
+        self.user_events.clear_all()
         result = await runtime.clear_browser_data(
             self.data_directory / "browser_profile"
         )
         return {"browser_logins": bool(result.get("ok"))}
 
     async def close_session(self, session_id: str) -> dict[str, object]:
+        self.user_events.clear_session(session_id)
         return await runtime.close_electron_browser_session(session_id)
 
     def has_active_round(self, session_id: str, round_id: str) -> bool:

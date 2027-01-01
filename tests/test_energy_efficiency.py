@@ -42,13 +42,11 @@ async def test_scheduler_uses_independent_maintenance_cadences(
         "scheduled_tasks",
         "assistant_revisit_draw",
         "plugin_registry_sync",
-        "behavior_learning",
         "steward",
         "short_term_cleanup",
         "soul_temporary_cleanup",
     }
     assert jobs["scheduled_tasks"].trigger.interval.total_seconds() == 60
-    assert jobs["behavior_learning"].trigger.interval.total_seconds() == 600
     assert jobs["steward"].trigger.interval.total_seconds() == 3600
     assert jobs["short_term_cleanup"].trigger.interval.total_seconds() == 86400
     assert jobs["soul_temporary_cleanup"].trigger.interval.total_seconds() == 86400
@@ -111,7 +109,6 @@ async def test_disabled_background_packs_are_not_scheduled_or_invoked(
     jobs = {job.id for job in scheduler.get_jobs()}
     assert "scheduled_tasks" not in jobs
     assert "proactive_heartbeat" not in jobs
-    assert "behavior_learning" not in jobs
     assert "steward" not in jobs
     assert "short_term_cleanup" not in jobs
     assert "soul_temporary_cleanup" not in jobs
@@ -122,7 +119,6 @@ async def test_disabled_background_packs_are_not_scheduled_or_invoked(
     for plugin_name, job_id in (
         ("schedule.tick", "scheduled_tasks"),
         ("proactive.heartbeat", "proactive_heartbeat"),
-        ("skills.learning.tick", "behavior_learning"),
         ("memory.steward.tick", "steward"),
         ("memory.short_term.cleanup", "short_term_cleanup"),
         ("soul.temporary.cleanup", "soul_temporary_cleanup"),

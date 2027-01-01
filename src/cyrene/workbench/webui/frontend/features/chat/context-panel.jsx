@@ -1,4 +1,5 @@
 import { workbenchServices } from "../../shared/runtime/services.jsx"
+import { lruMapSet } from "../../shared/runtime/lru-cache.mjs"
 import { PluginFrontendService, PluginView, pluginLocalizedField } from "../../platform/plugins.jsx"
 import { WBC_CHAT_MODEL_CHANGED_EVENT, WBC_ICONS, WORKBENCH_BUDGET_CODES, WorkbenchChatModel, useWbcEffect, useWbcRef, useWbcState, wbcAgentConnectionLabel, wbcAgentDisplayName, wbcChatAgent, wbcCompactNumber, wbcCurrentModel, wbcErrorText, wbcFormatTime, wbcIsBuiltinAgent, wbcModelAccessLabel, wbcModelContextLimit, wbcOpenAgentDetail, wbcStructuredEventSummary, wbcT, wbcUsageReported } from "../../workbench-chat.jsx"
 import { WBC_PROJECT_FILE_DRAFTS, WbcArtifactSplit, WbcBrowserSplit, WbcChangeSplit, WbcChatSplit, WbcMapPaneContent, WbcSubagentsTab, wbcChatArtifactFiles, wbcMapItemLabel, wbcProjectFileDraftKey } from "./split-pane.jsx"
@@ -67,6 +68,7 @@ function wbcCtxPct(ratio) {
 }
 
 var WBC_LIVE_CHAT_METRICS_CACHE = new Map();
+var WBC_CONTEXT_CACHE_LIMIT = 12;
 
 function useWbcLiveChatMetrics(chat, running) {
   var chatId = chat ? chat.id : "";
@@ -86,7 +88,7 @@ function useWbcLiveChatMetrics(chat, running) {
     var requestController = null;
     function storePayload(payload) {
       var nextData = { chatId: chatId, payload: payload };
-      WBC_LIVE_CHAT_METRICS_CACHE.set(chatId, nextData);
+      lruMapSet(WBC_LIVE_CHAT_METRICS_CACHE, chatId, nextData, WBC_CONTEXT_CACHE_LIMIT);
       setData(nextData);
     }
     function load() {
@@ -164,7 +166,7 @@ function useWbcLiveChatMetrics(chat, running) {
           nextPayload.ratio = nextLimit > 0 ? Number(nextPayload.ctxUsed || 0) / nextLimit : null;
         }
         var next = { chatId: chatId, payload: nextPayload };
-        WBC_LIVE_CHAT_METRICS_CACHE.set(chatId, next);
+        lruMapSet(WBC_LIVE_CHAT_METRICS_CACHE, chatId, next, WBC_CONTEXT_CACHE_LIMIT);
         return next;
       });
     }
@@ -232,7 +234,7 @@ function useWbcLiveContextBlocks(chat, running) {
         .then(function (payload) {
           if (!cancelled && revision === requestRevision && payload && !payload.error) {
             var next = { chatId: chatId, payload: payload };
-            WBC_CONTEXT_BLOCKS_CACHE.set(chatId, next);
+            lruMapSet(WBC_CONTEXT_BLOCKS_CACHE, chatId, next, WBC_CONTEXT_CACHE_LIMIT);
             setData(next);
           }
         })

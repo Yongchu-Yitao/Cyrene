@@ -366,21 +366,11 @@ if (window.CyrenePageLifecycle && window.CyrenePageLifecycle.isInvalidated()) {
 } else {
   var workbenchMountStartedAt = Date.now();
   var workbenchMountRetryKey = "cyrene-ui-service-load-retries";
-  function scheduleMainSurfacePrewarm() {
-    var schedule = typeof window.requestIdleCallback === "function"
-      ? function (fn) { window.requestIdleCallback(fn, { timeout: 4000 }); }
-      : function (fn) { window.setTimeout(fn, 1500); };
-    schedule(function () {
-      import("../workbench-memory.jsx").catch(function () {});
-      import("../workbench-schedule.jsx").catch(function () {});
-    });
-  }
   function mountWorkbenchPage() {
     var surface = readWorkbenchSurface();
     if (workbenchServicesReady(surface)) {
       try { sessionStorage.removeItem(workbenchMountRetryKey); } catch (error) {}
       workbenchReactRoot.render(<WorkbenchBootstrap />);
-      if (!surface) scheduleMainSurfacePrewarm();
       return;
     }
     if (Date.now() - workbenchMountStartedAt < 2500) {

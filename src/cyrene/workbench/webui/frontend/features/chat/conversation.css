@@ -2211,8 +2211,6 @@ button.wbc-attach-file:focus-visible {
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 7px;
   background: rgba(14, 15, 19, 0.68);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
   color: #f8fafc;
   font-size: calc(11px * var(--wb-ui-font-scale, 1));
   font-weight: 550;
@@ -2229,6 +2227,8 @@ button.wbc-attach-file:focus-visible {
 .wbc-inline-image:hover .wbc-inline-image-caption,
 .wbc-inline-image:focus-within .wbc-inline-image-caption {
   opacity: 1;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
   transform: translateY(0);
 }
 
@@ -2249,8 +2249,6 @@ button.wbc-attach-file:focus-visible {
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 999px;
   background: rgba(14, 15, 19, 0.74);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
-  backdrop-filter: blur(12px) saturate(140%);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
   opacity: 0;
   transform: translateY(-2px);
@@ -2261,6 +2259,8 @@ button.wbc-attach-file:focus-visible {
 .wbc-inline-image:hover > .wbc-inline-image-actions,
 .wbc-inline-image:focus-within > .wbc-inline-image-actions {
   opacity: 1;
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
   transform: translateY(0);
   pointer-events: auto;
 }

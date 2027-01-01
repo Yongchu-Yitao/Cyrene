@@ -1,17 +1,19 @@
 """FastAPI app factory and WebBot adapter for the scheduler."""
 
 import asyncio
+import gc
 import gzip
 import logging
 import os
 import re
 import time
 import zlib
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from cyrene.platform.dynamic_executor import DynamicThreadPoolExecutor
 
 import uvicorn
 from fastapi import FastAPI
@@ -215,7 +217,39 @@ class WebBot:
 def _configure_io_executor() -> None:
     loop = asyncio.get_running_loop()
     workers = max(32, min(64, (os.cpu_count() or 4) * 4))
-    loop.set_default_executor(ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cyrene-io"))
+    loop.set_default_executor(
+        DynamicThreadPoolExecutor(
+            min_workers=4,
+            max_workers=workers,
+            idle_timeout=60.0,
+            thread_name_prefix="cyrene-io",
+        )
+    )
+
+
+def _trim_backend_memory_sync() -> None:
+    """Release idle SQLite page caches and closed router stores back to the OS."""
+    from cyrene.platform.persistence.sqlite_pool import trim_pooled_connections as trim_platform_sqlite
+    from cyrene.workbench.chat.conversation_context_service import trim_cached_routers
+    from cyrene.workbench.core_adapter.chat_runtime import trim_shared_context_routers
+    from cyrene.workbench.persistence.schema import trim_pooled_connections as trim_workbench_sqlite
+
+    trim_platform_sqlite()
+    trim_workbench_sqlite()
+    trim_cached_routers()
+    trim_shared_context_routers()
+    gc.collect()
+
+
+async def _memory_maintenance_loop(interval_seconds: float = 120.0) -> None:
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await asyncio.to_thread(_trim_backend_memory_sync)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("Periodic memory maintenance skipped", exc_info=True)
 
 
 def _cleanup_project_workspaces_best_effort() -> None:
@@ -247,13 +281,21 @@ def create_app(
         _configure_io_executor()
         await plugin_application_host.startup()
         scheduler = getattr(_app.state, "plugin_background_scheduler", None)
+        maintenance_task: asyncio.Task[None] | None = None
         try:
             if scheduler is not None:
                 scheduler.start()
             await _start_workbench_chat_runs()
             _cleanup_project_workspaces_best_effort()
+            maintenance_task = asyncio.create_task(_memory_maintenance_loop())
             yield
         finally:
+            if maintenance_task is not None:
+                maintenance_task.cancel()
+                try:
+                    await maintenance_task
+                except asyncio.CancelledError:
+                    pass
             doctor = getattr(_app.state, "doctor_service", None)
             if doctor is not None:
                 await doctor.close()

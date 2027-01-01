@@ -65,8 +65,8 @@ class WorkspaceChangeService:
         self._index_users: dict[str, int] = {}
         self._idle_indexes: dict[str, asyncio.TimerHandle] = {}
         self._closing_indexes: set[asyncio.Task] = set()
-        self._idle_seconds = 300.0
-        self._max_idle_indexes = 8
+        self._idle_seconds = 120.0
+        self._max_idle_indexes = 2
 
     def _retain_index(self, key: str) -> WorkspaceSnapshotIndex:
         timer = self._idle_indexes.pop(key, None)

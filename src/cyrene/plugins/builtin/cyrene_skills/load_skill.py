@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from cyrene.core.plugin import PluginContext
-from cyrene.plugins.native_runtime import plugin_localized
+from cyrene.plugins.native_runtime import plugin_localized, run_context_value
 from .skills import load_skill
 from .definitions import get_native_tool_def
 
@@ -33,7 +33,8 @@ async def _tool_load_skill(
             },
             ensure_ascii=False,
         )
-    result = load_skill(skill_id)
+    project_id = str(run_context_value(context, "project_id") or "").strip() or None
+    result = load_skill(skill_id, project_id=project_id)
     if result is None:
         return json.dumps(
             {

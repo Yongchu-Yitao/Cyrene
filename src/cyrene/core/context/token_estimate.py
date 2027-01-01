@@ -20,10 +20,10 @@ def approx_token_count(text: Any) -> int:
     if not source:
         return 0
     # Bound entry count and retained payload size while covering long sessions.
-    if len(source) <= 16384:
+    if len(source) <= 1024:
         return _cached_token_count(source)
-    # Cache large repeated texts (system prompts, large Read outputs) by compact
-    # digest so repeated turns never rescan >16 KiB blobs or retain full strings.
+    # Cache larger repeated texts (system prompts, Read outputs) by compact
+    # digest so repeated turns never rescan blobs or retain multi-KB strings.
     key = (len(source), hashlib.blake2b(source.encode("utf-8", "surrogatepass"), digest_size=16).digest())
     cached = _LARGE_TOKEN_CACHE.get(key)
     if cached is not None:

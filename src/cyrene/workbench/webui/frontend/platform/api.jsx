@@ -1,3 +1,12 @@
+import { pruneTimedRecord } from "../shared/runtime/lru-cache.mjs"
+
+function storeRecentJson(cache, key, payload) {
+  var now = Date.now();
+  delete cache[key];
+  cache[key] = { at: now, payload: payload };
+  pruneTimedRecord(cache, key, 48, 15000, now);
+}
+
 // Workbench unified fetch wrapper — configurable request timeout (AbortController)
 // + normalized errors + non-blocking toast on failure.
 //
@@ -236,9 +245,7 @@ var WorkbenchAPI = (function () {
           error.payload = payload;
           throw error;
         }
-        if (cacheKey) {
-          jsonRecent[cacheKey] = { at: Date.now(), payload: clonePayload(payload) };
-        }
+        if (cacheKey) storeRecentJson(jsonRecent, cacheKey, clonePayload(payload));
         return payload;
       }).then(function (payload) {
         if (typeof response.__workbenchRequestDone === "function") response.__workbenchRequestDone();

@@ -1955,15 +1955,12 @@ async def test_browser_key_tools_are_registered_main_only():
         assert by_name[name].metadata.get("main_only") is True
 
 
-async def test_browser_key_tools_in_high_risk_replay_list():
-    from cyrene.plugins.builtin.cyrene_skills.replay import HIGH_RISK_TOOLS
+async def test_browser_user_events_tool_owned_by_browser_pack():
+    from cyrene.plugins.builtin.cyrene_browser import plugin_pack
 
-    assert {
-        "browser_key_press",
-        "browser_key_down",
-        "browser_key_up",
-        "browser_key_type",
-    } <= HIGH_RISK_TOOLS
+    by_name = {plugin.name: plugin for plugin in plugin_pack.plugins}
+    assert "browser_user_events" in by_name
+    assert by_name["browser_user_events"].metadata.get("main_only") is True
 
 
 async def test_browser_key_electron_rpc_routing_and_frames(monkeypatch):

@@ -8,6 +8,7 @@ import shutil
 import logging
 import sqlite3
 import threading
+import time
 import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -71,6 +72,7 @@ def _make_tree_plugin_active(router: ContextStoreRouter, tree_id: str) -> Callab
 class _CachedTree:
     store: ContextTreeStore
     users: int = 0
+    last_used: float = 0.0
 
 
 class _TreeHookPersistence:
@@ -165,7 +167,7 @@ class ContextStoreRouter:
         directory: str | Path,
         *,
         clock: Clock = utc_now,
-        max_open_trees: int = 32,
+        max_open_trees: int = 24,
         plugins: Mapping[str, HookPlugin] | None = None,
         token_counter: TokenCounter = default_token_counter,
         token_limit: int = 0,
@@ -421,12 +423,63 @@ class ContextStoreRouter:
             if self._closed:
                 store.close()
                 raise ContextError("context store router is closed")
-            cached = _CachedTree(store)
+            cached = _CachedTree(store, last_used=time.monotonic())
             self._cache[tree_id] = cached
             self._cache.move_to_end(tree_id)
         finally:
             self._condition.notify_all()
         return cached
+
+    def trim_idle_stores(
+        self,
+        *,
+        idle_seconds: float = 120.0,
+        keep_recent: int = 4,
+    ) -> int:
+        """Close idle cached tree stores and shrink SQLite page caches."""
+        now = time.monotonic()
+        to_close: list[ContextTreeStore] = []
+        to_shrink: list[ContextTreeStore] = []
+        with self._condition:
+            if self._closed:
+                return 0
+            try:
+                self._index.execute("PRAGMA shrink_memory")
+            except sqlite3.Error:
+                pass
+            idle_candidates = [
+                (tree_id, entry)
+                for tree_id, entry in self._cache.items()
+                if entry.users == 0 and tree_id not in self._deleting
+            ]
+            # OrderedDict keeps most-recently-used entries at the tail.
+            protected = (
+                {tid for tid, _ in idle_candidates[-keep_recent:]}
+                if keep_recent > 0
+                else set()
+            )
+            for tree_id, entry in idle_candidates:
+                if (
+                    tree_id not in protected
+                    and (now - entry.last_used) >= idle_seconds
+                ):
+                    self._cache.pop(tree_id, None)
+                    to_close.append(entry.store)
+                else:
+                    to_shrink.append(entry.store)
+        for store in to_close:
+            try:
+                store.close()
+            except Exception:
+                pass
+        for store in to_shrink:
+            try:
+                with store._lock:
+                    if not store._closed:
+                        store._connection.execute("PRAGMA shrink_memory")
+            except Exception:
+                pass
+        return len(to_close)
 
     def _evict_locked(self) -> None:
         while len(self._cache) > self._max_open_trees:
@@ -464,12 +517,14 @@ class ContextStoreRouter:
                 raise TreeNotFoundError(f"context tree is being deleted: {tree_id}")
             cached = self._open_store_locked(tree_id)
             cached.users += 1
+            cached.last_used = time.monotonic()
             self._evict_locked()
         try:
             yield cached.store
         finally:
             with self._condition:
                 cached.users -= 1
+                cached.last_used = time.monotonic()
                 if self._closed and cached.users == 0:
                     current = self._cache.get(tree_id)
                     if current is cached:
@@ -530,7 +585,7 @@ class ContextStoreRouter:
                             "INSERT INTO context_tree_index(tree_id, root_id, database_path, created_at) VALUES (?, ?, ?, ?)",
                             (tree_id, root_id, str(relative_path), store.tree.created_at.isoformat()),
                         )
-                    self._cache[tree_id] = _CachedTree(store)
+                    self._cache[tree_id] = _CachedTree(store, last_used=time.monotonic())
                     self._cache.move_to_end(tree_id)
                     hooks = HookSet(tree_id, root_id, _TreeHookPersistence(self, tree_id), _plugins_for_tree(self, tree_id))
                     self._hook_sets[tree_id] = hooks

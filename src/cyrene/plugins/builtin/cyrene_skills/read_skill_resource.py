@@ -6,7 +6,11 @@ import json
 from typing import Any
 
 from cyrene.core.plugin import PluginContext
-from cyrene.plugins.native_runtime import plugin_language, plugin_localized
+from cyrene.plugins.native_runtime import (
+    plugin_language,
+    plugin_localized,
+    run_context_value,
+)
 from .skills import read_skill_resource
 from .definitions import get_native_tool_def
 
@@ -34,9 +38,11 @@ async def _tool_read_skill_resource(
             },
             ensure_ascii=False,
         )
+    project_id = str(run_context_value(context, "project_id") or "").strip() or None
     result = read_skill_resource(
         skill_id,
         resource_path,
+        project_id=project_id,
         language=plugin_language(context),
     )
     result["scope"] = "current_agent_task"

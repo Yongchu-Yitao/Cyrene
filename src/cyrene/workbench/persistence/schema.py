@@ -8,7 +8,6 @@ import os
 import sqlite3
 import threading
 import time
-import weakref
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -163,68 +162,38 @@ _SCHEMA_READY: set[str] = set()
 _SCHEMA_RAW_PATHS: dict[str, str] = {}
 
 _REAL_SQLITE_CONNECT = sqlite3.connect
-_POOL_MAX_PER_THREAD = 8
-_POOL_LOCAL = threading.local()
-_ALL_POOLS_LOCK = threading.Lock()
+_POOL_MAX_PER_DB = 6
+_POOL_MAX_DBS = 16
+_POOL_IDLE_TTL_SECONDS = 60.0
+_SHARED_POOLS_LOCK = threading.Lock()
+_SHARED_POOLS: OrderedDict[str, list["_PoolSlot"]] = OrderedDict()
 
 
 class _PoolSlot:
-    __slots__ = ("conn", "identity", "busy_timeout_ms")
+    __slots__ = ("conn", "identity", "busy_timeout_ms", "last_used")
 
     def __init__(self, conn: sqlite3.Connection, identity: tuple[int, int], busy_timeout_ms: int) -> None:
         self.conn = conn
         self.identity = identity
         self.busy_timeout_ms = busy_timeout_ms
+        self.last_used = time.monotonic()
 
 
-def _drain_pool_dict(
-    pool_lock: threading.Lock,
-    pool: OrderedDict[str, _PoolSlot],
-    target: str = "",
-) -> None:
-    to_close: list[sqlite3.Connection] = []
-    with pool_lock:
-        if target:
-            slot = pool.pop(target, None)
-            if slot is not None:
-                to_close.append(slot.conn)
-        else:
-            while pool:
-                _k, slot = pool.popitem(last=False)
-                to_close.append(slot.conn)
-    for conn in to_close:
+def _close_pool_slots(slots: list[_PoolSlot]) -> None:
+    for slot in slots:
         try:
-            conn.close()
+            slot.conn.close()
         except Exception:
             pass
 
 
-class _ThreadPoolHolder:
-    """Per-thread SQLite pool state; auto-closes connections when the owning thread exits."""
-
-    __slots__ = ("lock", "pool", "checked_out", "_finalizer", "__weakref__")
-
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.pool: OrderedDict[str, _PoolSlot] = OrderedDict()
-        self.checked_out: set[str] = set()
-        # Capture only (lock, pool), never self, so GC collects this holder on thread exit.
-        self._finalizer = weakref.finalize(self, _drain_pool_dict, self.lock, self.pool)
-
-
-_ALL_POOLS: weakref.WeakSet[_ThreadPoolHolder] = weakref.WeakSet()
-
-
 class _PooledSQLiteConnection:
-    """Thin proxy returning a thread-local WAL connection to its pool on close()."""
+    """Thin proxy returning a shared WAL connection to its bounded pool on close()."""
 
     __slots__ = (
         "_conn",
         "_key",
         "_slot",
-        "_pool_lock",
-        "_pool",
-        "_checked_out",
         "_pooled",
         "_closed",
         "_dirty_authorizer",
@@ -235,18 +204,12 @@ class _PooledSQLiteConnection:
         self,
         slot: _PoolSlot,
         key: str,
-        pool_lock: threading.Lock,
-        pool: OrderedDict[str, _PoolSlot],
-        checked_out: set[str],
         *,
         pooled: bool,
     ) -> None:
         self._conn = slot.conn
         self._slot = slot
         self._key = key
-        self._pool_lock = pool_lock
-        self._pool = pool
-        self._checked_out = checked_out
         self._pooled = pooled
         self._closed = False
         self._dirty_authorizer = False
@@ -320,7 +283,6 @@ class _PooledSQLiteConnection:
             except Exception:
                 pass
             return
-        self._checked_out.discard(self._key)
         try:
             if conn.in_transaction:
                 conn.rollback()
@@ -336,44 +298,98 @@ class _PooledSQLiteConnection:
             except Exception:
                 pass
             return
-        evicted: sqlite3.Connection | None = None
-        with self._pool_lock:
-            existing = self._pool.pop(self._key, None)
-            if existing is not None and existing.conn is not conn:
-                try:
-                    existing.conn.close()
-                except Exception:
-                    pass
-            self._pool[self._key] = self._slot
-            if len(self._pool) > _POOL_MAX_PER_THREAD:
-                _old_key, old_slot = self._pool.popitem(last=False)
-                evicted = old_slot.conn
-        if evicted is not None:
+        if _stat_identity(self._key) != self._slot.identity:
             try:
-                evicted.close()
+                conn.close()
             except Exception:
                 pass
+            return
+        self._slot.last_used = time.monotonic()
+        evicted: list[_PoolSlot] = []
+        with _SHARED_POOLS_LOCK:
+            bucket = _SHARED_POOLS.get(self._key)
+            if bucket is None:
+                bucket = []
+                _SHARED_POOLS[self._key] = bucket
+            else:
+                _SHARED_POOLS.move_to_end(self._key)
+            if len(bucket) < _POOL_MAX_PER_DB:
+                bucket.append(self._slot)
+            else:
+                evicted.append(self._slot)
+            while len(_SHARED_POOLS) > _POOL_MAX_DBS:
+                _old_key, old_bucket = _SHARED_POOLS.popitem(last=False)
+                evicted.extend(old_bucket)
+        if evicted:
+            _close_pool_slots(evicted)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._conn, name)
 
 
-def _thread_pool() -> tuple[threading.Lock, OrderedDict[str, _PoolSlot], set[str]]:
-    holder = getattr(_POOL_LOCAL, "holder", None)
-    if holder is None:
-        holder = _ThreadPoolHolder()
-        _POOL_LOCAL.holder = holder
-        with _ALL_POOLS_LOCK:
-            _ALL_POOLS.add(holder)
-    return holder.lock, holder.pool, holder.checked_out
-
-
 def close_pooled_connections(db_path: str | Path | None = None) -> None:
     target = str(Path(db_path).expanduser().resolve()) if db_path else ""
-    with _ALL_POOLS_LOCK:
-        holders = list(_ALL_POOLS)
-    for holder in holders:
-        _drain_pool_dict(holder.lock, holder.pool, target)
+    to_close: list[_PoolSlot] = []
+    with _SHARED_POOLS_LOCK:
+        if target:
+            to_close.extend(_SHARED_POOLS.pop(target, ()))
+        else:
+            while _SHARED_POOLS:
+                _key, bucket = _SHARED_POOLS.popitem(last=False)
+                to_close.extend(bucket)
+    _close_pool_slots(to_close)
+
+
+def trim_pooled_connections(
+    *,
+    idle_seconds: float = _POOL_IDLE_TTL_SECONDS,
+    keep_per_db: int = 1,
+) -> int:
+    """Close idle workbench SQLite connections and shrink page caches on kept ones."""
+    now = time.monotonic()
+    to_close: list[_PoolSlot] = []
+    borrowed: list[tuple[str, _PoolSlot]] = []
+    with _SHARED_POOLS_LOCK:
+        empty_keys: list[str] = []
+        for key, slots in _SHARED_POOLS.items():
+            kept: list[_PoolSlot] = []
+            for idx, slot in enumerate(slots):
+                from_tail = len(slots) - 1 - idx
+                if from_tail < keep_per_db and (now - slot.last_used) < max(idle_seconds * 5.0, 300.0):
+                    kept.append(slot)
+                elif (now - slot.last_used) >= idle_seconds:
+                    to_close.append(slot)
+                else:
+                    kept.append(slot)
+            if kept:
+                for slot in kept:
+                    borrowed.append((key, slot))
+                slots.clear()
+            else:
+                empty_keys.append(key)
+        for key in empty_keys:
+            _SHARED_POOLS.pop(key, None)
+    _close_pool_slots(to_close)
+    reinsert: list[tuple[str, _PoolSlot]] = []
+    failed: list[_PoolSlot] = []
+    for key, slot in borrowed:
+        try:
+            slot.conn.execute("PRAGMA shrink_memory")
+            reinsert.append((key, slot))
+        except Exception:
+            failed.append(slot)
+    _close_pool_slots(failed)
+    overflow: list[_PoolSlot] = []
+    if reinsert:
+        with _SHARED_POOLS_LOCK:
+            for key, slot in reinsert:
+                bucket = _SHARED_POOLS.setdefault(key, [])
+                if len(bucket) < _POOL_MAX_PER_DB:
+                    bucket.append(slot)
+                else:
+                    overflow.append(slot)
+    _close_pool_slots(overflow)
+    return len(to_close)
 
 
 close_all_pools = close_pooled_connections
@@ -470,52 +486,56 @@ def _ensure_schema_key(db_path: str | Path) -> tuple[str, tuple[int, int] | None
             if delay:
                 time.sleep(delay)
             try:
-                with sqlite3.connect(path, timeout=5) as conn:
-                    conn.execute("PRAGMA busy_timeout = 5000")
-                    if conn.execute("PRAGMA page_count").fetchone()[0] == 0:
-                        conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
-                    conn.execute("PRAGMA journal_mode = WAL")
-                    conn.execute("PRAGMA synchronous = NORMAL")
-                    conn.execute("PRAGMA journal_size_limit = 67108864")
-                    # Include BEGIN in the script: sqlite3.executescript()
-                    # otherwise commits a pending transaction before running.
-                    # IMMEDIATE serializes schema inspection and ALTER TABLE
-                    # across both threads and processes.
-                    conn.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
-                    chat_columns = {
-                        str(row[1])
-                        for row in conn.execute("PRAGMA table_info(workbench_chats)")
-                    }
-                    if "summary_json" not in chat_columns:
+                raw_conn = sqlite3.connect(path, timeout=5)
+                try:
+                    with raw_conn as conn:
+                        conn.execute("PRAGMA busy_timeout = 5000")
+                        if conn.execute("PRAGMA page_count").fetchone()[0] == 0:
+                            conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                        conn.execute("PRAGMA journal_mode = WAL")
+                        conn.execute("PRAGMA synchronous = NORMAL")
+                        conn.execute("PRAGMA journal_size_limit = 67108864")
+                        # Include BEGIN in the script: sqlite3.executescript()
+                        # otherwise commits a pending transaction before running.
+                        # IMMEDIATE serializes schema inspection and ALTER TABLE
+                        # across both threads and processes.
+                        conn.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+                        chat_columns = {
+                            str(row[1])
+                            for row in conn.execute("PRAGMA table_info(workbench_chats)")
+                        }
+                        if "summary_json" not in chat_columns:
+                            conn.execute(
+                                "ALTER TABLE workbench_chats "
+                                "ADD COLUMN summary_json TEXT NOT NULL DEFAULT '{}'"
+                            )
                         conn.execute(
-                            "ALTER TABLE workbench_chats "
-                            "ADD COLUMN summary_json TEXT NOT NULL DEFAULT '{}'"
+                            "CREATE INDEX IF NOT EXISTS idx_workbench_chats_parent_side "
+                            "ON workbench_chats(json_extract(payload_json, '$.parentChatId')) "
+                            "WHERE json_extract(payload_json, '$.kind') = 'side-chat'"
                         )
-                    conn.execute(
-                        "CREATE INDEX IF NOT EXISTS idx_workbench_chats_parent_side "
-                        "ON workbench_chats(json_extract(payload_json, '$.parentChatId')) "
-                        "WHERE json_extract(payload_json, '$.kind') = 'side-chat'"
-                    )
-                    _ensure_inbox_schema(conn)
-                    conn.execute(
-                        "UPDATE workbench_conversation_commit_outbox "
-                        "SET status = 'pending' WHERE status = 'running'"
-                    )
-                    outbox_cutoff = (
-                        datetime.now(timezone.utc)
-                        - timedelta(days=_INBOX_DURABLE_RETENTION_DAYS)
-                    ).isoformat()
-                    conn.execute(
-                        "DELETE FROM workbench_conversation_commit_outbox "
-                        "WHERE status = 'completed' AND completed_at < ?",
-                        (outbox_cutoff,),
-                    )
-                    conn.commit()
-                    if (
-                        conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
-                        and conn.execute("PRAGMA freelist_count").fetchone()[0] > 1024
-                    ):
-                        conn.execute("PRAGMA incremental_vacuum(4096)")
+                        _ensure_inbox_schema(conn)
+                        conn.execute(
+                            "UPDATE workbench_conversation_commit_outbox "
+                            "SET status = 'pending' WHERE status = 'running'"
+                        )
+                        outbox_cutoff = (
+                            datetime.now(timezone.utc)
+                            - timedelta(days=_INBOX_DURABLE_RETENTION_DAYS)
+                        ).isoformat()
+                        conn.execute(
+                            "DELETE FROM workbench_conversation_commit_outbox "
+                            "WHERE status = 'completed' AND completed_at < ?",
+                            (outbox_cutoff,),
+                        )
+                        conn.commit()
+                        if (
+                            conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+                            and conn.execute("PRAGMA freelist_count").fetchone()[0] > 1024
+                        ):
+                            conn.execute("PRAGMA incremental_vacuum(4096)")
+                finally:
+                    raw_conn.close()
                 break
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower() or attempt == 5:
@@ -541,8 +561,8 @@ def _open_raw_connection(path: str, busy_timeout_ms: int) -> sqlite3.Connection:
     conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA temp_store = MEMORY")
-    conn.execute("PRAGMA cache_size = -16000")
-    conn.execute("PRAGMA mmap_size = 268435456")
+    conn.execute("PRAGMA cache_size = -4000")
+    conn.execute("PRAGMA mmap_size = 33554432")
     conn.execute("PRAGMA journal_size_limit = 67108864")
     return conn
 
@@ -555,35 +575,29 @@ def _connect(db_path: str | Path, *, busy_timeout_ms: int = 30000) -> Any:
         conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute("PRAGMA temp_store = MEMORY")
         return conn
-    pool_lock, pool, checked_out = _thread_pool()
-    if cache_key not in checked_out:
-        stale: sqlite3.Connection | None = None
-        slot: _PoolSlot | None = None
-        with pool_lock:
-            existing = pool.pop(cache_key, None)
-            if existing is not None:
-                if existing.identity == identity:
-                    slot = existing
-                else:
-                    stale = existing.conn
-        if stale is not None:
-            try:
-                stale.close()
-            except Exception:
-                pass
-        if slot is None:
-            slot = _PoolSlot(_open_raw_connection(cache_key, busy_timeout_ms), identity, busy_timeout_ms)
-        elif slot.busy_timeout_ms != busy_timeout_ms:
-            slot.conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
-            slot.busy_timeout_ms = busy_timeout_ms
-        checked_out.add(cache_key)
-        return _PooledSQLiteConnection(
-            slot, cache_key, pool_lock, pool, checked_out, pooled=True,
-        )
-    slot = _PoolSlot(_open_raw_connection(cache_key, busy_timeout_ms), identity, busy_timeout_ms)
-    return _PooledSQLiteConnection(
-        slot, cache_key, pool_lock, pool, checked_out, pooled=False,
-    )
+    now = time.monotonic()
+    stale: list[_PoolSlot] = []
+    slot: _PoolSlot | None = None
+    with _SHARED_POOLS_LOCK:
+        bucket = _SHARED_POOLS.get(cache_key)
+        if bucket:
+            _SHARED_POOLS.move_to_end(cache_key)
+            while bucket:
+                candidate = bucket.pop()
+                if candidate.identity == identity and (now - candidate.last_used) <= _POOL_IDLE_TTL_SECONDS:
+                    slot = candidate
+                    break
+                stale.append(candidate)
+            if not bucket:
+                _SHARED_POOLS.pop(cache_key, None)
+    if stale:
+        _close_pool_slots(stale)
+    if slot is None:
+        slot = _PoolSlot(_open_raw_connection(cache_key, busy_timeout_ms), identity, busy_timeout_ms)
+    elif slot.busy_timeout_ms != busy_timeout_ms:
+        slot.conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+        slot.busy_timeout_ms = busy_timeout_ms
+    return _PooledSQLiteConnection(slot, cache_key, pooled=True)
 
 
 REAL_SQLITE_CONNECT = _REAL_SQLITE_CONNECT

@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from cyrene.core.plugin import PluginContext
-from cyrene.plugins.native_runtime import plugin_localized
+from cyrene.plugins.native_runtime import plugin_localized, run_context_value
 from .definitions import get_native_tool_def
 from .skills import build_skills, uninstall_skill
 
@@ -32,7 +32,7 @@ async def _tool_uninstall_skill(
             },
             ensure_ascii=False,
         )
-    skills = build_skills()
+    skills = build_skills(project_id=str(run_context_value(context, "project_id") or ""))
     match = None
     for s in skills:
         if s.get("id") == skill_id or s.get("name", "").lower() == skill_id.lower():

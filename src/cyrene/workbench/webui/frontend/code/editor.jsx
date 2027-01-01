@@ -1,4 +1,3 @@
-import { Compartment, EditorState } from "@codemirror/state";
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
 import { workbenchServices } from "../shared/runtime/services.jsx";
@@ -132,8 +131,8 @@ function createEditorSelectionApi(viewRef, hostRef) {
     useEffect(function () {
       if (!codeAvailable || !hostRef.current) return undefined;
       if (!runtime) return undefined;
-      var themeCompartment = new Compartment();
-      var languageCompartment = new Compartment();
+      var themeCompartment = new runtime.Compartment();
+      var languageCompartment = new runtime.Compartment();
       themeCompartmentRef.current = themeCompartment;
       languageCompartmentRef.current = languageCompartment;
       var saveBinding = {
@@ -145,7 +144,7 @@ function createEditorSelectionApi(viewRef, hostRef) {
         },
       };
       var view = runtime.createCodeMirrorView({
-        EditorState: EditorState,
+        EditorState: runtime.EditorState,
         doc: valueRef.current,
         dark: isDark(),
         lang: languageName(props.file),

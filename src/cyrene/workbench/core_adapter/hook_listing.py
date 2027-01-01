@@ -6,6 +6,7 @@ import logging
 import json
 import sqlite3
 from collections.abc import Mapping
+from contextlib import closing
 from datetime import datetime
 from typing import Any
 
@@ -118,7 +119,7 @@ def runtime_hook_listing(db_path: str, *, strict: bool = False) -> list[dict[str
     if not index_path.is_file():
         return []
     try:
-        with sqlite3.connect(f"file:{index_path}?mode=ro", uri=True) as index:
+        with closing(sqlite3.connect(f"file:{index_path}?mode=ro", uri=True)) as index:
             rows = index.execute(
                 "SELECT tree_id, database_path FROM context_tree_index "
                 "ORDER BY created_at DESC, tree_id DESC"
@@ -140,7 +141,7 @@ def runtime_hook_listing(db_path: str, *, strict: bool = False) -> list[dict[str
         if context_root_resolved not in tree_path.parents or not tree_path.is_file():
             continue
         try:
-            with sqlite3.connect(f"file:{tree_path}?mode=ro", uri=True) as tree:
+            with closing(sqlite3.connect(f"file:{tree_path}?mode=ro", uri=True)) as tree:
                 tree.row_factory = sqlite3.Row
                 records = tree.execute(
                     "SELECT hook_id, event, plugin_id, root_only, matcher, "
@@ -284,7 +285,7 @@ def update_runtime_hook(
     context_root_resolved = context_root.resolve()
     index_path = context_root / "index.sqlite3"
     updated = 0
-    with sqlite3.connect(f"file:{index_path}?mode=ro", uri=True) as index:
+    with closing(sqlite3.connect(f"file:{index_path}?mode=ro", uri=True)) as index:
         rows = index.execute(
             "SELECT database_path FROM context_tree_index ORDER BY created_at DESC"
         ).fetchall()
@@ -295,7 +296,7 @@ def update_runtime_hook(
             continue
         tree_paths.append(tree_path)
         if new_hook_id != normalized_id:
-            with sqlite3.connect(f"file:{tree_path}?mode=ro", uri=True) as tree:
+            with closing(sqlite3.connect(f"file:{tree_path}?mode=ro", uri=True)) as tree:
                 conflict = tree.execute(
                     "SELECT 1 FROM hook_bindings WHERE hook_id = ? LIMIT 1",
                     (new_hook_id,),
@@ -307,7 +308,7 @@ def update_runtime_hook(
         normalized_config, ensure_ascii=False, separators=(",", ":")
     )
     for tree_path in tree_paths:
-        with sqlite3.connect(tree_path) as tree:
+        with closing(sqlite3.connect(tree_path)) as tree_conn, tree_conn as tree:
             record = tree.execute(
                 "SELECT 1 FROM hook_bindings WHERE hook_id = ? AND event = ? AND plugin_id = ?",
                 (normalized_id, event, plugin_id),

@@ -1377,3 +1377,130 @@ def test_conversation_context_subagents_collapses_broadcasts_and_projects_metada
         assert payload["messages"][1]["type"] == "user"
 
     run(scenario())
+
+
+def test_broadcast_records_all_target_platform_registry_and_guidance_routing(tmp_path, monkeypatch):
+    from cyrene.platform.subagent_registry import active_subagent_manager
+
+    async def scenario() -> None:
+        monkeypatch.setattr(inbox, "INBOX_DIR", tmp_path / "inbox")
+        plugin_directory = tmp_path / "plugin_impl"
+        copy_subagent_pack(plugin_directory)
+        events: list[dict] = []
+
+        async def model(arguments, context):
+            if context.data.get("model_call_kind") == "permission":
+                return allow()
+            return answer("ok")
+
+        session = AgentSession(
+            tmp_path / "data",
+            tmp_path / "workspace",
+            plugin_directory,
+            tree_id="disc-reg-broadcast",
+            registry=model_registry(model),
+            plugin_context_data={
+                "session_id": "disc-reg-broadcast",
+                "runtime_event_writer": lambda payload: events.append(dict(payload)),
+            },
+        )
+        manager = session.plugin_services["subagents"]
+        try:
+            # Even when loaded from plugin_impl via spec_from_file_location,
+            # core platform registry resolves the exact live manager instance!
+            assert active_subagent_manager("disc-reg-broadcast") is manager
+
+            session.submit("seed", run_id="r-bcast")
+            await session.drain()
+            await manager.spawn(
+                "main", "p_alpha", "Alpha prompt", mode="discussion", role="participant", discussion_id="open_room"
+            )
+            await manager.spawn(
+                "main", "p_beta", "Beta prompt", mode="discussion", role="participant", discussion_id="open_room"
+            )
+            await manager.spawn(
+                "main", "p_gamma", "Gamma prompt", mode="discussion", role="participant", discussion_id="open_room"
+            )
+            assert manager.has_live_discussion("open_room") is True
+
+            # Broadcast must record to="all" and type="broadcast" (never p_beta)
+            # and emit ONE agent_comm broadcast event.
+            await manager.broadcast("p_alpha", "Public claim to the whole room", effect_key="bc1")
+            transcript = manager.query()["discussions"][0]["transcript"]
+            bcast_entries = [m for m in transcript if m.get("from") == "p_alpha"]
+            assert len(bcast_entries) == 1
+            assert bcast_entries[0]["to"] == "all"
+            assert bcast_entries[0]["type"] == "broadcast"
+            bcast_events = [e for e in events if e.get("type") == "agent_comm" and e.get("from") == "p_alpha"]
+            assert len(bcast_events) == 1
+            assert bcast_events[0]["to"] == "all"
+            assert bcast_events[0]["msg_type"] == "broadcast"
+
+            # Main-chat guidance during active discussion forwards as a single
+            # user message to the discussion room.
+            # Fail after one successful delivery, then replay both the partial
+            # and the complete operation with the same effect key.
+            send = inbox.send_message
+
+            async def fail_second(sender, target, *args, **kwargs):
+                if sender == "user" and target == "p_beta":
+                    raise RuntimeError("transient delivery failure")
+                return await send(sender, target, *args, **kwargs)
+
+            prompt = "Please discuss trade policy next"
+            with monkeypatch.context() as patch:
+                patch.setattr(inbox, "send_message", fail_second)
+                partial = await manager.broadcast_user_guidance(prompt, effect_key="g1")
+                assert "open_room" in partial["errors"]
+            first = await manager.broadcast_user_guidance(prompt, effect_key="g1")
+            retried = await manager.broadcast_user_guidance(prompt, effect_key="g1")
+            assert first == retried
+            assert set(first["delivered"]) == {"p_alpha", "p_beta", "p_gamma"}
+            for agent_id in first["delivered"]:
+                messages = await inbox.read_messages(agent_id, mark_read=False, session_id="disc-reg-broadcast")
+                assert len([m for m in messages if m["from"] == "user" and prompt in m["content"]]) == 1
+            assert len([e for e in events if e.get("type") == "agent_comm" and e.get("from") == "user"]) == 1
+            transcript_after = manager.query()["discussions"][0]["transcript"]
+            user_entries = [m for m in transcript_after if m.get("from") == "user"]
+            assert len(user_entries) == 1
+            assert user_entries[0]["to"] == "all"
+            assert user_entries[0]["type"] == "user"
+            assert "trade policy" in user_entries[0]["content"]
+
+            await manager.spawn(
+                "main", "other_peer", "Other prompt", mode="discussion", discussion_id="second_room"
+            )
+            for key in ("owner-effect", "owner-effect", ""):
+                result = await manager.broadcast("main", "New evidence", effect_key=key)
+                assert set(result["delivered"]) == {"p_alpha", "p_beta", "p_gamma", "other_peer"}
+            rooms = manager.query()["discussions"]
+            assert len(rooms) == 2
+            for room in rooms:
+                entries = [entry for entry in room["transcript"] if entry["from"] == "main"]
+                assert len(entries) == 2
+                assert all(entry["to"] == "all" and entry["type"] == "broadcast" for entry in entries)
+        finally:
+            session.close()
+        assert active_subagent_manager("disc-reg-broadcast") is None
+
+    run(scenario())
+
+
+def test_discussion_defaults_match_plugin_remote_and_workbench(monkeypatch):
+    from types import SimpleNamespace
+    from cyrene.plugins.builtin import cyrene_subagent
+    from cyrene.plugins.builtin.cyrene_remote.commands import _REMOTE_SETTING_FIELDS
+    from cyrene.plugins.builtin.cyrene_subagent import contracts
+
+    monkeypatch.setattr(contracts.settings_store, "get", lambda key, default=None: default)
+    limits = contracts.DiscussionLimits.current()
+    services = {}
+    cyrene_subagent.application_setup(SimpleNamespace(expose_frontend=lambda _: None, provide=services.__setitem__))
+    plugin = {spec.key: spec.default for spec in services["subagent_settings"].specs}
+    remote = {field["key"]: field["default"] for field in _REMOTE_SETTING_FIELDS}
+    frontend = CANONICAL_PLUGIN_DIRECTORY.parents[1] / "workbench/webui/frontend/settings-overlay.jsx"
+    overlay = frontend.read_text(encoding="utf-8")
+    for field, expected in (("max_rounds", 12), ("max_messages_per_agent", 10), ("max_total_messages", 60)):
+        key = f"subagent_discussion_{field}"
+        assert getattr(limits, field) == plugin[key] == remote[key] == expected
+        assert f"{key}: {expected}," in overlay

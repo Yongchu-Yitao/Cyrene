@@ -39,4 +39,8 @@ def test_changes_event_keeps_the_tab_available_across_panel_unmounts() -> None:
     )[1].split('window.addEventListener("workbench:workspace-changes"', 1)[0]
     assert "wbcPublishConversationChanges(chatId, { ...current, hasChanges: true })" in event_handler
     assert "wbcScheduleConversationChangesRefresh(chatId)" in event_handler
-    assert "wbcConversationChangesCache.delete" not in store
+    unsubscribe = store.split("function wbcSubscribeConversationChanges", 1)[1].split(
+        "function wbcNormalizeConversationChanges", 1
+    )[0]
+    assert "wbcConversationChangesCache.delete" not in unsubscribe
+    assert "!wbcConversationChangesListeners.has(candidate)" in store

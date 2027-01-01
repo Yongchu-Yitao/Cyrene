@@ -1940,15 +1940,18 @@ def test_project_text_files_use_codemirror_with_live_markdown_and_conflict_contr
     )
     package = json.loads((root / "src" / "cyrene" / "workbench" / "webui" / "package.json").read_text(encoding="utf-8"))
 
+    editor_runtime = (
+        root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "code" / "codemirror-runtime.mjs"
+    ).read_text(encoding="utf-8")
     assert "@codemirror/view" in package["dependencies"]
     assert "@codemirror/lang-markdown" in package["dependencies"]
     assert "turndown" in package["dependencies"]
     assert "turndown-plugin-gfm" in package["dependencies"]
-    assert 'import { Compartment, EditorState } from "@codemirror/state";' in editor
+    assert 'export { Compartment, EditorState } from "@codemirror/state";' in editor_runtime
     assert "root.CyreneCodeMirror = Object.freeze({" in editor
     assert "Editor: Editor," in editor
     assert 'key: "Mod-s"' in editor
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.2">' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.3">' in index
     assert 'import "../code/editor.jsx"' in (
         root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx"
     ).read_text(encoding="utf-8")
@@ -2226,42 +2229,48 @@ def test_memory_detail_uses_shared_floating_card_and_animated_accordion():
     assert "font-size: calc(13px * var(--wb-ui-font-scale, 1));" in empty_text_css
     assert "font-weight: 620;" in empty_text_css
     assert "grid-template-rows: 0fr;" in panel_css
-    assert "grid-template-rows 180ms cubic-bezier(.2, .8, .2, 1)" in panel_css
-    assert "overflow: hidden;" in list_css
-    assert "flex: 1 1 auto;" in open_css
+    assert "grid-template-rows 220ms cubic-bezier(.2, .9, .25, 1)" in panel_css
+    assert "gap: 3px;" in list_css
+    assert "overflow-y: auto;" in list_css
+    assert "flex: 0 1 auto;" in open_css
     assert "min-height: 0;" in open_css
     assert "grid-template-rows: 1fr;" in open_css
-    assert "border-bottom: 1px solid" in open_css
-    assert (
-        ".wb-detail-accordion-panel.open + .wb-detail-accordion-trigger"
-        in styles
-    )
+    accordion_item_open = styles.split(".wb-detail-accordion-item.expanded {", 1)[1].split("}", 1)[0]
+    assert "margin-block: 5px;" in accordion_item_open
+    assert ".wb-detail-accordion-item.expanded:first-child { margin-top: 0; }" in styles
+    assert ".wb-detail-accordion-item.expanded:last-child { margin-bottom: 0; }" in styles
+    assert ".wb-detail-quick-dock {" in styles
     assert "display: flex;" in panel_inner_css
     assert "flex-direction: column;" in panel_inner_css
-    assert "font-size: calc(12px * var(--wb-ui-font-scale, 1));" in trigger_css
+    assert "font-size: calc(13px * var(--wb-ui-font-scale, 1)) !important;" in trigger_css
     assert "ICON.detail(17)" in memory_source
     assert "ICON.history(17)" in memory_source
-    assert 'className: "wb-workbench-filterbar wb-lib-commandbar"' in library_source
-    assert 'className: "wb-lib-toolbar"' in library_source
+    library_ui_source = frontend_module_source("features/knowledge/library-ui.jsx")
+    assert "LibraryCommandIsland" in library_source
+    assert 'className: "wb-workbench-filterbar wb-lib-commandbar"' in library_ui_source
+    assert 'className: "wb-lib-command-island"' in library_ui_source
     commandbar_css = library_styles.split(".wb-lib-commandbar {", 1)[1].split("}", 1)[0]
-    assert "height: 112px;" in commandbar_css
-    assert "grid-template-columns: minmax(160px, 360px) minmax(0, 1fr) auto;" in commandbar_css
-    assert "grid-template-rows: 42px 48px;" in commandbar_css
-    assert ".wb-lib-commandbar > .wb-lib-main-head," in library_styles
-    assert ".wb-lib-commandbar > .wb-lib-toolbar { display: contents; }" in library_styles
-    assert ".wb-lib-commandbar .wb-lib-search input { font-size: calc(13px * var(--wb-ui-font-scale, 1)); }" in library_styles
-    assert 'className: "wb-workbench-filter-tool wb-lib-tool active"' in library_source
+    island_css = library_styles.split("\n.wb-lib-command-island {", 1)[1].split("}", 1)[0]
+    assert "height: auto;" in commandbar_css
+    assert "border-radius: 15px;" in island_css
+    assert "min-height: 44px;" in island_css
+    assert ".wb-lib-commandbar .wb-lib-search input {" in library_styles
+    assert 'className: "wb-workbench-filter-tool wb-lib-tool"' in library_ui_source
     assert 'html[data-theme="dark"] .wb-workbench-filterbar::before {' in styles
-    assert ".wb-lib-commandbar::before {" in styles
-    assert 'html[data-theme="dark"] .wb-lib-commandbar::before {' in styles
+    assert ".wb-lib-commandbar.is-overlay::before {" in styles
+    assert 'html[data-theme="dark"] .wb-lib-commandbar.is-overlay::before {' in styles
+    assert ".wb-lib-commandbar:not(.is-overlay)::before {" in styles
     dark_filterbar_css = styles.split(
         'html[data-theme="dark"] .wb-workbench-filterbar::before {', 1
     )[1].split("}", 1)[0]
-    library_glass_css = styles.split(".wb-lib-commandbar::before {", 1)[1].split(
+    library_glass_css = styles.split(".wb-lib-commandbar.is-overlay::before {", 1)[1].split(
         "}", 1
     )[0]
     dark_library_glass_css = styles.split(
-        'html[data-theme="dark"] .wb-lib-commandbar::before {', 1
+        'html[data-theme="dark"] .wb-lib-commandbar.is-overlay::before {', 1
+    )[1].split("}", 1)[0]
+    table_veil_reset_css = styles.split(
+        ".wb-lib-commandbar:not(.is-overlay)::before {", 1
     )[1].split("}", 1)[0]
     assert "inset: 0 0 -10px;" in dark_filterbar_css
     assert "border-radius: 0;" in dark_filterbar_css
@@ -2269,14 +2278,14 @@ def test_memory_detail_uses_shared_floating_card_and_animated_accordion():
     assert "blur(34px) saturate(128%)" in dark_filterbar_css
     assert "#000 84%" in dark_filterbar_css
     assert "transparent 100%" in dark_filterbar_css
-    assert "inset: 0;" in library_glass_css
+    assert "inset: 0 0 -4px;" in library_glass_css
     assert "border-radius: 0;" in library_glass_css
     assert "mask-image: linear-gradient(to bottom" in library_glass_css
     assert "radial-gradient" not in library_glass_css
     assert "var(--wb-card-bg)" not in dark_library_glass_css
-    assert "inset: 0;" in dark_library_glass_css
+    assert "inset: 0 0 -4px;" in dark_library_glass_css
     assert "var(--wb-main-bg, var(--wb-surface)) 96%" in dark_library_glass_css
-    assert "blur(40px) saturate(138%)" in dark_library_glass_css
+    assert "content: none;" in table_veil_reset_css
     assert ".wb-lib-search," in styles
     assert ".wb-lib-view-toggle," in styles
 
@@ -2334,12 +2343,13 @@ def test_library_workspace_tabs_are_integrated_into_the_floating_right_inspector
     )[0]
     page = source.split("function WorkbenchLibraryPage(props)", 1)[1]
 
+    library_ui = frontend_module_source("features/knowledge/library-ui.jsx")
     assert 'selectedItem && h(ItemWorkspace' not in page
     assert 'className: "wb-lib-results"' in page
-    assert '{ id: "notes", label: L("library.notes", "Notes")' in right_panel
-    assert '{ id: "tags", label: L("library.tags", "Tags")' in right_panel
-    assert '{ id: "attachments", label: L("library.attachments", "Attachments")' in right_panel
-    assert '{ id: "citation", label: L("library.citation", "Citation")' in right_panel
+    assert '{ id: "notes", label: L("library.notes", "Notes")' in library_ui
+    assert '{ id: "tags", label: L("library.tags", "Tags")' in library_ui
+    assert '{ id: "attachments", label: L("library.attachments", "Attachments")' in library_ui
+    assert '{ id: "citation", label: L("library.citation", "Citation")' in library_ui
     assert 'tabId === "notes" && h(NotesWorkspace' in right_panel
     assert 'tabId === "citation" && h(CitationWorkspace' in right_panel
     assert 'window.localStorage.getItem("cyrene.library.viewMode")' in page
@@ -2352,8 +2362,9 @@ def test_library_workspace_tabs_are_integrated_into_the_floating_right_inspector
     assert persisted_view_handler.index("localStorage.setItem") < persisted_view_handler.index(
         "setView(nextView)"
     )
-    assert 'onClick: function () { selectLibraryView("table", setView); }' in page
-    assert 'onClick: function () { selectLibraryView("grid", setView); }' in page
+    assert "onView: function (nextView) { selectLibraryView(nextView, setView); }" in page
+    assert 'props.onView("table")' in library_ui
+    assert 'props.onView("grid")' in library_ui
     card_grid_css = styles.split(".wb-lib-card-grid {", 1)[1].split("}", 1)[0]
     card_css = styles.split(".wb-lib-card {", 1)[1].split("}", 1)[0]
     card_body_css = styles.split(".wb-lib-card-body {", 1)[1].split("}", 1)[0]
@@ -2363,7 +2374,7 @@ def test_library_workspace_tabs_are_integrated_into_the_floating_right_inspector
     assert "overflow: hidden;" in card_css
     assert "height: 100%;" in card_body_css
     assert "overflow: hidden;" in card_body_css
-    assert "flex: 0 0 16px;" in card_foot_css
+    assert "flex: 0 0 22px;" in card_foot_css
     compact_css = styles.split("@media (max-width: 760px) {", 1)[1].split(
         "@media (prefers-reduced-motion: reduce)", 1
     )[0]
@@ -3348,94 +3359,33 @@ def test_workbench_memory_skill_learning_selects_tool_chains(monkeypatch, tmp_pa
     source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-memory.jsx").read_text(encoding="utf-8")
     styles = workbench_style_source()
     i18n = workbench_i18n_source()
-    pattern = (
-        root / "src" / "cyrene" / "plugins" / "builtin" / "cyrene_skills" / "application_service.py"
+    skill_view = (
+        root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "features" / "memory" / "skill-learning" / "skill-learning-view.jsx"
+    ).read_text(encoding="utf-8")
+    skill_modal = (
+        root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "features" / "memory" / "skill-learning" / "skill-distill-modal.jsx"
+    ).read_text(encoding="utf-8")
+    skill_api = (
+        root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "features" / "memory" / "skill-learning" / "api.mjs"
     ).read_text(encoding="utf-8")
 
-    assert "selectedLearningChainId" in source
-    assert "selectedLearningSessionId" in source
-    assert "learningSessions(snap.chains)" in source
-    assert "tool_chains" in source
-    assert "onSelectChain(chain.id)" in source
-    assert "onSelectSession" in source
-    assert "memRenderMarkdown" in source
-    assert "dangerouslySetInnerHTML" in source
-    assert "toolIcon(step)" in source
-    assert "toolDisplayName(step)" in source
-    assert "toolParamsText(step)" in source
-    assert "detailScreenshot(chain)" in source
-    assert "detailFiles(chain)" in source
-    assert "className: \"wb-replay-learn\"" not in source
-    assert "Cyrene Browser" not in source
-    assert "回放速度" not in source
-    assert "工具链 Replay" not in source
+    assert "SkillLearningWorkspace" in source
+    assert 'var learningProject = (project && project.id) || workspace;' in source
+    assert "/api/skills-learning/skills" in skill_api
+    assert "/api/skills-learning/draft" in skill_api
+    assert "/api/skills-learning/save" in skill_api
+    assert "wb-floating-detail-card" in skill_view
+    assert "wb-mem-modal" in skill_modal
+    assert "memory.skillLearning.distillFromChat" in i18n
+    assert "memory.skillLearning.saveAsSkill" in i18n
+    assert "/api/evolution" not in source
+    assert "/api/learning/process" not in source
     assert "wb-replay-learn" not in styles
     assert "wb-replay-timeline" not in styles
     assert "wb-replay-logo" not in styles
-    assert "memory.learning.detailsTitle" in source
-    assert "memory.learning.agentAnswer" in source
-    assert "memory.learning.sessionSelect" in source
-    assert "/api/learning/process" in source
-    assert "/api/patterns" not in source
-    assert "grid-template-columns: 34px 42px minmax(0, 1fr) 22px" in styles
-    assert ".wb-detail-shot" in styles
-    assert ".wb-detail-files" in styles
-    assert "memory.learning.detailsTitle" in i18n
-    assert "memory.learning.sessionSelect" in i18n
-    assert "memory.learning.review.parameterize" not in i18n
-    assert "memory.learning.processedNote" in i18n
-    learning_source = source[source.index("function learningSnapshot"):source.index("// ── main page")]
-    assert not any("\u4e00" <= ch <= "\u9fff" for ch in learning_source)
-    # Memory records use the compatibility workspace/dataKey, while learning
-    # sessions must always be requested with the canonical project id.
-    assert 'var learningProject = (project && project.id) || workspace;' in source
-    assert '"/api/evolution?project=" + encodeURIComponent(learningProject)' in source
-    assert '"?project=" + encodeURIComponent(learningProject)' in source
-    from cyrene.plugins.builtin.cyrene_skills import orchestrator as learning
-    from cyrene.plugins.builtin.cyrene_skills.application_service import (
-        LearningApplicationService,
-        MediaRepository,
-        ProjectResolver,
-        ToolChainProjection,
-    )
-
-    image_path = tmp_path / "data" / "behavior-media" / "turn_1" / "capture.png"
-    image_path.parent.mkdir(parents=True)
-    image_path.write_bytes(b"\x89PNG\r\n\x1a\n")
-    captured = {}
-
-    async def list_tool_chains(project_ids, limit):
-        captured.update(project_ids=project_ids, limit=limit)
-        return [{
-            "id": "chain_1",
-            "summary": {"total_steps": 1},
-            "chain": [{
-                "tool": "browser.screenshot",
-                "output_summary": json.dumps({"path": str(image_path)}),
-            }],
-        }]
-
-    async def status():
-        return {"phase": "evolve", "state": "ready"}
-
-    monkeypatch.setattr(learning, "list_tool_chains", list_tool_chains)
-    media = MediaRepository(tmp_path / "data")
-    service = LearningApplicationService(
-        ProjectResolver(lambda value: "project_1" if value == "workspace-key" else None),
-        media,
-        ToolChainProjection(media),
-        status,
-    )
-    payload = asyncio.run(service.chains("workspace-key", 80))
-
-    assert captured == {"project_ids": ["project_1", "workspace-key"], "limit": 80}
-    assert payload["tool_chains"][0]["id"] == "chain_1"
-    screenshot = payload["tool_chains"][0]["screenshots"][0]
-    assert screenshot["path"] == str(image_path)
-    assert screenshot["url"].startswith("/api/tool-chain-media?path=")
-    assert "ListScripts" not in pattern
-    assert "RunScript" not in pattern
-    assert "LearnSkill" not in pattern
+    assert ".wb-skill-distill-modal" in styles
+    assert not any("\u4e00" <= ch <= "\u9fff" for ch in skill_view)
+    assert not any("\u4e00" <= ch <= "\u9fff" for ch in skill_modal)
 
 
 def test_workbench_chat_overview_i18n_has_zh_labels():
@@ -5076,7 +5026,7 @@ def test_workbench_chat_switches_stop_to_guidance_while_running():
     assert "running && !hasRuntimeGuidance ? onInterrupt : submit" in composer
     assert "if (running) { onInterrupt(); return; }" not in composer
     assert "输入内容以引导正在进行的任务" in workbench_i18n_source()
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.2"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.3"></script>' in index
 
 
 def test_workbench_guidance_is_optimistic_and_completed_tools_do_not_spin():
@@ -8292,6 +8242,12 @@ def test_workbench_side_viewer_keeps_html_sandboxed_and_uses_pdfjs_text_layer():
     viewer_image_rule = styles.split('.wbc-viewer-img {', 1)[1].split('}', 1)[0]
     assert 'object-fit: contain;' in viewer_image_rule
     assert '.wbc-artifact-split .wbc-viewer-head:has(.wbc-viewer-zoom)' in styles
+    viewer_zoom_rule = styles.split('.wbc-viewer-switch.wbc-viewer-zoom {', 1)[1].split('}', 1)[0]
+    assert 'display: inline-flex;' in viewer_zoom_rule
+    assert 'align-items: center;' in viewer_zoom_rule
+    viewer_zoom_btn_rule = styles.split('.wbc-viewer-switch.wbc-viewer-zoom button {', 1)[1].split('}', 1)[0]
+    assert 'border: 0;' in viewer_zoom_btn_rule
+    assert 'background: transparent;' in viewer_zoom_btn_rule
     assert 'applyOfficeZoom(zoomRef.current + 25)' in source
     assert 'applyImageZoom(imageZoomRef.current + 25)' in source
     assert 'Math.max(100, Math.min(400, Number(nextZoom) || 100))' in source
@@ -8388,7 +8344,7 @@ def test_workbench_collapsed_rail_keeps_labels_horizontal_during_expansion():
     assert "height: 63px;" in account_rule
     assert "grid-template-rows: 36px;" in account_rule
     assert "height: 36px;" in account_meta_rule
-    assert "workbench.css?v=0.9.5.2" in index
+    assert "workbench.css?v=0.9.5.3" in index
 
 
 def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
@@ -8408,7 +8364,7 @@ def test_workbench_wechat_channel_uses_qr_login_instead_of_token_input():
     assert "WECHAT_BOT_TOKEN" not in settings
     assert '"settings.wechatScanConnect": "扫描二维码连接"' in translations
     assert ".wb-wechat-qr-overlay" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.2"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.3"></script>' in index
 
 
 def test_desktop_uses_cross_platform_native_directory_picker():
@@ -8570,13 +8526,11 @@ def test_electron_browser_panel_uses_native_browser_bridge():
     assert "ipcMain.handle('browser:set-bounds'" in main
     assert "setAudioMuted" in main
     assert "isCurrentlyAudible" in main
-    browser_pack = (
-        root / "src" / "cyrene" / "plugins" / "builtin" / "cyrene_browser" / "__init__.py"
-    ).read_text(encoding="utf-8")
-    skills_pack = (
-        root / "src" / "cyrene" / "plugins" / "builtin" / "cyrene_skills" / "__init__.py"
-    ).read_text(encoding="utf-8")
-    assert "browser_tab_new" in browser_pack
+    from cyrene.plugins.builtin import cyrene_browser, cyrene_skills
+
+    browser_tools = {tool.name for tool in cyrene_browser.plugin_pack.plugins}
+    skill_tools = {tool.name for tool in cyrene_skills.plugin_pack.plugins}
+    assert "browser_tab_new" in browser_tools
     assert "browser: {" in preload
     assert "ipcRenderer.invoke('browser:navigate'" in preload
     assert "ipcRenderer.invoke('browser:set-context'" in preload
@@ -8585,8 +8539,8 @@ def test_electron_browser_panel_uses_native_browser_bridge():
     assert "bridge.setBounds" in view
     assert "bridge.setContext" in view
     assert "bridge.setMuted" in view
-    assert "browser_user_events" not in browser_pack
-    assert "browser_user_events" in skills_pack
+    assert "browser_user_events" in browser_tools
+    assert "browser_user_events" not in skill_tools
 
 
 def test_native_browser_yields_to_model_confirm_and_topbar_overlays():
@@ -8653,29 +8607,12 @@ def test_browser_snapshot_filters_non_interactable_page_nodes():
         assert "new Set(out.map((item) => item.text)" in source
 
 
-async def test_electron_browser_user_events_are_recorded_for_learning(monkeypatch):
+async def test_electron_browser_user_events_are_recorded_for_learning():
     from cyrene.plugins.builtin.cyrene_browser import live_service
 
     root = Path(__file__).resolve().parent.parent
     main = (root / "electron" / "main.js").read_text(encoding="utf-8")
     view = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "shared" / "browser" / "viewport.jsx").read_text(encoding="utf-8")
-    recorded = []
-
-    async def record_browser_user_event(**event):
-        recorded.append(event)
-
-    class LearningService:
-        pass
-
-    LearningService.record_browser_user_event = staticmethod(
-        record_browser_user_event
-    )
-
-    monkeypatch.setattr(
-        live_service,
-        "_active_learning_service",
-        lambda: LearningService(),
-    )
 
     assert "BROWSER_USER_EVENT_CONSOLE_PREFIX" in main
     assert "installUserEventCapture" in main
@@ -8685,7 +8622,8 @@ async def test_electron_browser_user_events_are_recorded_for_learning(monkeypatc
     assert "browser:set-context" in main
     assert "bridge.setContext({ sessionId: electronSessionId, roundId: rid })" in view
 
-    result = await live_service.BrowserLiveApplicationService().record_user_event({
+    service = live_service.BrowserLiveApplicationService()
+    result = await service.record_user_event({
         "sessionId": "session_1",
         "roundId": "round_1",
         "eventKind": "navigate",
@@ -8696,15 +8634,11 @@ async def test_electron_browser_user_events_are_recorded_for_learning(monkeypatc
     })
 
     assert result == {"ok": True}
-    assert recorded == [{
-        "session_id": "session_1",
-        "round_id": "round_1",
-        "event_kind": "navigate",
-        "payload": {"source": "address_bar"},
-        "browser_url": "https://example.test/page",
-        "browser_title": "Example",
-        "target": {"selector": "body"},
-    }]
+    events = await service.list_recent_browser_user_events(session_id="session_1", round_id="round_1")
+    assert len(events) == 1
+    assert events[0]["kind"] == "navigate"
+    assert events[0]["url"] == "https://example.test/page"
+    assert events[0]["title"] == "Example"
 
 
 def test_electron_browser_panel_does_not_restore_closed_tabs_from_stale_state():
@@ -8866,14 +8800,15 @@ def test_workbench_tools_menu_combines_content_commands_and_long_workspace_paths
     assert 'className={"wbc-send"' in chat
     assert ".wbc-send span" not in styles
     assert "transform: none;" in styles
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.2"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.3"></script>' in index
 
 
 def test_workbench_api_json_times_out_when_body_stalls_after_headers():
     root = Path(__file__).resolve().parent.parent
     api_path = root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "platform" / "api.jsx"
     script = f"""
-const fs = require("fs");
+const entry = {json.dumps(str(api_path))};
+const esbuild = require("node:module").createRequire(entry)("esbuild");
 global.window = {{
   CyreneUI: {{
     register: function (_name, service) {{ return service; }},
@@ -8901,7 +8836,8 @@ global.fetch = function (_url, init) {{
     }}
   }});
 }};
-eval(fs.readFileSync({json.dumps(str(api_path))}, "utf8"));
+const bundle = esbuild.buildSync({{ entryPoints: [entry], bundle: true, write: false, format: "iife" }});
+eval(bundle.outputFiles[0].text);
 window.CyreneUI.api.json("/slow-body", {{ timeout: 10, toast: false }}).then(
   function () {{ process.stdout.write("unexpected success"); process.exit(1); }},
   function (err) {{ process.stdout.write(JSON.stringify({{ name: err.name, isTimeout: err.isTimeout }})); }}
@@ -8923,7 +8859,7 @@ def test_workbench_model_settings_preserve_form_on_failed_response():
     assert "if (!response.ok)" in source
     assert 'requestJson("/api/settings/model-config")' in source
     assert "store.setConfig(snapshot);" in source
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.2"></script>' in index
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.3"></script>' in index
 
 
 def test_workbench_chat_subagent_page_is_independent_and_localized():
@@ -8992,7 +8928,7 @@ def test_workbench_chat_quick_actions_include_manual_context_compaction():
         "助手正在处理，请等待当前运行完成后再压缩。",
         "请先回答助手的问题，再压缩对话。",
         "当前对话没有工具调用，无需主动压缩。",
-        "后台正在蒸馏上下文，请稍后再试。",
+        "后台正在压缩上下文，请稍后再试。",
     ]
 
 
@@ -9664,17 +9600,18 @@ def test_workbench_memory_list_contains_long_content_and_uses_neutral_selection(
     assert "var(--wb-line-2)" in chain_active_block
 
 
-def test_workbench_skill_learning_uses_actionable_candidate_status_only():
+def test_workbench_skill_learning_uses_unified_skill_workspace():
     root = Path(__file__).resolve().parent.parent
     source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-memory.jsx").read_text(encoding="utf-8")
+    skill_view = frontend_module_source("features/memory/skill-learning/skill-learning-view.jsx")
     translations = workbench_i18n_source()
 
-    assert 'chainCandidate ? h("div", { className: "wb-learning-review-pill "' in source
-    assert "candidateNextStepText(chainCandidate, t)" in source
-    assert '\n      rail,\n      main,' in source
+    assert "h(SkillLearningWorkspace" in source
     assert 'onExit: function () { setActivePanel(""); }' in source
+    assert "SkillDetailPanel" in skill_view
+    assert "SkillDistillModal" in skill_view
     assert "不是可复用的多工具流程" not in translations
-    assert '"memory.learning.noRepeatYet": "尚未发现重复"' in translations
+    assert '"memory.skillLearning.distillFromChat": "从对话提炼"' in translations
 
 
 def test_workbench_skill_learning_is_gated_by_active_skills_plugin():
@@ -9684,10 +9621,9 @@ def test_workbench_skill_learning_is_gated_by_active_skills_plugin():
     page = source.split("function WorkbenchMemoryPage", 1)[1]
     assert 'pluginModules.indexOf("skills") >= 0' in page
     assert 'var learningActive = skillsEnabled && activePanel === "learning";' in page
-    assert 'if (!skillsEnabled) return Promise.resolve(null);' in page
+    assert 'if (!skillsEnabled && activePanel === "learning") setActivePanel("");' in page
     assert 'skillsEnabled && h("button"' in page
-    assert 'var main = learningActive ? h(SkillLearningMain' in page
-    assert 'learningActive ? h(SkillLearningPanel' in page
+    assert "h(SkillLearningWorkspace" in page
 
 
 def test_code_and_terminal_frontend_stop_when_code_plugin_marker_is_absent():
@@ -9806,88 +9742,26 @@ def test_chat_agent_picker_is_gated_by_agents_plugin_marker():
     assert "WorkbenchChatModel.listAgents()" in catalog
 
 
-def test_workbench_skill_learning_moves_full_content_into_right_inspector():
-    root = Path(__file__).resolve().parent.parent
-    source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-memory.jsx").read_text(encoding="utf-8")
-
-    panel = source.split("function SkillLearningPanel", 1)[1].split("function SkillLearningMain", 1)[0]
-    main = source.split("function SkillLearningMain", 1)[1].split("// ── main page", 1)[0]
-
-    # The centre surface is now a memory-style list rather than a second,
-    # duplicated detail column.
-    assert 'className: "wb-mem-scroll wb-learning-list-scroll"' in main
-    assert 'className: "wb-mem-item wb-learning-list-item"' in main
-    assert 'className: "wb-learning-detail"' not in main
-    # Every information group that used to live in that middle column remains
-    # available in the right inspector alongside its existing media/analysis.
-    assert 't("memory.learning.topic"' in panel
-    assert 't("memory.learning.learningState"' in panel
-    assert 't("memory.learning.stepTitle"' in panel
-    assert "translatedToolParamName(item.key, t)" in panel
-    assert 't("memory.learning.agentAnswer"' in panel
-    assert 't("memory.learning.behaviorAnalysis"' in panel
-    assert 't("memory.learning.duplicateCheck"' in panel
-    assert 't("memory.learning.nextStep"' in panel
-    assert 'examples.map(function (example, index)' in panel
-    assert "activeSession.chains.slice" not in main
-    assert "learnedSkills.slice" not in main
-
-
-def test_workbench_skill_delete_matches_memory_detail_header_action():
-    root = Path(__file__).resolve().parent.parent
-    source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-memory.jsx").read_text(encoding="utf-8")
+def test_workbench_skill_learning_reuses_memory_detail_and_modal_surfaces():
+    skill_view = frontend_module_source("features/memory/skill-learning/skill-learning-view.jsx")
+    skill_modal = frontend_module_source("features/memory/skill-learning/skill-distill-modal.jsx")
+    chat_actions = frontend_module_source("features/chat/message-actions.jsx")
     css = workbench_style_source()
 
-    panel = source.split("function SkillLearningPanel", 1)[1].split("function SkillLearningMain", 1)[0]
-    header = panel.split('className: "wb-detail-accordion-head wb-mem-detail-nav-head"', 1)[1].split(
-        'className: "wb-detail-accordion-list"', 1
-    )[0]
-    assert 'className: "wb-detail-card-delete"' in header
-    assert "onClick: deleteLearnedSkill" in header
-    assert 'disabled: learning.busy === "delete"' in header
-    assert 'className: "wb-detail-card-primary"' not in panel
-    assert 't("memory.learning.learnAsSkill"' not in header
-    assert 'learning.runAction("learn"' not in header
-    assert 'className: "wb-btn danger"' not in panel
+    # Reuses existing Memory list, floating detail card, accordion tabs, and modal surfaces.
+    assert 'className: "wb-mem-scroll"' in skill_view
+    assert 'className: "wb-floating-detail-shell wb-mem-detail"' in skill_view
+    assert 'className: "wb-floating-detail-card wb-mem-detail-card"' in skill_view
+    assert 'className: "wb-detail-card-delete"' in skill_view
+    assert 'className: "wb-mem-modal-scrim"' in skill_modal
+    assert 'className: "wb-mem-modal wb-skill-distill-modal"' in skill_modal
+    assert 'className: "wb-modal-seg"' in skill_modal
+    # Chat page integrates lightweight Save-as-skill reminder pill and menu entry.
+    assert 'className="wbc-skill-reminder-pill"' in chat_actions
+    assert "useChatSkillReminder" in chat_actions
     disabled_rule = css.split(".wb-detail-card-delete:disabled {", 1)[1].split("}", 1)[0]
     assert "opacity: .45" in disabled_rule
     assert "display: none" not in disabled_rule
-
-
-def test_workbench_skill_candidates_open_complete_keyboard_accessible_details():
-    root = Path(__file__).resolve().parent.parent
-    source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-memory.jsx").read_text(encoding="utf-8")
-    i18n = workbench_i18n_source()
-    css = workbench_style_source()
-
-    panel = source.split("function SkillLearningPanel", 1)[1].split("function SkillLearningMain", 1)[0]
-    main = source.split("function SkillLearningMain", 1)[1].split("// ── main page", 1)[0]
-    assert 'className: "wb-learning-candidate-detail-hit"' in main
-    assert '"aria-pressed": detailKind === "candidate"' in main
-    assert "onSelectCandidate(candidate.id)" in main
-    assert 'setSelectedLearningDetailKind("candidate")' in source
-    assert "selectedLearningCandidateId" in source
-    assert 'if (detailKind === "candidate")' in panel
-    for detail_key in (
-        "candidateDetails",
-        "candidateOverview",
-        "occurrences",
-        "parameters",
-        "riskLevel",
-        "relatedRounds",
-        "parameterizedScript",
-    ):
-        assert f'memory.learning.{detail_key}' in panel
-    assert "JSON.stringify(candidateScript, null, 2)" in panel
-    assert '"memory.learning.candidateDetails": "候选技能详情"' in i18n
-
-    candidate_card = css.split(".wb-mem-item.wb-learning-candidate-card {", 1)[1].split("}", 1)[0]
-    assert "display: block;" in candidate_card
-    assert "padding: 0;" in candidate_card
-    candidate_actions = css.split(".wb-learning-candidate-card .wb-learning-candidate-actions {", 1)[1].split("}", 1)[0]
-    assert "display: flex;" in candidate_actions
-    assert "align-items: center;" in candidate_actions
-    assert "flex-wrap: wrap;" in candidate_actions
 
 
 def test_workbench_skill_learning_keeps_right_inspector_on_compact_widths():
@@ -9908,90 +9782,36 @@ def test_workbench_skill_learning_keeps_right_inspector_on_compact_widths():
     assert "@media (max-width: 760px)" in css
 
 
-def test_workbench_skill_steps_adapt_to_narrow_inspector_without_omitting_content():
-    root = Path(__file__).resolve().parent.parent
-    source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-memory.jsx").read_text(encoding="utf-8")
-    css = workbench_style_source()
-
-    assert 'className: "wb-learning-step-content"' in source
-    assert 'h("code", { title: String(item.value) }, item.value)' in source
-    inspector = css.split(".wb-mem-replay-panel {", 1)[1].split("}", 1)[0]
-    assert "container: wb-learning-inspector / inline-size;" in inspector
-    compact = css.split("@container wb-learning-inspector (max-width: 520px) {", 1)[1].split(".wb-detail-shot {", 1)[0]
-    assert ".wb-mem-replay-panel .wb-learning-step" in compact
-    assert '"number icon title status"' in compact
-    assert '"details details details details"' in compact
-    assert ".wb-learning-step-content > .wb-learning-step-params" in compact
-    assert "grid-area: details;" in compact
-    assert "display: contents;" in compact
-    assert "white-space: normal;" in compact
-    assert "overflow-wrap: anywhere;" in compact
-
-
-def test_workbench_behavior_analysis_stays_compact_in_narrow_inspector():
-    root = Path(__file__).resolve().parent.parent
-    source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-memory.jsx").read_text(encoding="utf-8")
-    css = workbench_style_source()
-
-    assert 'className: "wb-replay-duplicates wb-learning-duplicate-status"' in source
-    metrics = css.split(".wb-replay-metrics {", 1)[1].split("}", 1)[0]
-    assert "repeat(3, minmax(0, 1fr))" in metrics
-    assert "repeat(4" not in metrics
-    duplicate_status = css.split(".wb-learning-duplicate-status {", 1)[1].split("}", 1)[0]
-    assert "justify-content: space-between;" in duplicate_status
-    assert "flex-wrap: wrap;" in duplicate_status
-    narrow = css.split("@container wb-learning-inspector (max-width: 380px) {", 1)[1]
-    assert "grid-template-columns: 1fr;" in narrow
-
-
-def test_workbench_skill_learning_i18n_covers_visible_labels_and_tool_parameters():
-    root = Path(__file__).resolve().parent.parent
-    source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-memory.jsx").read_text(encoding="utf-8")
+def test_workbench_skill_learning_i18n_has_en_zh_parity():
+    skill_view = frontend_module_source("features/memory/skill-learning/skill-learning-view.jsx")
+    skill_modal = frontend_module_source("features/memory/skill-learning/skill-distill-modal.jsx")
+    chat_actions = frontend_module_source("features/chat/message-actions.jsx")
     en_catalog = frontend_module_source("shared/i18n/catalog-en.jsx")
     zh_catalog = frontend_module_source("shared/i18n/catalog-zh.jsx")
 
-    learning = source.split("function SkillLearningPanel", 1)[1].split("// ── main page", 1)[0]
-    used_keys = set(re.findall(r't\("(memory\.learning\.[^"]+)"', learning))
-    en_keys = set(re.findall(r'"(memory\.learning\.[^"]+)"\s*:', en_catalog))
-    zh_keys = set(re.findall(r'"(memory\.learning\.[^"]+)"\s*:', zh_catalog))
+    combined = skill_view + "\n" + skill_modal + "\n" + chat_actions
+    used_keys = set(re.findall(r't\("(memory\.skillLearning\.[^"]+)"', combined))
+    en_keys = set(re.findall(r'"(memory\.skillLearning\.[^"]+)"\s*:', en_catalog))
+    zh_keys = set(re.findall(r'"(memory\.skillLearning\.[^"]+)"\s*:', zh_catalog))
+    assert used_keys
     assert used_keys <= en_keys
     assert used_keys <= zh_keys
     assert en_keys == zh_keys
 
-    assert 'raw.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()' in source
     labels = _run_workbench_i18n_js(
         "({ "
-        'namespaceEn: window.WorkbenchI18n.tForLang("memory.learning.toolParam.namespace", "en"), '
-        'namespaceZh: window.WorkbenchI18n.tForLang("memory.learning.toolParam.namespace", "zh"), '
-        'filePathEn: window.WorkbenchI18n.tForLang("memory.learning.toolParam.file_path", "en"), '
-        'filePathZh: window.WorkbenchI18n.tForLang("memory.learning.toolParam.file_path", "zh")'
+        'distillEn: window.WorkbenchI18n.tForLang("memory.skillLearning.distillFromChat", "en"), '
+        'distillZh: window.WorkbenchI18n.tForLang("memory.skillLearning.distillFromChat", "zh"), '
+        'saveEn: window.WorkbenchI18n.tForLang("memory.skillLearning.saveAsSkill", "en"), '
+        'saveZh: window.WorkbenchI18n.tForLang("memory.skillLearning.saveAsSkill", "zh")'
         " })"
     )
     assert labels == {
-        "namespaceEn": "Namespace",
-        "namespaceZh": "命名空间",
-        "filePathEn": "File path",
-        "filePathZh": "文件路径",
+        "distillEn": "Distill from chat",
+        "distillZh": "从对话提炼",
+        "saveEn": "Save as skill",
+        "saveZh": "沉淀为技能",
     }
-
-
-def test_workbench_skill_learning_remains_operable_in_short_windows():
-    root = Path(__file__).resolve().parent.parent
-    source = (root / "src" / "cyrene" / "workbench" / "webui" / "frontend" / "workbench-memory.jsx").read_text(encoding="utf-8")
-    css = workbench_style_source()
-    translations = workbench_i18n_source()
-
-    scroll_block = css.split(".wb-mem-scroll {", 1)[1].split("}", 1)[0]
-    assert "overflow-y: auto;" in scroll_block
-    assert 'className: "wb-mem-scroll wb-learning-list-scroll"' in source
-    assert ".wb-learning-list-scroll" in css
-    assert ".wb-mem-replay-panel .wb-mem-detail-scroll" in css
-    assert "@media (max-height: 760px)" in css
-
-    assert "translatedToolParamName(item.key, t)" in source
-    assert '"memory.learning.toolParam.payload": "Payload"' in translations
-    assert '"memory.learning.toolParam.payload": "操作数据"' in translations
-    assert '"memory.learning.toolParam.target": "目标元素"' in translations
 
 
 def test_workbench_memory_related_uses_tag_and_content_matching_not_category_only():
@@ -10836,7 +10656,7 @@ def test_workbench_assistant_message_mounts_charts_and_contract_teaches_chart():
     assert ".wbc-chart-spec" in styles
     assert ":::chart line" in contract
     assert "y-binds" in contract
-    assert '<script type="module" src="compiled/app.js?v=0.9.5.2">' in index_html
+    assert '<script type="module" src="compiled/app.js?v=0.9.5.3">' in index_html
     entry_html = (root / "src/cyrene/workbench/webui/frontend/entry/workbench-app.jsx").read_text(encoding="utf-8")
     assert 'import "../shared/chart/spec.jsx"' in entry_html
     assert 'import "../shared/chart/mount.jsx"' in entry_html

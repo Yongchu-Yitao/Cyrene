@@ -106,8 +106,10 @@ _TOOL_DEFS: tuple[dict[str, Any], ...] = (
         "function": {
             "name": "send_agent_message",
             "description": (
-                "Send a message to the main agent or another subagent through the "
-                "session-scoped inbox."
+                "Send a private 1-on-1 message to a specific subagent through the "
+                "session-scoped inbox. In a group discussion, prefer "
+                "`broadcast_agent_message` for public replies so all peers can see "
+                "and react directly instead of routing through a moderator."
             ),
             "parameters": {
                 "type": "object",
@@ -130,7 +132,12 @@ _TOOL_DEFS: tuple[dict[str, Any], ...] = (
         "type": "function",
         "function": {
             "name": "broadcast_agent_message",
-            "description": "Send one message to every other agent in the current session.",
+            "description": (
+                "Post a public message to everyone in the current discussion room "
+                "(default way to speak in a discussion so peers and the user see "
+                "each other directly; use @agent_id inside content to address "
+                "specific peers publicly)."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {

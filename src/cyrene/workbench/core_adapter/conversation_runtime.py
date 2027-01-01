@@ -7,6 +7,7 @@ import logging
 import shutil
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -200,8 +201,8 @@ class ConversationRuntime:
         self._idle_bridges: OrderedDict[str, _IdleBridge] = OrderedDict()
         self._idle_close_tasks: set[asyncio.Task[None]] = set()
         self._in_outbox_drain: set[str] = set()
-        self._configs: dict[str, ConversationConfig] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._configs: OrderedDict[str, ConversationConfig] = OrderedDict()
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         self._outbox_tasks: dict[str, asyncio.Task[int]] = {}
         self._operations: set[asyncio.Task[Any]] = set()
         self._shutting_down = False
@@ -1229,8 +1230,25 @@ class ConversationRuntime:
                     idle = None
                     await asyncio.to_thread(stale_idle.bridge.close)
                 raise
+            stored_config = replace(config, input_images=()) if config.input_images else config
             with self._active_lock:
-                self._configs[chat_id] = config
+                self._configs[chat_id] = stored_config
+                self._configs.move_to_end(chat_id)
+                while len(self._configs) > 64:
+                    evict_id = next(
+                        (
+                            cid
+                            for cid in self._configs
+                            if cid != chat_id
+                            and cid not in self._active
+                            and cid not in self._idle_bridges
+                            and cid not in self._outbox_tasks
+                        ),
+                        None,
+                    )
+                    if evict_id is None:
+                        break
+                    self._configs.pop(evict_id, None)
                 self._active[chat_id] = bridge
             timing = PublicationQueue(publish) if publish is not None else None
             operation_result: Any = None
@@ -1632,6 +1650,8 @@ class ConversationRuntime:
             (*self._operations, *self._outbox_tasks.values()), timeout=timeout,
         )
         self._outbox_tasks.clear()
+        with self._active_lock:
+            self._configs.clear()
         await asyncio.to_thread(self._close_all_idle_bridges_sync)
         if self._idle_close_tasks:
             await cancel_and_wait(tuple(self._idle_close_tasks), timeout=timeout)

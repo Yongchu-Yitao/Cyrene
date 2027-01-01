@@ -551,6 +551,32 @@ function AgentCard(props) {
   </article>
 }
 
+function AgentProposalSummary(props) {
+  var result = props.result || {}, t = props.t, inspect = result.inspect && typeof result.inspect === "object" ? result.inspect : {}
+  var source = result.source && typeof result.source === "object" ? result.source : {}
+  var sourceText = source.url ? String(source.url) : t("settings.agentProposalSourceInline", "Inline manifest")
+  var rows = [
+    [t("settings.agentProposalFieldName", "Name"), result.displayName || result.agentId || ""],
+    [t("settings.agentProposalFieldId", "Agent ID"), result.agentId || "", true],
+    [t("settings.agentProposalFieldVersion", "Version"), result.version || inspect.version || ""],
+    [t("settings.agentProposalFieldCommand", "Launch command"), inspect.command || "", true],
+    [t("settings.agentProposalFieldSource", "Source"), sourceText],
+    [t("settings.agentProposalFieldTrust", "Source trust"), t("settings.agentProposalTrustExternal", "External source (manual confirmation required)")],
+  ].filter(function (row) { return Boolean(row[1]) })
+  return <div className="wb-agent-proposal-result">
+    <strong>{t("settings.agentProposalReady", "Proposal ready")}</strong>
+    <dl className="wb-agent-proposal-summary">
+      {rows.map(function (row) {
+        return <div className="wb-agent-proposal-row" key={row[0]}><dt>{row[0]}</dt><dd>{row[2] ? <code>{row[1]}</code> : row[1]}</dd></div>
+      })}
+    </dl>
+    <details className="wb-agent-proposal-raw">
+      <summary>{t("settings.agentProposalRawDetails", "View raw proposal JSON")}</summary>
+      <pre>{JSON.stringify(result, null, 2)}</pre>
+    </details>
+  </div>
+}
+
 function AgentProposalDialog(props) {
   var t = props.t, [value, setValue] = useStateSt(MANIFEST_TEMPLATE), [result, setResult] = useStateSt(null), [busy, setBusy] = useStateSt(""), [error, setError] = useStateSt("")
   function createProposal() {
@@ -580,7 +606,7 @@ function AgentProposalDialog(props) {
         <div className="wb-modal-surface wb-agent-proposal-body">
           <textarea className="wb-input mono" rows="14" value={value} disabled={!!busy} onChange={function (event) { setValue(event.target.value) }} />
           {error && <div className="wb-extension-notice error" role="alert">{error}</div>}
-          {result && <div className="wb-agent-proposal-result"><strong>{t("settings.agentProposalReady", "Proposal ready")}</strong><pre>{JSON.stringify(result, null, 2)}</pre></div>}
+          {result && <AgentProposalSummary result={result} t={t} />}
         </div>
       </div>
       <footer className="wb-modal-foot">

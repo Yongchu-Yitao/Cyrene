@@ -558,6 +558,27 @@ html[data-theme="dark"] .wbc-context-inspector.is-graph {
   --xy-edge-label-color: var(--wb-muted);
 }
 
+.wbc-context-graph .react-flow__edgelabel-renderer {
+  z-index: 0;
+}
+
+.wbc-context-graph .wbc-graph-edge-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--xy-edge-label-background-color, var(--ct-node-bg));
+  color: var(--xy-edge-label-color, var(--wb-muted));
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .wbc-context-graph .react-flow__controls {
   border-radius: 11px;
   padding: 3px;
@@ -1038,7 +1059,24 @@ html[data-theme="dark"] .wbc-context-inspector.is-graph {
 .wbc-graph-branch-settings textarea { min-height: 80px; }
 .wbc-graph-branch-settings button { margin: 4px 6px 0 0; }
 .wbc-graph-branch-audit > p { margin: 8px 0 12px; color: var(--wb-muted); }
-.wbc-graph-audit-message { padding: 10px 12px; border: 0; border-radius: 10px; background: var(--ct-card-inner); color: var(--wb-muted); }
+.wbc-graph-audit-scope { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.wbc-graph-audit-scope strong { color: var(--wb-text); font-weight: 600; }
+.wbc-graph-audit-message { padding: 10px 12px; border: 0; border-radius: 10px; background: var(--ct-card-inner); color: var(--wb-muted); font-size: 12px; line-height: 1.55; }
+.wbc-graph-source-list {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 6px 0 0;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--ct-card-inner);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.wbc-graph-source-list dt { margin: 0; color: var(--wb-muted); white-space: nowrap; }
+.wbc-graph-source-row { display: contents; }
+.wbc-graph-source-list dd { margin: 0; min-width: 0; color: var(--wb-text); overflow-wrap: anywhere; }
+.wbc-graph-source-list dd code { font-family: var(--wb-mono, ui-monospace, monospace); font-size: 11px; color: var(--wb-muted); }
 .wbc-graph-tool-details { display: flex; flex-direction: column; gap: 6px; }
 .wbc-graph-tool-details summary strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wbc-graph-tool-details summary small { color: var(--ct-green); white-space: nowrap; }
@@ -1056,8 +1094,12 @@ html[data-theme="dark"] .wbc-context-inspector.is-graph {
 .wbc-graph-notice { background: var(--wb-modal-primary-bg); color: var(--wb-modal-primary-text); display: flex; justify-content: space-between; align-items: center; }
 
 .wbc-graph-diff > div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.wbc-graph-diff .changed { background: color-mix(in srgb, var(--ct-amber) 18%, transparent); border-radius: 6px; }
+.wbc-graph-diff .changed, .wbc-graph-copy-diff.changed { background: color-mix(in srgb, var(--ct-amber) 18%, transparent); border-radius: 6px; }
 .wbc-graph-diff pre { margin: 2px 0; }
+.wbc-graph-diff-head { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 4px; color: var(--wb-muted); font-size: 11px; font-weight: 600; }
+.wbc-graph-diff-sub { margin: 6px 0 4px; color: var(--wb-muted); font-size: 11px; }
+.wbc-graph-message-extra-disclosure { margin-top: 6px; }
+.wbc-graph-message-extra-disclosure > summary { cursor: pointer; color: var(--wb-muted); font-size: 11px; padding: 4px 8px; }
 
 /* Nested Sub-Dialogs (18px Cyrene Floating Card) */
 .wbc-graph-dirty {
@@ -1107,7 +1149,25 @@ html[data-theme="dark"] .wbc-context-inspector.is-graph {
 .wbc-graph-context-menu { position: absolute; z-index: 40; box-sizing: border-box; max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow-y: auto; outline: none; font-family: var(--wb-font, var(--sans, system-ui, sans-serif)); }
 .wbc-graph-context-menu .wbc-graph-actions { display: contents; }
 .wbc-graph-context-menu button:disabled { opacity: 0.45; cursor: default; }
-.wbc-graph-open { margin-bottom: 10px; }
+.wbc-graph-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  margin-bottom: 10px;
+  padding: 0 11px;
+  border: 1px solid var(--wb-line);
+  border-radius: 8px;
+  background: var(--wb-control-bg);
+  color: var(--wb-text);
+  font-size: calc(12px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 600;
+  cursor: pointer;
+}
+.wbc-graph-open:hover {
+  background: var(--wb-control-hover-bg);
+  border-color: var(--wb-line-2);
+}
 
 /* Subtle Thin Transparent-Track Scrollbars */
 :is(.wbc-graph-inspector, .wbc-graph-branch-items, .wbc-graph-options-panel, .wbc-graph-history-menu, .wbc-graph-inspector pre) {

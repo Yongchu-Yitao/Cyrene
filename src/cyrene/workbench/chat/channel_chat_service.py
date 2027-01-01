@@ -174,6 +174,7 @@ class ChannelChatService:
                 "composer_context"
             )
         input_context = composer_context.resolve_input_context(
+            project_id=str(chat.get("projectId") or ""),
             soul_active=self.service.chat_soul_active(chat),
             workspace_active=self.service.chat_workspace_active(chat),
             workspace_dir=workspace,

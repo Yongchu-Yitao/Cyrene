@@ -112,6 +112,9 @@ class SubagentManager:
         except RuntimeError:
             self._event_loop = None
         self._closed = False
+        from cyrene.platform.subagent_registry import register_subagent_manager
+
+        register_subagent_manager(self.session_id, self)
         with _ACTIVE_MANAGERS_LOCK:
             _ACTIVE_MANAGERS[self.session_id] = self
 
@@ -643,28 +646,55 @@ class SubagentManager:
                 + "\n".join(f"- {item}" for item in criteria)
             )
         if mode == DISCUSSION_MODE:
+            with self._lock:
+                peer_ids = sorted(
+                    aid for aid, rec in self._records.items()
+                    if aid != str(agent_id)
+                    and rec.mode == DISCUSSION_MODE
+                    and rec.discussion_id == discussion_id
+                )
+            peers_note = (
+                f"Other participants in this room: {', '.join(peer_ids)}.\n"
+                if peer_ids
+                else ""
+            )
             role_instructions = ""
             if role == "moderator":
                 role_instructions = (
-                    " You are the moderator: speak first, advance one participant "
-                    "at a time, stop repetition, and synthesize the discussion."
+                    " You are the moderator: open the topic ONCE with "
+                    "`broadcast_agent_message` so everyone sees it, then let "
+                    "participants talk and respond to one another directly—do NOT "
+                    "impose a rigid one-by-one roll call, and NEVER repeat, quote, "
+                    "or relay what another participant already broadcast to the room. "
+                    "Step in only to refocus when stalled, challenge weak points, "
+                    "or synthesize once the group has exchanged enough substance."
                 )
             elif role == "participant":
                 role_instructions = (
-                    " You are a participant: wait for a substantive prompt, then "
-                    "make one evidence-bearing contribution without greetings or "
-                    "readiness messages."
+                    " You are a participant in an open group discussion: react "
+                    "directly to peers' claims (and `[from user]` messages) using "
+                    "`broadcast_agent_message`, mentioning `@peer_id` inside your "
+                    "message when challenging, agreeing with, or building on a "
+                    "specific peer. Do NOT route public discussion replies privately "
+                    "to the moderator, and do NOT wait for a moderator roll call "
+                    "when you have a genuine reaction to what was just said."
                 )
             text = (
                 "## Discussion Worker Mode\n"
                 f"Discussion: {discussion_id}. Role: {role or 'participant'}.\n"
-                "Use send_agent_message for targeted peer coordination and broadcast "
-                "only when every peer needs the same new information. Do not send to "
+                f"{peers_note}"
+                "Use `broadcast_agent_message` by default for public discussion "
+                "statements so every peer (and the human user watching the room) "
+                "sees your words directly; address specific peers publicly with "
+                "`@agent_id` in the message text. Use `send_agent_message` only "
+                "when you deliberately want a private 1-on-1 whisper—never send "
+                "public discussion turns privately to the moderator. Do not send to "
                 "the main Agent; it collects your final response automatically. "
                 "Messages from `user` come directly from the human user participating "
-                "in the discussion—respond to them directly in the discussion. "
-                "Avoid greetings, acknowledgements, repeated claims, and empty status "
-                "updates."
+                "in the discussion—respond to them directly in the room with "
+                "`broadcast_agent_message`. "
+                "Avoid greetings, empty readiness acknowledgements, and repeating "
+                "points already made."
                 f"{role_instructions}\n"
                 "Runtime limits: "
                 f"{discussion_limits.max_rounds} rounds, "
@@ -1010,6 +1040,9 @@ class SubagentManager:
         *,
         effect_key: str = "",
         _count_discussion: bool = True,
+        _transcript_to: str = "",
+        _transcript_type: str = "message",
+        _emit_event: bool = True,
     ) -> Mapping[str, Any]:
         sender = str(from_agent or "").strip()
         target = self._resolve_target(to_agent)
@@ -1045,6 +1078,7 @@ class SubagentManager:
                     (
                         item for item in state.transcript
                         if effect_key and item.get("effect_key") == effect_key
+                        and item.get("from") == sender
                     ),
                     None,
                 )
@@ -1124,27 +1158,27 @@ class SubagentManager:
                     "id": message_id,
                     "effect_key": claim_key,
                     "from": sender,
-                    "to": target,
+                    "to": _transcript_to or target,
                     "content": message,
-                    "type": "message",
+                    "type": _transcript_type or "message",
                     "round_id": source.round_id,
                     "discussion_id": source.discussion_id,
                     "created_at": utc_now(),
                     "adds_information": adds_information,
                 })
             self._persist()
-        elif sender == self.owner.agent_id:
+        elif sender == self.owner.agent_id and _count_discussion:
             with self._lock:
                 peer = self._records.get(target)
                 state = (
                     self._discussions.get(peer.discussion_id)
-                    if peer is not None and peer.discussion_id else None
+                    if peer is not None and peer.mode == DISCUSSION_MODE else None
                 )
                 duplicate = bool(
                     state is not None
                     and effect_key
                     and any(
-                        item.get("effect_key") == effect_key
+                        item.get("effect_key") == effect_key and item.get("from") == sender
                         for item in state.transcript
                     )
                 )
@@ -1153,9 +1187,9 @@ class SubagentManager:
                         "id": message_id,
                         "effect_key": effect_key,
                         "from": sender,
-                        "to": target,
+                        "to": _transcript_to or target,
                         "content": message,
-                        "type": "guidance",
+                        "type": "broadcast" if _transcript_type == "broadcast" else "guidance",
                         "round_id": peer.round_id,
                         "discussion_id": peer.discussion_id,
                         "created_at": utc_now(),
@@ -1163,24 +1197,25 @@ class SubagentManager:
                     })
             if state is not None and not duplicate:
                 self._persist()
-        await self._publish_runtime_event({
-            "type": "agent_comm",
-            "session_id": self.session_id,
-            "from": sender,
-            "to": target,
-            "content": message,
-            "summary": message[:100].replace("\n", " "),
-            "msg_type": "message",
-            "round_id": (
-                self._records[sender].round_id
-                if sender != self.owner.agent_id else str(self.owner.current_run_id or "")
-            ),
-            "discussion_id": (
-                self._records[sender].discussion_id
-                if sender != self.owner.agent_id else ""
-            ),
-            "timestamp": utc_now(),
-        })
+        if _emit_event:
+            await self._publish_runtime_event({
+                "type": "agent_comm",
+                "session_id": self.session_id,
+                "from": sender,
+                "to": _transcript_to or target,
+                "content": message,
+                "summary": message[:100].replace("\n", " "),
+                "msg_type": _transcript_type or "message",
+                "round_id": (
+                    self._records[sender].round_id
+                    if sender != self.owner.agent_id else str(self.owner.current_run_id or "")
+                ),
+                "discussion_id": (
+                    self._records[sender].discussion_id
+                    if sender != self.owner.agent_id else ""
+                ),
+                "timestamp": utc_now(),
+            })
         return {"message_id": message_id, "from": sender, "to": target}
 
     async def broadcast(
@@ -1195,39 +1230,66 @@ class SubagentManager:
         if not message:
             raise ValueError("content cannot be empty")
         with self._lock:
-            participants = [self.owner.agent_id, *sorted(self._records)]
-        if sender not in participants:
-            raise ValueError(f"unknown sending agent: {sender}")
-        if sender == self.owner.agent_id:
-            targets = [agent_id for agent_id in participants if agent_id != sender]
-        else:
-            with self._lock:
-                source = self._records[sender]
+            if sender == self.owner.agent_id:
+                target_rooms = {
+                    agent_id: record.discussion_id if record.mode == DISCUSSION_MODE else None
+                    for agent_id, record in sorted(self._records.items())
+                }
+            else:
+                source = self._records.get(sender)
+                if source is None:
+                    raise ValueError(f"unknown sending agent: {sender}")
                 if source.mode != DISCUSSION_MODE:
                     raise ValueError("peer communication requires discussion mode")
-                targets = [
-                    agent_id for agent_id, record in self._records.items()
+                target_rooms = {
+                    agent_id: record.discussion_id
+                    for agent_id, record in self._records.items()
                     if agent_id != sender
                     and record.mode == DISCUSSION_MODE
                     and record.discussion_id == source.discussion_id
-                ]
+                }
         delivered: list[str] = []
         errors: dict[str, str] = {}
-        counted = False
-        for target in targets:
+        # Only the first successful delivery in each room writes a transcript.
+        counted_rooms: set[str] = set()
+        for target, room_id in target_rooms.items():
             try:
                 await self.send(
                     sender,
                     target,
                     message,
-                    effect_key=(f"{effect_key}:{target}" if effect_key else ""),
-                    _count_discussion=not counted,
+                    # Inbox deduplication already includes the recipient.
+                    effect_key=effect_key,
+                    _count_discussion=room_id not in counted_rooms,
+                    _transcript_to="all",
+                    _transcript_type="broadcast",
+                    _emit_event=False,
                 )
             except Exception as exc:
                 errors[target] = str(exc)
             else:
                 delivered.append(target)
-                counted = True
+                if room_id is not None:
+                    counted_rooms.add(room_id)
+        if delivered:
+            await self._publish_runtime_event({
+                "type": "agent_comm",
+                "session_id": self.session_id,
+                "from": sender,
+                "to": "all",
+                "content": message,
+                "summary": message[:100].replace("\n", " "),
+                "msg_type": "broadcast",
+                "round_id": (
+                    self._records[sender].round_id
+                    if sender != self.owner.agent_id else str(self.owner.current_run_id or "")
+                ),
+                "discussion_id": (
+                    self._records[sender].discussion_id
+                    if sender != self.owner.agent_id else ""
+                ),
+                "timestamp": utc_now(),
+            })
         return {"from": sender, "delivered": delivered, "errors": errors}
 
     async def broadcast_user_guidance(
@@ -1236,16 +1298,16 @@ class SubagentManager:
         *,
         effect_key: str = "",
     ) -> Mapping[str, Any]:
-        """Forward accepted user guidance only to active children of this run."""
+        """Forward accepted user guidance to active children (and discussion rooms)."""
 
         message = str(content or "").strip()
         if not message:
             return {"from": self.owner.agent_id, "delivered": [], "errors": {}}
         current_run_id = str(self.owner.current_run_id or "")
         with self._lock:
-            targets = [
-                agent_id
-                for agent_id, record in sorted(self._records.items())
+            active_records = [
+                record
+                for _, record in sorted(self._records.items())
                 if record.status not in TERMINAL_STATUSES
                 and (
                     not current_run_id
@@ -1253,9 +1315,35 @@ class SubagentManager:
                     or record.current_run_id == current_run_id
                 )
             ]
+        discussion_targets: dict[str, set[str]] = {}
+        execution_targets: list[str] = []
+        for record in active_records:
+            if record.mode == DISCUSSION_MODE:
+                disc_id = record.discussion_id or ""
+                discussion_targets.setdefault(disc_id, set()).add(record.agent_id)
+            else:
+                execution_targets.append(record.agent_id)
+
         delivered: list[str] = []
         errors: dict[str, str] = {}
-        for target in targets:
+
+        # Forward to discussion rooms directly as a human user message so every
+        # participant sees `[from user]` and a single clean user bubble appears
+        # in the discussion room.
+        for disc_id, agent_ids in discussion_targets.items():
+            try:
+                res = await self.send_user_discussion_message(
+                    message,
+                    to="all",
+                    discussion_id=disc_id,
+                    effect_key=effect_key,
+                    _active_targets=agent_ids,
+                )
+                delivered.extend(res.get("delivered") or [])
+            except Exception as exc:
+                errors[disc_id or "discussion"] = str(exc)
+
+        for target in execution_targets:
             try:
                 await self.send(
                     self.owner.agent_id,
@@ -1323,6 +1411,8 @@ class SubagentManager:
         *,
         to: str = "all",
         discussion_id: str = "",
+        effect_key: str = "",
+        _active_targets: set[str] | None = None,
     ) -> dict[str, Any]:
         """Allow the human user to participate directly in a discussion room."""
 
@@ -1338,6 +1428,9 @@ class SubagentManager:
             discussion_records = [
                 record for record in self._records.values()
                 if record.mode == DISCUSSION_MODE
+                and (_active_targets is None or (
+                    record.agent_id in _active_targets and record.status not in TERMINAL_STATUSES
+                ))
                 and (not requested_discussion or record.discussion_id == requested_discussion)
             ]
             if not discussion_records:
@@ -1385,12 +1478,16 @@ class SubagentManager:
 
             discussion_round_id = target_records[0].round_id
             state = self._discussions.get(resolved_discussion_id)
-            if state is None and resolved_discussion_id:
+            if state is None:
                 state = DiscussionState(
                     discussion_id=resolved_discussion_id,
                     round_id=discussion_round_id,
                 )
                 self._discussions[resolved_discussion_id] = state
+
+            previous = self._prior_user_delivery(state, effect_key)
+            if previous is not None:
+                return self._user_discussion_result(previous, previous["delivered"])
 
         from cyrene.platform.inbox import send_message
 
@@ -1409,6 +1506,10 @@ class SubagentManager:
                 inbox_content,
                 round_id=record.round_id,
                 session_id=self.session_id,
+                dedup_key=(
+                    f"user-discussion:{resolved_discussion_id}:{record.agent_id}:{effect_key}"
+                    if effect_key else ""
+                ),
             )
             if not message_id:
                 raise RuntimeError(f"failed to deliver user message to {record.agent_id}")
@@ -1428,8 +1529,14 @@ class SubagentManager:
             "created_at": now_iso,
             "adds_information": True,
         }
+        if effect_key:
+            entry.update(effect_key=effect_key, delivered=list(delivered))
         with self._lock:
+            # Concurrent retries may have completed during inbox delivery.
             state = self._discussions.get(resolved_discussion_id)
+            previous = self._prior_user_delivery(state, effect_key)
+            if previous is not None:
+                return self._user_discussion_result(previous, previous["delivered"])
             if state is not None:
                 state.no_new_info_rounds = 0
                 state.current_round_has_new_information = True
@@ -1448,20 +1555,33 @@ class SubagentManager:
             "timestamp": now_iso,
         })
         self._schedule_followup_drive()
+        return self._user_discussion_result(entry, delivered)
+
+    @staticmethod
+    def _prior_user_delivery(state: DiscussionState | None, effect_key: str) -> dict[str, Any] | None:
+        if not effect_key or state is None:
+            return None
+        return next((
+            item for item in state.transcript
+            if item.get("from") == "user" and item.get("effect_key") == effect_key
+        ), None)
+
+    @staticmethod
+    def _user_discussion_result(entry: Mapping[str, Any], delivered: list[str]) -> dict[str, Any]:
         return {
             "message": {
-                "id": primary_message_id,
+                "id": entry["id"],
                 "from": "user",
-                "to": normalized_to,
-                "content": message,
+                "to": entry["to"],
+                "content": entry["content"],
                 "type": "user",
-                "createdAt": now_iso,
-                "timestamp": now_iso,
-                "roundId": discussion_round_id,
-                "discussionId": resolved_discussion_id,
+                "createdAt": entry["created_at"],
+                "timestamp": entry["created_at"],
+                "roundId": entry["round_id"],
+                "discussionId": entry["discussion_id"],
             },
-            "delivered": delivered,
-            "discussionId": resolved_discussion_id,
+            "delivered": list(delivered),
+            "discussionId": entry["discussion_id"],
         }
 
     def _public_record(self, record: SubagentRecord) -> dict[str, Any]:
@@ -2021,12 +2141,22 @@ class SubagentManager:
             unsubscribe()
         for session in sessions:
             session.close()
+        from cyrene.platform.subagent_registry import unregister_subagent_manager
+
+        unregister_subagent_manager(self.session_id, self)
         with _ACTIVE_MANAGERS_LOCK:
             if _ACTIVE_MANAGERS.get(self.session_id) is self:
                 _ACTIVE_MANAGERS.pop(self.session_id, None)
 
 
 def active_subagent_manager(session_id: str) -> SubagentManager | None:
+    from cyrene.platform.subagent_registry import (
+        active_subagent_manager as _platform_active_subagent_manager,
+    )
+
+    found = _platform_active_subagent_manager(session_id)
+    if found is not None:
+        return found
     with _ACTIVE_MANAGERS_LOCK:
         return _ACTIVE_MANAGERS.get(str(session_id or ""))
 

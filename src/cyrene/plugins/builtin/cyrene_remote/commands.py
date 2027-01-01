@@ -24,8 +24,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageOps
-
 from cyrene.core.context import ContextStoreRouter, TreeNotFoundError
 from cyrene.core.plugin import (
     PluginContext,
@@ -280,15 +278,15 @@ _REMOTE_SETTING_FIELDS = (
     ),
     _remote_setting_field(
         "subagent_discussion_max_rounds", "discussion", "integer",
-        "Maximum rounds", "最大轮数", default=5, minimum=1, maximum=50,
+        "Maximum rounds", "最大轮数", default=12, minimum=1, maximum=50,
     ),
     _remote_setting_field(
         "subagent_discussion_max_messages_per_agent", "discussion", "integer",
-        "Messages per agent", "每个 Agent 的消息数", default=4, minimum=1, maximum=50,
+        "Messages per agent", "每个 Agent 的消息数", default=10, minimum=1, maximum=50,
     ),
     _remote_setting_field(
         "subagent_discussion_max_total_messages", "discussion", "integer",
-        "Total messages", "消息总数", default=20, minimum=1, maximum=500,
+        "Total messages", "消息总数", default=60, minimum=1, maximum=500,
     ),
     _remote_setting_field(
         "subagent_discussion_max_message_chars", "discussion", "integer",
@@ -1030,6 +1028,18 @@ def _file_chunk(file_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
         "content_base64": base64.b64encode(content).decode("ascii"),
     }
 
+def __getattr__(name: str) -> Any:
+    if name == "Image":
+        from PIL import Image as _Image
+
+        return _Image
+    if name == "ImageOps":
+        from PIL import ImageOps as _ImageOps
+
+        return _ImageOps
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _image_thumbnail(file_path: Path) -> tuple[Path, int, int]:
     """Return a cached, bounded WebP preview without altering the source."""
     from cyrene.config import DATA_DIR
@@ -1044,17 +1054,24 @@ def _image_thumbnail(file_path: Path) -> tuple[Path, int, int]:
     directory = DATA_DIR / "attachment_thumbnails"
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"{fingerprint}.webp"
+    image_mod = globals().get("Image")
+    if image_mod is None:
+        from PIL import Image as image_mod
+    image_ops_mod = globals().get("ImageOps")
+    if image_ops_mod is None:
+        from PIL import ImageOps as image_ops_mod
+
     if target.is_file() and target.stat().st_size > 0:
-        with Image.open(target) as cached:
+        with image_mod.open(target) as cached:
             return target, int(cached.width), int(cached.height)
 
     temporary = directory / f".{fingerprint}.{uuid.uuid4().hex}.tmp"
     try:
-        with Image.open(file_path) as source:
-            image = ImageOps.exif_transpose(source)
+        with image_mod.open(file_path) as source:
+            image = image_ops_mod.exif_transpose(source)
             image.thumbnail(
                 (_THUMBNAIL_MAX_DIMENSION, _THUMBNAIL_MAX_DIMENSION),
-                Image.Resampling.LANCZOS,
+                image_mod.Resampling.LANCZOS,
             )
             if image.mode not in {"RGB", "RGBA"}:
                 image = image.convert("RGBA" if "transparency" in image.info else "RGB")

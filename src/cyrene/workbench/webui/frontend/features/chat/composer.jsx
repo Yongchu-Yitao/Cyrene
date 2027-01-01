@@ -15,7 +15,7 @@ import { WbcVisionModelNotice, useWbcComposerAttachments } from "./composer-atta
 import { useWbcComposerAgentFlow } from "./composer-flow.jsx"
 import { useWbcComposerAgentCatalog, useWbcComposerAgentConfig, useWbcComposerConfiguredModels, useWbcComposerExecutors, wbcPersistBoostChoice, wbcPersistBoostExternalChoice, wbcPersistEffortChoice, wbcResolveSwitchedBoost } from "./composer-model-state.jsx"
 import { useWbcComposerVoice } from "./composer-voice.jsx"
-import { WbcComposerContextIndicator } from "./context-indicator.jsx"; import { WbcPluginComposerItems, usePluginMentions } from "./plugin-chat-extensions.jsx"
+import { WbcComposerContextIndicator } from "./context-indicator.jsx"; import { WbcPluginComposerAbove, WbcPluginComposerItems, usePluginMentions } from "./plugin-chat-extensions.jsx"
 import { WBC_MODEL_MENU_ICONS, WbcBoostOnlyControl, WbcModelOptionButton, WbcPermissionModeControl, WbcReasoningEffortSlider } from "./composer-effort-slider.jsx"
 
 var WBC_CONTEXT_ACTIVATION_KEYS = ["mcpServers", "skills", "pluginPacks"];
@@ -402,14 +402,16 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
     }
     var unsubscribe;
     try { unsubscribe = workbenchServices.events().subscribe(onPlatformEvent); } catch (error) {}
+    window.addEventListener("cyrene:skills-updated", invalidateComposerContext);
     window.addEventListener("cyrene:plugins-changed", invalidateComposerContext);
     window.addEventListener("cyrene:remote-devices-changed", invalidateComposerContext);
     return function () {
+      window.removeEventListener("cyrene:skills-updated", invalidateComposerContext);
       window.removeEventListener("cyrene:plugins-changed", invalidateComposerContext);
       window.removeEventListener("cyrene:remote-devices-changed", invalidateComposerContext);
       if (unsubscribe) unsubscribe();
     };
-  }, []);
+  }, [projectId]);
 
   useWbcEffect(function () {
     if (!modelOpen) return undefined;
@@ -1082,7 +1084,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
           </span>
         </div>
       )}
-      <WbcComposerTopOverlay>{topOverlay}</WbcComposerTopOverlay>
+      <WbcPluginComposerAbove projectId={projectId} chatId={chatId} /><WbcComposerTopOverlay>{topOverlay}</WbcComposerTopOverlay>
       <div
         ref={composerBoxRef}
         className={wbcComposerBoxClass(agentFlow, effectiveBoostActive)}
@@ -1158,7 +1160,7 @@ function WbcComposer({ chat, project, runtime, running, onSend, onAnswer, onGuid
                 ? (capSteer ? (runningPlaceholder || wbcT("workbenchChat.placeholderRunning", "Send guidance to the running agent...")) : wbcT("workbenchChat.capability.waitForAgent", "Waiting for the Agent to finish…"))
                 : (placeholder || wbcT("workbenchChat.placeholder", "Message Cyrene..."))}
         />
-        <div className="wbc-composer-actions"><WbcPluginComposerItems projectId={projectId} chatId={chatId} draftRef={draftRef} setDraft={setDraft} />
+        <div className="wbc-composer-actions"><WbcPluginComposerItems projectId={projectId} chatId={chatId} draftRef={draftRef} setDraft={setDraft} taRef={taRef} />
           <input ref={fileRef} type="file" multiple accept={!capFile && capImage ? "image/*" : undefined} style={{ display: "none" }} onChange={onFilePick} />
           {(capFile || capImage) && (
             <button type="button" data-tour="chat_attach" className={"wbc-composer-icon" + (picking ? " active" : "")} title={uploading ? wbcT("workbenchChat.uploading", "Uploading...") : wbcT("workbenchChat.addAttachment", "Add attachment")} disabled={uploading || !canSteerWhileRunning || awaitingAnswer} onClick={pickFiles}>

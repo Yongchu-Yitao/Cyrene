@@ -4,13 +4,14 @@ import test from "node:test"
 import vm from "node:vm"
 import { transformSync } from "esbuild"
 import React from "react"
+import { createLruRecord } from "../../shared/runtime/lru-cache.mjs"
 
 const source = readFileSync(new URL("./runtime-timeline.jsx", import.meta.url), "utf8")
 const { code } = transformSync(source, { loader: "jsx", format: "cjs" })
 const context = {
   module: { exports: {} },
   exports: {},
-  require: () => ({}),
+  require: id => id === "../../shared/runtime/lru-cache.mjs" ? { createLruRecord } : {},
   React,
 }
 context.exports = context.module.exports

@@ -10,8 +10,6 @@ from pathlib import Path
 import uuid
 from typing import Any
 
-from PIL import Image
-
 from cyrene.plugins.model_catalog import candidate_provider_id
 from cyrene.config import DATA_DIR
 
@@ -94,6 +92,8 @@ def _decode_provider_image(
 
 def _validated_image_format(image_bytes: bytes) -> str:
     try:
+        from PIL import Image
+
         with Image.open(BytesIO(image_bytes)) as image:
             detected = str(image.format or "").lower()
             image.verify()

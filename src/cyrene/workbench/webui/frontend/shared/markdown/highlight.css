@@ -236,6 +236,11 @@ pre[data-actions-added="1"].is-editing .code-block-fade-right {
   background: var(--cb-thumb);
   cursor: grab;
   transition: background-color 0.15s ease, height 0.15s ease;
+}
+
+.code-block-viewport[data-overflow="1"].is-scrolling .code-block-scrollbar-thumb,
+.code-block-viewport[data-overflow="1"].is-dragging .code-block-scrollbar-thumb,
+.code-block-viewport[data-overflow="1"]:hover .code-block-scrollbar-thumb {
   will-change: transform, width;
 }
 
@@ -262,8 +267,6 @@ pre[data-actions-added="1"].is-editing .code-block-fade-right {
   padding: 3px;
   border-radius: 9px;
   background: var(--cb-pill-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   box-shadow: var(--cb-pill-shadow);
   white-space: normal;
   font-family: var(--sans, system-ui, -apple-system, sans-serif);
@@ -284,6 +287,8 @@ pre[data-actions-added="1"]:not(.is-editing).has-copy-feedback .code-block-actio
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   transform: translateY(0) scale(1);
 }
 
@@ -445,8 +450,6 @@ pre[data-actions-added="1"].is-editing .code-block-edit-collapse {
   padding: 5px 6px 5px 11px;
   border-radius: 10px;
   background: var(--cb-dock-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   box-shadow: var(--cb-dock-shadow);
   user-select: none;
   transform: translateY(-6px) scale(0.985);
@@ -457,6 +460,8 @@ pre[data-actions-added="1"].is-editing .code-block-edit-collapse {
 }
 
 pre[data-actions-added="1"].is-editing .code-block-edit-dock {
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   transform: translateY(0) scale(1);
 }
 

@@ -171,6 +171,13 @@ def _context_summary(
     except (TypeError, ValueError):
         return None
     messages = raw.get("messages")
+    if isinstance(messages, list):
+        message_count = len(messages)
+    else:
+        try:
+            message_count = int(raw.get("message_count") or 0)
+        except (TypeError, ValueError):
+            message_count = 0
     return {
         "id": event_id,
         "timestamp": raw.get("timestamp") or "",
@@ -180,7 +187,7 @@ def _context_summary(
         "duration_ms": raw.get("duration_ms"),
         "total_tokens_est": total_tokens,
         "block_count": len(included),
-        "message_count": len(messages or []) if isinstance(messages, list) else 0,
+        "message_count": message_count,
         "token_by_type": trace.get("token_by_type") or {},
         "source_log": source_log,
     }

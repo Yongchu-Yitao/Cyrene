@@ -11,6 +11,7 @@ from cyrene.plugins.native_runtime import (
     plugin_language,
     plugin_localized,
     resolve_tool_path,
+    run_context_value,
 )
 from .skills import install_skill_from_path
 
@@ -66,8 +67,12 @@ async def _tool_install_skill(
             },
             ensure_ascii=False,
         )
+    scope = str(args.get("scope") or "global").strip().lower() or "global"
+    project_id = str(run_context_value(context, "project_id") or "").strip()
     result = install_skill_from_path(
         source,
+        scope=scope,
+        project_id=project_id if scope == "project" else "",
         language=plugin_language(context),
     )
     if result.get("ok"):
@@ -78,6 +83,8 @@ async def _tool_install_skill(
                 "id": skill.get("id"),
                 "name": skill.get("name"),
                 "desc": skill.get("desc"),
+                "scope": skill.get("scope", "global"),
+                "project_id": skill.get("project_id", ""),
                 "enabled": skill.get("enabled", True),
                 "files": len(skill.get("files", [])),
             },

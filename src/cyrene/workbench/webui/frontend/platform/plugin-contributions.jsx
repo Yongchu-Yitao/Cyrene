@@ -144,7 +144,7 @@ function runMenuItem(item, ctx) {
   if (kind === "composer_insert") {
     var text = interpolateTemplate(item.template || "{text}", context);
     window.dispatchEvent(new CustomEvent("cyrene:composer-draft-command", {
-      detail: { kind: "insert_text", packId: item.pack_id, payload: { text: text } },
+      detail: { kind: "insert_text", packId: item.pack_id, projectId: context.projectId, chatId: context.chatId, payload: { text: text } },
     }));
     return Promise.resolve(true);
   }

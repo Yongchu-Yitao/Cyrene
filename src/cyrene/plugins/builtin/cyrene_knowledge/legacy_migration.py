@@ -14,6 +14,7 @@ import mimetypes
 import re
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -272,7 +273,7 @@ def migrate_legacy_knowledge(
         # Literature records first, so their backing kb_documents do not become
         # duplicate standalone items in the second pass.
         for path, workspace, _size, _mtime in sources:
-            with sqlite3.connect(path) as source:
+            with closing(sqlite3.connect(path)) as source:
                 source.row_factory = sqlite3.Row
                 tables = _tables(source)
                 if "library_items" not in tables:
@@ -466,7 +467,7 @@ def migrate_legacy_knowledge(
         # migrated literature attachment. Content hashes collapse copies left
         # behind by earlier default -> project database migrations.
         for path, workspace, _size, _mtime in sources:
-            with sqlite3.connect(path) as source:
+            with closing(sqlite3.connect(path)) as source:
                 source.row_factory = sqlite3.Row
                 tables = _tables(source)
                 if "kb_documents" not in tables:
@@ -565,7 +566,7 @@ def migrate_legacy_knowledge(
 
         # Preserve both generic document relations and structured item relations.
         for path, workspace, size, mtime_ns in sources:
-            with sqlite3.connect(path) as source:
+            with closing(sqlite3.connect(path)) as source:
                 source.row_factory = sqlite3.Row
                 tables = _tables(source)
                 if "kb_relations" in tables:

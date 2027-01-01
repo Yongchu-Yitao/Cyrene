@@ -10,15 +10,16 @@ from typing import Any, Protocol
 from cyrene.localization import localized
 
 from . import runtime
+from .user_events import BrowserUserEventBuffer
 
 
 logger = logging.getLogger(__name__)
 
 
-def _active_learning_service() -> Any | None:
+def _active_browser_service() -> Any | None:
     from cyrene.core.plugin import application_plugin_service
 
-    return application_plugin_service("skills")
+    return application_plugin_service("browser")
 
 
 class BrowserSessionPort(Protocol):
@@ -68,6 +69,7 @@ class BrowserServiceError(RuntimeError):
 @dataclass(slots=True)
 class BrowserLiveController:
     session: BrowserSessionPort
+    user_events: BrowserUserEventBuffer | None = None
     frame_queue: asyncio.Queue[Any] = field(default_factory=lambda: asyncio.Queue(maxsize=2))
     session_id: str = ""
     round_id: str = ""
@@ -173,12 +175,15 @@ class BrowserLiveController:
             await self._record("key", payload)
 
     async def _record(self, kind: str, payload: dict[str, Any]) -> None:
-        learning = _active_learning_service()
-        if learning is None:
+        buffer = self.user_events
+        if buffer is None:
+            browser = _active_browser_service()
+            buffer = getattr(browser, "user_events", None)
+        if buffer is None:
             return
         try:
             metadata = await self.session.current_page_metadata()
-            await learning.record_browser_user_event(
+            buffer.record(
                 session_id=self.session_id,
                 round_id=self.round_id,
                 event_kind=kind,
@@ -203,8 +208,14 @@ class BrowserLiveController:
 
 
 class BrowserLiveApplicationService:
-    def __init__(self, runtime: BrowserRuntimePort | None = None) -> None:
+    def __init__(
+        self,
+        runtime: BrowserRuntimePort | None = None,
+        *,
+        user_events: BrowserUserEventBuffer | None = None,
+    ) -> None:
         self.runtime = runtime or DefaultBrowserRuntime()
+        self.user_events = user_events or BrowserUserEventBuffer()
 
     async def open_live(self) -> BrowserLiveController:
         if not self.runtime.available():
@@ -218,7 +229,7 @@ class BrowserLiveApplicationService:
             )
         try:
             session = await self.runtime.session()
-            controller = BrowserLiveController(session)
+            controller = BrowserLiveController(session, user_events=self.user_events)
             await controller.start()
             return controller
         except BrowserServiceError:
@@ -234,12 +245,33 @@ class BrowserLiveApplicationService:
                 "browser_launch_failed",
             ) from exc
 
+    async def record_browser_user_event(self, **event: Any) -> None:
+        self.user_events.record(
+            session_id=str(event.get("session_id") or ""),
+            round_id=str(event.get("round_id") or ""),
+            event_kind=str(event.get("event_kind") or "event"),
+            payload=event.get("payload") if isinstance(event.get("payload"), dict) else {},
+            browser_url=str(event.get("browser_url") or ""),
+            browser_title=str(event.get("browser_title") or ""),
+            target=event.get("target") if isinstance(event.get("target"), dict) else {},
+        )
+
+    async def list_recent_browser_user_events(
+        self,
+        *,
+        session_id: str,
+        round_id: str = "",
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        return self.user_events.list_recent(
+            session_id=session_id,
+            round_id=round_id,
+            limit=limit,
+        )
+
     async def record_user_event(self, body: dict[str, Any]) -> dict[str, Any]:
-        learning = _active_learning_service()
-        if learning is None:
-            return {"ok": False}
         try:
-            await learning.record_browser_user_event(
+            self.user_events.record(
                 session_id=str(body.get("sessionId") or body.get("session_id") or ""),
                 round_id=str(body.get("roundId") or body.get("round_id") or ""),
                 event_kind=str(body.get("eventKind") or body.get("kind") or "event"),

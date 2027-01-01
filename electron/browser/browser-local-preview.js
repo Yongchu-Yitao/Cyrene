@@ -69,4 +69,25 @@ async function createLocalPreview(filePath, workspace) {
     close() { server.close(); server.closeAllConnections(); },
   };
 }
-module.exports = { createLocalPreview };
+// A shared partition supports one onBeforeRequest handler. Route requests
+// by their owning WebContents and deny requests without a registered owner.
+const previewOwners = new WeakMap();
+function bindLocalPreview(previewSession, contents, preview) {
+  let owners = previewOwners.get(previewSession);
+  if (!owners) {
+    owners = new Map();
+    previewOwners.set(previewSession, owners);
+    previewSession.webRequest.onBeforeRequest((details, callback) => {
+      const owner = owners.get(details.webContentsId);
+      callback({ cancel: !owner || !owner.allows(details.url) });
+    });
+  }
+  const id = contents.id;
+  owners.set(id, preview);
+  contents.once('destroyed', () => {
+    owners.delete(id);
+    preview.close();
+    previewSession.clearStorageData({ origin: new URL(preview.url).origin }).catch(() => {});
+  });
+}
+module.exports = { createLocalPreview, bindLocalPreview };

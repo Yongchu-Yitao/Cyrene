@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import vm from "node:vm"
 import { transformSync } from "esbuild"
+import { createLruRecord } from "../../shared/runtime/lru-cache.mjs"
 import React from "react"
 import { harness } from "./hook-harness.test.mjs"
 import { createDisclosureSubscriptions, subscribeDisclosureUpdates } from "./disclosure-subscriptions.mjs"
 
-const context = { module: { exports: {} }, require: () => ({}) }
+const context = { module: { exports: {} }, require: () => ({ createLruRecord }) }
 vm.runInNewContext(transformSync(readFileSync(new URL("./runtime-timeline.jsx", import.meta.url), "utf8"), {
   loader: "jsx", format: "cjs",
 }).code, context)

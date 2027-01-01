@@ -3101,7 +3101,13 @@
 }
 
 .wb-agent-proposal-result strong { color: var(--wb-green); }
-.wb-agent-proposal-result pre { max-height: 260px; margin: 0; overflow: auto; overflow-wrap: anywhere; color: var(--wb-muted); font: calc(10.5px * var(--wb-ui-font-scale, 1))/1.55 var(--wb-mono, monospace); white-space: pre-wrap; }
+.wb-agent-proposal-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: calc(12px * var(--wb-ui-font-scale, 1)); line-height: 1.45; }
+.wb-agent-proposal-row { display: contents; }
+.wb-agent-proposal-summary dt { margin: 0; color: var(--wb-muted); white-space: nowrap; }
+.wb-agent-proposal-summary dd { margin: 0; min-width: 0; color: var(--wb-text); overflow-wrap: anywhere; }
+.wb-agent-proposal-summary dd code { font-family: var(--wb-mono, monospace); font-size: calc(11px * var(--wb-ui-font-scale, 1)); }
+.wb-agent-proposal-raw > summary { cursor: pointer; color: var(--wb-muted); font-size: calc(11.5px * var(--wb-ui-font-scale, 1)); }
+.wb-agent-proposal-result pre { max-height: 260px; margin: 6px 0 0; overflow: auto; overflow-wrap: anywhere; color: var(--wb-muted); font: calc(10.5px * var(--wb-ui-font-scale, 1))/1.55 var(--wb-mono, monospace); white-space: pre-wrap; }
 
 html[data-theme] .settings-overlay .wb-plugin-center-popover :where(.wb-input, .wb-select, .wb-btn) {
   min-height: 36px;

@@ -272,6 +272,7 @@ def resolve_composer_input_context(
     """Delegate every composer-owned context field to its required Plugin."""
 
     return _composer_context_service().resolve_input_context(
+        project_id=str(chat.get("projectId") or ""),
         soul_active=chat_soul_active(chat),
         workspace_active=chat_workspace_active(chat),
         workspace_dir=str(workspace_dir or ""),

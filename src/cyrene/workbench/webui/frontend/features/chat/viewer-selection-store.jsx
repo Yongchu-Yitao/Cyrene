@@ -2,9 +2,28 @@ import { useWbcEffect, useWbcState } from "../../workbench-chat.jsx"
 import { MAX_QUEUED_SELECTIONS, wbcLoadViewerSelections, wbcNormalizeViewerSelection, wbcSaveViewerSelections, wbcViewerSelectionDedupKey } from "./viewer-selection-model.mjs"
 
 var storeCache = new Map();
+var STORE_CACHE_LIMIT = 16;
 var listenersByKey = new Map();
 var globalListeners = new Set();
 var STORAGE_PREFIX = "cyrene_wbc_viewer_selections_v1:";
+
+function setCachedBucket(key, value) {
+  if (storeCache.has(key)) storeCache.delete(key);
+  storeCache.set(key, value);
+  while (storeCache.size > STORE_CACHE_LIMIT) {
+    var evicted = false;
+    var iter = storeCache.keys();
+    for (var step = iter.next(); !step.done; step = iter.next()) {
+      var candidate = step.value;
+      if (candidate !== key && !listenersByKey.has(candidate)) {
+        storeCache.delete(candidate);
+        evicted = true;
+        break;
+      }
+    }
+    if (!evicted) break;
+  }
+}
 
 function notifyGlobalListeners() {
   globalListeners.forEach(function (fn) {
@@ -20,7 +39,7 @@ function syncBucketFromStorageKey(storageKey) {
   var id = sep >= 0 ? key.slice(sep + 1) : key;
   var chatId = id === "__draft__" ? "" : id;
   var loaded = wbcLoadViewerSelections(chatId, draftNs);
-  storeCache.set(key, loaded);
+  setCachedBucket(key, loaded);
   var listeners = listenersByKey.get(key);
   if (listeners) {
     listeners.forEach(function (fn) {
@@ -54,7 +73,7 @@ function readBucket(chatId, draftNs) {
   var normNs = normalizeSelectionNamespace(draftNs);
   var key = bucketKey(chatId, normNs);
   if (!storeCache.has(key)) {
-    storeCache.set(key, wbcLoadViewerSelections(chatId, normNs));
+    setCachedBucket(key, wbcLoadViewerSelections(chatId, normNs));
   }
   return storeCache.get(key) || [];
 }
@@ -66,7 +85,7 @@ function writeBucket(chatId, nextItems, draftNs) {
     .slice(0, MAX_QUEUED_SELECTIONS)
     .map(wbcNormalizeViewerSelection)
     .filter(Boolean);
-  storeCache.set(key, normalized);
+  setCachedBucket(key, normalized);
   wbcSaveViewerSelections(chatId, normalized, normNs);
   var listeners = listenersByKey.get(key);
   if (listeners) {

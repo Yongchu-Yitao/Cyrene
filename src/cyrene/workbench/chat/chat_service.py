@@ -820,6 +820,7 @@ class ChatService:
                         "composer_context"
                     )
                 input_context = composer_context.resolve_input_context(
+                    project_id=str(chat.get("projectId") or ""),
                     soul_active=chat_soul_active(chat),
                     workspace_active=chat_workspace_active(chat),
                     workspace_dir=workspace_dir,

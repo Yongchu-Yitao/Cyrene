@@ -82,6 +82,7 @@ class ContextReadCache:
             if entry is None:
                 conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True,
                                        isolation_level=None, check_same_thread=False)
+                conn.execute("PRAGMA cache_size = 16")
                 entry = _Entry(identity, conn)
                 self._entries[key] = entry
             self._entries.move_to_end(key)

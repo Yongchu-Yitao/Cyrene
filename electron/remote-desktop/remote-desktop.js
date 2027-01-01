@@ -680,7 +680,7 @@ class RemoteDesktopManager {
   }
 
   async _createHost(record) {
-    const partition = `cyrene-remote-desktop-${crypto.randomUUID()}`;
+    const partition = 'cyrene-remote-desktop';
     const captureSession = session.fromPartition(partition, { cache: false });
     captureSession.setPermissionRequestHandler((_contents, permission, callback, details = {}) => {
       const mediaTypes = Array.isArray(details.mediaTypes) ? details.mediaTypes : [];
@@ -997,14 +997,17 @@ class RemoteDesktopManager {
             });
           }
         }
+        const now = Date.now();
+        for (const map of [record.clipboardImages, record.clipboardFiles]) {
+          for (const [id, offer] of map) {
+            if (now - offer.createdAt > 5 * 60_000) map.delete(id);
+          }
+        }
         if (record.permissions.clipboard_image === true && !files.paths.length) {
           if (image.hash && image.hash !== record.lastClipboardImageHash) {
             record.lastClipboardImageHash = image.hash;
             const offerId = `clipboard_image_${crypto.randomUUID().replace(/-/g, '')}`;
-            record.clipboardImages.set(offerId, { ...image, createdAt: Date.now() });
-            for (const [id, offer] of record.clipboardImages) {
-              if (Date.now() - offer.createdAt > 5 * 60_000) record.clipboardImages.delete(id);
-            }
+            record.clipboardImages.set(offerId, { ...image, createdAt: now });
             record.window.webContents.send('remote-desktop:clipboard-image-offer', {
               offer_id: offerId,
               sha256: image.hash,
@@ -1018,10 +1021,7 @@ class RemoteDesktopManager {
           if (files.hash && files.hash !== record.lastClipboardFilesHash) {
             record.lastClipboardFilesHash = files.hash;
             const offerId = `clipboard_files_${crypto.randomUUID().replace(/-/g, '')}`;
-            record.clipboardFiles.set(offerId, { ...files, createdAt: Date.now() });
-            for (const [id, offer] of record.clipboardFiles) {
-              if (Date.now() - offer.createdAt > 5 * 60_000) record.clipboardFiles.delete(id);
-            }
+            record.clipboardFiles.set(offerId, { ...files, createdAt: now });
             record.window.webContents.send('remote-desktop:clipboard-file-offer', {
               offer_id: offerId,
               entries: files.paths.map((filePath) => {

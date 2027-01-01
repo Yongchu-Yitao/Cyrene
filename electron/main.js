@@ -28,7 +28,6 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
-const { AppUseManager } = require('./automation/app-use');
 const {
   AGENT_CURSOR_FADE_IN_MS,
   AGENT_CURSOR_MOVE_MS,
@@ -65,15 +64,12 @@ const {
 const { BROWSER_FIND_TARGET_SCRIPT } = require('./browser/browser-target');
 const { HostControl } = require('./desktop/host-control');
 const { createAttachmentPickerHandlers, createFileActionHandlers, registerAttachmentPickerIpc, registerExtraFileActionIpc } = require('./desktop/file-actions');
-const { createLocalPreview } = require('./browser/browser-local-preview');
-const { runTerminalLifecycleSoak } = require('./scripts/terminal-lifecycle-soak');
+const { createLocalPreview, bindLocalPreview } = require('./browser/browser-local-preview');
 const { BackendProcess } = require('./backend/backend-process');
 const { dispatchBrowserCommand } = require('./browser/browser-rpc');
 const { createIdleWindowReclaimer, createSingleFlight, loadWindowUrl } = require('./desktop/main-window-lifecycle');
 const { mainWindowChromeOptions, installMainWindowControls, observeMainWindowControls } = require('./desktop/main-window-controls');
 const { RotatingFileLog } = require('./shared/rotating-log');
-const { migrateLegacyDevelopmentData } = require('./shared/development-data-migration');
-const { RemoteDesktopManager } = require('./remote-desktop/remote-desktop');
 
 const APP_NAME = 'Cyrene';
 const DEVELOPMENT_APP_NAME = 'Cyrene-dev';
@@ -281,6 +277,7 @@ refreshLinuxXWaylandEnvironment();
 if (isDev) {
   if (!process.env.CYRENE_USER_DATA_DIR && !process.env.CYRENE_BASE_DIR) {
     try {
+      const { migrateLegacyDevelopmentData } = require('./shared/development-data-migration');
       const migration = migrateLegacyDevelopmentData({
         developmentUserDataDir: getCyreneUserDataDir(),
         legacyUserDataDir: getPlatformUserDataDir(APP_NAME),
@@ -301,6 +298,11 @@ if (isDev) {
 // user explicitly enables or starts speech, so allow the delayed playback and
 // automatic-read setting to produce sound reliably.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Keep Chromium cache, renderer fan-out, and V8 old-space drift bounded so
+// long-running desktop sessions trigger timely GC without affecting UX.
+app.commandLine.appendSwitch('disk-cache-size', String(64 * 1024 * 1024));
+app.commandLine.appendSwitch('renderer-process-limit', '6');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=1024');
 
 // Keep the main window on the compositor used by the graphical session.  The
 // remote-desktop RDP sidecar selects X11 for its own isolated capture window;
@@ -409,6 +411,11 @@ function getHostControl() {
       getQuickChatWindow: () => quickChatWindow,
       revealMainWindow,
       openQuickChat,
+      closeQuickChat: () => {
+        if (quickChatWindow && !quickChatWindow.isDestroyed()) quickChatWindow.hide();
+        pendingQuickChatScreenshot = null;
+        quickChatIdleReclaimer.arm();
+      },
       getDesktopSettings,
       updateDesktopSettings: saveDesktopSettings,
       showNotification: showNativeNotification,
@@ -420,6 +427,7 @@ function getHostControl() {
 
 function getRemoteDesktopManager() {
   if (!remoteDesktopManager) {
+    const { RemoteDesktopManager } = require('./remote-desktop/remote-desktop');
     remoteDesktopManager = new RemoteDesktopManager({
       getMainWindow: () => mainWindow,
       getAppUseManager,
@@ -1061,7 +1069,7 @@ function validatePngBuffer(buffer) {
     throw new Error('screenshot data is empty');
   }
   const signature = Buffer.from('89504e470d0a1a0a', 'hex');
-  if (buffer.length < 24 || !buffer.subarray(0, signature.length).equals(signature)) {
+  if (buffer.length < 33 || !buffer.subarray(0, signature.length).equals(signature)) {
     throw new Error('screenshot data is not PNG format');
   }
   if (buffer.subarray(12, 16).toString('ascii') !== 'IHDR') {
@@ -1069,12 +1077,13 @@ function validatePngBuffer(buffer) {
   }
   const headerWidth = buffer.readUInt32BE(16);
   const headerHeight = buffer.readUInt32BE(20);
-  const decoded = nativeImage.createFromBuffer(buffer);
-  const size = decoded && !decoded.isEmpty() ? decoded.getSize() : { width: 0, height: 0 };
-  if (headerWidth <= 0 || headerHeight <= 0 || size.width <= 0 || size.height <= 0) {
+  // Verify the PNG IHDR dimensions and IEND trailer without allocating a
+  // full uncompressed RGBA bitmap in the Electron main process.
+  const hasIend = buffer.lastIndexOf(Buffer.from('IEND', 'ascii')) >= 24;
+  if (headerWidth <= 0 || headerHeight <= 0 || !hasIend) {
     throw new Error('screenshot PNG cannot be decoded');
   }
-  return { byteLength: buffer.length, width: size.width, height: size.height };
+  return { byteLength: buffer.length, width: headerWidth, height: headerHeight };
 }
 
 const BROWSER_VISIBLE_ELEMENTS_SCRIPT = `
@@ -1422,6 +1431,28 @@ async function promptForPointerLock(webContents, details = {}) {
   }
 }
 
+function scheduleTabDebuggerDetach(tab, delayMs = 10000) {
+  if (!tab) return;
+  if (tab.debuggerIdleTimer) {
+    clearTimeout(tab.debuggerIdleTimer);
+    tab.debuggerIdleTimer = null;
+  }
+  tab.debuggerIdleTimer = setTimeout(() => {
+    tab.debuggerIdleTimer = null;
+    if (typeof tab.agentFileChooserResolver === 'function') {
+      scheduleTabDebuggerDetach(tab, delayMs);
+      return;
+    }
+    const wc = tab.view && tab.view.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    try {
+      if (wc.debugger.isAttached()) wc.debugger.detach();
+    } catch (_) {}
+    tab.debuggerReady = false;
+  }, delayMs);
+  if (tab.debuggerIdleTimer.unref) tab.debuggerIdleTimer.unref();
+}
+
 class BrowserTabManager {
   constructor(sessionId = '') {
     this.sessionId = normalizeBrowserSessionId(sessionId);
@@ -1739,10 +1770,12 @@ class BrowserTabManager {
       if (tab) this.hideAgentCursor(tab).catch(() => {});
     });
     wc.on('did-stop-loading', update);
-    wc.on('did-navigate', update);
-    wc.on('did-navigate-in-page', update);
-    wc.on('did-navigate', () => this.invalidateSnapshot());
-    wc.on('did-navigate-in-page', () => this.invalidateSnapshot());
+    const onNavigate = () => {
+      update();
+      this.invalidateSnapshot();
+    };
+    wc.on('did-navigate', onNavigate);
+    wc.on('did-navigate-in-page', onNavigate);
     wc.on('page-title-updated', update);
     wc.on('page-favicon-updated', (_event, favicons) => {
       const tab = this._tabForView(view);
@@ -1809,24 +1842,31 @@ class BrowserTabManager {
       const tab = this._tabForView(view);
       if (tab) tab.debuggerReady = false;
     });
-    wc.on('destroyed', () => {
-      const destroyedTab = this._tabForView(view);
-      const destroyedFullscreenTab = !!(
-        destroyedTab
-        && this.videoPresentation.videoFullscreen.active
-        && this.videoPresentation.videoFullscreen.tabId === destroyedTab.id
-      );
-      for (const [id, tab] of this.tabs.entries()) {
-        if (tab.view === view) this.tabs.delete(id);
-      }
-      if (destroyedFullscreenTab) this.finishVideoFullscreen(view);
-      if (this.activeTabId && !this.tabs.has(this.activeTabId)) {
-        this.activeTabId = this.tabs.keys().next().value || '';
-      }
-      this.attachedTabId = this.attachedTabId === this.activeTabId ? this.attachedTabId : '';
-      this.emitState();
-    });
+    wc.on('destroyed', () => this._handleViewDestroyed(view, wc));
     return view;
+  }
+
+  _handleViewDestroyed(view, wc) {
+    this._pageZoomTokenByContents.delete(wc.id);
+    const destroyedTab = this._tabForView(view);
+    if (destroyedTab && destroyedTab.debuggerIdleTimer) {
+      clearTimeout(destroyedTab.debuggerIdleTimer);
+      destroyedTab.debuggerIdleTimer = null;
+    }
+    const destroyedFullscreenTab = !!(
+      destroyedTab
+      && this.videoPresentation.videoFullscreen.active
+      && this.videoPresentation.videoFullscreen.tabId === destroyedTab.id
+    );
+    for (const [id, tab] of this.tabs.entries()) {
+      if (tab.view === view) this.tabs.delete(id);
+    }
+    if (destroyedFullscreenTab) this.finishVideoFullscreen(view);
+    if (this.activeTabId && !this.tabs.has(this.activeTabId)) {
+      this.activeTabId = this.tabs.keys().next().value || '';
+    }
+    this.attachedTabId = this.attachedTabId === this.activeTabId ? this.attachedTabId : '';
+    this.emitState();
   }
 
   setContext(info = {}) {
@@ -1924,12 +1964,17 @@ class BrowserTabManager {
   async _ensureDebugger(tab) {
     const wc = tab && tab.view && tab.view.webContents;
     if (!wc || wc.isDestroyed()) throw new Error('Browser tab is unavailable.');
+    if (tab.debuggerIdleTimer) {
+      clearTimeout(tab.debuggerIdleTimer);
+      tab.debuggerIdleTimer = null;
+    }
     if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
     if (!tab.debuggerReady) {
       await wc.debugger.sendCommand('Page.enable', { enableFileChooserOpenedEvent: true });
       await wc.debugger.sendCommand('DOM.enable');
       tab.debuggerReady = true;
     }
+    scheduleTabDebuggerDetach(tab);
     return wc.debugger;
   }
 
@@ -2394,18 +2439,11 @@ class BrowserTabManager {
 
   async createTab({ url = 'about:blank', activate = true, agentOwnerRoundId = '', preview = null, partition = this.partition } = {}) {
     if (!WebContentsView) throw new Error('Electron WebContentsView is unavailable.');
-    // Warm the tiny picker renderer alongside the first page so opening the
-    // menu never waits for a new preload/data-document navigation.
-    try { this.tabPicker.ensureTabPickerView(); } catch (_) {}
     const id = `tab_${this.nextTabId++}`;
     const view = this.createView(partition);
     if (preview) {
       view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      view.webContents.once('destroyed', () => {
-        preview.close();
-        session.fromPartition(partition).clearStorageData().catch(() => {});
-        guardedBrowserPartitions.delete(partition);
-      });
+      bindLocalPreview(session.fromPartition(partition), view.webContents, preview);
     }
     const tab = {
       preview,
@@ -3139,12 +3177,10 @@ class BrowserTabManager {
 
   async openLocalFile({ path: filePath, workspace, maxChars = 8000, agentOwnerRoundId = '' } = {}) {
     const preview = await createLocalPreview(filePath, workspace);
-    const partition = `cyrene-preview-${crypto.randomUUID()}`;
+    // Reuse a fixed ephemeral partition so repeated local file previews never
+    // accumulate uncollectable Chromium BrowserContext instances.
+    const partition = 'cyrene-preview';
     installBrowserSessionGuards(partition);
-    const previewSession = session.fromPartition(partition);
-    previewSession.webRequest.onBeforeRequest((details, callback) => {
-      callback({ cancel: !preview.allows(details.url) });
-    });
     try {
       const previous = [...this.tabs.values()].filter(tab => tab.preview);
       const tab = await this.createTab({ preview, partition, agentOwnerRoundId });
@@ -4860,6 +4896,7 @@ function updateAgentCursorRunningSource(webContents, running) {
 
 function getAppUseManager() {
   if (!appUseManager) {
+    const { AppUseManager } = require('./automation/app-use');
     appUseManager = new AppUseManager({
       ownPid: process.pid,
       ownApplicationIds: ['com.cyrene.app'],
@@ -4885,6 +4922,23 @@ function appUsePointerDesktopBounds() {
   return { x: left, y: top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
 }
 
+let appUsePointerHideTimer = null;
+const appUsePointerIdleReclaimer = createIdleWindowReclaimer({
+  idleMs: 30 * 1000,
+  canReclaim: async () => Boolean(
+    appUsePointerWindow
+    && !appUsePointerWindow.isDestroyed()
+    && !appUsePointerOwnerTargetId
+    && !appUsePointerWindow.isVisible()
+  ),
+  reclaim: () => {
+    if (appUsePointerWindow && !appUsePointerWindow.isDestroyed()) {
+      try { appUsePointerWindow.destroy(); } catch (_) {}
+    }
+    appUsePointerWindow = null;
+  },
+});
+
 async function showAppUseVirtualPointer({
   x = 0,
   y = 0,
@@ -4893,6 +4947,11 @@ async function showAppUseVirtualPointer({
   target = null,
 } = {}) {
   if (!app.isReady()) return;
+  if (appUsePointerHideTimer) {
+    clearTimeout(appUsePointerHideTimer);
+    appUsePointerHideTimer = null;
+  }
+  appUsePointerIdleReclaimer.disarm();
   const desktopBounds = appUsePointerDesktopBounds();
   if (!appUsePointerWindow || appUsePointerWindow.isDestroyed()) {
     appUsePointerWindow = new BrowserWindow({
@@ -4939,7 +4998,16 @@ async function hideAppUseVirtualPointer({ target = null } = {}) {
   const targetId = String(target && (target.target_id || target.targetId) || '');
   if (targetId && appUsePointerOwnerTargetId && targetId !== appUsePointerOwnerTargetId) return false;
   appUsePointerOwnerTargetId = '';
-  return appUsePointerWindow.webContents.executeJavaScript(agentCursorHideCommand(), true).catch(() => false);
+  const result = await appUsePointerWindow.webContents.executeJavaScript(agentCursorHideCommand(), true).catch(() => false);
+  if (appUsePointerHideTimer) clearTimeout(appUsePointerHideTimer);
+  appUsePointerHideTimer = setTimeout(() => {
+    appUsePointerHideTimer = null;
+    if (appUsePointerOwnerTargetId || !appUsePointerWindow || appUsePointerWindow.isDestroyed()) return;
+    try { appUsePointerWindow.hide(); } catch (_) {}
+    appUsePointerIdleReclaimer.arm();
+  }, 260);
+  if (appUsePointerHideTimer.unref) appUsePointerHideTimer.unref();
+  return result;
 }
 
 async function captureAppUseTarget(target) {
@@ -5810,9 +5878,10 @@ async function createQuickChatWindow() {
     backgroundColor: '#111418',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      additionalArguments: [`--cyrene-app-version=${app.getVersion()}`],
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: true,
     },
   });
@@ -6118,6 +6187,7 @@ async function startTerminalLifecycleSoakTest() {
       1,
       Math.min(50, Number.isFinite(requestedCycles) ? requestedCycles : 20),
     );
+    const { runTerminalLifecycleSoak } = require('./scripts/terminal-lifecycle-soak');
     const message = await runTerminalLifecycleSoak({
       cycles,
       getBackendPid: () => Number(backend.process && backend.process.pid || 0),
@@ -6188,9 +6258,10 @@ function buildMainWindowOptions() {
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      additionalArguments: [`--cyrene-app-version=${app.getVersion()}`],
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   };
   if (isLinux) {
@@ -6403,8 +6474,6 @@ if (!gotSingleInstanceLock) {
       console.error('[electron] Failed to start Electron RPC server:', err);
       appendErrorLog(`[electron] Failed to start Electron RPC server: ${err && err.stack ? err.stack : err}\n`);
     }
-    getAppUseManager();
-    getRemoteDesktopManager();
     const desktopSettings = readDesktopSettings();
     applyLaunchAtLogin(desktopSettings.launchAtLogin);
     // Only claim the global shortcut when the user has enabled quick chat.
@@ -6812,6 +6881,11 @@ if (!gotSingleInstanceLock) {
     globalShortcut.unregisterAll();
     if (appUseManager) appUseManager.stop();
     if (remoteDesktopManager) remoteDesktopManager.close().catch(() => {});
+    if (appUsePointerHideTimer) {
+      clearTimeout(appUsePointerHideTimer);
+      appUsePointerHideTimer = null;
+    }
+    appUsePointerIdleReclaimer.disarm();
     if (appUsePointerWindow && !appUsePointerWindow.isDestroyed()) appUsePointerWindow.destroy();
     appUsePointerWindow = null;
     appUsePointerOwnerTargetId = '';

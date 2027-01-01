@@ -482,7 +482,7 @@ import {
     });
     layoutDayEvents(timed);
     var scrollRef = useRef(null);
-    useEffect(function () { if (scrollRef.current) scrollRef.current.scrollTop = 7 * HOUR_PX; }, []);
+    useEffect(function () { if (scrollRef.current) scrollRef.current.scrollTop = Math.max(0, 7 * HOUR_PX - 14); }, []);
     return React.createElement(
       "div", { className: "wb-sched-dayview" },
       React.createElement(AllDayRow, { items: allDay, cols: 1, activeId: props.activeId, onSelect: props.onSelect, onContextMenu: props.onContextMenu }),
@@ -536,7 +536,7 @@ import {
     for (var i = 0; i < 7; i++) days.push(addDays(weekStart, i));
     var today = new Date();
     var scrollRef = useRef(null);
-    useEffect(function () { if (scrollRef.current) scrollRef.current.scrollTop = 7 * HOUR_PX; }, []);
+    useEffect(function () { if (scrollRef.current) scrollRef.current.scrollTop = Math.max(0, 7 * HOUR_PX - 14); }, []);
 
     var allDayByCol = days.map(function () { return []; });
     var timedByCol = days.map(function () { return []; });
@@ -673,118 +673,101 @@ import {
     );
   }
 
+  function ScheduleAccordionItem(props) {
+    var it = props.item;
+    var expanded = props.expanded;
+    var isRuns = it.id === "runs";
+    var tabIcon = isRuns
+      ? svg(["M12 7v5l3 2", React.createElement("circle", { key: "c", cx: 12, cy: 12, r: 9 })])
+      : svg([React.createElement("rect", { key: "r", x: 5, y: 4, width: 14, height: 16, rx: 2 }), "M9 8h6M9 12h6M9 16h4"]);
+    return React.createElement("section", { className: "wb-detail-accordion-item" + (expanded ? " expanded" : "") },
+      React.createElement("button", { type: "button", className: "wb-detail-accordion-trigger" + (expanded ? " active" : ""), "aria-expanded": expanded, onClick: props.onToggle },
+        React.createElement("span", { className: "wb-detail-accordion-icon is-tone-" + (isRuns ? "green" : "accent") }, tabIcon),
+        React.createElement("span", { className: "wb-detail-accordion-label" }, it.label),
+        React.createElement("span", { className: "wb-detail-accordion-meta" }, it.meta || ""),
+        svg(["m9 18 6-6-6-6"], { width: 14, height: 14 })),
+      React.createElement("div", { className: "wb-detail-accordion-panel" + (expanded ? " open" : ""), "aria-hidden": !expanded },
+        React.createElement("div", { className: "wb-detail-accordion-panel-inner" },
+          React.createElement("div", { className: "wb-sched-detail-body" }, props.body))));
+  }
+
+  function scheduleStatusBadge(ev) {
+    if (ev.run_state === "running") return { tone: "green", text: T("status.running") };
+    if (ev.status === "failed") return { tone: "red", text: T("status.failed") };
+    if (ev.status === "paused") return { tone: "amber", text: T("status.paused") };
+    if (ev.status === "completed" || ev.status === "done") return { tone: "slate", text: T("status.done") };
+    return { tone: "green", text: T("schedule.active") };
+  }
+
   // ── detail panel (column 4) ──────────────────────────────────────────
   function DetailPanel(props) {
     var ev = props.event;
     var isTask = ev.source === "task";
     var tab = props.tab, setTab = props.setTab;
-    var isRunning = ev.run_state === "running";
-    var statusTone = isRunning ? "green" : ev.status === "failed" ? "red" : ev.status === "paused" ? "amber" : ev.status === "completed" || ev.status === "done" ? "slate" : "green";
-    var statusText = isRunning ? T("status.running") : ev.status === "failed" ? T("status.failed") : ev.status === "paused" ? T("status.paused") : ev.status === "completed" || ev.status === "done" ? T("status.done") : T("schedule.active");
+    var badge = scheduleStatusBadge(ev);
+    var statusTone = badge.tone;
+    var statusText = badge.text;
+    var runCount = Array.isArray(props.runs) && props.runs.length ? String(props.runs.length) : "";
+    var tabs = isTask ? [{ id: "detail", label: T("schedule.detail"), meta: "" }, { id: "runs", label: T("schedule.runHistory"), meta: runCount }] : [{ id: "detail", label: T("schedule.detail"), meta: "" }];
 
-    var tabs = isTask ? [{ id: "detail", label: T("schedule.detail") }, { id: "runs", label: T("schedule.runHistory") }] : [{ id: "detail", label: T("schedule.detail") }];
+    var detailContent = React.createElement(React.Fragment, null,
+      React.createElement("div", { className: "wb-sched-detail-head" },
+        React.createElement("span", { className: "wb-sched-detail-dot cat-" + ev.category }),
+        React.createElement("b", { className: "wb-sched-detail-title", title: ev.title }, ev.title)),
+      React.createElement("div", { className: "wb-sched-detail-meta" },
+        React.createElement(MetaRow, { icon: svg(["M12 7v5l3 2", React.createElement("circle", { key: "c", cx: 12, cy: 12, r: 9 })]), value: detailTimeText(ev) }),
+        isTask && React.createElement(MetaRow, { icon: svg(["M3 2v6h6", "M3 8a9 9 0 1 0 2.6-5"]), value: ev.recurrence || "—" }),
+        React.createElement(MetaRow, { icon: svg([React.createElement("circle", { key: "c", cx: 12, cy: 12, r: 9 })]), value: React.createElement("span", { className: "wb-sched-badge " + statusTone }, statusText) }),
+        React.createElement(MetaRow, { icon: svg(["M4 7h16M4 12h16M4 17h10"]), value: categoryLabel(ev.category) })),
+      isTask && React.createElement("div", { className: "wb-sched-detail-sec" },
+        React.createElement("div", { className: "wb-sched-detail-sec-title" }, T("schedule.taskContent")),
+        React.createElement("p", { className: "wb-sched-detail-prompt" }, ev.title)),
+      isTask && React.createElement("div", { className: "wb-sched-detail-grid" },
+        React.createElement(KV, { k: T("schedule.nextRun"), v: absTimeText(ev.next_run) }),
+        React.createElement(KV, { k: T("schedule.lastRun"), v: absTimeText(ev.last_run) })),
+      isTask && ev.last_error && React.createElement("div", { className: "wb-sched-detail-sec" },
+        React.createElement("div", { className: "wb-sched-detail-sec-title" }, T("schedule.lastError")),
+        React.createElement("p", { className: "wb-sched-detail-prompt" }, String(ev.last_error).slice(0, 1000))),
+      !isTask && React.createElement("div", { className: "wb-sched-detail-grid" },
+        React.createElement(KV, { k: T("schedule.type"), v: ev.entity_type || "—" }),
+        React.createElement(KV, { k: T("schedule.taskPriority"), v: ev.priority ? T("priority." + ev.priority, null, ev.priority) : "—" })),
+      !isTask && ev.content && React.createElement("div", { className: "wb-sched-detail-sec" },
+        React.createElement("div", { className: "wb-sched-detail-sec-title" }, T("schedule.note")),
+        React.createElement("p", { className: "wb-sched-detail-prompt" }, ev.content)));
+    var tabBodies = { detail: detailContent, runs: React.createElement(RunsTab, { runs: props.runs, loading: props.runsLoading }) };
 
-    var detailContent = React.createElement(
-          React.Fragment, null,
-          React.createElement(
-            "div", { className: "wb-sched-detail-head" },
-            React.createElement("span", { className: "wb-sched-detail-dot cat-" + ev.category }),
-            React.createElement("b", { className: "wb-sched-detail-title", title: ev.title }, ev.title)
-          ),
-          React.createElement(
-            "div", { className: "wb-sched-detail-meta" },
-            React.createElement(MetaRow, { icon: svg(["M12 7v5l3 2", React.createElement("circle", { key: "c", cx: 12, cy: 12, r: 9 })]), value: detailTimeText(ev) }),
-            isTask && React.createElement(MetaRow, { icon: svg(["M3 2v6h6", "M3 8a9 9 0 1 0 2.6-5"]), value: ev.recurrence || "—" }),
-            React.createElement(MetaRow, {
-              icon: svg([React.createElement("circle", { key: "c", cx: 12, cy: 12, r: 9 })]),
-              value: React.createElement("span", { className: "wb-sched-badge " + statusTone }, statusText),
-            }),
-            React.createElement(MetaRow, {
-              icon: svg(["M4 7h16M4 12h16M4 17h10"]),
-              value: categoryLabel(ev.category),
-            })
-          ),
-          isTask && React.createElement(
-            "div", { className: "wb-sched-detail-sec" },
-            React.createElement("div", { className: "wb-sched-detail-sec-title" }, T("schedule.taskContent")),
-            React.createElement("p", { className: "wb-sched-detail-prompt" }, ev.title)
-          ),
-          isTask && React.createElement(
-            "div", { className: "wb-sched-detail-grid" },
-            React.createElement(KV, { k: T("schedule.nextRun"), v: absTimeText(ev.next_run) }),
-            React.createElement(KV, { k: T("schedule.lastRun"), v: absTimeText(ev.last_run) })
-          ),
-          isTask && ev.last_error && React.createElement(
-            "div", { className: "wb-sched-detail-sec" },
-            React.createElement("div", { className: "wb-sched-detail-sec-title" }, T("schedule.lastError")),
-            React.createElement("p", { className: "wb-sched-detail-prompt" }, String(ev.last_error).slice(0, 1000))
-          ),
-          !isTask && React.createElement(
-            "div", { className: "wb-sched-detail-grid" },
-            React.createElement(KV, { k: T("schedule.type"), v: ev.entity_type || "—" }),
-            React.createElement(KV, { k: T("schedule.taskPriority"), v: ev.priority ? T("priority." + ev.priority, null, ev.priority) : "—" })
-          ),
-          !isTask && ev.content && React.createElement(
-            "div", { className: "wb-sched-detail-sec" },
-            React.createElement("div", { className: "wb-sched-detail-sec-title" }, T("schedule.note")),
-            React.createElement("p", { className: "wb-sched-detail-prompt" }, ev.content)
-          ),
-          isTask && React.createElement(
-            "div", { className: "wb-sched-detail-actions" },
-            React.createElement("button", { type: "button", className: "wb-btn", onClick: function () { props.onEdit(ev); } }, T("schedule.edit")),
-            React.createElement("button", { type: "button", className: "wb-btn", onClick: function () { props.onToggleStatus(ev); } },
-              ev.status === "paused" ? T("schedule.enable") : T("schedule.pause")),
-            React.createElement("button", { type: "button", className: "wb-btn danger", onClick: function () { props.onDelete(ev); } }, T("schedule.delete"))
-          ),
-          !isTask && React.createElement(
-            "div", { className: "wb-sched-detail-actions" },
-            React.createElement("button", { type: "button", className: "wb-btn", onClick: function () { props.onEdit(ev); } }, T("schedule.edit")),
-            React.createElement("button", { type: "button", className: "wb-btn danger", onClick: function () { props.onDelete(ev); } }, T("schedule.delete"))
-          )
-        );
-    var tabBodies = {
-      detail: detailContent,
-      runs: React.createElement(RunsTab, { runs: props.runs, loading: props.runsLoading }),
-    };
-
-    return React.createElement(
-      "aside", { className: "wb-floating-detail-shell wb-sched-detail", "aria-label": T("schedule.detailPanel") },
-      React.createElement(
-        "div", { className: "wb-floating-detail-card wb-sched-detail-card" },
-        React.createElement(
-          "nav", { className: "wb-detail-accordion wb-sched-detail-tabs", "aria-label": T("schedule.detailPanel") },
-          React.createElement(
-            "div", { className: "wb-detail-accordion-head wb-sched-detail-tabs-head" },
+    return React.createElement("aside", { className: "wb-floating-detail-shell wb-sched-detail", "aria-label": T("schedule.detailPanel") },
+      React.createElement("div", { className: "wb-floating-detail-card wb-sched-detail-card" },
+        React.createElement("nav", { className: "wb-detail-accordion wb-sched-detail-tabs", "aria-label": T("schedule.detailPanel") },
+          React.createElement("div", { className: "wb-detail-accordion-head wb-sched-detail-tabs-head" },
             React.createElement("span", null, T("schedule.detailPanel")),
-            React.createElement("button", { type: "button", className: "wb-sched-detail-close", onClick: props.onClose, title: T("common.close"), "aria-label": T("common.close") }, "×")
-          ),
-          React.createElement(
-            "div", { className: "wb-detail-accordion-list" },
-            tabs.map(function (it) {
-              return React.createElement(
-                React.Fragment, { key: it.id },
-                React.createElement(
-                  "button", {
-                    type: "button",
-                    className: "wb-detail-accordion-trigger" + (tab === it.id ? " active" : ""),
-                    "aria-expanded": tab === it.id,
-                    onClick: function () { setTab(tab === it.id ? "" : it.id); },
-                  },
-                  React.createElement("span", { className: "wb-detail-accordion-icon" }, it.id === "runs" ? svg(["M12 7v5l3 2", React.createElement("circle", { key: "c", cx: 12, cy: 12, r: 9 })]) : svg([React.createElement("rect", { key: "r", x: 5, y: 4, width: 14, height: 16, rx: 2 }), "M9 8h6M9 12h6M9 16h4"])),
-                  React.createElement("span", null, it.label),
-                  svg(["m9 18 6-6-6-6"], { width: 14, height: 14 })
-                ),
-                React.createElement(
-                  "div", { className: "wb-detail-accordion-panel" + (tab === it.id ? " open" : ""), "aria-hidden": tab !== it.id },
-                  React.createElement("div", { className: "wb-detail-accordion-panel-inner" },
-                    React.createElement("div", { className: "wb-sched-detail-body" }, tabBodies[it.id]))
-                )
-              );
-            })
-          )
-        )
-      )
-    );
+            React.createElement("button", { type: "button", className: "wb-sched-detail-close", onClick: props.onClose, title: T("common.close"), "aria-label": T("common.close") }, "×")),
+          React.createElement("div", { className: "wb-detail-accordion-list" }, tabs.map(function (it) {
+            var expanded = tab === it.id;
+            return React.createElement(ScheduleAccordionItem, { key: it.id, item: it, expanded: expanded, body: tabBodies[it.id], onToggle: function () { setTab(expanded ? "" : it.id); } });
+          }))),
+        React.createElement(ScheduleDetailQuickDock, {
+          ev: ev, isTask: isTask,
+          onEdit: props.onEdit, onToggleStatus: props.onToggleStatus, onDelete: props.onDelete,
+        })));
+  }
+
+  function ScheduleDetailQuickDock(props) {
+    var ev = props.ev;
+    var isPaused = ev.status === "paused";
+    return React.createElement("div", { className: "wb-detail-quick-dock", role: "group", "aria-label": T("workbenchChat.quickActions", null, "Quick actions") },
+      React.createElement("div", { className: "wb-detail-quick-dock-head" },
+        React.createElement("span", null, T("workbenchChat.quickActions", null, "Quick actions"))),
+      React.createElement("div", { className: "wb-detail-quick-dock-row" },
+        React.createElement("button", { type: "button", className: "wb-detail-quick-dock-btn", onClick: function () { props.onEdit(ev); } },
+          React.createElement("span", { className: "wb-detail-quick-dock-ico", "aria-hidden": "true" }, svg(["m4 16 1-4 8.5-8.5a2.1 2.1 0 0 1 3 3L8 15l-4 1Z"], { width: 14, height: 14, strokeWidth: 1.9 })),
+          React.createElement("span", { className: "wb-detail-quick-dock-label" }, T("schedule.edit"))),
+        props.isTask && React.createElement("button", { type: "button", className: "wb-detail-quick-dock-btn", onClick: function () { props.onToggleStatus(ev); } },
+          React.createElement("span", { className: "wb-detail-quick-dock-ico", "aria-hidden": "true" }, svg(isPaused ? ["m8 5 11 7-11 7V5Z"] : ["M9 5v14M15 5v14"], { width: 14, height: 14, strokeWidth: 1.9 })),
+          React.createElement("span", { className: "wb-detail-quick-dock-label" }, isPaused ? T("schedule.enable") : T("schedule.pause"))),
+        React.createElement("button", { type: "button", className: "wb-detail-quick-dock-btn is-danger", onClick: function () { props.onDelete(ev); } },
+          React.createElement("span", { className: "wb-detail-quick-dock-ico", "aria-hidden": "true" }, svg(["M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"], { width: 14, height: 14, strokeWidth: 1.9 })),
+          React.createElement("span", { className: "wb-detail-quick-dock-label" }, T("schedule.delete")))));
   }
 
   function MetaRow(props) {
@@ -995,6 +978,26 @@ import {
         })
       )
     );
+  }
+
+  function ScheduleCommandIsland(props) {
+    var views = [{ id: "day", labelKey: "schedule.view.day" }, { id: "week", labelKey: "schedule.view.week" }, { id: "month", labelKey: "schedule.view.month" }];
+    return React.createElement("div", { className: "wb-sched-toolbar" },
+      React.createElement("div", { className: "wb-sched-command-island" },
+        React.createElement("div", { className: "wb-sched-toolbar-left" },
+          React.createElement("button", { type: "button", className: "wb-sched-today", onClick: props.onToday }, T("schedule.today")),
+          React.createElement("button", { type: "button", className: "wb-sched-iconbtn", onClick: props.onPrev, title: T("schedule.previous") }, svg(["m15 18-6-6 6-6"])),
+          React.createElement("button", { type: "button", className: "wb-sched-iconbtn", onClick: props.onNext, title: T("schedule.next") }, svg(["m9 18 6-6-6-6"])),
+          React.createElement("span", { className: "wb-sched-island-sep", "aria-hidden": "true" }),
+          React.createElement("h2", { className: "wb-sched-heading" }, props.headingText)),
+        React.createElement("div", { className: "wb-sched-toolbar-right" },
+          React.createElement("div", { className: "wb-sched-viewseg", "data-tour": "schedule_views" }, views.map(function (v) {
+            return React.createElement("button", { key: v.id, type: "button", className: props.viewMode === v.id ? "on" : "", onClick: function () { props.onViewMode(v.id); } }, T(v.labelKey));
+          })),
+          React.createElement("span", { className: "wb-sched-island-sep", "aria-hidden": "true" }),
+          React.createElement("button", { type: "button", "data-tour": "schedule_new", className: "wb-btn primary wb-sched-new", onClick: props.onNew },
+            svg(["M12 5v14M5 12h14"], { width: 14, height: 14, strokeWidth: 2.3 }),
+            React.createElement("span", null, T("schedule.add"))))));
   }
 
   // ── main page ────────────────────────────────────────────────────────
@@ -1319,34 +1322,12 @@ import {
       }),
       React.createElement(
         "div", { className: "wb-sched-main" },
-        // toolbar
-        React.createElement(
-          "div", { className: "wb-sched-toolbar" },
-          React.createElement(
-            "div", { className: "wb-sched-toolbar-left" },
-            React.createElement("button", { type: "button", className: "wb-sched-today", onClick: goToday }, T("schedule.today")),
-            React.createElement("button", { type: "button", className: "wb-sched-iconbtn", onClick: goPrev, title: T("schedule.previous") }, svg(["m15 18-6-6 6-6"])),
-            React.createElement("button", { type: "button", className: "wb-sched-iconbtn", onClick: goNext, title: T("schedule.next") }, svg(["m9 18 6-6-6-6"])),
-            React.createElement("h2", { className: "wb-sched-heading" }, headingText)
-          ),
-          React.createElement(
-            "div", { className: "wb-sched-toolbar-right" },
-            React.createElement(
-              "div", { className: "wb-sched-viewseg", "data-tour": "schedule_views" },
-              [{ id: "day", labelKey: "schedule.view.day" }, { id: "week", labelKey: "schedule.view.week" }, { id: "month", labelKey: "schedule.view.month" }].map(function (v) {
-                return React.createElement("button", {
-                  key: v.id, type: "button", className: viewMode === v.id ? "on" : "",
-                  onClick: function () { setViewMode(v.id); },
-                }, T(v.labelKey));
-              })
-            ),
-            React.createElement(
-              "button", { type: "button", "data-tour": "schedule_new", className: "wb-btn primary wb-sched-new", onClick: function () { setFormMode({ defaultDate: anchorDate }); } },
-              svg(["M12 5v14M5 12h14"], { width: 15, height: 15, strokeWidth: 2.4 }),
-              React.createElement("span", null, T("schedule.add"))
-            )
-          )
-        ),
+        // T3 unified floating command island
+        React.createElement(ScheduleCommandIsland, {
+          headingText: headingText, viewMode: viewMode, onViewMode: setViewMode,
+          onToday: goToday, onPrev: goPrev, onNext: goNext,
+          onNew: function () { setFormMode({ defaultDate: anchorDate }); },
+        }),
         error && React.createElement("div", { className: "wb-sched-error" }, error),
         // body
         React.createElement(

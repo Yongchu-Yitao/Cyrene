@@ -2,6 +2,7 @@
 // Centralizes origin verification, theme CSS token push, auto-height clamping,
 // capability-gated host-call dispatch, and whitelisted SSE event forwarding.
 
+import { getComposerDraft } from "../../platform/composer-bridge.mjs"
 import { workbenchServices } from "../runtime/services.jsx"
 import { useBrowserOverlayGuard } from "../overlay/anchored-popover.jsx"
 
@@ -97,9 +98,17 @@ function runNavigationCall(method, args, packId) {
   return Promise.resolve(nav.navigate(target));
 }
 
-function runComposerCall(method, args, packId) {
-  var detail = { kind: method === "composer.attachChip" ? "attach_chip" : "insert_text", packId: packId, payload: args || {} };
-  window.dispatchEvent(new CustomEvent("cyrene:composer-draft-command", { detail: detail }));
+function runComposerCall(method, args, ctx) {
+  if (method === "composer.getDraft") return Promise.resolve({ text: getComposerDraft(ctx) });
+  var kindMap = {
+    "composer.insertText": "insert_text",
+    "composer.setDraft": "set_draft",
+    "composer.attachChip": "attach_chip",
+    "composer.focus": "focus",
+  };
+  var kind = kindMap[method];
+  if (!kind) throw new Error("Unsupported composer method: " + method);
+  window.dispatchEvent(new CustomEvent("cyrene:composer-draft-command", { detail: { kind: kind, packId: ctx.packId, projectId: ctx.projectId, chatId: ctx.chatId, composerElement: ctx.composerElement, payload: args || {} } }));
   return Promise.resolve(true);
 }
 
@@ -148,9 +157,9 @@ function dispatchPluginHostCall(method, args, ctx) {
     requireCapability(caps, "context_read");
     return Promise.resolve(readWorkbenchContextState(ctx.projectId));
   }
-  if (method === "composer.insertText" || method === "composer.attachChip") {
+  if (method.indexOf("composer.") === 0) {
     requireCapability(caps, "composer_draft");
-    return runComposerCall(method, args, ctx.packId);
+    return runComposerCall(method, args, ctx);
   }
   if (method === "events.subscribe" || method === "events.unsubscribe") {
     requireCapability(caps, "events_subscribe");

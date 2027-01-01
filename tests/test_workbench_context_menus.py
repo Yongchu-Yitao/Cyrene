@@ -436,6 +436,9 @@ def test_memory_and_library_flyouts_expose_accessible_state():
     memory = (ROOT / "src/cyrene/workbench/webui/frontend/workbench-memory.jsx").read_text(
         encoding="utf-8"
     )
+    memory_toolbar = (
+        ROOT / "src/cyrene/workbench/webui/frontend/features/memory/memory-toolbar.jsx"
+    ).read_text(encoding="utf-8")
     library = (ROOT / "src/cyrene/workbench/webui/frontend/workbench-library.jsx").read_text(
         encoding="utf-8"
     )
@@ -445,8 +448,9 @@ def test_memory_and_library_flyouts_expose_accessible_state():
 
     assert '"aria-modal": "true", "aria-labelledby": titleId' in memory
     assert 'role: "radiogroup", "aria-label": label' in memory
-    assert '"aria-haspopup": "menu"' in memory
-    assert 'role: "menuitemradio", "aria-checked": value === o.id' in memory
+    assert '"aria-haspopup": "menu"' in memory_toolbar
+    assert 'role: "menuitemradio",' in memory_toolbar
+    assert '"aria-checked": selected,' in memory_toolbar
     assert 'htmlFor: "wb-memory-content"' in memory
     assert 'htmlFor: "wb-memory-tags"' in memory
 

@@ -5,6 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { build, transformSync } from 'esbuild';
+import { localizeGraphError } from './context-graph-errors.mjs';
 
 const CHAT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_ROOT = path.resolve(CHAT_DIR, '../..');
@@ -93,7 +94,7 @@ test('context panel, inspector, and graph localize builtin context kinds, prefix
 
   const indicator = extractFunctions(
     path.join(CHAT_DIR, 'context-indicator.jsx'),
-    ['wbcContextKindLabel', 'wbcContextSourceLabel'],
+    ['wbcContextKindLabel', 'wbcContextSourceLabel', 'wbcContextCompositionSourceLabel', 'wbcContextChronologyLabel', 'wbcContextFormatLabel', 'wbcContextLifecycleLabel'],
     zhT,
   );
   assert.equal(indicator.wbcContextKindLabel('user_language'), '语言偏好');
@@ -104,10 +105,14 @@ test('context panel, inspector, and graph localize builtin context kinds, prefix
   assert.equal(indicator.wbcContextSourceLabel('cyrene_user_language'), '语言偏好');
   assert.equal(indicator.wbcContextSourceLabel('core.context_capacity.mount'), '上下文容量监控');
   assert.equal(indicator.wbcContextSourceLabel('session_management.import'), '会话导入');
+  assert.equal(indicator.wbcContextCompositionSourceLabel('agent_tree'), '对话上下文树');
+  assert.equal(indicator.wbcContextChronologyLabel('model_input'), '按发给模型的先后顺序');
+  assert.equal(indicator.wbcContextFormatLabel('json'), '结构化 JSON');
+  assert.equal(indicator.wbcContextLifecycleLabel('session'), '整个会话期间');
 
   const graphZh = extractFunctions(
     path.join(CHAT_DIR, 'context-graph.jsx'),
-    ['graphToolPhase', 'graphToolNamesPreview', 'graphNodePreview', 'graphNodeSubtitle', 'graphNodeTitle', 'graphContextLabel'],
+    ['graphToolPhase', 'graphToolNamesPreview', 'graphNodePreview', 'graphNodeSubtitle', 'graphNodeTitle', 'graphContextLabel', 'formatGraphTimestamp', 'graphRevisionSummary', 'graphSourceRows'],
     zhT,
   );
   assert.equal(
@@ -124,6 +129,14 @@ test('context panel, inspector, and graph localize builtin context kinds, prefix
   assert.equal(graphZh.graphNodeSubtitle({ role: 'context', kind: 'user_language' }), '');
   assert.equal(graphZh.graphNodeSubtitle({ role: 'task', kind: 'shared' }), '默认上下文');
   assert.equal(graphZh.graphNodeSubtitle({ role: 'task', kind: 'ctx_abcdef1234' }), '');
+  const sourceRows = graphZh.graphSourceRows(
+    { role: 'context', createdAt: '2026-12-31T17:20:44.026420+00:00', chars: 620, chatId: 'wbchat_03424ed157', nodeId: 'context_d553' },
+    { role: 'context', value: { context_source: 'cyrene_user_language', metadata: { source: 'cyrene_user_language' } }, revisionSource: {} },
+  );
+  assert.equal(sourceRows.find(r => r.label === '节点类型')?.value, '上下文');
+  assert.equal(sourceRows.find(r => r.label === '内容来源')?.value, '语言偏好');
+  assert.equal(sourceRows.find(r => r.label === '修订状态')?.value, '原始记录（未修订）');
+  assert.equal(graphZh.graphRevisionSummary({ mode: 'edit', scope: 'future' }), '人工修改 · 同时影响该分支之后的对话');
 
   const graphEn = extractFunctions(
     path.join(CHAT_DIR, 'context-graph.jsx'),
@@ -135,4 +148,16 @@ test('context panel, inspector, and graph localize builtin context kinds, prefix
   assert.equal(graphEn.graphNodeSubtitle({ role: 'task', kind: 'shared' }), 'Default context');
   assert.equal(en['workbenchChat.graph.message'], 'Message');
   assert.equal(zh['workbenchChat.graph.message'], '消息');
+  assert.equal(
+    localizeGraphError('待答请求不能复制或修订 / Resolve the pending question first', key => zhT('workbenchChat.graph.' + key, key)),
+    '请先回答当前待确认的问题，再进行复制或修改。',
+  );
+  assert.equal(
+    localizeGraphError('Copy destination must be a completed reply', key => zhT('workbenchChat.graph.' + key, key)),
+    '请选择另一分支中已完成的回复作为粘贴位置。',
+  );
+  assert.equal(
+    localizeGraphError('Copy destination must be a completed reply', key => enT('workbenchChat.graph.' + key, key)),
+    'Please paste onto a completed reply.',
+  );
 });

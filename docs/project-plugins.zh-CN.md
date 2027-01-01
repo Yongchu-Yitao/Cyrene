@@ -297,13 +297,13 @@ await context.notifications.send(
 `metadata["frontend_views"]` 每项支持：
 - `network_origins`：显式 `https://` 或本机回环 origin 白名单，用于生成动态 CSP `connect-src`。
 - `host_capabilities`：按需声明 9 项宿主桥接能力（`clipboard_text`、`theme_tokens`、`ui_feedback`、`notifications`、`navigation`、`context_read`、`composer_draft`、`events_subscribe`、`audio`）。
-- 引入 `<script src="/static/app/plugin-bridge.js"></script>` 后，通过 `window.CyrenePluginBridge.connect()` 自动同步深浅色主题 token、上报自适应高度 `resize`，并调用 `bridge.call(...)`、`bridge.hostCall(...)`、`bridge.notify(...)` 及 `bridge.audio.{playCue, playAsset, speak, stop, listCues}`。
+- 引入 `<script src="/static/app/plugin-bridge.js"></script>` 后，通过 `window.CyrenePluginBridge.connect()` 自动同步深浅色主题 token、上报自适应高度 `resize`，并调用 `bridge.call(...)`、`bridge.hostCall(...)`、`bridge.notify(...)`、`bridge.audio.{playCue, playAsset, speak, stop, listCues}` 及 `bridge.composer.{getDraft, setDraft, insertText, attachChip, focus}`。
 
 ### 高级权限与运行时 ESM `<PluginSlot>`（含全局悬浮挂件 `shell.overlay`）
 
-声明 `ui_slots`、`theme_stylesheet` 或 `notification_interceptor` 的第三方插件包默认**未授权**，需用户在“设置 → 插件”中手动开启对应高权限开关（`PUT /api/plugins/packs/{pack_id}/trust`）。
+声明 `ui_slots`（界面显示为「**自定义界面组件**」）、`theme_stylesheet`（界面显示为「**自定义外观样式**」）或 `notification_interceptor`（界面显示为「**管理应用内通知**」）的第三方插件包默认**未开启**，需用户在“设置 → 插件”中手动开启对应高级权限开关（`PUT /api/plugins/packs/{pack_id}/trust`）。
 
-ESM 槽位模块（例如 `ui/slots.mjs`）导出 `register(sdk)`，接收冻结的 `CyrenePluginSDK v1`（包含 `sdk.React`、`sdk.ui.{Icon, PluginView, AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard}`、`sdk.assets.url(relPath)`、`sdk.audio.{playCue, playAsset, speak, stop, listCues}`、`sdk.storage.{get, set, remove}`、`sdk.rpc.call`、`sdk.notifications`、`sdk.feedback`、`sdk.nav.open`、`sdk.events.subscribe`、`sdk.theme`、`sdk.i18n`、`sdk.getContext`）并返回 `{ slots, dispose }`。
+ESM 槽位模块（例如 `ui/slots.mjs`）导出 `register(sdk)`，接收冻结的 `CyrenePluginSDK v1`（包含 `sdk.React`、`sdk.ui.{Icon, PluginView, AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard}`、`sdk.assets.url(relPath)`、`sdk.audio.{playCue, playAsset, speak, stop, listCues}`、`sdk.composer.{getDraft, setDraft, insertText, attachChip, focus}`、`sdk.storage.{get, set, remove}`、`sdk.rpc.call`、`sdk.notifications`、`sdk.feedback`、`sdk.nav.open`、`sdk.events.subscribe`、`sdk.theme`、`sdk.i18n`、`sdk.getContext`）并返回 `{ slots, dispose }`（支持 `shell.overlay`、`chat.composer.above`、`chat.composer.toolbar` 等位置）。
 
 - **界面内透明悬浮挂件 / 桌宠**：注册 `slots=("shell.overlay",)`（可用 `PluginScaffold(plugin_type="overlay_widget")` 一键生成），外层使用 `position: fixed; inset: 0; pointer-events: none; z-index: 880`，仅宠物/气泡本身 `pointer-events: auto`，配合 `sdk.assets.url(...)` 加载透明素材、`sdk.storage` 持久化拖拽位置，即可在 Cyrene 主界面上自由悬浮与拖拽。每个槽位由独立 `ErrorBoundary` 隔离，禁用或撤回信任时自动执行 `dispose()`，打开 `?safe_mode=1` 可一键暂停全部高级 UI 槽位。
 

@@ -146,13 +146,31 @@ function bindViewportScrollEvents(viewport, codeElement, editorElement, thumb, a
   }
 
   codeElement.addEventListener("scroll", onScroll, { passive: true });
-  editorElement.addEventListener("scroll", onScroll, { passive: true });
+  if (editorElement) editorElement.addEventListener("scroll", onScroll, { passive: true });
   bindThumbDrag(viewport, thumb, markScrolling);
+  return onScroll;
+}
+
+function unobserveDetachedViewport(vp, observed, dirty, deferred, resizeObserver) {
+  observed.delete(vp);
+  if (dirty) dirty.delete(vp);
+  if (deferred) deferred.delete(vp);
+  if (resizeObserver) {
+    try { resizeObserver.unobserve(vp); } catch (e) {}
+  }
+}
+
+function pruneDisconnectedViewports(observed, dirty, deferred, resizeObserver) {
+  observed.forEach(function (vp) {
+    if (!vp.isConnected) unobserveDetachedViewport(vp, observed, dirty, deferred, resizeObserver);
+  });
 }
 
 function createScrollbarManager() {
   var dirty = new Set();
   var deferred = new Set();
+  var observed = new Set();
+  var scrollHandlers = typeof WeakMap === "function" ? new WeakMap() : null;
   var activeTimers = new Set();
   var flushRaf = 0;
 
@@ -160,7 +178,7 @@ function createScrollbarManager() {
     flushRaf = 0;
     if (!dirty.size) return;
     if (isLayoutAnimating()) {
-      dirty.forEach(function (vp) { deferred.add(vp); });
+      dirty.forEach(function (vp) { if (vp.isConnected) deferred.add(vp); });
       dirty.clear();
       return;
     }
@@ -169,29 +187,24 @@ function createScrollbarManager() {
       if (vp.isConnected) {
         var measured = measureViewport(vp);
         if (measured) measurements.push(measured);
+      } else if (observed.has(vp)) {
+        unobserveDetachedViewport(vp, observed, null, deferred, resizeObserver);
       }
     });
     dirty.clear();
-    for (var i = 0; i < measurements.length; i++) {
-      applyViewportMeasurement(measurements[i]);
-    }
+    for (var i = 0; i < measurements.length; i++) applyViewportMeasurement(measurements[i]);
   }
 
   function scheduleSync(viewport) {
     if (!viewport || !viewport.isConnected) return;
-    if (isLayoutAnimating()) {
-      deferred.add(viewport);
-      return;
-    }
+    if (isLayoutAnimating()) { deferred.add(viewport); return; }
     dirty.add(viewport);
     if (!flushRaf) flushRaf = window.requestAnimationFrame(flushDirty);
   }
 
   function flushDeferred() {
     if (!deferred.size) return;
-    deferred.forEach(function (vp) {
-      if (vp.isConnected) dirty.add(vp);
-    });
+    deferred.forEach(function (vp) { if (vp.isConnected) dirty.add(vp); });
     deferred.clear();
     if (dirty.size && !flushRaf) flushRaf = window.requestAnimationFrame(flushDirty);
   }
@@ -199,7 +212,12 @@ function createScrollbarManager() {
   var resizeObserver = typeof ResizeObserver === "function"
     ? new ResizeObserver(function (entries) {
       for (var i = 0; i < entries.length; i++) {
-        scheduleSync(entries[i].target);
+        var target = entries[i].target;
+        if (!target || !target.isConnected) {
+          if (target) unobserveDetachedViewport(target, observed, dirty, deferred, resizeObserver);
+          continue;
+        }
+        scheduleSync(target);
       }
     })
     : null;
@@ -208,24 +226,26 @@ function createScrollbarManager() {
   window.addEventListener("workbench:split-resize-end", flushDeferred);
 
   function attach(viewport, codeElement, editorElement) {
+    pruneDisconnectedViewports(observed, dirty, deferred, resizeObserver);
     var nodes = createOverlayNodes();
     viewport.prepend(nodes.fadeRight);
     viewport.prepend(nodes.fadeLeft);
     viewport.appendChild(nodes.track);
-    bindViewportScrollEvents(viewport, codeElement, editorElement, nodes.thumb, activeTimers);
-    if (resizeObserver) resizeObserver.observe(viewport);
+    var onScroll = bindViewportScrollEvents(viewport, codeElement, editorElement, nodes.thumb, activeTimers);
+    if (scrollHandlers) scrollHandlers.set(viewport, onScroll);
+    if (resizeObserver) { resizeObserver.observe(viewport); observed.add(viewport); }
     scheduleSync(viewport);
   }
 
+  function bindEditor(viewport, editorElement) {
+    var onScroll = viewport && editorElement && scrollHandlers ? scrollHandlers.get(viewport) : null;
+    if (typeof onScroll === "function") editorElement.addEventListener("scroll", onScroll, { passive: true });
+  }
+
   function dispose() {
-    if (flushRaf) {
-      window.cancelAnimationFrame(flushRaf);
-      flushRaf = 0;
-    }
-    if (resizeObserver) {
-      resizeObserver.disconnect();
-      resizeObserver = null;
-    }
+    if (flushRaf) { window.cancelAnimationFrame(flushRaf); flushRaf = 0; }
+    if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
+    observed.clear();
     window.removeEventListener("workbench:browser-layout", flushDeferred);
     window.removeEventListener("workbench:split-resize-end", flushDeferred);
     dirty.clear();
@@ -234,11 +254,7 @@ function createScrollbarManager() {
     activeTimers.clear();
   }
 
-  return {
-    attach: attach,
-    sync: scheduleSync,
-    dispose: dispose,
-  };
+  return { attach: attach, bindEditor: bindEditor, sync: scheduleSync, dispose: dispose };
 }
 
 export { createScrollbarManager }

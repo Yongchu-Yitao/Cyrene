@@ -16,6 +16,7 @@ class HostControl {
     this.app = options.app;
     this.revealMainWindow = options.revealMainWindow;
     this.openQuickChat = options.openQuickChat;
+    this.closeQuickChat = options.closeQuickChat || null;
     this.getDesktopSettings = options.getDesktopSettings;
     this.updateDesktopSettings = options.updateDesktopSettings;
     this.showNotification = options.showNotification || null;
@@ -124,6 +125,15 @@ class HostControl {
     });
   }
 
+  _hideQuickChat() {
+    if (typeof this.closeQuickChat === 'function') {
+      this.closeQuickChat();
+      return;
+    }
+    const quick = this.getQuickChatWindow();
+    if (quick && !quick.isDestroyed()) quick.hide();
+  }
+
   async windowControl(uiInstanceId, action, args) {
     const normalized = String(action || '');
     if (!WINDOW_ACTIONS.has(normalized)) return { ok: false, error: 'unsupported_window_action' };
@@ -141,9 +151,8 @@ class HostControl {
       return { ok: true, quickChat: { available: !!quick, visible: !!(quick && !quick.isDestroyed() && quick.isVisible()) } };
     }
     if (normalized === 'quick_chat_close') {
-      const quick = this.getQuickChatWindow();
-      if (quick && !quick.isDestroyed()) quick.hide();
-      return { ok: true, quickChat: { available: !!quick, visible: false } };
+      this._hideQuickChat();
+      return { ok: true, quickChat: { available: !!this.getQuickChatWindow(), visible: false } };
     }
     if (normalized === 'reveal') {
       if (surface.kind === 'main') await this.revealMainWindow();

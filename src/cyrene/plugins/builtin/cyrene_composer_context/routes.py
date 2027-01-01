@@ -32,8 +32,8 @@ async def _request_object(request: Request) -> tuple[dict[str, Any] | None, Any 
 
 def register_routes(router: APIRouter, service: Any) -> None:
     @router.get("/api/context/state")
-    async def api_context_state():
-        return await asyncio.to_thread(service.context_state)
+    async def api_context_state(project_id: str = ""):
+        return await asyncio.to_thread(service.context_state, project_id=project_id)
 
     @router.post("/api/context/remove-soul")
     async def api_remove_soul():

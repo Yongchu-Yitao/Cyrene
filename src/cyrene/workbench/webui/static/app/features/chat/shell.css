@@ -205,6 +205,269 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
   box-shadow: none;
 }
 
+/* T3 unified command islands (Knowledge Base / Schedule / Memory): one outer rimmed surface, borderless interior tools, shared .wbc-search pill */
+.workbench-grid.integrated-sidebars :is(
+  .wb-lib-command-island,
+  .wb-sched-command-island,
+  .wb-mem-command-island
+) :is(
+  .wb-lib-tool,
+  .wb-lib-view-toggle,
+  .wb-sched-today,
+  .wb-sched-iconbtn,
+  .wb-mem-tool
+) {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.workbench-grid.integrated-sidebars :is(.wb-lib-command-island, .wb-mem-command-island) :is(.wb-lib-search, .wb-mem-searchbox) {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  gap: 7px;
+  border: 1px solid color-mix(in srgb, var(--wb-line-2) 68%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--wb-card-bg) 66%, transparent);
+  color: var(--wb-faint);
+  box-shadow: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.workbench-grid.integrated-sidebars :is(.wb-lib-command-island, .wb-mem-command-island) :is(.wb-lib-search, .wb-mem-searchbox):focus-within {
+  border-color: color-mix(in srgb, var(--wb-accent) 32%, var(--wb-line));
+  background: var(--wb-card-bg);
+  box-shadow: none;
+}
+.workbench-grid.integrated-sidebars :is(
+  .wb-lib-command-island,
+  .wb-sched-command-island,
+  .wb-mem-command-island
+) :is(.wb-lib-tool, .wb-sched-today, .wb-sched-iconbtn, .wb-mem-tool):hover {
+  border: 0;
+  background: var(--wb-modal-soft);
+  color: var(--wb-text);
+}
+.workbench-grid.integrated-sidebars :is(.wb-lib-command-island, .wb-mem-command-island) :is(.wb-lib-tool.active, .wb-mem-tool.on) {
+  border: 0;
+  background: color-mix(in srgb, var(--wb-accent) 13%, transparent);
+  color: var(--wb-accent);
+}
+.workbench-grid.integrated-sidebars .wb-sched-command-island .wb-sched-viewseg {
+  height: 32px;
+  padding: 2px;
+  gap: 2px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--wb-modal-soft);
+}
+.workbench-grid.integrated-sidebars .wb-sched-command-island .wb-sched-viewseg button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+}
+.workbench-shell .workbench-grid.integrated-sidebars .wb-lib-command-island .wb-lib-primary.wb-lib-island-add,
+.workbench-shell .workbench-grid.integrated-sidebars .wb-sched-command-island .wb-btn.primary.wb-sched-new,
+.workbench-shell .workbench-grid.integrated-sidebars .wb-mem-command-island .wb-mem-new-btn.wb-mem-island-add {
+  border: 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--wb-accent) 14%, transparent);
+  color: var(--wb-accent);
+  box-shadow: none;
+}
+.workbench-shell .workbench-grid.integrated-sidebars .wb-lib-command-island .wb-lib-primary.wb-lib-island-add:hover:not(:disabled),
+.workbench-shell .workbench-grid.integrated-sidebars .wb-sched-command-island .wb-btn.primary.wb-sched-new:hover:not(:disabled),
+.workbench-shell .workbench-grid.integrated-sidebars .wb-mem-command-island .wb-mem-new-btn.wb-mem-island-add:hover:not(:disabled) {
+  border: 0;
+  background: color-mix(in srgb, var(--wb-accent) 21%, transparent);
+  color: var(--wb-accent);
+  box-shadow: none;
+}
+
+/* Unified typography & non-shrinking icons across ALL floating command islands
+   (loads after settings-surfaces.css so the global 14px button/input rule
+   never inflates Schedule, Memory, or Skill Learning relative to Knowledge Base
+   or the Topbar floating islands). */
+.workbench-shell :is(
+  .wb-lib-command-island,
+  .wb-sched-command-island,
+  .wb-mem-command-island
+) {
+  --wb-island-font: var(--wb-font, var(--sans, "Manrope", "Noto Sans SC", system-ui, sans-serif));
+  font-family: var(--wb-island-font) !important;
+}
+.workbench-shell :is(
+  .wb-lib-command-island,
+  .wb-sched-command-island,
+  .wb-mem-command-island
+) svg {
+  flex: 0 0 auto !important;
+  display: block;
+}
+.workbench-shell :is(
+  .wb-lib-command-island .wb-lib-search,
+  .wb-mem-command-island .wb-mem-searchbox
+) > svg {
+  flex: 0 0 15px !important;
+  width: 15px;
+  height: 15px;
+  color: var(--wb-faint);
+}
+.workbench-shell :is(
+  .wb-lib-command-island,
+  .wb-sched-command-island,
+  .wb-mem-command-island
+) button {
+  font-family: var(--wb-island-font) !important;
+  font-size: calc(12.5px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 580;
+  line-height: 1.25;
+}
+.workbench-shell :is(
+  .wb-lib-command-island .wb-lib-island-add,
+  .wb-sched-command-island .wb-sched-new,
+  .wb-mem-command-island .wb-mem-island-add
+) {
+  font-size: calc(12.5px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 620;
+}
+.workbench-shell :is(
+  .wb-lib-command-island,
+  .wb-sched-command-island,
+  .wb-mem-command-island
+) input,
+.workbench-shell .wbc-search input {
+  font-family: var(--wb-font, var(--sans, "Manrope", "Noto Sans SC", system-ui, sans-serif)) !important;
+  font-size: calc(13px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 460;
+}
+.workbench-shell :is(
+  .wb-lib-command-island,
+  .wb-sched-command-island,
+  .wb-mem-command-island
+) input {
+  min-width: 48px;
+  width: 0;
+}
+.workbench-shell :is(
+  .wb-lib-command-island,
+  .wb-mem-command-island
+) input::placeholder {
+  color: var(--wb-faint);
+  opacity: 1;
+}
+.workbench-shell :is(
+  .wb-sched-command-island .wb-sched-heading,
+  .wb-mem-command-island .wb-learning-toolbar-title b
+) {
+  font-family: var(--wb-island-font) !important;
+  font-size: calc(13px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 660;
+  letter-spacing: -0.015em;
+}
+.workbench-shell :is(
+  .wb-lib-command-island .wb-lib-count,
+  .wb-mem-command-island .wb-mem-island-count
+) {
+  font-family: var(--wb-island-font) !important;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 540;
+  font-variant-numeric: tabular-nums;
+}
+.workbench-shell :is(.wb-lib-dropdown, .wb-mem-menu) button {
+  font-family: var(--wb-island-font) !important;
+  font-size: calc(12.5px * var(--wb-ui-font-scale, 1)) !important;
+}
+.workbench-shell .workbench-grid.integrated-sidebars .wb-mem-project-memory-btn {
+  flex: 0 0 auto;
+  height: var(--wb-rail-toolbar-control-size, 32px);
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--wb-line-2) 72%, transparent);
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--wb-card-bg) 58%, transparent);
+  color: var(--wb-muted);
+  font-family: var(--wb-font, var(--sans, "Manrope", "Noto Sans SC", system-ui, sans-serif)) !important;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 560;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+.workbench-shell .workbench-grid.integrated-sidebars .wb-mem-project-memory-btn:hover {
+  border-color: color-mix(in srgb, var(--wb-line-2) 88%, transparent);
+  background: var(--wb-row-hover-bg);
+  color: var(--wb-text);
+}
+.workbench-shell .workbench-grid.integrated-sidebars .wb-mem-project-memory-btn:active {
+  transform: scale(.97);
+}
+.workbench-shell .workbench-grid.integrated-sidebars .wb-mem-project-memory-btn:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wb-accent) 40%, transparent);
+}
+/* Detail-panel bottom Quick-Action Dock: exact 1:1 parity with Conversation Panel
+   .wbc-side-split-dock-btn (loads after settings.css & settings-surfaces.css so
+   global .wb-btn / 14px rules never bleach or inflate dock controls). */
+.workbench-shell .wb-detail-quick-dock .wb-detail-quick-dock-btn {
+  flex: 1 1 82px;
+  min-height: 32px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--wb-modal-soft);
+  color: var(--wb-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-family: var(--wb-font, var(--sans, "Manrope", "Noto Sans SC", system-ui, sans-serif)) !important;
+  font-size: calc(12px * var(--wb-ui-font-scale, 1)) !important;
+  font-weight: 580;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+.workbench-shell .wb-detail-quick-dock .wb-detail-quick-dock-btn:hover:not(:disabled) {
+  background: var(--wb-modal-soft-hover);
+  color: var(--wb-text);
+}
+.workbench-shell .wb-detail-quick-dock .wb-detail-quick-dock-btn:active:not(:disabled) {
+  transform: scale(.97);
+}
+.workbench-shell .wb-detail-quick-dock .wb-detail-quick-dock-btn:focus-visible {
+  background: var(--wb-modal-soft-hover);
+  color: var(--wb-text);
+  outline: none;
+  box-shadow: none;
+}
+.workbench-shell .wb-detail-quick-dock .wb-detail-quick-dock-btn.is-copied {
+  color: var(--wb-green);
+}
+.workbench-shell .wb-detail-quick-dock .wb-detail-quick-dock-btn.is-danger {
+  background: color-mix(in srgb, var(--wb-red) 10%, var(--wb-modal-soft));
+  color: var(--wb-red);
+}
+.workbench-shell .wb-detail-quick-dock .wb-detail-quick-dock-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wb-red) 16%, var(--wb-modal-soft));
+  color: var(--wb-red);
+}
+.workbench-shell .workbench-topbar :where(
+  .workbench-project-switcher-btn strong,
+  .workbench-session-tab-title,
+  .workbench-island-search-label,
+  .workbench-plugin-island-label
+) {
+  font-family: var(--wb-font, var(--sans, "Manrope", "Noto Sans SC", system-ui, sans-serif)) !important;
+  font-size: calc(12.5px * var(--wb-ui-font-scale, 1)) !important;
+}
+
 .workbench-grid.integrated-sidebars .wbc-page {
   min-height: 0;
   grid-template-rows: minmax(0, 1fr);
@@ -275,7 +538,6 @@ html[data-theme="dark"] .workbench-grid.integrated-sidebars .wb-sched-viewseg bu
     flex-basis var(--wb-sidebar-motion-duration) var(--wb-sidebar-motion-ease),
     box-shadow 220ms ease,
     border-radius 220ms ease;
-  will-change: width, flex-basis;
 }
 
 /* The legacy collapsed rail adds a strong right-facing shadow while it is

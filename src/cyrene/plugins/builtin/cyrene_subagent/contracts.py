@@ -147,9 +147,9 @@ class DiscussionLimits:
                 base = cached[1]
             else:
                 base = cls(
-                    max_rounds=_integer_setting("subagent_discussion_max_rounds", 5, 1, 50),
-                    max_messages_per_agent=_integer_setting("subagent_discussion_max_messages_per_agent", 4, 1, 50),
-                    max_total_messages=_integer_setting("subagent_discussion_max_total_messages", 20, 1, 500),
+                    max_rounds=_integer_setting("subagent_discussion_max_rounds", 12, 1, 50),
+                    max_messages_per_agent=_integer_setting("subagent_discussion_max_messages_per_agent", 10, 1, 50),
+                    max_total_messages=_integer_setting("subagent_discussion_max_total_messages", 60, 1, 500),
                     max_message_chars=_integer_setting("subagent_discussion_max_message_chars", 2000, 100, 20000),
                     max_wall_seconds=_integer_setting("subagent_discussion_max_wall_seconds", 600, 30, 86400),
                     max_tool_calls=_integer_setting("subagent_discussion_max_tool_calls", 50, 1, 1000),
@@ -171,7 +171,7 @@ class DiscussionLimits:
                 no_new_info_rounds=base.no_new_info_rounds,
             )
         configured_per_agent = _integer_setting(
-            "subagent_discussion_max_messages_per_agent", 4, 1, 50
+            "subagent_discussion_max_messages_per_agent", 10, 1, 50
         )
         if per_agent_override is not None:
             configured_per_agent = min(
@@ -180,11 +180,11 @@ class DiscussionLimits:
             )
         return cls(
             max_rounds=_integer_setting(
-                "subagent_discussion_max_rounds", 5, 1, 50
+                "subagent_discussion_max_rounds", 12, 1, 50
             ),
             max_messages_per_agent=configured_per_agent,
             max_total_messages=_integer_setting(
-                "subagent_discussion_max_total_messages", 20, 1, 500
+                "subagent_discussion_max_total_messages", 60, 1, 500
             ),
             max_message_chars=_integer_setting(
                 "subagent_discussion_max_message_chars", 2000, 100, 20000

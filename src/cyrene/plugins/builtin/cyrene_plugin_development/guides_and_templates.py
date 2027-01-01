@@ -26,7 +26,7 @@ mascot/pet, live progress bubble, or draggable HUD inside Cyrene.
 - Register `ExtensionContribution(WORKBENCH_UI_SLOT, WorkbenchUiSlotContribution(id="overlay", entry="ui/slots.mjs", slots=("shell.overlay",)))` in `PluginPack.contributions`.
 - Never stuff a floating mascot/pet solely into a 36px `topbar_islands` pill when it should float over the workspace.
 - You may optionally declare a lightweight `topbar_islands` entry as a zero-trust fallback before the user grants `ui_slots` trust.
-- Because `ui_slots` is an elevated capability, after `PluginInstall`, tell the user to toggle **UI Slots (ESM)** in **Settings -> Plugins -> <pack card>** (no restart needed; it mounts live immediately).
+- Because `ui_slots` is an elevated permission, after `PluginInstall`, tell the user to turn on **Custom UI Components** in **Settings -> Plugins -> <pack card>** (no restart needed; it appears live immediately; never say internal jargon like "ESM" or "ui_slots" to end users).
 
 ## Pack Assets & Persistence
 - Load transparent PNG/SVG/WebP sprites from `assets/` or `ui/` via `sdk.assets.url("assets/pet.png")` (served automatically by the host).
@@ -103,7 +103,7 @@ export function register(sdk) {
     "ui_slots": """# Elevated Runtime ESM `<PluginSlot>` & `CyrenePluginSDK v1`
 
 ## Valid Slot Names (`WorkbenchUiSlotContribution.slots`)
-- Static slots: `shell.overlay`, `topbar.left`, `topbar.right`, `sidebar.rail.top`, `sidebar.rail.bottom`, `chat.composer.toolbar`, `chat.message.before`, `chat.message.footer`, `notification.panel.header`, `notification.card.extra`.
+- Static slots: `shell.overlay`, `topbar.left`, `topbar.right`, `sidebar.rail.top`, `sidebar.rail.bottom`, `chat.composer.above`, `chat.composer.toolbar`, `chat.message.before`, `chat.message.footer`, `notification.panel.header`, `notification.card.extra`.
 - Dynamic prefixes: `page.<id>`, `settings.<id>`, `surface.<id>`, `markdown.<id>`, `tool.<id>`, `message.<id>`.
 
 ## Frozen `CyrenePluginSDK v1` API
@@ -111,6 +111,7 @@ export function register(sdk) {
 - `sdk.ui`: `{ Icon, PluginView, AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard }`
 - `sdk.assets.url(relativePath)` — builds safe `/api/plugins/packs/<pack>/assets/<path>` URLs (images, icons, and audio `.mp3`/`.wav`/`.ogg`/`.m4a`/`.webm` ≤ 10 MB under `assets/`, `sounds/`, `audio/`, `ui/`)
 - `sdk.audio`: `{ playCue(preset, opts), playAsset(relPath, opts), speak(text, opts), stop(), listCues() }` — built-in synthesized cues (`chime`, `bell`, `success`, `warning`, `error`, `urgent`, `pop`), pack audio SFX, and Cyrene Voice TTS (rate-limited, respects mute, auto-stopped on `dispose()`)
+- `sdk.composer`: `{ getDraft(), setDraft(text), insertText(text), attachChip(chip), focus() }` — read/edit/insert into the active chat input box
 - `sdk.storage`: `{ get(key, fallback), set(key, value), remove(key) }` — pack-namespaced persistence
 - `sdk.rpc.call(method, args, projectId)` — calls `context.provide_frontend_method(method, ...)`
 - `sdk.notifications`: `{ send(payload), update(id, patch), dismiss(id) }`
@@ -123,7 +124,7 @@ export function register(sdk) {
 
 ## Lifecycle & Safety
 - Module exports `export function register(sdk)` returning `{ slots: { "<slot>": Component }, dispose() {} }`.
-- Requires user trust (`ui_slots`) in Settings -> Plugins (`PUT /api/plugins/packs/{id}/trust`).
+- Requires the user to turn on **Custom UI Components** (`ui_slots`) in Settings -> Plugins (`PUT /api/plugins/packs/{id}/trust`). Never mention "ESM" or "ui_slots" to end users.
 - Each slot is wrapped in `PluginSlotErrorBoundary`, calls `dispose()` automatically on disable/reload/untrust, and pauses in Safe Mode (`?safe_mode=1`).
 """,
     "runtime_observer": """# Read-Only Runtime Observation & Push Events (`context.runtime`)
@@ -218,7 +219,7 @@ Always check `voice is None` and degrade gracefully when voice is not configured
   - `notifications`: `notifications.send`, `notifications.update`, `notifications.dismiss`
   - `navigation`: `nav.openChat`, `nav.openPage`, `nav.openSettings`, `nav.openView`, `nav.openExternal`
   - `context_read`: `context.getWorkbenchState`
-  - `composer_draft`: `composer.insertText`, `composer.attachChip`
+  - `composer_draft`: `composer.getDraft`, `composer.setDraft`, `composer.insertText`, `composer.attachChip`, `composer.focus` (helper: `bridge.composer.*`)
   - `events_subscribe`: `events.subscribe`, `events.unsubscribe`
   - `audio`: `audio.playCue`, `audio.playAsset`, `audio.speak`, `audio.stop`, `audio.listCues` (helper: `bridge.audio.*`)
 
@@ -260,7 +261,7 @@ _TOPICS_ZH: dict[str, str] = {
 ## 架构要点
 - 在 `PluginPack.contributions` 中注册 `ExtensionContribution(WORKBENCH_UI_SLOT, WorkbenchUiSlotContribution(id="overlay", entry="ui/slots.mjs", slots=("shell.overlay",)))`。
 - 可选同时保留一个轻量 `topbar_islands` 作为用户尚未授权 `ui_slots` 时的回退入口。
-- `ui_slots` 属于高权限能力：`PluginInstall` 完成后，**直接在回复中提示用户前往「设置 → 插件 → 该插件卡片」开启「UI 槽位（ESM）」授权开关即可立刻显示**（无需重启）。
+- `ui_slots` 属于高权限：`PluginInstall` 完成后，**直接用通俗语言提示用户前往「设置 → 插件 → 该插件卡片」开启「自定义界面组件」开关即可立刻显示**（无需重启；对普通用户严禁说「ESM」「ui_slots」「插槽」等内部术语）。
 
 ## 素材加载、拖拽定位与点击穿透
 - 包内透明 PNG/SVG/WebP 素材放在 `assets/` 或 `ui/` 下，在 `slots.mjs` 中直接调用 `sdk.assets.url("assets/fish.png")` 加载（宿主自动提供路由与路径校验）。
@@ -338,7 +339,7 @@ export function register(sdk) {
     "ui_slots": """# 高级运行时 ESM `<PluginSlot>` 与 `CyrenePluginSDK v1`
 
 ## 全部可用槽位名（`WorkbenchUiSlotContribution.slots`）
-- 固定槽位：`shell.overlay`（主界面全局透明悬浮层，适合挂件/桌宠/HUD）、`topbar.left`、`topbar.right`、`sidebar.rail.top`、`sidebar.rail.bottom`、`chat.composer.toolbar`、`chat.message.before`、`chat.message.footer`、`notification.panel.header`、`notification.card.extra`。
+- 固定槽位：`shell.overlay`（主界面全局透明悬浮层，适合挂件/桌宠/HUD）、`topbar.left`、`topbar.right`、`sidebar.rail.top`、`sidebar.rail.bottom`、`chat.composer.above`（输入框上方扩展条）、`chat.composer.toolbar`（输入框工具栏）、`chat.message.before`、`chat.message.footer`、`notification.panel.header`、`notification.card.extra`。
 - 动态前缀：`page.<id>`、`settings.<id>`、`surface.<id>`、`markdown.<id>`、`tool.<id>`、`message.<id>`。
 
 ## 冻结 `CyrenePluginSDK v1` 全部接口
@@ -346,6 +347,7 @@ export function register(sdk) {
 - `sdk.ui`：`{ Icon, PluginView, AnchoredPopoverPortal, useAnchoredPopover, useBrowserOverlayGuard }`
 - `sdk.assets.url(relativePath)`：安全生成包内图片/SVG/音频（`assets/`、`sounds/`、`audio/`、`ui/` 下 ≤10MB `.mp3`/`.wav`/`.ogg`/`.m4a`/`.webm`）静态资源 URL
 - `sdk.audio`：`{ playCue(preset, opts), playAsset(relPath, opts), speak(text, opts), stop(), listCues() }`（内置提示音、包内自定义音效与 Cyrene 语音朗读，内置频控/静音尊重与卸载自动停播）
+- `sdk.composer`：`{ getDraft(), setDraft(text), insertText(text), attachChip(chip), focus() }`（直接读写/插入/聚焦当前聊天输入框）
 - `sdk.storage`：`{ get(key, fallback), set(key, value), remove(key) }`（按插件包隔离的本地存储）
 - `sdk.rpc.call(method, args, projectId)`：调用后端 `context.provide_frontend_method` 注册的 RPC
 - `sdk.notifications`：`{ send(payload), update(id, patch), dismiss(id) }`
@@ -356,7 +358,7 @@ export function register(sdk) {
 
 ## 生命周期与安全
 - ESM 模块导出 `export function register(sdk)` 返回 `{ slots: { "<slot>": Component }, dispose() {} }`。
-- 需用户在「设置 → 插件」为该包开启 `ui_slots` 信任；单槽位由 ErrorBoundary 隔离，支持 `?safe_mode=1` 一键暂停。
+- 需用户在「设置 → 插件」为该包开启「自定义界面组件」（内部 key `ui_slots`，对普通用户禁止说“ESM/槽位”）；单组件由 ErrorBoundary 隔离，支持 `?safe_mode=1` 一键暂停。
 """,
     "runtime_observer": """# 只读运行态观察与实时事件推送（`context.runtime`）
 
@@ -450,7 +452,7 @@ await bridge.audio.stop();
   - `notifications`：`notifications.send` / `update` / `dismiss`
   - `navigation`：`nav.openChat` / `nav.openPage` / `nav.openSettings` / `nav.openView` / `nav.openExternal`
   - `context_read`：`context.getWorkbenchState`
-  - `composer_draft`：`composer.insertText` / `composer.attachChip`
+  - `composer_draft`：`composer.getDraft` / `composer.setDraft` / `composer.insertText` / `composer.attachChip` / `composer.focus`（快捷封装：`bridge.composer.*`）
   - `events_subscribe`：`events.subscribe` / `events.unsubscribe`
   - `audio`：`audio.playCue` / `audio.playAsset` / `audio.speak` / `audio.stop` / `audio.listCues`（快捷封装：`bridge.audio.*`）
 
@@ -531,7 +533,8 @@ If asynchronous application initialization is necessary, register it with `conte
 
 | User intent / original plugin form | Recommended Cyrene surface | Scaffold / API |
 |---|---|---|
-| Floating desktop widget / mascot / pet / corner bubble / draggable HUD | `WORKBENCH_UI_SLOT` (`slots=("shell.overlay",)`) — transparent draggable overlay over the entire UI; tell the user to toggle **UI Slots (ESM)** in Settings -> Plugins after install (optional lightweight `topbar_islands` fallback) | `overlay_widget`, `PluginAuthoringGuide(topic="overlay_widget")` |
+| Floating desktop widget / mascot / pet / corner bubble / draggable HUD | `WORKBENCH_UI_SLOT` (`slots=("shell.overlay",)`) — transparent draggable overlay over the entire UI; tell the user to turn on **Custom UI Components** in Settings -> Plugins after install (optional lightweight `topbar_islands` fallback) | `overlay_widget`, `PluginAuthoringGuide(topic="overlay_widget")` |
+| Input box buttons / toggles / `@` mentions / draft editing / bar above composer | Zero-permission `WORKBENCH_COMPOSER_ITEM` + `PluginView v2` `composer_draft` (`bridge.composer.*`); for custom UI above/inside the composer use `chat.composer.above` / `chat.composer.toolbar` (`sdk.composer.*`, requires **Custom UI Components**) | `PluginAuthoringGuide(topic="ui_slots")` |
 | Compact 36px status pill in topbar | `metadata["topbar_islands"]` + optional popover view | `PluginAuthoringGuide(topic="topbar_islands")` |
 | Full-page dashboard / dedicated workspace | `WORKBENCH_PAGE` + `PluginView v2` (`/static/app/plugin-bridge.js`) | `workbench_page`, `PluginAuthoringGuide(topic="plugin_view_v2")` |
 | Theme / colors / fonts / background | `WORKBENCH_THEME` | `theme_pack`, `PluginAuthoringGuide(topic="themes_settings")` |
@@ -547,6 +550,15 @@ Use `PluginManager({"action": "inspect", "id": "<pack_id>"})` and `PluginManager
 Generated pack files are intentionally small: `tool.py` exposes `TOOL_PLUGIN`, `model.py`
 exposes `MODEL_PLUGIN`, `context.py` registers the Hook, `application.py` registers backend
 services/RPC, and `ui/index.html` is the sandboxed view. `__init__.py` composes them.
+
+## Permission Model Quick Reference (CRITICAL)
+
+- **Ready out-of-the-box (NO extra user permission needed)**: Tools, Model Providers, Hooks, Backend Routes/RPC, `WORKBENCH_COMPOSER_ITEM` (input-bar buttons/toggles/mentions), `WORKBENCH_MENU_ITEM`, `WORKBENCH_PAGE`, `WORKBENCH_SETTINGS_PAGE`, `WORKBENCH_THEME` (palette/fonts/background), `WORKBENCH_SHORTCUT`, `WORKBENCH_SEARCH_PRESENTER`, `MARKDOWN_RENDERER`, `TOOL_RESULT_RENDERER`, `MESSAGE_DECORATOR`, `topbar_islands`, `PluginView v2` (`composer_draft`, `audio`, `notifications`, `navigation`, `theme_tokens`, `ui_feedback`, `context_read`, `events_subscribe`, `clipboard_text`), `context.notifications`, `context.runtime`.
+- **Exactly 3 Advanced Permissions (user toggles manually in Settings -> Plugins -> pack card; Agent CANNOT toggle them)**:
+  1. `ui_slots` -> tell users: **"Custom UI Components"**
+  2. `theme_stylesheet` -> tell users: **"Custom Appearance Styles"**
+  3. `notification_interceptor` -> tell users: **"Manage App Notifications"**
+- **User communication & capability checks**: NEVER use internal jargon (`ESM`, `ui_slots`, `CSS stylesheet`, `PluginSlot`) when explaining steps to end users—always use the friendly Settings labels above. When asked whether Cyrene plugins can extend a UI area (such as the input box), answer directly from `PluginAuthoringGuide`—NEVER inspect `/Applications/Cyrene.app`, `app.asar`, or compiled frontend bundles via Bash.
 
 ## Show a tool result inside a chat
 
@@ -739,7 +751,8 @@ setup 只注册服务和准备状态。确需异步应用初始化时，通过 `
 
 | 需求 / 原版形态 | 推荐 Cyrene 扩展形态 | 脚手架 / 专题文档 |
 |---|---|---|
-| 桌面悬浮挂件 / 桌宠 / 角落气泡 / 自由拖拽透明浮层 | **`WORKBENCH_UI_SLOT`（`slots=("shell.overlay",)`）**——直接在主界面上透明悬浮拖拽，不要硬塞进 36px 顶栏胶囊！装完提示用户去「设置 → 插件 → 该插件卡片」开启「UI 槽位（ESM）」授权即可（可附带轻量 `topbar_islands` 回退） | `overlay_widget`，`PluginAuthoringGuide(topic="overlay_widget")` |
+| 桌面悬浮挂件 / 桌宠 / 角落气泡 / 自由拖拽透明浮层 | **`WORKBENCH_UI_SLOT`（`slots=("shell.overlay",)`）**——直接在主界面上透明悬浮拖拽，不要硬塞进 36px 顶栏胶囊！装完提示用户去「设置 → 插件 → 该插件卡片」开启「自定义界面组件」即可（可附带轻量 `topbar_islands` 回退） | `overlay_widget`，`PluginAuthoringGuide(topic="overlay_widget")` |
+| 聊天输入框扩展（按钮 / 开关 / `@` 补全 / 读写草稿 / 输入框上方自定义条） | 免授权：`WORKBENCH_COMPOSER_ITEM` + `PluginView v2` `composer_draft`（`bridge.composer.*`）；自定义输入框组件用 `chat.composer.above` / `chat.composer.toolbar`（`sdk.composer.*`，需用户开启「自定义界面组件」） | `PluginAuthoringGuide(topic="ui_slots")` |
 | 顶栏 36px 紧凑状态胶囊 | `metadata["topbar_islands"]` + 可选弹层 | `PluginAuthoringGuide(topic="topbar_islands")` |
 | 一级全屏工作台页面 | `WORKBENCH_PAGE` + `PluginView v2`（`/static/app/plugin-bridge.js`） | `workbench_page`，`PluginAuthoringGuide(topic="plugin_view_v2")` |
 | 换肤 / 配色 / 字体 / 背景 | `WORKBENCH_THEME` | `theme_pack`，`PluginAuthoringGuide(topic="themes_settings")` |
@@ -755,6 +768,15 @@ setup 只注册服务和准备状态。确需异步应用初始化时，通过 `
 生成文件保持精简：`tool.py` 导出 `TOOL_PLUGIN`，`model.py` 导出 `MODEL_PLUGIN`，
 `context.py` 注册 Hook，`application.py` 注册后端服务/RPC，`ui/index.html` 提供沙箱
 视图，最后由 `__init__.py` 组合。
+
+## 权限边界速查表（必读）
+
+- **以下全部能力免额外授权（安装启用即可用）**：普通工具、模型 Provider、Hook、后端路由/RPC、`WORKBENCH_COMPOSER_ITEM`（输入框按钮/开关/补全）、`WORKBENCH_MENU_ITEM`（右键菜单）、`WORKBENCH_PAGE`（一级页面）、`WORKBENCH_SETTINGS_PAGE`（设置页）、`WORKBENCH_THEME`（配色/字体/背景）、`WORKBENCH_SHORTCUT`、`WORKBENCH_SEARCH_PRESENTER`、`MARKDOWN_RENDERER`、`TOOL_RESULT_RENDERER`、`MESSAGE_DECORATOR`、`topbar_islands`、`PluginView v2`（含 `composer_draft`、`audio`、`notifications`、`navigation` 等全部 9 项桥接能力）、`context.notifications`、`context.runtime`。
+- **整个系统只有 3 项高级权限（需用户在「设置 → 插件 → 该插件卡片」手动开启，Agent 不能代点）**：
+  1. `ui_slots` → 向用户统称：**「自定义界面组件」**
+  2. `theme_stylesheet` → 向用户统称：**「自定义外观样式」**
+  3. `notification_interceptor` → 向用户统称：**「管理应用内通知」**
+- **沟通与自查规范**：向普通用户解释操作步骤时，**严禁使用 `ESM`、`ui_slots`、`CSS 样式表`、`PluginSlot` 等内部技术黑话**，必须直接使用上面的界面中文名称；当用户询问「插件能不能修改输入框/通知/界面某区域」时，直接以本指南为准作答，**禁止用 Bash 去反编译 `/Applications/Cyrene.app`、`app.asar` 或前端打包文件**。
 
 ## 在聊天消息下展示工具界面
 

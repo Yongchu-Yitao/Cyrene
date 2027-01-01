@@ -474,7 +474,8 @@ def test_terminal_frontend_exposes_recovery_controls_and_input_cursor() -> None:
     assert '.wbc-terminal-notice {' not in terminal_styles
     assert 'actionLabel = notice.reconnect' in source
     assert 'function TerminalSessionPane({ terminalId, onState, active, xtermMod })' in source
-    assert 'cachedTerminalIdsRef.current.concat(activeTerminalId)' in source
+    assert 'touchCachedTerminalIds(cachedTerminalIdsRef.current, activeTerminalId)' in source
+    assert 'scheduleIdleTerminalPrune(cachedTerminalIdsRef, activeTerminalId' in source
     assert 'active={id === activeTerminalId}' in source
     assert '.wbc-terminal-pane.is-cached-hidden {' in terminal_styles
     assert 'display: none !important;' in terminal_styles

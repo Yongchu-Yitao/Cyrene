@@ -1,8 +1,8 @@
-import sys
+import asyncio
 import json
-import sqlite3
+import sys
 from pathlib import Path
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
 
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
@@ -10,93 +10,22 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 
-def test_behavior_media_path_extraction_requires_local_path_boundaries(tmp_path):
-    from cyrene.plugins.builtin.cyrene_skills.application_service import (
-        MediaRepository,
-    )
+def _setup_isolated_skills(monkeypatch, tmp_path):
+    from cyrene.plugins.builtin.cyrene_skills import skills
 
-    media = MediaRepository(tmp_path / "data")
-    console_output = (
-        "{'stdout': '[log] https://phaser.io background: #ff0000\\n"
-        "[pageerror] refreshBody failed\\n"
-        " at create (http://localhost:8899/tools/probe_size.html:26:42)'}"
-    )
+    records: list[dict] = []
+    storage = tmp_path / "installed_skills"
+    monkeypatch.setattr(skills, "_SKILLS_DIR", storage.resolve())
+    monkeypatch.setattr(skills, "skill_settings_records", lambda: [dict(r) for r in records])
 
-    assert media.extract_paths(console_output) == []
+    def _save(next_records):
+        records[:] = [dict(r) for r in next_records]
 
-
-def test_behavior_media_path_extraction_requires_structured_fields(tmp_path):
-    from cyrene.plugins.builtin.cyrene_skills.application_service import (
-        MediaRepository,
-    )
-
-    media = MediaRepository(tmp_path / "data")
-    quoted = '{"path":"/Users/demo/Application Support/Cyrene/capture.png"}'
-    bare = "saved to /tmp/cyrene/report.json"
-
-    assert media.extract_paths(quoted) == [
-        "/Users/demo/Application Support/Cyrene/capture.png"
-    ]
-    assert media.extract_paths(bare) == []
-    assert media.extract_paths({"path": "/tmp/cyrene/report.json"}) == ["/tmp/cyrene/report.json"]
+    monkeypatch.setattr(skills, "save_skill_settings_records", _save)
+    return skills, records, storage
 
 
-def test_behavior_media_route_serves_plugin_owned_path_with_spaces(
-    monkeypatch, tmp_path
-):
-    from cyrene.plugins.builtin.cyrene_skills import orchestrator as learning
-    from cyrene.plugins.builtin.cyrene_skills.application_service import (
-        LearningApplicationService,
-        MediaRepository,
-        ProjectResolver,
-        ToolChainProjection,
-    )
-    from cyrene.plugins.builtin.cyrene_skills import routes as learning_routes
-
-    data_dir = tmp_path / "Application Support" / "Cyrene" / "data"
-    target = data_dir / "behavior-media" / "turn_1" / "capture.png"
-    target.parent.mkdir(parents=True)
-    target.write_bytes(b"\x89PNG\r\n\x1a\n")
-    stored_path = str(target)
-
-    async def list_tool_chains(_project="", _limit=500):
-        return [{
-            "chain": [{
-                "tool": "desktop.use",
-                "output_summary": f'{{"path":"{stored_path}"}}',
-            }],
-        }]
-
-    monkeypatch.setattr(learning, "list_tool_chains", list_tool_chains)
-    app = FastAPI()
-    router = APIRouter()
-    media = MediaRepository(data_dir)
-
-    async def status():
-        return {"phase": "evolve", "state": "进化"}
-
-    learning_routes.register_learning_routes(
-        router,
-        LearningApplicationService(
-            ProjectResolver(lambda _project: None),
-            media,
-            ToolChainProjection(media),
-            status,
-        ),
-    )
-    app.include_router(router)
-
-    response = TestClient(app).get(
-        "/api/tool-chain-media", params={"path": stored_path}
-    )
-
-    assert response.status_code == 200
-    assert response.content == b"\x89PNG\r\n\x1a\n"
-
-
-def test_installed_skill_uses_migrated_plugin_path(
-    monkeypatch, tmp_path
-):
+def test_installed_skill_uses_migrated_plugin_path(monkeypatch, tmp_path):
     from cyrene.plugins.builtin.cyrene_skills import skills
 
     installed_root = tmp_path / "current" / "data" / "installed_skills"
@@ -116,15 +45,14 @@ def test_installed_skill_uses_migrated_plugin_path(
 
     assert payload is not None
     assert payload["name"] == "Demo Skill"
+    assert payload["scope"] == "global"
+    assert payload["origin"] == "external"
     assert Path(payload["stored_path"]) == skill_dir
 
 
-def test_legacy_learning_data_migrates_once_and_rewrites_paths(
-    monkeypatch,
-    tmp_path,
-):
+def test_legacy_skills_storage_migrates_once_and_rewrites_paths(monkeypatch, tmp_path):
     from cyrene.plugins.builtin.cyrene_skills.application import (
-        migrate_legacy_learning_data,
+        migrate_legacy_skills_storage,
     )
     from cyrene.plugins.builtin.cyrene_skills import skills
 
@@ -133,16 +61,6 @@ def test_legacy_learning_data_migrates_once_and_rewrites_paths(
     legacy_skill = legacy_root / "installed_skills" / "demo"
     legacy_skill.mkdir(parents=True)
     (legacy_skill / "SKILL.md").write_text("# Demo\n", encoding="utf-8")
-    legacy_script = legacy_root / "learned_skill_scripts" / "demo" / "run.py"
-    legacy_script.parent.mkdir(parents=True)
-    legacy_script.write_text("print('demo')\n", encoding="utf-8")
-    database = legacy_root / "behavior-learning.db"
-    with sqlite3.connect(database) as connection:
-        connection.execute("CREATE TABLE sample (payload TEXT NOT NULL)")
-        connection.execute(
-            "INSERT INTO sample(payload) VALUES (?)",
-            (json.dumps({"script_path": str(legacy_script)}),),
-        )
 
     records = [{
         "id": "demo",
@@ -157,340 +75,591 @@ def test_legacy_learning_data_migrates_once_and_rewrites_paths(
         lambda value: saved.append(value),
     )
 
-    migrate_legacy_learning_data(legacy_root, plugin_root)
+    migrate_legacy_skills_storage(legacy_root, plugin_root)
 
     migrated_skill = plugin_root / "installed_skills" / "demo"
-    migrated_script = plugin_root / "learned_skill_scripts" / "demo" / "run.py"
     assert migrated_skill.is_dir()
-    assert migrated_script.is_file()
     assert records[0]["stored_path"] == str(migrated_skill)
     assert saved == [records]
-    with sqlite3.connect(plugin_root / "behavior-learning.db") as connection:
-        payload = connection.execute("SELECT payload FROM sample").fetchone()[0]
-    assert json.loads(payload)["script_path"] == str(migrated_script)
 
-    migrate_legacy_learning_data(legacy_root, plugin_root)
+    migrate_legacy_skills_storage(legacy_root, plugin_root)
     assert saved == [records]
 
 
+def test_managed_skill_project_and_global_scoping_and_updates(monkeypatch, tmp_path):
+    skills, _records, _storage = _setup_isolated_skills(monkeypatch, tmp_path)
+
+    res_a = skills.save_managed_skill(
+        skill_id="release-check",
+        name="Release Check",
+        description="Verify release builds",
+        skill_md="---\nname: Release Check\ndescription: Verify release builds\n---\n\n# Steps\n1. Run build.\n",
+        files=[{"path": "scripts/check.py", "content": "print('ok')\n"}],
+        scope="project",
+        project_id="project_alpha",
+        origin="learned",
+    )
+    assert res_a["ok"] is True
+    assert res_a["warnings"] == []
+    assert res_a["skill"]["scope"] == "project"
+    assert res_a["skill"]["project_id"] == "project_alpha"
+
+    # Same slug in another project auto-suffixes for globally unique /skill:<id>
+    res_b = skills.save_managed_skill(
+        skill_id="release-check",
+        name="Release Check Beta",
+        skill_md="---\nname: Release Check Beta\ndescription: Beta checks\n---\n\n# Steps\n",
+        scope="project",
+        project_id="project_beta",
+        origin="learned",
+    )
+    assert res_b["ok"] is True
+    assert res_b["skill"]["id"] == "release-check-2"
+
+    res_g = skills.save_managed_skill(
+        skill_id="shared-audit",
+        name="Shared Audit",
+        skill_md="---\nname: Shared Audit\ndescription: Global audit\n---\n\n# Audit\n",
+        scope="global",
+        origin="learned",
+    )
+    assert res_g["ok"] is True
+
+    alpha_ids = {s["id"] for s in skills.build_skills(project_id="project_alpha")}
+    beta_ids = {s["id"] for s in skills.build_skills(project_id="project_beta")}
+    assert alpha_ids == {"release-check", "shared-audit"}
+    assert beta_ids == {"release-check-2", "shared-audit"}
+
+    # Read attached Python script via ReadSkillResource
+    res_file = skills.read_skill_resource(
+        "release-check", "scripts/check.py", project_id="project_alpha"
+    )
+    assert res_file["ok"] is True
+    assert res_file["binary"] is False
+    assert "print('ok')" in res_file["content"]
+
+    # Cannot read alpha's project skill from beta
+    blocked = skills.read_skill_resource(
+        "release-check", "scripts/check.py", project_id="project_beta"
+    )
+    assert blocked["ok"] is False
+
+    # Promote alpha skill to global and verify bundle update
+    updated = skills.update_managed_skill(
+        "release-check",
+        scope="global",
+        skill_md="---\nname: Release Check\ndescription: Updated global\n---\n\n# Updated\n",
+    )
+    assert updated["ok"] is True
+    assert updated["skill"]["scope"] == "global"
+    assert "release-check" in {s["id"] for s in skills.build_skills(project_id="project_beta")}
+
+    bundle = skills.read_managed_skill_bundle("release-check")
+    assert bundle is not None
+    assert "# Updated" in bundle["skill_md"]
+    assert bundle["attached_files"][0]["path"] == "scripts/check.py"
 
 
+def test_session_start_progressive_disclosure_and_cache_fingerprint(monkeypatch, tmp_path):
+    from cyrene.plugins.builtin.cyrene_skills.skill_context import SkillContextHooks
+
+    skills, _records, _storage = _setup_isolated_skills(monkeypatch, tmp_path)
+    skills.save_managed_skill(
+        skill_id="alpha-only",
+        name="Alpha Workflow",
+        skill_md="---\nname: Alpha Workflow\ndescription: Alpha steps\n---\n\n# Secret body\n",
+        scope="project",
+        project_id="project_alpha",
+    )
+    skills.save_managed_skill(
+        skill_id="beta-only",
+        name="Beta Workflow",
+        skill_md="---\nname: Beta Workflow\ndescription: Beta steps\n---\n\n# Beta body\n",
+        scope="project",
+        project_id="project_beta",
+    )
+
+    hooks = SkillContextHooks(SimpleNamespace(
+        tree_id="chat_1",
+        data={"project_id": "project_alpha", "language": "en"},
+    ))
+    event = SimpleNamespace(payload={})
+
+    fp1 = asyncio.run(hooks.session_start_cache_fingerprint(event))
+    mounted = asyncio.run(hooks.on_session_start(event))
+
+    assert len(fp1) == 1
+    assert fp1[0][0] == "alpha-only"
+    assert "Alpha Workflow (ID: alpha-only)" in mounted["context"]
+    assert "Beta Workflow" not in mounted["context"]
+    assert "Secret body" not in mounted["context"]
+
+    # Updating SKILL.md changes content_hash and invalidates the SessionStart fingerprint
+    skills.update_managed_skill(
+        "alpha-only",
+        skill_md="---\nname: Alpha Workflow\ndescription: Alpha steps\n---\n\n# Updated body\n",
+    )
+    fp2 = asyncio.run(hooks.session_start_cache_fingerprint(event))
+    assert fp2 != fp1
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Issue #46 regression: high-risk skill replay must not execute silently
-# ---------------------------------------------------------------------------
-
-def _make_skill_with_steps(steps: list[dict], *, risk_level: str = "none") -> dict:
-    """Build a minimal skill dict for execution testing."""
-    return {
-        "skill_id": "test-skill-001",
-        "name": "Test Skill",
-        "description": "test",
-        "version": 1,
-        "status": "active",
-        "skill_type": "deterministic",
-        "risk_level": risk_level,
-        "requires_llm": False,
-        "trigger": {"positive_examples": []},
-        "input_schema": [],
-        "parameter_extractor": {"mode": "hybrid", "llm_fallback": False},
-        "steps": steps,
-        "guards": {"risk_level": risk_level, "required_context": [], "forbidden_conditions": [], "confidence_threshold": 0.75},
-        "fallback_policy": {},
-        "tests": [],
-        "editable_fields": [],
-        "created_from": {},
-        "run_statistics": {},
-        "created_at": "2026-01-01T00:00:00+00:00",
-        "updated_at": "2026-01-01T00:00:00+00:00",
-    }
-
-
-def _make_step(tool_name: str) -> dict:
-    return {
-        "enabled": True,
-        "implementation_kind": "tool_call",
-        "implementation_reference": {"tool_name": tool_name, "args_template": {}},
-    }
-
-async def test_parameterized_runner_applies_typed_defaults(tmp_path, monkeypatch):
+def test_save_skill_tool_writes_managed_storage_without_workspace_files(monkeypatch, tmp_path):
     from cyrene.core.plugin import PluginContext
-    from cyrene.plugins.builtin.cyrene_skills import run_learned_skill as runner
-    from cyrene.plugins.builtin.cyrene_skills import orchestrator as bl
+    from cyrene.plugins.builtin.cyrene_skills import save_skill
 
-    skill = _make_skill_with_steps([{
-        "enabled": True,
-        "implementation_kind": "tool_call",
-        "implementation_reference": {
-            "tool_name": "read_file",
-            "args_template": {"path": "{{input_path}}", "limit": "{{line_limit}}"},
+    skills, _records, storage = _setup_isolated_skills(monkeypatch, tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    ctx = PluginContext(
+        workspace=workspace,
+        data={
+            "run_context": {
+                "project_id": "project_demo",
+                "session_id": "chat_demo",
+                "round_id": "run_1",
+                "session_title": "Demo Chat",
+            }
         },
-    }])
-    skill["input_schema"] = [
-        {"parameter_name": "input_path", "type": "path", "required": False, "default_value": "src/app.py"},
-        {"parameter_name": "line_limit", "type": "number", "required": False, "default_value": 20},
-    ]
-    monkeypatch.setattr(bl, "get_learned_skill_by_name", AsyncMock(return_value=skill))
-    execute = AsyncMock(return_value="file content")
-    monkeypatch.setattr(runner, "invoke_plugin", execute)
-    monkeypatch.setattr(bl, "record_manual_skill_run", AsyncMock())
-
-    result = await runner._tool_run_learned_skill(
-        {"name": skill["name"], "params": {}}, PluginContext(),
     )
-
-    assert runner.json.loads(result)["ok"] is True
-    called_args = execute.await_args.args[1]
-    assert called_args == {"path": "src/app.py", "limit": 20}
-    assert execute.await_args.kwargs == {"review": True}
-
-
-def test_parameterized_runner_detects_unsafe_script_wrapper():
-    from cyrene.plugins.builtin.cyrene_skills import run_learned_skill as runner
-
-    wrapper = {
-        "enabled": True,
-        "implementation_kind": "script",
-        "implementation_reference": {"original_steps": [_make_step("Bash")]},
-    }
-    assert runner._has_unsafe_step([wrapper]) is True
-
-
-def test_turn_capture_default_off_and_bounded_history_after_opt_in(tmp_path, monkeypatch):
-    import asyncio
-    from types import SimpleNamespace
-    from cyrene.core.context import ContextStoreRouter
-    from cyrene.platform import config_store
-    from cyrene.plugins.builtin.cyrene_skills import learning_capture as capture, orchestrator
-
-    settings = {}
-    monkeypatch.setattr(config_store, "get_setting", settings.get)
-    monkeypatch.setattr(capture.LearningCaptureHooks, "learning_data_directory", tmp_path)
-    initialize = AsyncMock()
-    begin = AsyncMock(return_value={"turn_id": "t"})
-    monkeypatch.setattr(orchestrator, "ensure_initialized", initialize)
-    monkeypatch.setattr(orchestrator, "begin_turn", begin)
-    monkeypatch.setattr(orchestrator, "clear_turn_context", lambda _: None)
-
-    with ContextStoreRouter(tmp_path / "context") as tree:
-        t = tree.create_tree({"role": "system"})
-        past = tree.mount(t.id, t.root_id, {"role": "user", "content": "past"})
-        tree.mount(t.id, past.id, {"role": "assistant", "content": "other branch"})
-        batch = tree.mount(t.id, past.id, {"role": "tool_results", "results": [
-            {"value": str(i)} for i in range(8)] + [{"error": "error"}, {}]})
-        empty = tree.mount(t.id, batch.id, {"role": "assistant", "content": ""})
-        leaf = tree.mount(t.id, empty.id, {"role": "user", "content": "current"})
-        hooks = capture.LearningCaptureHooks(SimpleNamespace(
-            tree=tree, tree_id=t.id, workspace=tmp_path, data={}))
-        event = SimpleNamespace(payload={"user_node_id": leaf.id, "run_id": "r"})
-        assert asyncio.run(hooks.on_turn_start(event)) == {}
-        initialize.assert_not_called()
-        begin.assert_not_called()
-        settings["background_skill_learning"] = True
-        asyncio.run(hooks.on_turn_start(event))
-        assert [m["content"] for m in begin.call_args.kwargs["history"]] == ["4", "5", "6", "7", "error", ""]
-
-
-def test_latest_tree_run_id_uses_checkpoint_projection_without_get_subtree(tmp_path, monkeypatch):
-    from datetime import datetime, timedelta, timezone
-    from types import SimpleNamespace
-    from cyrene.core.context import ContextStoreRouter
-    from cyrene.plugins.builtin.cyrene_skills import learning_capture as capture
-
-    ticks = [datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=i) for i in range(10)]
-    clock = iter(ticks).__next__
-
-    with ContextStoreRouter(tmp_path / "context", clock=clock) as tree:
-        t = tree.create_tree({"role": "system"})
-        n1 = tree.mount(t.id, t.root_id, {"role": "user", "content": "a", "run_id": 101})
-        n2 = tree.mount(t.id, n1.id, {"role": "assistant", "content": "b", "run_id": "run-2"})
-        tree.mount(t.id, n2.id, {"role": "context", "content": "no-run"})
-        tree.mount(t.id, n2.id, {"role": "context", "content": "empty-run", "run_id": ""})
-        tree.mount(t.id, n2.id, {"role": "context", "content": "zero-run", "run_id": 0})
-
-        hooks = capture.LearningCaptureHooks(SimpleNamespace(
-            tree=tree, tree_id=t.id, root_id=t.root_id, workspace=tmp_path, data={}))
-
-        def fail_get_subtree(*_args, **_kwargs):
-            raise AssertionError("get_subtree should not be called")
-
-        monkeypatch.setattr(tree, "get_subtree", fail_get_subtree)
-        assert hooks._latest_tree_run_id() == "run-2"
-
-        # Updating an older node with a numeric legacy run_id makes it the latest by updated_at.
-        tree.update_node(t.id, n1.id, {"role": "user", "content": "a2", "run_id": 999})
-        assert hooks._latest_tree_run_id() == "999"
-
-
-def test_skill_learning_compacts_chains_short_circuits_empty_catalog_and_splits_callers():
-    import asyncio
-    from types import SimpleNamespace
-    from cyrene.plugins.builtin.cyrene_skills import candidate as cand_mod
-    from cyrene.plugins.model_router import _provider_arguments
-
-    # 1. _purpose_chain_for_prompt drops duration_ms, omits empty fields, truncates huge args,
-    # and folds long chains (> 24 steps).
-    huge_chain = [
+    raw = asyncio.run(save_skill._tool_save_skill(
         {
-            "index": i,
-            "source": "agent",
-            "tool": "Write" if i % 2 == 0 else "Bash",
-            "args": {"path": f"file_{i}.py", "content": "X" * 5000},
-            "url": "",
-            "title": "",
-            "output_summary": "Y" * 3000,
-            "duration_ms": 1234.5 + i,
-            "success": True,
-        }
-        for i in range(40)
-    ]
-    compact = cand_mod._purpose_chain_for_prompt(huge_chain)
-    assert len(compact) == 25  # 16 head + 1 omitted marker + 8 tail
-    assert compact[16] == {"omitted_steps": 16}
-    first = compact[0]
-    assert "duration_ms" not in first
-    assert "url" not in first
-    assert "title" not in first
-    assert len(first["args"]["content"]) < 300
-    assert "[5000 chars]" in first["args"]["content"]
-    assert len(first["output_summary"]) < 300
+            "name": "Fast Test Runner",
+            "description": "Run focused pytest suites",
+            "skill_md": "# Fast Test Runner\n\n1. Run `uv run pytest`.\n",
+            "files": [{"path": "scripts/run_tests.sh", "content": "#!/bin/sh\nuv run pytest\n"}],
+        },
+        ctx,
+    ))
+    payload = json.loads(raw)
+    assert payload["ok"] is True
+    assert payload["skill"]["scope"] == "project"
+    assert payload["skill"]["project_id"] == "project_demo"
+    assert payload["skill"]["slash_command"].startswith("/skill:")
+    # Workspace remains completely clean
+    assert list(workspace.iterdir()) == []
+    # Stored in managed storage with provenance
+    bundle = skills.read_managed_skill_bundle(payload["skill"]["id"])
+    assert bundle is not None
+    assert bundle["learned_from"]["chat_id"] == "chat_demo"
+    assert (storage / payload["skill"]["id"] / "scripts" / "run_tests.sh").is_file()
 
-    # 2. _representative_variants deduplicates repeated chains and caps at 3.
-    many_examples = [
-        {"source": "agent", "chain": [{"tool": "Read"}, {"tool": "Edit"}]}
-        for _ in range(15)
-    ] + [
-        {"source": "agent", "chain": [{"tool": "Glob"}, {"tool": "Read"}, {"tool": "Edit"}]},
-        {"source": "agent", "chain": [{"tool": "Grep"}, {"tool": "Edit"}]},
-        {"source": "agent", "chain": [{"tool": "Bash"}, {"tool": "Write"}]},
-    ]
-    reps = cand_mod._representative_variants(many_examples)
-    assert len(reps) == 3
 
-    # 3. _assign_candidate short-circuits without calling LLM when catalog is empty,
-    # and uses system_prompt + lightweight caller when catalog is non-empty.
-    llm_calls = []
-
-    async def fake_llm(prompt, *, caller="", system_prompt=""):
-        llm_calls.append({"prompt": prompt, "caller": caller, "system_prompt": system_prompt})
-        if caller == "skill_candidate_matcher":
-            return {"decision": "existing", "candidate_id": "c1", "reason": "same workflow"}
-        return {"purpose": "整理周报"}
-
-    class FakePorts(SimpleNamespace):
-        pass
-
-    ports = FakePorts(
-        call_llm_json=fake_llm,
-        retrieval_limit=5,
-        max_purpose_chars=20,
-        truncate_text=lambda text, limit: text[:limit],
-        connect=None,
-        now_iso=lambda: "2026-12-10T00:00:00Z",
+def test_distiller_context_tree_and_http_routes(monkeypatch, tmp_path):
+    from cyrene.core.context import ContextStoreRouter
+    from cyrene.plugins.builtin.cyrene_skills.distiller import (
+        SkillDistiller,
+        TrajectoryReader,
+        redact_sensitive_value,
     )
-    service = cand_mod.CandidateService(ports)
+    from cyrene.plugins.builtin.cyrene_skills.routes import (
+        ProjectScopeResolver,
+        register_skill_learning_routes,
+    )
 
-    async def empty_ids(*_a, **_k):
-        return []
+    skills, _records, _storage = _setup_isolated_skills(monkeypatch, tmp_path)
 
-    async def empty_catalog(*_a, **_k):
-        return []
+    # Verify redaction strips credentials
+    redacted = redact_sensitive_value({
+        "Authorization": "Bearer secret-token-123",
+        "command": "curl -H 'api_key=sk-1234567890abcdefghijklmnop' https://example.com",
+    })
+    assert redacted["Authorization"] == "[redacted]"
+    assert "sk-1234567890" not in redacted["command"]
 
-    service._retrieve_candidate_ids = empty_ids
-    service._candidate_catalog = empty_catalog
+    # Build a real ContextTree with a multi-tool round
+    ctx_dir = tmp_path / "context"
+    with ContextStoreRouter(ctx_dir) as router:
+        tree = router.create_tree({"role": "system"}, tree_id="chat_1")
+        u = router.mount(tree.id, tree.root_id, {"role": "user", "content": "Run build and tests", "run_id": "run_1"})
+        a1 = router.mount(tree.id, u.id, {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "c1", "name": "Bash", "arguments": {"command": "npm run build"}},
+                {"id": "c2", "name": "Bash", "arguments": {"command": "uv run pytest"}},
+            ],
+        })
+        tr = router.mount(tree.id, a1.id, {
+            "role": "tool_results",
+            "results": [
+                {"call_id": "c1", "name": "Bash", "success": True, "value": "built ok"},
+                {"call_id": "c2", "name": "Bash", "success": True, "value": "10 passed"},
+            ],
+        })
+        router.mount(tree.id, tr.id, {"role": "assistant", "content": "Build and tests succeeded."})
 
-    empty_decision = asyncio.run(service._assign_candidate({
-        "project_id": "p1",
-        "purpose": "同步周报",
-        "source": "agent",
-        "chain": huge_chain,
-    }))
-    assert empty_decision["decision"] == "new"
-    assert empty_decision["canonical_purpose"] == "同步周报"
-    assert llm_calls == []
+    reader = TrajectoryReader(tmp_path / "wb.sqlite", context_directory=ctx_dir)
 
-    async def non_empty_ids(*_a, **_k):
-        return ["c1"]
+    class FakeRepo:
+        def read_summaries(self):
+            return {
+                "chats": [
+                    {
+                        "id": "chat_1",
+                        "kind": "chat",
+                        "title": "Build Verification",
+                        "projectId": "project_1",
+                        "updatedAt": "2027-01-01T10:00:00Z",
+                        "messageCount": 2,
+                    }
+                ]
+            }
 
-    async def non_empty_catalog(*_a, **_k):
-        return [{"candidate_id": "c1", "purpose": "同步周报", "status": "candidate", "occurrence_count": 2, "tool_chain_variants": []}]
+        def get(self, chat_id):
+            return {"id": chat_id, "title": "Build Verification", "projectId": "project_1", "messages": []}
 
-    service._retrieve_candidate_ids = non_empty_ids
-    service._candidate_catalog = non_empty_catalog
-    matched = asyncio.run(service._assign_candidate({
-        "project_id": "p1",
-        "purpose": "同步周报",
-        "source": "agent",
-        "chain": huge_chain[:2],
-    }))
-    assert matched["decision"] == "existing"
-    assert matched["candidate_id"] == "c1"
-    assert len(llm_calls) == 1
-    assert llm_calls[0]["caller"] == "skill_candidate_matcher"
-    assert "Assign one new completed workflow" in llm_calls[0]["system_prompt"]
+    monkeypatch.setattr(reader, "_repository", lambda: FakeRepo())
 
-    # 4. Lightweight skill callers downgrade to lowest selectable effort; synthesis stays full.
-    codex = {
-        "model": "gpt-5.3-codex",
-        "reasoning_effort": "high",
-        "supported_reasoning_efforts": ["low", "medium", "high"],
-    }
-    assert _provider_arguments({}, codex, [], model_call_kind="auxiliary", caller="skill_purpose_namer")["reasoning_effort"] == "low"
-    assert _provider_arguments({}, codex, [], model_call_kind="auxiliary", caller="skill_candidate_matcher")["reasoning_effort"] == "low"
-    assert _provider_arguments({}, codex, [], model_call_kind="auxiliary", caller="skill_learning_agent")["reasoning_effort"] == "high"
+    async def fake_primary_model(system_prompt: str, user_prompt: str) -> str:
+        assert "SKILL.md" in system_prompt
+        if '"mode":"refine"' in user_prompt:
+            return json.dumps({
+                "id": "build-verify",
+                "name": "Build Verify",
+                "description": "Updated build and test checklist",
+                "tags": ["build"],
+                "change_summary": "Added git status step",
+                "skill_md": "---\nname: Build Verify\ndescription: Updated build and test checklist\n---\n\n# Steps\n1. Build\n2. Check git status\n3. Test\n",
+                "files": [],
+            })
+        return json.dumps({
+            "id": "build-verify",
+            "name": "Build Verify",
+            "description": "Build frontend and run pytest",
+            "tags": ["build", "test"],
+            "change_summary": "",
+            "skill_md": "---\nname: Build Verify\ndescription: Build frontend and run pytest\n---\n\n# Steps\n1. Build\n2. Test\n",
+            "files": [{"path": "scripts/bad.py", "content": "def broken(:\n"}],
+        })
+
+    distiller = SkillDistiller(reader, model_caller=fake_primary_model)
+    app = FastAPI()
+    router = APIRouter()
+    register_skill_learning_routes(
+        router,
+        projects=ProjectScopeResolver(lambda raw: "project_1" if raw == "default" else None),
+        trajectory_reader=reader,
+        distiller=distiller,
+    )
+    app.include_router(router)
+    client = TestClient(app)
+
+    chats_resp = client.get("/api/skills-learning/chats", params={"project": "default"})
+    assert chats_resp.status_code == 200
+    assert chats_resp.json()["chats"][0]["id"] == "chat_1"
+
+    rounds_resp = client.get("/api/skills-learning/chats/chat_1/rounds")
+    assert rounds_resp.status_code == 200
+    rounds = rounds_resp.json()["rounds"]
+    assert len(rounds) == 1
+    assert rounds[0]["tool_counts"] == {"Bash": 2}
+
+    draft_resp = client.post("/api/skills-learning/draft", json={
+        "mode": "from_chat",
+        "project_id": "project_1",
+        "chat_id": "chat_1",
+        "round_ids": ["run_1"],
+    })
+    assert draft_resp.status_code == 200
+    draft = draft_resp.json()["draft"]
+    assert draft["id"] == "build-verify"
+    assert draft["scope"] == "project"
+    # Syntax warning surfaced without discarding user-editable file
+    assert len(draft["validation_warnings"]) == 1
+    assert draft["validation_warnings"][0]["path"] == "scripts/bad.py"
+
+    # Save draft via /save
+    save_resp = client.post("/api/skills-learning/save", json={
+        "id": draft["id"],
+        "name": draft["name"],
+        "description": draft["description"],
+        "skill_md": draft["skill_md"],
+        "files": [{"path": "scripts/run.py", "content": "print('ok')\n"}],
+        "scope": "project",
+        "project_id": "project_1",
+        "learned_from": draft["learned_from"],
+    })
+    assert save_resp.status_code == 200
+    assert save_resp.json()["skill"]["id"] == "build-verify"
+
+    # Refine existing skill
+    refine_resp = client.post("/api/skills-learning/draft", json={
+        "mode": "refine",
+        "project_id": "project_1",
+        "target_skill_id": "build-verify",
+        "instruction": "Add git status step",
+    })
+    assert refine_resp.status_code == 200
+    assert refine_resp.json()["draft"]["change_summary"] == "Added git status step"
+    assert refine_resp.json()["draft"]["old_skill_md"] != ""
+
+    # List, update, and delete
+    list_resp = client.get("/api/skills-learning/skills", params={"project": "project_1"})
+    assert list_resp.status_code == 200
+    assert list_resp.json()["counts"]["total"] == 1
+
+    upd_resp = client.put("/api/skills-learning/skills/build-verify", json={"enabled": False})
+    assert upd_resp.status_code == 200
+    assert upd_resp.json()["skill"]["enabled"] is False
+
+    del_resp = client.delete("/api/skills-learning/skills/build-verify")
+    assert del_resp.status_code == 200
+    assert skills.build_skills() == []
+
+
+def test_browser_user_events_ring_buffer_migrated_to_browser_pack():
+    from cyrene.core.plugin import PluginContext
+    from cyrene.plugins.builtin.cyrene_browser.application import BrowserApplicationService
+    from cyrene.plugins.builtin.cyrene_browser import user_events
+
+    service = BrowserApplicationService(Path("/tmp/cyrene-browser-test"))
+    asyncio.run(service.record_browser_user_event(
+        session_id="chat_b1",
+        round_id="r1",
+        event_kind="input",
+        payload={"value": "super-secret"},
+        browser_url="https://example.com/login",
+        browser_title="Login",
+        target={"type": "password", "name": "password"},
+    ))
+    asyncio.run(service.record_browser_user_event(
+        session_id="chat_b1",
+        round_id="r1",
+        event_kind="click",
+        payload={"x": 10, "y": 20},
+        browser_url="https://example.com/login",
+        browser_title="Login",
+        target={"role": "button", "text": "Sign in"},
+    ))
+
+    events = asyncio.run(service.list_recent_browser_user_events(session_id="chat_b1", round_id="r1"))
+    assert len(events) == 2
+    assert events[0]["payload"]["value"] == "[redacted]"
+    assert "Sign in" in events[1]["action_summary"]
+
+    tool_out = asyncio.run(user_events._tool_browser_user_events(
+        {"limit": 10},
+        PluginContext(
+            data={"run_context": {"session_id": "chat_b1", "round_id": "r1"}},
+            services={"browser": service},
+        ),
+    ))
+    assert "browser.user.click" in tool_out
+    assert "super-secret" not in tool_out
+
+
+def test_skills_setup_application_exposes_frontend_module_and_routes(tmp_path):
+    from cyrene.plugins.context import PluginApplicationContext
+    from cyrene.plugins.builtin.cyrene_skills.application import setup_application
+
+    ctx = PluginApplicationContext(
+        app=FastAPI(),
+        router=APIRouter(),
+        data_directory=tmp_path,
+        plugin_directory=tmp_path / "plugins",
+        db_path=str(tmp_path / "cyrene.sqlite"),
+        bot=None,
+        services={},
+        frontend_modules=[],
+        search_providers=[],
+        startup_handlers=[],
+        shutdown_handlers=[],
+    )
+    setup_application(ctx)
+
+    assert "skills" in ctx.frontend_modules
+    assert "skills" in ctx.services
+    paths = {route.path for route in ctx.router.routes}
+    assert "/api/skills-learning/skills" in paths
+    assert "/api/skills-learning/draft" in paths
+    assert "/api/skills-learning/save" in paths
+    assert "/api/skills-learning/chats" in paths
+
+
+def test_skill_edits_keep_omitted_files_and_sync_frontmatter(monkeypatch, tmp_path):
+    skills, _, storage = _setup_isolated_skills(monkeypatch, tmp_path)
+    source = tmp_path / "bundle"
+    source.mkdir()
+    original = "---\nname: Original\ndescription: Example\nlicense: MIT\n---\n# Body"
+    (source / "SKILL.md").write_text(original)
+    assets = {"logo.png": b"\x89PNG\x00", "page.html": b"<p>Hello</p>", "data.csv": b"a,b\r\n"}
+    for filename, body in assets.items():
+        (source / filename).write_bytes(body)
+    assert skills.install_skill_from_path(source)["ok"]
+    saved = skills.update_managed_skill("bundle", skill_md=original + " revised")
+    assert saved["ok"]
+    assert all((storage / "bundle" / path).read_bytes() == body for path, body in assets.items())
+    updated = skills.save_managed_skill(
+        skill_id="bundle", skill_md=original, replace_existing=True, name='Edited: "abc"',
+        files=[{"path": "data.csv", "content": "updated"}],
+    )
+    assert updated["skill"]["name"] == 'Edited: "abc"'
+    assert "license: MIT" in updated["skill"]["preview"]
+    assert (storage / "bundle" / "data.csv").read_text() == "updated"
+    assert (storage / "bundle" / "logo.png").read_bytes() == assets["logo.png"]
+
+
+def test_skill_install_and_composer_are_project_scoped(monkeypatch, tmp_path):
+    from cyrene.plugins.builtin.cyrene_composer_context.application import ComposerContextService
+    from cyrene.plugins.builtin.cyrene_skills.application import SkillsApplication
+    from cyrene.workbench.chat import slash_commands
+
+    skills, _, storage = _setup_isolated_skills(monkeypatch, tmp_path)
+    source = tmp_path / "workflow.md"
+    source.write_text("# Only this project")
+    service = SkillsApplication(storage, storage, storage, None, "")
+    composer = ComposerContextService(
+        SimpleNamespace(list_packs=lambda: []),
+        service_resolver=lambda name: service if name == "skills" else None,
+    )
+    monkeypatch.setattr(slash_commands, "_composer_context_service", lambda: composer)
+    monkeypatch.setattr(slash_commands, "_plugin_workflow_catalog", lambda: [])
+    monkeypatch.setattr(composer, "_option_catalog", lambda *_: {
+        "soul": {"available": False}, "workspace": {"available": True},
+        "remoteDevices": {"available": False},
+    })
+    monkeypatch.setattr(composer, "_mcp_catalog", lambda *_: [])
+    monkeypatch.setattr(composer, "_remote_device_catalog", lambda *_: [])
+    for pid in ("alpha", "beta"):
+        installed = service.install_skill(source, scope="project", project_id=pid)
+        assert installed["ok"] and not installed.get("already_installed")
+        assert service.install_skill(source, scope="project", project_id=pid)["already_installed"]
+        assert len(service.catalog(project_id=pid)) == 1
+    assert len(service.catalog()) == 2
+    assert not skills.load_skill("workflow")
+    assert not skills.load_skill("workflow", project_id="beta")
+    assert not skills.read_skill_resource("workflow-2", "workflow.md", project_id="beta")["ok"]
+    assert not skills.save_managed_skill(
+        skill_id="workflow", project_id="beta", replace_existing=True, skill_md="changed"
+    )["ok"]
+    assert asyncio.run(slash_commands.resolve_slash_command("skill:workflow", "alpha"))
+    assert not asyncio.run(slash_commands.resolve_slash_command("skill:workflow", "beta"))
+    assert not asyncio.run(slash_commands.resolve_slash_command("skill:workflow", ""))
+    for pid, expected in (("alpha", ["workflow"]), ("beta", []), ("", [])):
+        selected = {"skills": ["workflow"]}
+        assert composer.resolve(selected, project_id=pid)["skills"] == expected
+    services = {"skills": service}
+    data = {"project_id": "alpha", "context_activations": {"skills": ["workflow"]}}
+    assert "Only this project" in composer.build_session_context(data, workspace=tmp_path, services=services)
+    import pytest
+    with pytest.raises(ValueError, match="workflow"):
+        composer.build_session_context(dict(data, project_id="beta"), workspace=tmp_path, services=services)
+
+
+def test_distiller_filters_structured_results_and_all_prompt_sources(monkeypatch, tmp_path):
+    from cyrene.plugins.builtin.cyrene_skills.distiller import (
+        SkillDistiller, _pack_rounds_for_prompt, _rounds_from_context_nodes,
+    )
+
+    skills, _, _ = _setup_isolated_skills(monkeypatch, tmp_path)
+    assert skills.save_managed_skill(
+        skill_id="sample", scope="global", skill_md="# Steps\npassword: demo-secret-a",
+        files=[{"path": "config.py", "content": 'api_key = "demo-secret-b"'}],
+    )["ok"]
+    nodes = [SimpleNamespace(value=value) for value in [
+        {"role": "user", "content": "Do something useful"},
+        {"role": "assistant", "tool_calls": [{"id": "x", "name": "Read"}, {"id": "y", "name": "Read"}]},
+        {"role": "tool_results", "results": [
+            {"call_id": "x", "value": json.dumps({"password": "demo-secret-c", "count": 42})},
+            {"call_id": "y", "value": {"nested": [{"access_token": "demo-secret-d"}]}},
+        ]},
+    ]]
+
+    async def trajectory(*_args):
+        return {"title": "token=demo-secret-e", "rounds": _pack_rounds_for_prompt(_rounds_from_context_nodes(nodes))}
+
+    async def model(_system, prompt):
+        assert "demo-secret-" not in prompt
+        assert "42" in prompt and "Do something useful" in prompt
+        return json.dumps({"skill_md": "# Done"})
+
+    distiller = SkillDistiller(SimpleNamespace(extract_rounds_trajectory=trajectory), model_caller=model)
+    result = asyncio.run(distiller.generate_draft(
+        mode="refine", target_skill_id="sample", chat_id="chat",
+        previous_draft={"skill_md": 'Example: {"password": "demo-secret-f"}'},
+        feedback="Cookie: session=demo-secret-g; extra=demo-secret-h",
+    ))
+    assert result["ok"]
+
+
+def test_browser_key_events_never_expose_character_codes():
+    from cyrene.plugins.builtin.cyrene_browser.user_events import BrowserUserEventBuffer, _event_label
+
+    buffer = BrowserUserEventBuffer()
+    for target in ({}, {"type": "password", "name": "login", "value": "private-input"},
+                   {"role": "textbox", "name": "Search", "text": "private-input"}):
+        event = buffer.record(
+            session_id="demo", event_kind="key", target=target,
+            payload={"key": "z", "code": "KeyZ", "keyCode": 90, "modifiers": 1,
+                     "text": "private-input", "event": "keyDown"},
+        )
+        assert event["payload"] == {"key": "[text-key]", "event": "keyDown"}
+        label = _event_label(event)
+        assert "KeyZ" not in label and "private-input" not in label and "keyCode" not in label
+    navigation = buffer.record(session_id="demo", event_kind="key", payload={"key": "Enter", "keyCode": 13})
+    assert navigation["payload"] == {"key": "Enter"}
+
+
+def test_skill_guidance_joins_original_turn_and_preserves_tool_results(monkeypatch, tmp_path):
+    from cyrene.plugins.builtin.cyrene_skills.distiller import (
+        TrajectoryReader, _rounds_from_chat_document, _rounds_from_context_nodes,
+    )
+
+    messages = [
+        {"role": "user", "content": "Run tests"},
+        {"role": "assistant", "tool_calls": [{"id": "call", "name": "Run"}]},
+        {"role": "user", "runtime_guidance": True, "content": "Only unit tests"},
+        {"role": "tool_results", "results": [{"call_id": "call", "value": "Passed"}]},
+        {"role": "assistant", "content": "Done"},
+    ]
+    nodes = [SimpleNamespace(id=f"n{i}", value=dict(msg, run_id="r1")) for i, msg in enumerate(messages)]
+    rounds = _rounds_from_context_nodes(nodes)
+    assert len(rounds) == 1
+    assert rounds[0]["user_message"] == "Run tests\n\nOnly unit tests"
+    assert rounds[0]["steps"][0]["output"] == "Passed"
+    fallback = _rounds_from_chat_document({
+        "messages": [dict(msg, id=f"n{i}", runId="r1") for i, msg in enumerate(messages)],
+    })
+    assert len(fallback) == 1 and fallback[0]["user_message"] == rounds[0]["user_message"]
+    reader = TrajectoryReader(tmp_path / "chat.sqlite")
+    for source in (rounds, fallback):
+        monkeypatch.setattr(reader, "_load_rounds_sync", lambda cid: ({}, source))
+        for selected in (["n2"], ["r1", "n0", "n4"]):
+            result = asyncio.run(reader.extract_rounds_trajectory("chat", selected))
+            assert result["selected_round_ids"] == ["r1"]
+            assert result["rounds"][0]["assistant_response"] == "Done"
+
+
+def test_skill_trajectory_respects_json_budget_and_reports_only_used_rounds(monkeypatch, tmp_path):
+    from cyrene.plugins.builtin.cyrene_skills.distiller import (
+        SkillDistiller, TrajectoryReader, _MAX_TOTAL_TRAJECTORY_CHARS, _pack_rounds_for_prompt,
+    )
+
+    steps = [{"tool": "Read", "args": {"path": "x" * 799}, "output": '"\\\n' * 266} for _ in range(20)]
+    steps[11].update(success=False, error="missing file")
+    large = {"round_id": "large", "steps": steps, "user_message": "Inspect logs"}
+    small = {"round_id": "small", "user_message": "Summarize"}
+    for sample in ([large], [large, small]):
+        packed = _pack_rounds_for_prompt(sample)
+        assert len(json.dumps(packed, ensure_ascii=False)) <= _MAX_TOTAL_TRAJECTORY_CHARS
+        assert [r["round_id"] for r in packed] == [r["round_id"] for r in sample]
+        assert any(not step["success"] for step in packed[0]["tool_steps"])
+
+    rounds = [dict(large, round_id=f"r{i}") for i in range(13)]
+    reader = TrajectoryReader(tmp_path / "chat.sqlite")
+    monkeypatch.setattr(reader, "_load_rounds_sync", lambda cid: ({}, rounds))
+    sent = []
+
+    async def model(_system, prompt):
+        trajectory = json.loads(prompt.split("\n", 1)[1])["conversation"]["rounds"]
+        assert len(json.dumps(trajectory, ensure_ascii=False)) <= _MAX_TOTAL_TRAJECTORY_CHARS
+        sent.extend(item["round_id"] for item in trajectory)
+        return json.dumps({"skill_md": "# Steps"})
+
+    result = asyncio.run(SkillDistiller(reader, model_caller=model).generate_draft(
+        mode="from_chat", chat_id="chat", round_ids=[item["round_id"] for item in rounds],
+    ))
+    assert sent == [f"r{i}" for i in range(12)]
+    assert result["draft"]["learned_from"]["round_ids"] == sent
+    assert result["draft"]["validation_warnings"]
